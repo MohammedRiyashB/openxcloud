@@ -225,10 +225,10 @@ void App::dispatch_pointer(int hit_id) {
         cur == Screen::GameDetail) {
         std::unique_lock<std::mutex> lock(m_);
         if (preflight_state_.open) {
-            if (hit_id == kPreflightConnect) {
+            if (hit_id == kPreflightContinue) {
                 preflight_state_.focus = 0;
                 shell_modal_key_locked(UiAction::Confirm, lock);
-            } else if (hit_id == kPreflightContinue) {
+            } else if (hit_id == kPreflightConnect) {
                 preflight_state_.focus = 1;
                 shell_modal_key_locked(UiAction::Confirm, lock);
             } else if (hit_id == kPreflightClose) {
@@ -357,7 +357,7 @@ void App::dispatch_pointer(int hit_id) {
                 shell_.header_focused = false;
                 library_.focus = screens::kLibraryFocusSearch;
                 library_.keyboard_open = true;
-                library_.key_focus = std::clamp(library_.key_focus, 0, 30);
+                library_.key_focus = std::clamp(library_.key_focus, 0, 39);
                 return;
             }
             if (hit_id == kSearchClear) {
@@ -376,13 +376,12 @@ void App::dispatch_pointer(int hit_id) {
             if (hit_id >= kTitleBase && hit_id < kTitleBase + screens::hit::kTitleCapacity) {
                 const int i = hit_id - kTitleBase;
                 if (i >= 0 && i < static_cast<int>(library_titles_.size())) {
+                    library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
                     library_.focus = i + 1;
                     library_.saved_focus = i + 1;
                     library_.keyboard_open = false;
-                    const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-                    library_.scroll_row = application::grid_scroll_row_for_focus(
-                        library_.scroll_row, i, static_cast<int>(library_titles_.size()),
-                        screens::kLibraryColumns, visible_rows);
+                    const auto layout = library_grid_layout_locked();
+                    library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, i);
                     Game t = library_titles_[static_cast<size_t>(i)];
                     lock.unlock();
                     open_game_detail(t);
@@ -420,10 +419,13 @@ void App::dispatch_pointer(int hit_id) {
                 if (hit_id == kDialogConfirm) {
                     update_dialog_focus_ = 0;
                     settings_key_locked(UiAction::Confirm, lock);
-                } else if (hit_id == kDialogCancel &&
-                           screens::update_dialog::two_buttons(update_dialog_)) {
-                    update_dialog_focus_ = 1;
-                    settings_key_locked(UiAction::Confirm, lock);
+                } else if (hit_id == kDialogCancel) {
+                    if (screens::update_dialog::two_buttons(update_dialog_)) {
+                        update_dialog_focus_ = 1;
+                        settings_key_locked(UiAction::Confirm, lock);
+                    } else {
+                        close_update_dialog_locked();
+                    }
                 }
                 return;
             }
@@ -490,6 +492,10 @@ void App::dispatch_pointer(int hit_id) {
             }
             return;
         }
+        case Screen::Busy: {
+            if (hit_id == kBusyGuide) on_key(UiAction::Back);
+            return;
+        }
         case Screen::Error: {
             std::unique_lock<std::mutex> lock(m_);
             if (hit_id == kErrorOk) {
@@ -538,8 +544,17 @@ void App::dispatch_pointer(int hit_id) {
                 mark_stream_dirty();
                 return;
             }
+            if (hit_id >= kStreamDockBase && hit_id < kStreamDockBase + 4) {
+                const int menu_count = stream_kind_cloud_ ? 5 : 6;
+                stream_menu_tab_ = screens::guide_tab::kPrimary;
+                menu_focus_ = menu_count + (hit_id - kStreamDockBase);
+                stream_social_view_.tab_bar_focused = false;
+                lock.unlock();
+                on_key(UiAction::Confirm);
+                return;
+            }
             if (stream_menu_tab_ != screens::guide_tab::kPrimary) return;
-            const int menu_count = stream_kind_cloud_ ? 7 : 8;
+            const int menu_count = stream_kind_cloud_ ? 5 : 6;
             if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + menu_count) {
                 menu_focus_ = hit_id - kStreamItemBase;
                 stream_social_view_.tab_bar_focused = false;

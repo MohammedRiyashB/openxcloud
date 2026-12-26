@@ -44,12 +44,11 @@ ports::DiagnosticState App::build_diagnostics_state() {
         if (n > 0) {
             const int focus_idx = library_.focus >= 1 ? library_.focus - 1 : -1;
             const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
+            const auto layout = library_grid_layout_locked();
             st.search_scroll_row =
-                library_.keyboard_open
-                    ? 0
-                    : application::grid_scroll_row_for_focus(
-                          library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n,
-                          screens::kLibraryColumns, visible_rows);
+                library_.keyboard_open ? 0
+                                       : layout.scroll_row_for_focus(library_.scroll_row,
+                                                                     focus_idx >= 0 ? focus_idx : saved);
         }
     }
     st.idle = job_finished_.load() && screen_ != Screen::Busy && !after_cancel_;
@@ -299,7 +298,8 @@ ports::DiagnosticState App::build_diagnostics_state() {
                         if (key == "SPACE") shown = i18n::tr("Space");
                         else if (key == "CLEAR") shown = i18n::tr("Clear");
                         else if (key == "SEARCH") shown = i18n::tr("Search");
-                        else if (key == "DEL") shown = i18n::tr("Del");
+                        else if (key == "DONE") shown = i18n::tr("Done");
+                        else if (key == "DEL" || key == "BKSP") shown = i18n::tr("Del");
                         const bool focused = library_.key_focus == flat;
                         add_action("key:" + key, shown, "key", focused, focused);
                         if (focused) focused_key_label = shown;
@@ -310,16 +310,13 @@ ports::DiagnosticState App::build_diagnostics_state() {
             const int n = static_cast<int>(library_titles_.size());
             const int focus_idx = library_.focus >= 1 ? library_.focus - 1 : -1;
             const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, std::max(0, n - 1));
-            const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+            const auto layout = library_grid_layout_locked();
             const int scroll_row =
                 n > 0 && !library_.keyboard_open
-                    ? application::grid_scroll_row_for_focus(
-                          library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n,
-                          screens::kLibraryColumns, visible_rows)
+                    ? layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved)
                     : 0;
-            const int start = scroll_row * screens::kLibraryColumns;
-            const int end = std::min(n, start + visible_rows * screens::kLibraryColumns);
-            for (int i = start; i < end; i++) {
+            const auto vis = layout.visible_index_range(scroll_row);
+            for (int i = vis.start; i < vis.end; i++) {
                 const Game &t = library_titles_[static_cast<size_t>(i)];
                 add_action("title:" + t.id, game_label(t), "title", library_.focus == i + 1,
                            library_.focus == i + 1);
@@ -327,7 +324,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             if (shell_.header_focused) {
                 set_header_focus("library");
             } else if (library_.keyboard_open && !focused_key_label.empty()) {
-                const int kf = std::clamp(library_.key_focus, 0, 30);
+                const int kf = std::clamp(library_.key_focus, 0, 39);
                 auto rows = screens::keyboard_rows();
                 std::string key_id;
                 int flat = 0;
@@ -556,23 +553,39 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 st.focus.label = i18n::tr(tab_labels[active_tab]);
                 st.focus.path = "streaming/menu/" + st.focus.id;
             } else {
-                static const char *const ids[] = {"menu:resume", "menu:end_session", "menu:pip", "menu:hud",
-                                                  "menu:logs", "menu:local_coop", "menu:restart_console",
-                                                  "menu:quit_app"};
-                static const char *const labels[] = {"Resume", "End session", "Browse while playing",
-                                                     "Performance HUD", "Session logs", "Local co-op",
-                                                     "Restart Xbox", "Quit app"};
-                auto item_at = [&](int i) { return stream_kind_cloud_ && i >= 6 ? i + 1 : i; };
-                const int menu_count = stream_kind_cloud_ ? 7 : 8;
+                static const char *const cloud_ids[] = {"menu:resume", "menu:end_session", "menu:pip",
+                                                        "menu:local_coop", "menu:quit_app"};
+                static const char *const cloud_labels[] = {"Resume game", "Quit game", "Browse while playing",
+                                                           "Local co-op", "Quit app"};
+                static const char *const remote_ids[] = {"menu:xbox_home", "menu:end_session", "menu:pip",
+                                                         "menu:local_coop", "menu:restart_console",
+                                                         "menu:quit_app"};
+                static const char *const remote_labels[] = {"Xbox Home button", "Disconnect console",
+                                                            "Browse while playing", "Local co-op",
+                                                            "Restart Xbox", "Quit app"};
+                static const char *const dock_ids[4] = {"menu:dock:notifications", "menu:dock:controllers",
+                                                        "menu:dock:settings", "menu:dock:power"};
+                static const char *const dock_labels[4] = {"Notifications", "Controllers", "Settings", "Power"};
+                const int menu_count = stream_kind_cloud_ ? 5 : 6;
+                const char *const *ids = stream_kind_cloud_ ? cloud_ids : remote_ids;
+                const char *const *labels = stream_kind_cloud_ ? cloud_labels : remote_labels;
                 for (int i = 0; i < menu_count; i++) {
-                    const int k = item_at(i);
-                    add_action(ids[k], i18n::tr(labels[k]), "menu", i == menu_focus_, i == menu_focus_);
+                    add_action(ids[i], i18n::tr(labels[i]), "menu", i == menu_focus_, i == menu_focus_);
                 }
-                int focus = std::clamp(menu_focus_, 0, menu_count - 1);
-                const int k = item_at(focus);
+                for (int i = 0; i < 4; i++) {
+                    const bool f = menu_focus_ == menu_count + i;
+                    add_action(dock_ids[i], i18n::tr(dock_labels[i]), "menu", f, f);
+                }
+                const int focus = std::clamp(menu_focus_, 0, menu_count + 3);
                 st.focus.kind = "menu";
-                st.focus.id = ids[k];
-                st.focus.label = i18n::tr(labels[k]);
+                if (focus < menu_count) {
+                    st.focus.id = ids[focus];
+                    st.focus.label = i18n::tr(labels[focus]);
+                } else {
+                    const int d = focus - menu_count;
+                    st.focus.id = dock_ids[d];
+                    st.focus.label = i18n::tr(dock_labels[d]);
+                }
                 st.focus.path = "streaming/menu/" + st.focus.id;
             }
         } else {

@@ -26,10 +26,11 @@ enum class Align { Left, Center, Right };
 enum class Glyph { Cross, Circle, Square, Triangle };
 
 enum class Icon {
-    Home, Cloud, Console, XboxSeriesX, XboxSeriesS, XboxOne, Search, Settings, Play, Controller, Audio,
-    Display, Signal, Gauge, Layout, Target, Reset, SignOut, Warning, Info, Pause, PictureInPicture, Check,
-    Power, Exit, ChevronRight, ChevronLeft, User, Globe,
-    Brand, ChevronUp, ChevronDown, Keyboard, Bluetooth, Library, Clock, Close, Trophy, Users
+    Home, Cloud, Console, XboxSeriesX, XboxSeriesS, XboxOne, Search, Settings, Play, Controller,
+    ControllerDisconnected, Audio, SpeakerMute, Display, Signal, Gauge, Layout, Target, Reset, SignOut,
+    Warning, Info, Pause, PictureInPicture, Check, Power, Exit, ChevronRight, ChevronLeft, User, Globe,
+    Brand, ChevronUp, ChevronDown, Keyboard, Bluetooth, Library, Clock, Close, Trophy, Users,
+    Bell, Mic, MicOff, Wifi, WifiWarning, Plus, Backspace, BadgeGamePass, BadgeEAPlay, BadgeUbisoftPlus
 };
 
 struct DecodedImage {
@@ -82,10 +83,15 @@ public:
     void rounded(int x, int y, int w, int h, int radius, Color c);
     // Anti-aliased hollow rounded border (used for glass borders and exact-radius XDS focus rings).
     void rounded_outline(int x, int y, int w, int h, int radius, int thickness, Color c);
+    // Analytical SDF soft glowing white XDS focus ring halo (4px ring + 4px gap + 12px outer halo).
+    void focus_ring_halo(int x, int y, int w, int h, int radius, float alpha_factor = 1.0f,
+                         Color c = {255, 255, 255, 255});
     // Anti-aliased gamepad face-button glyph centred at (cx, cy), fitting a size x size box.
     void glyph(Glyph g, int cx, int cy, int size, Color c);
-    // Cached vector icon centred at (cx, cy), fitting a size x size box.
+    // Cached vector/Fluent/brand icon centred at (cx, cy), fitting a size x size box.
     void icon(Icon ic, int cx, int cy, int size, Color c);
+    // Draws a cached icon into an explicit destination rectangle (for non-square badges).
+    void icon_rect(Icon ic, int x, int y, int w, int h, Color c);
 
     // Draws UTF-8 text with its top-left (or top-centre / top-right) at x,y. Returns the width.
     int text(const std::string &s, int x, int y, int size, Color c, Weight w = Weight::Regular,
@@ -103,6 +109,23 @@ public:
     // Cached linear gradient fill (horizontal or vertical) and radial ambient glow.
     void gradient(int x, int y, int w, int h, Color a, Color b, bool horizontal = false);
     void glow(int cx, int cy, int rx, int ry, Color c);
+    // Bayer-dithered radial ambient hero wash (geometry-cached, tinted via ColorMod/AlphaMod).
+    void radial_wash(int x, int y, int w, int h, float cx_norm, float cy_norm, float rx_norm, float ry_norm,
+                     Color peak_color);
+    // Smooth 3-stop vertical/horizontal fade scrims (1D cached textures).
+    void vertical_fade(int x, int y, int w, int h, Color base_color, float s0, float s1, float s2,
+                       uint8_t a0, uint8_t a1, uint8_t a2);
+    void vertical_scrim(int x, int y, int w, int h, float s0, float s1, float s2, uint8_t a0, uint8_t a1,
+                        uint8_t a2);
+    void horizontal_scrim(int x, int y, int w, int h, Color base_color, float s0, float s1, float s2,
+                          uint8_t a0, uint8_t a1, uint8_t a2);
+    // Analytical SDF vertical-gradient rounded rect (for frosted glass controls over hero art).
+    void vertical_gradient_rounded(int x, int y, int w, int h, int radius, Color top, Color bottom);
+    // Dark diagonal shimmer loading skeleton surface (#FFFFFF1A -> #FFFFFF3A).
+    void shimmer_rect(int x, int y, int w, int h, int radius, float phase, Color mask_bg = {6, 7, 9, 255});
+    // Rounded progress bar & pure-white comet-glow provisioning progress bar.
+    void progress_bar(int x, int y, int w, int h, float progress01, Color track, Color fill);
+    void comet_progress_bar(int x, int y, int w, int h, float progress01);
     // Small corner masks matching rounded radii: covers the square corners outside r with bg.
     void mask_corners(int x, int y, int w, int h, int r, Color bg);
     // Punches a transparent hole through the current UI backbuffer (for hardware video PiP).
@@ -150,6 +173,8 @@ private:
     static constexpr size_t kTextCacheMaxBytes = 8u * 1024u * 1024u;
     static constexpr size_t kRoundedMaskMax = 64;
     static constexpr size_t kRoundedMaskMaxBytes = 2u * 1024u * 1024u;
+    static constexpr size_t kFocusHaloMax = 36;
+    static constexpr size_t kFocusHaloMaxBytes = 4u * 1024u * 1024u;
     static constexpr size_t kLayerMaxBytes = 12u * 1024u * 1024u;
 
     struct Cached {
@@ -195,12 +220,24 @@ private:
     SDL_Texture *corner_mask(int which);
     SDL_Texture *icon_texture(Icon ic);
     SDL_Texture *glow_texture();
+    SDL_Texture *radial_wash_texture(float cx_norm, float cy_norm, float rx_norm, float ry_norm);
+    SDL_Texture *focus_halo_texture(int pw, int ph, double radius_px, bool is_pill, int &pad_px);
+    SDL_Texture *fade_1d_texture(bool horizontal, Color base_color, float s0, float s1, float s2,
+                                 uint8_t a0, uint8_t a1, uint8_t a2);
     SDL_Texture *spinner_texture();
     SDL_Texture *gradient_texture(Color a, Color b, bool horizontal);
     void draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c);
     Cached &store_text(const std::string &s, int pixel_size, Weight w, int tracking_px, const std::string &key);
     std::unordered_map<uint64_t, MaskEntry> rounded_masks_;
     BoundedLru<uint64_t> mask_lru_{kRoundedMaskMax, kRoundedMaskMaxBytes};
+    std::unordered_map<uint64_t, MaskEntry> focus_halos_;
+    BoundedLru<uint64_t> focus_halo_lru_{kFocusHaloMax, kFocusHaloMaxBytes};
+    std::unordered_map<uint64_t, SDL_Texture *> radial_washes_;
+    std::list<uint64_t> radial_wash_order_;
+    std::unordered_map<std::string, SDL_Texture *> fades_1d_;
+    std::list<std::string> fade_1d_order_;
+    std::unordered_map<std::string, SDL_Texture *> vgrad_boxes_;
+    std::list<std::string> vgrad_order_;
     std::unordered_map<int, CornerEntry> corners_;
     std::list<int> corner_lru_;
     std::unordered_map<uint64_t, CornerRingEntry> corner_rings_;

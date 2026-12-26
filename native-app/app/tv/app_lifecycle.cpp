@@ -8,8 +8,6 @@ namespace {
 
 constexpr int64_t kShellHousekeepingMs = 100;
 constexpr auto kStreamStartHint = std::chrono::seconds(6);
-constexpr auto kHudRefresh = std::chrono::milliseconds(400);
-constexpr auto kLogRefresh = std::chrono::milliseconds(200);
 
 
 int64_t steady_now_us() {
@@ -258,9 +256,14 @@ bool App::shell_animating_locked(Screen s, double t) const {
 }
 
 void App::sync_motion_tier_locked() {
-    const bool fluid = settings_.resolve_motion_fluid(platform_.capabilities().supports_fluid_motion);
-    motion_.set_tier(fluid ? ui::MotionTier::Fluid : ui::MotionTier::Minimal);
-    if (!fluid) {
+    ui::MotionTier tier = ui::MotionTier::Full;
+    if (settings_.ui_animations == 1) tier = ui::MotionTier::Full;
+    else if (settings_.ui_animations == 2) tier = ui::MotionTier::Reduced;
+    else if (settings_.ui_animations == 3) tier = ui::MotionTier::Minimal;
+    else tier = platform_.capabilities().supports_fluid_motion ? ui::MotionTier::Full
+                                                               : ui::MotionTier::Reduced;
+    motion_.set_tier(tier);
+    if (tier != ui::MotionTier::Full) {
         prev_hero_tex_ = nullptr;
         home_.prev_hero_art = nullptr;
         home_.hero_blend = 1.0f;
@@ -412,20 +415,6 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     if (!menu_open_ && in.shell_active) {
         if (!pad_lost) {
             const auto now = std::chrono::steady_clock::now();
-            if (stream_idle_kick_ == 0) {
-                if (settings_.hud != 0) {
-                    if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh)
-                        in.hud_remaining_ms = 0;
-                    else
-                        in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
-                }
-                if (settings_.logs != 0) {
-                    if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
-                        in.logs_remaining_ms = 0;
-                    else
-                        in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
-                }
-            }
             int64_t hint_remaining = -1;
             const bool active_hint =
                 stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
@@ -451,8 +440,8 @@ bool App::stream_shell_active() const {
     state.shell_events_pending = shell_events_.load(std::memory_order_acquire) != 0;
     state.menu_open = menu_open_;
     state.stream_confirm = stream_confirm_ != 0;
-    state.hud = settings_.hud != 0;
-    state.logs = settings_.logs != 0;
+    state.hud = false;
+    state.logs = false;
     state.idle_warning = stream_idle_kick_ > 0;
     state.hint_active = drew_stream_hint_;
     state.toasts = !stream_toast_lines_.empty() || !drawn_toast_lines_.empty();
@@ -510,13 +499,6 @@ bool App::process_streaming_frame(double t) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
-    }
-    if (!due && !pad_lost && stream_idle_kick_ == 0 && settings_.hud != 0) {
-        if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh) due = true;
-    }
-    if (!due && !pad_lost && stream_idle_kick_ == 0 && settings_.logs != 0) {
-        if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
-            due = true;
     }
     if (due) {
         stream_shell_draws_++;
@@ -1285,8 +1267,9 @@ void App::on_key(UiAction k) {
             if (k == UiAction::Back || k == UiAction::Exit) quit_ = true;
             break;
         case Screen::Busy:
-            if (k == UiAction::Back || k == UiAction::Exit) {
+            if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
                 std::lock_guard<std::mutex> lock(m_);
+                if (k == UiAction::Confirm && busy_meta_.empty()) break;
                 cancel_ = true;
                 if (stream_) stream_->cancel();
                 busy_title_ = "Cancelling\xE2\x80\xA6";
@@ -1338,9 +1321,11 @@ void App::on_key(UiAction k) {
                 }
                 break;
             }
-            const int menu_count = stream_kind_cloud_ ? 7 : 8;
-            const int quit_index = stream_kind_cloud_ ? 6 : 7;
-            const int restart_index = stream_kind_cloud_ ? -1 : 6;
+            const int menu_count = stream_kind_cloud_ ? 5 : 6;
+            const int dock_base = menu_count;
+            const int dock_last = dock_base + 3;
+            const int quit_index = stream_kind_cloud_ ? 4 : 5;
+            const int restart_index = stream_kind_cloud_ ? -1 : 4;
             if (k == UiAction::PageUp || k == UiAction::PageDown) {
                 std::lock_guard<std::mutex> lock(m_);
                 const int dir = k == UiAction::PageDown ? 1 : -1;
@@ -1388,7 +1373,9 @@ void App::on_key(UiAction k) {
                 break;
             }
             if (k == UiAction::Up) {
-                if (menu_focus_ == 0) {
+                if (menu_focus_ >= dock_base) {
+                    menu_focus_ = menu_count - 1;
+                } else if (menu_focus_ == 0) {
                     std::lock_guard<std::mutex> lock(m_);
                     stream_social_view_.tab_bar_focused = true;
                     mark_stream_dirty();
@@ -1396,29 +1383,58 @@ void App::on_key(UiAction k) {
                     menu_focus_ = std::max(0, menu_focus_ - 1);
                 }
             } else if (k == UiAction::Down) {
-                menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
+                if (menu_focus_ < menu_count - 1) {
+                    menu_focus_++;
+                } else if (menu_focus_ == menu_count - 1) {
+                    menu_focus_ = dock_base;
+                }
+            } else if (k == UiAction::Left && menu_focus_ >= dock_base) {
+                if (menu_focus_ > dock_base) menu_focus_--;
+            } else if (k == UiAction::Right && menu_focus_ >= dock_base) {
+                if (menu_focus_ < dock_last) menu_focus_++;
             } else if (k == UiAction::Confirm) {
-                if (menu_focus_ == 0) {
-                    std::lock_guard<std::mutex> lock(m_);
-                    menu_open_ = false;
-                    refresh_input_live_locked();
+                if (menu_focus_ >= dock_base && menu_focus_ <= dock_last) {
+                    const int dock_idx = menu_focus_ - dock_base;
+                    if (dock_idx == 0) {
+                        {
+                            std::lock_guard<std::mutex> lock(m_);
+                            if (toasts_.empty()) {
+                                toasts_.push("notifications", i18n::tr("No new notifications"),
+                                             clock_.monotonic_ms(), 3000);
+                            } else {
+                                toasts_.clear();
+                            }
+                            menu_open_ = false;
+                            refresh_input_live_locked();
+                        }
+                        sync_stream_toasts(false);
+                        mark_stream_dirty();
+                    } else if (dock_idx == 1) {
+                        enter_pip_browse();
+                        open_controllers();
+                    } else if (dock_idx == 2) {
+                        enter_pip_browse();
+                        open_settings();
+                    } else if (dock_idx == 3) {
+                        stream_confirm_ = 1;
+                        stream_dialog_focus_ = 1;
+                    }
+                } else if (menu_focus_ == 0) {
+                    const bool send_xbox_home = !stream_kind_cloud_;
+                    {
+                        std::lock_guard<std::mutex> lock(m_);
+                        menu_open_ = false;
+                        refresh_input_live_locked();
+                    }
+                    if (send_xbox_home) {
+                        set_pad(remote_pad_.tap(GamepadButton::kGuide, steady_now_us()));
+                    }
                 } else if (menu_focus_ == 1) {
                     stream_confirm_ = 1;
                     stream_dialog_focus_ = 1;
                 } else if (menu_focus_ == 2) {
                     enter_pip_browse();
                 } else if (menu_focus_ == 3) {
-                    settings_.hud ^= 1;
-                    settings_.save(storage_);
-                    hud_lines_.clear();
-                    drawn_hud_lines_.clear();
-                    last_hud_ = {};
-                } else if (menu_focus_ == 4) {
-                    settings_.logs ^= 1;
-                    settings_.save(storage_);
-                    drawn_log_lines_.clear();
-                    drew_log_ = false;
-                } else if (menu_focus_ == 5) {
                     settings_.local_coop = (settings_.local_coop + 1) % 2;
                     settings_.save(storage_);
                     LOGI("input",

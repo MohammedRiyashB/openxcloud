@@ -240,12 +240,8 @@ uint64_t backdrop_base_key(Ui &ui) {
 }
 
 void brand_mark(Ui &ui, int x, int y, int size) {
-    SDL_Texture *mark = g_logo_mask ? g_logo_mask : g_logo;
-    if (mark) {
-        ui.image_fit(mark, x, y, size, size);
-        return;
-    }
-    ui.icon(Icon::Brand, x + size / 2, y + size / 2, size * 78 / 100, kText);
+    // Compiled 256x256 OpenXCloud Arched Cloud X brand mark (monochrome white on all post-boot slots).
+    ui.icon(Icon::Brand, x + size / 2, y + size / 2, size, kText);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -385,6 +381,25 @@ std::string badge_label(const Badges &b) {
 int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y, int h,
                       int font_size, bool dark_tag) {
     if (label.empty() || h <= 0) return 0;
+    // Exact xbox-tv-ui-port monochrome service badges:
+    // - GAME PASS: crisp 42x26 monochrome white pill card with dark stacked "GAME" / "PASS"
+    // - EA Play: 68x26 monochrome SDF emblem
+    // - U+: 48x26 monochrome notched ribbon
+    if (!dark_tag && style == BadgeStyle::GamePass) {
+        const int cw = 42, ch = 26;
+        ui.rounded(x, y, cw, ch, 3, kText);
+        ui.text_raw("GAME", x + cw / 2, y + 1, 10, kTextOnLight, Weight::Bold, Align::Center);
+        ui.text_raw("PASS", x + cw / 2, y + 12, 10, kTextOnLight, Weight::Bold, Align::Center);
+        return cw;
+    }
+    if (!dark_tag && style == BadgeStyle::EaPlay) {
+        ui.icon_rect(Icon::BadgeEAPlay, x, y, 68, 26, kText);
+        return 68;
+    }
+    if (!dark_tag && style == BadgeStyle::UbisoftPlus) {
+        ui.icon_rect(Icon::BadgeUbisoftPlus, x, y, 48, 26, kText);
+        return 48;
+    }
     if (dark_tag) {
         const int pad_x = scaled(10);
         const int w = std::max(h, ui.measure_raw(label, font_size, Weight::Bold) + 2 * pad_x);
@@ -395,8 +410,6 @@ int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x,
                     Align::Center);
         return w;
     }
-    // Exact play.xbox.com card sticker: clean monochrome white typography directly on the card's
-    // bottom gradient (no white rectangular boxes, no black pills, no colored left accent bars).
     const int fs = std::max(14, font_size);
     const int ty = vcenter(ui, y, h, fs, Weight::Bold);
     const Color fg = style == BadgeStyle::Unavailable ? kDangerText : Color{255, 255, 255, 238};

@@ -110,8 +110,10 @@ void ArtService::suspend() {
     suspended_.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto &pid : meta_queue_)
+        for (const auto &pid : meta_queue_) {
+            pending_meta_.erase(pid);
             if (cache_.count(pid) == 0) attempted_meta_.erase(pid);
+        }
         meta_queue_.clear();
         for (const auto &item : image_queue_) requested_images_.erase(item.first);
         image_queue_.clear();
@@ -238,6 +240,7 @@ void ArtService::request_meta(const std::vector<std::string> &product_ids) {
     for (const auto &pid : product_ids) {
         if (pid.empty() || attempted_meta_.count(pid)) continue;
         attempted_meta_.insert(pid);
+        pending_meta_.insert(pid);
         meta_queue_.push_back(pid);
     }
     if (!meta_queue_.empty()) cv_.notify_all();
@@ -294,6 +297,12 @@ TitleMeta ArtService::meta(const std::string &product_id) const {
 bool ArtService::did_attempt_meta(const std::string &product_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return attempted_meta_.count(product_id) != 0;
+}
+
+bool ArtService::is_meta_pending(const std::string &product_id) const {
+    if (product_id.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pending_meta_.count(product_id) != 0;
 }
 
 void ArtService::loop() {
@@ -390,23 +399,36 @@ std::vector<MetaUpdate> ArtService::fetch_meta_for(const std::vector<std::string
 void ArtService::fetch_meta_batch(const std::vector<std::string> &ids) {
     if (aborting()) {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto &id : ids)
+        for (const auto &id : ids) {
+            pending_meta_.erase(id);
             if (cache_.count(id) == 0) attempted_meta_.erase(id);
+        }
         return;
     }
     auto updates = fetch_meta_for(ids);
     std::lock_guard<std::mutex> lock(mutex_);
     if (aborting()) {
-        for (const auto &id : ids)
+        for (const auto &id : ids) {
+            pending_meta_.erase(id);
             if (cache_.count(id) == 0) attempted_meta_.erase(id);
+        }
         return;
     }
-    if (updates.empty()) return;
+    std::set<std::string> returned_ids;
     for (const auto &u : updates) {
         cache_[u.product_id] = u.meta;
         cache_dirty_ = true;
+        returned_ids.insert(u.product_id);
     }
     meta_updates_.insert(meta_updates_.end(), updates.begin(), updates.end());
+    // Always clear pending state and publish a settled empty update for failed/missing IDs
+    // without polluting the on-disk metadata cache.
+    for (const auto &id : ids) {
+        pending_meta_.erase(id);
+        if (!returned_ids.count(id)) {
+            meta_updates_.push_back({id, TitleMeta{}});
+        }
+    }
 }
 
 std::string ArtService::image_path(const std::string &key, const std::string &url) const {

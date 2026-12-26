@@ -1,8 +1,11 @@
-// screens_overlays
+// XDS Overlays: Controller Preflight ("Let's get ready"), In-Stream Guide (Cloud & Remote Play,
+// zero telemetry rows), minimal top-left Stream Guide pill, Idle Warning, Controller Disconnected,
+// PiP dock, and floating Toast stack.
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <vector>
 #include "core/application/text_wrap.hpp"
@@ -13,151 +16,136 @@ namespace xs::screens {
 using namespace ui;
 using namespace ui::tok;
 
+namespace {
+
+void draw_modal_cta(Ui &ui, int x, int y, int w, int h, int hit_id, const std::string &label, bool primary,
+                    bool focused) {
+    const bool hov = ui.hover(hit_id, x, y, w, h);
+    const Color bg = primary ? (focused || hov ? kAccentCtaHover : kAccentCta)
+                             : (focused || hov ? kGlassButtonHover : kGlassButton);
+    ui.rounded(x, y, w, h, kRadiusIcon, bg);
+    if (!primary) {
+        ui.rounded_outline(x, y, w, h, kRadiusIcon, 1, Color{107, 117, 132, 64});
+    }
+    fit_text_raw(ui, label, x + w / 2, vcenter(ui, y, h, kTypeTitle, Weight::Bold), kTypeTitle, 18, w - 32,
+                 kText, Weight::Bold, Align::Center);
+    if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusIcon, 1.0f, kFocusRing);
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------------------------
 // Streaming overlays
 // ---------------------------------------------------------------------------------------------
 void idle_warning(Ui &ui, int seconds) {
-    const int W = ui.width();
+    const int W = ui.width(), H = ui.height();
     ui.clear({0, 0, 0, 0});
-    const int w = kIdleW, h = kIdleH, x = (W - w) / 2, y = scaled(44);
-    ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, kSurface, 120);
-    ui.icon(Icon::Warning, x + scaled(52), y + scaled(46), scaled(34), kWarning);
-    fit_text(ui, T("Still playing?"), x + scaled(92), y + scaled(20), scaled(29), scaled(21), w - scaled(92) - scaled(150),
-             kText, Weight::Bold, Align::Left);
-    fit_text(ui, T("Press any button to keep playing"), x + scaled(92), y + scaled(64), scaled(20), scaled(15),
-             w - scaled(92) - scaled(30), muted_color(ui), Weight::Regular, Align::Left);
+    ds::sheet_scrim(ui, 1.0f, 160);
+
+    const int w = 780, h = 360;
+    const int x = (W - w) / 2, y = (H - h) / 2;
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
+
+    ui.icon(Icon::Warning, x + 68, y + 66, 38, kWarning);
+    fit_text(ui, T("Still playing?"), x + 104, y + 46, kTypeSection, 24, w - 260, kText, Weight::Bold,
+             Align::Left);
+
     const int secs = std::max(0, seconds);
-    char time[32];
-    snprintf(time, sizeof time, "%d:%02d", secs / 60, secs % 60);
+    char time_buf[32];
+    snprintf(time_buf, sizeof time_buf, "%d:%02d", secs / 60, secs % 60);
     const Color tc = seconds <= 15 ? kDangerText : kWarning;
-    ui.text(time, x + w - scaled(30), y + scaled(24), scaled(36), tc, Weight::Bold, Align::Right);
-    const int pct = std::clamp(seconds * 100 / 120, 0, 100);
-    const int track_x = x + scaled(24), track_w = w - scaled(48), track_y = y + h - scaled(22);
-    const int track_h = scaled(6);
-    ui.rounded(track_x, track_y, track_w, track_h, track_h / 2, Color{255, 255, 255, 26});
-    if (pct > 0)
-        ui.rounded(track_x, track_y, std::max(track_h, track_w * pct / 100), track_h, track_h / 2, tc);
+    ui.text_raw(time_buf, x + w - 48, y + 44, 38, tc, Weight::Bold, Align::Right);
+
+    draw_wrapped(ui, T("Press any button to keep playing"), x + 48, y + 128, kTypeTitle, w - 96, 6,
+                 muted_color(ui), Weight::Regular, Align::Left, 3);
+
+    const float pct = std::clamp(static_cast<float>(secs) / 120.0f, 0.0f, 1.0f);
+    ui.progress_bar(x + 48, y + h - 72, w - 96, 12, pct, Color{255, 255, 255, 32}, tc);
 }
 
 void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
-    // Exact play.xbox.com/en-us "Let's get ready" modal: [570, 170, 780, 740] (r=32),
-    // header at y=214 + 63x63 close X at [1254, 203], heading at y=298, subtitle at y=362,
-    // status card [619, 434, 683, 64] (r=16), and bottom-docked 683x63 CTAs at y=687 and y=766.
+    // Exact 1:1 XDS "Let's get ready" sheet: [570, 170, 780, 740] (r=32, #1B1D20FA),
+    // focusable Fluent Close X [1278, 202, 48, 48], circular controller medallion,
+    // amber #FFB900 status bar [618, 608, 683, 68], and bottom-docked 683x63 CTAs.
     (void)hint_pad;
     const int W = ui.width(), H = ui.height();
-    const int w = 780;
-    const int h = 740;
-    const int x = (W - w) / 2;   // 570
-    const int y = (H - h) / 2;   // 170
-    const int ix = x + 49;       // 619
+    const int w = 780, h = 740;
+    const int x = (W - w) / 2;  // 570
+    const int y = (H - h) / 2;  // 170
+    const int ix = x + 48;      // 618
     const int inner_w = 683;
 
-    const std::string header = T("Let's get ready");
-    const std::string title = T("You'll need a controller to play");
-    const std::string body = T("Already connected? Press any button on your controller.");
-    const std::string status_label = T("Controller not detected");
-    const std::string primary = T("Connect controller");
-    const std::string secondary = T("Connect later");
+    ds::sheet_scrim(ui, 1.0f, 204);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
 
-    ds::sheet_scrim(ui, 1.0f, 210);
-    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, Color{18, 20, 24, 250}, 200, kOverlayBorder);
-
-    // Header: "Let's get ready" at [619, 214] (26px Regular) + Close X [1254, 203, 63, 63] (r=12).
-    const int close_s = 63;
-    const int close_x = x + w - 33 - close_s;  // 1254
-    const int close_y = y + 33;                // 203
-    fit_text_raw(ui, header, ix, y + 44, kTypeBody, 18, inner_w - close_s - 16, kText, Weight::Regular);
+    // Header "Let's get ready" + focusable Fluent Close X [1278, 202, 48, 48].
+    fit_text(ui, T("Let's get ready"), ix, y + 38, kTypeSection, 24, inner_w - 64, kText, Weight::Bold);
+    const int close_s = 48;
+    const int close_x = x + w - 24 - close_s;  // 1278
+    const int close_y = y + 32;                // 202
     const bool f_close = focus == 2;
     const bool hov_close = ui.hover(hit::kPreflightClose, close_x, close_y, close_s, close_s);
-    if (f_close) {
-        ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon, kGlassButtonFocus);
-        ds::focus_ring(ui, close_x, close_y, close_s, close_s, kRadiusIcon, 1.0f, kFocusRing);
-    } else if (hov_close) {
-        ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon, kGlassButtonHover);
+    if (f_close || hov_close) {
+        ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButton);
     }
-    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 22,
-            (f_close || hov_close) ? kText : kTextSoft);
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
+    if (f_close) ds::focus_ring(ui, close_x, close_y, close_s, close_s, kRadiusPill, 1.0f, kFocusRing);
 
-    // Headline [619, 298] (32px Bold) + subtitle [619, 362] (26px Regular, 65% white).
-    draw_wrapped(ui, title, ix, y + 128, kTypeSection, inner_w, 4, kText, Weight::Bold, Align::Left, 2);
-    draw_wrapped(ui, body, ix, y + 192, kTypeBody, inner_w, 4, muted_color(ui), Weight::Regular,
-                 Align::Left, 2);
+    // Subtitle "You'll need a controller to play".
+    fit_text(ui, T("You'll need a controller to play"), ix, y + 92, kTypeTitle, 18, inner_w,
+             muted_color(ui), Weight::Regular);
 
-    // Status card [619, 434, 683, 64] (r=16, rgba(255,255,255,0.03)) + controller + amber warning.
-    const int sy = y + 264;  // 434
-    const int status_h = 64;
-    ui.rounded(ix, sy, inner_w, status_h, kRadiusCard, Color{255, 255, 255, 9});
-    ui.rounded_outline(ix, sy, inner_w, status_h, kRadiusCard, 1, kOverlayBorder);
-    const int ic_s = 24;
-    ui.icon(Icon::Controller, ix + 16 + ic_s / 2, sy + status_h / 2, ic_s, kText);
-    ui.icon(Icon::Warning, ix + inner_w - 16 - ic_s / 2, sy + status_h / 2, ic_s,
-            Color{255, 185, 0, 255});
-    fit_text_raw(ui, status_label, ix + 54, vcenter(ui, sy, status_h, kTypeTitle, Weight::Bold),
-                 kTypeTitle, 18, inner_w - 108, kText, Weight::Bold);
+    // Centered circular medallion (176x176, r=88) with 104x104 Fluent ControllerDisconnected icon.
+    ui.radial_wash(x + w / 2 - 210, y + 150, 420, 270, 0.50f, 0.50f, 0.45f, 0.48f,
+                   Color{94, 104, 118, 76});
+    const int med_s = 176;
+    const int med_x = x + (w - med_s) / 2;
+    const int med_y = y + 196;
+    ui.rounded(med_x, med_y, med_s, med_s, med_s / 2, kSurfaceRaised);
+    ui.rounded_outline(med_x, med_y, med_s, med_s, med_s / 2, 1, kGlassBorderBright);
+    ui.icon(Icon::ControllerDisconnected, med_x + med_s / 2, med_y + med_s / 2, 104, kText);
 
-    // Bottom-docked 683x63 CTAs at y=687 and y=766 (gap=16, r=12).
+    // Status bar [618, 608, 683, 68] r=16 with amber #FFB900 warning icon and border.
+    const int bar_y = y + 438;  // 608
+    const int bar_h = 68;
+    ui.rounded(ix, bar_y, inner_w, bar_h, kRadiusCard, kSurfaceRaised);
+    ui.rounded_outline(ix, bar_y, inner_w, bar_h, kRadiusCard, 1, alpha(kWarning, 105));
+    ui.icon(Icon::Warning, ix + 36, bar_y + bar_h / 2, 32, kWarning);
+    fit_text(ui, T("Controller not detected"), ix + 68, vcenter(ui, bar_y, bar_h, kTypeTitle, Weight::Bold),
+             kTypeTitle, 18, inner_w - 84, kText, Weight::Bold);
+
+    // Bottom-docked 683x63 CTAs: focus 0 = Continue anyway (#008746), focus 1 = Cancel (glass).
     const int btn_h = 63;
-    const int btn_gap = 16;
-    const int by1 = y + 517;  // 687
-    const int by2 = by1 + btn_h + btn_gap;  // 766
-    const bool f_connect = focus == 0;
-    const bool hov_connect = ui.hover(hit::kPreflightConnect, ix, by1, inner_w, btn_h);
-    ui.rounded(ix, by1, inner_w, btn_h, kRadiusIcon,
-               (f_connect || hov_connect) ? kAccentCtaHover : kAccentCtaRest);
-    ui.rounded_outline(ix, by1, inner_w, btn_h, kRadiusIcon, 1, kAccentCta);
-    if (f_connect) ds::focus_ring(ui, ix, by1, inner_w, btn_h, kRadiusIcon, 1.0f, kFocusRing);
-    fit_text_raw(ui, primary, ix + inner_w / 2, vcenter(ui, by1, btn_h, kTypeTitle, Weight::Bold),
-                 kTypeTitle, 18, inner_w - 32, kAccentCtaInk, Weight::Bold, Align::Center);
-
-    const bool f_cont = focus == 1;
-    const bool hov_cont = ui.hover(hit::kPreflightContinue, ix, by2, inner_w, btn_h);
-    ds::glass_surface(ui, ix, by2, inner_w, btn_h, kRadiusIcon, f_cont, hov_cont);
-    fit_text_raw(ui, secondary, ix + inner_w / 2, vcenter(ui, by2, btn_h, kTypeTitle, Weight::Bold),
-                 kTypeTitle, 18, inner_w - 32, kText, Weight::Bold, Align::Center);
+    const int by1 = y + 538;  // 708
+    const int by2 = y + 617;  // 787
+    draw_modal_cta(ui, ix, by1, inner_w, btn_h, hit::kPreflightContinue, T("Continue anyway"), true,
+                   focus == 0);
+    draw_modal_cta(ui, ix, by2, inner_w, btn_h, hit::kPreflightConnect, T("Cancel"), false, focus == 1);
 }
 
 void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
+    (void)hint_pad;
     const int W = ui.width(), H = ui.height();
     ui.clear({0, 0, 0, 0});
-    ds::sheet_scrim(ui, 1.0f, 178);
-    const int w = std::max(kDialogW, scaled_even(660));
-    const int pad_x = kDialogPadX;
-    const int max_text_w = w - 2 * pad_x;
-    const std::string title = T("Controller disconnected");
-    const std::string body = T("Reconnect your controller to resume playing");
-    const std::string action = T("Continue anyway");
-    const auto title_lines = wrap_lines(ui, title, kTypeModal, max_text_w, Weight::Bold);
-    const auto body_lines = wrap_lines(ui, body, kTypeBody, max_text_w, Weight::Regular);
-    const int title_gap = scaled(4);
-    const int title_h = wrap_height(ui, title_lines, kTypeModal, title_gap, Weight::Bold);
-    const int body_h = wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
-    const int top_pad = scaled(36), icon_sz = scaled(48), gap = scaled(14), bottom_pad = scaled(28);
-    const int bh = kDialogButtonH;
-    int h = top_pad + icon_sz + gap + title_h + scaled(8) + body_h + scaled(26) + bh + bottom_pad;
-    if (h & 1) h++;
+    ds::sheet_scrim(ui, 1.0f, 196);
+
+    const int w = 780, h = 420;
     const int x = (W - w) / 2, y = (H - h) / 2;
+    const int ix = x + 48, inner_w = w - 96;
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
 
-    (void)hint_pad;
-    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, alpha(kOverlay, 248), 180, kOverlayBorder);
-    ui.icon(Icon::Controller, W / 2, y + top_pad + icon_sz / 2, icon_sz, kWarning);
-    const int title_y = y + top_pad + icon_sz + gap + scaled(4);
-    draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
-                    Align::Center);
-    const int body_y = title_y + title_h + scaled(8);
-    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
-                    Align::Center);
+    ui.icon(Icon::ControllerDisconnected, ix + 20, y + 60, 38, kWarning);
+    fit_text(ui, T("Controller disconnected"), ix + 56, y + 40, kTypeSection, 24, inner_w - 64, kText,
+             Weight::Bold);
+    draw_wrapped(ui, T("Reconnect your controller to resume playing"), ix, y + 118, kTypeTitle, inner_w, 6,
+                 muted_color(ui), Weight::Regular, Align::Left, 3);
 
-    const int bw = std::max(kDialogButtonW, 270);
-    const int bx = W / 2 - bw / 2;
-    const int by = y + h - bottom_pad - bh;
-    const bool hov = ui.hover(hit::kStreamPadLostContinue, bx, by, bw, bh);
-    ui.rounded(bx, by, bw, bh, kRadiusIcon, hov ? kAccentCtaHover : kAccentCta);
-    ds::focus_ring(ui, bx, by, bw, bh, kRadiusIcon, 1.0f, kFocusRing);
-    fit_text_raw(ui, action, bx + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
-                 18, bw - 28, kAccentCtaInk, Weight::Bold, Align::Center);
+    const int bh = 63;
+    const int by = y + h - 48 - bh;
+    draw_modal_cta(ui, ix, by, inner_w, bh, hit::kStreamPadLostContinue, T("Continue anyway"), true, true);
 }
 
-void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on, bool local_coop_pending,
+void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                  const std::string &title, bool cloud, int confirm_dialog, int confirm_focus,
                  int remaining_playtime_seconds, int active_tab, const SocialListView *social,
                  const AchievementSummary *game_achievement) {
@@ -165,188 +153,180 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
     ui.clear({0, 0, 0, 0});
     const bool modal = confirm_dialog != 0;
     ui.set_hover_enabled(!modal);
-    ui.fill(0, 0, W, H, alpha(kStage, 100));
-    ui.gradient(0, 0, W, H, alpha(kStage, 196), alpha(kStage, 0), true);
+
+    // Subtle dim scrim behind floating 520x1048 r=32 Guide drawer.
+    ui.fill(0, 0, W, H, Color{0, 0, 0, 175});
 
     const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = H - 2 * kGuideY;
     const int pad = kGuidePad;
-    const int card_w = pw - 2 * pad;  // 456px
-    ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kOverlay, 190, kOverlayBorder);
-
-    // Unified top icon-rail tab bar (y=16, 65x65 radius=12 + Close 63x63).
     const int card_x = px + pad;
+    const int card_w = pw - 2 * pad;
+    ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kOverlay, 200, kGlassBorderBright);
+
+    // Top Guide tabs: white Arched Cloud X tab 0, Fluent Trophy tab 1, Fluent People tab 2, Close X.
     const bool tab_bar_focused = social && social->tab_bar_focused;
     draw_guide_tabs(ui, card_x, py + kGuideRailY, card_w, active_tab, tab_bar_focused, "Session",
                     hit::kStreamTabBase, true, hit::kGuideClose, 0);
 
-    // Running game card (447x132, radius=12, rgba(255,255,255,0.03)).
-    const int card_y = py + kGuideCardY;
-    const int card_h = kGuideCardH;
-    const bool has_ach =
-        game_achievement != nullptr && (game_achievement->total > 0 || game_achievement->unlocked > 0);
-    ui.rounded(card_x, card_y, card_w, card_h, kRadiusWide, Color{255, 255, 255, 8});
-    ui.rounded_outline(card_x, card_y, card_w, card_h, kRadiusWide, 1, kOverlayBorder);
+    // Divider below tab bar.
+    ui.fill(px + 24, py + 104, pw - 48, 1, kHairline);
 
-    const int cx0 = card_x + 16, cy0 = card_y + 16;
-    const std::string mode_label = T(cloud ? "Cloud gaming" : "Remote play");
-    int bx = cx0 + ds::pill_badge(ui, mode_label, cx0, cy0, 26, alpha(kSurfaceHigh, 235), kTextSoft,
-                                  kTypeBadge, 10, Weight::Bold);
-    const std::string rem_label = cloud ? format_remaining_ui(remaining_playtime_seconds) : std::string();
-    if (!rem_label.empty()) {
-        bx += 8;
-        ds::pill_badge(ui, rem_label, bx, cy0, 26, alpha(kWarning, 44), kWarning, kTypeBadge,
-                       10, Weight::Bold);
-    }
-    const int title_y = card_y + 52;
-    status_dot(ui, kOnline, cx0 + 5, title_y + ui.line_height(kTypeTitle, Weight::Bold) / 2, 5);
-    fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, cx0 + 18, title_y, kTypeTitle,
-                 18, card_w - 50, kText, Weight::Bold);
+    // Section heading + active game/console subtitle with clean clearance before row 0 (y=228).
+    const char *tab_title = active_tab == guide_tab::kAchievements
+                                ? "Achievements"
+                                : (active_tab == guide_tab::kFriends
+                                       ? "Friends"
+                                       : (cloud ? "Cloud session" : "Remote Play session"));
+    ui.text(T(tab_title), px + 28, py + 122, kTypeSection, kText, Weight::Bold);
 
-    if (has_ach) {
-        const int pct = std::clamp(game_achievement->progress_pct, 0, 100);
-        std::string ach_text;
-        if (game_achievement->total > 0) {
-            char ach_buf[64];
-            snprintf(ach_buf, sizeof ach_buf, "%d / %d (%d%%)", game_achievement->unlocked,
-                     game_achievement->total, pct);
-            ach_text = ach_buf;
-        } else {
-            ach_text = i18n::tr_replace(T("{n} unlocked"), "{n}",
-                                        std::to_string(game_achievement->unlocked));
-        }
-        const int ach_y = card_y + 88;
-        ui.text(T("Achievements"), cx0, ach_y, kTypeBadge, muted_color(ui), Weight::Regular);
-        ui.text_raw(ach_text, card_x + card_w - 16, ach_y, kTypeBadge, kTextSoft, Weight::Bold,
-                    Align::Right);
-        const int tr_y = card_y + card_h - 16;
-        const int tr_w = card_w - 32;
-        const int tr_h = 5;
-        ui.rounded(cx0, tr_y, tr_w, tr_h, tr_h / 2, Color{255, 255, 255, 24});
-        if (pct > 0)
-            ui.rounded(cx0, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kAccentCta);
-    }
-
-    const int content_y = kGuideCardY + kGuideCardH + 24;  // 261
+    const int footer_top = py + ph - 104;
     if (active_tab == guide_tab::kAchievements && social) {
-        draw_achievements_list(ui, *social, card_x, content_y, card_w, (py + ph - pad) - content_y);
+        draw_achievements_list(ui, *social, card_x, py + 190, card_w, footer_top - (py + 190) - 16);
     } else if (active_tab == guide_tab::kFriends && social) {
-        draw_friends_list(ui, *social, card_x, content_y, card_w, (py + ph - pad) - content_y);
+        draw_friends_list(ui, *social, card_x, py + 190, card_w, footer_top - (py + 190) - 16);
     } else {
-        static const char *const items[] = {"Resume", "End session", "Browse while playing", "Performance HUD",
-                                            "Session logs", "Local co-op", "Restart Xbox", "Quit app"};
-        static const Icon icons[] = {Icon::Play, Icon::Power, Icon::PictureInPicture, Icon::Gauge, Icon::Info,
-                                     Icon::Controller, Icon::Reset, Icon::Exit};
-        const int count = cloud ? 7 : 8;
-        auto item_at = [cloud](int i) { return cloud && i >= 6 ? i + 1 : i; };
-        const int ix = card_x, iw = card_w;
-        const int ih = kGuideRowH;
-        const int igap = count <= 7 ? kGuideRowGap : 12;
-        const int iy0 = content_y;
-        for (int i = 0; i < count; i++) {
-            const int k = item_at(i);
+        // Active title subtitle (with optional remaining playtime tag on Cloud).
+        const std::string rem_label =
+            cloud ? format_remaining_ui(remaining_playtime_seconds) : std::string();
+        int sub_max = card_w - 8;
+        if (!rem_label.empty()) {
+            const int rw = ui.measure_raw(rem_label, kTypeBadge, Weight::Bold) + 22;
+            ds::pill_badge(ui, rem_label, px + pw - 28 - rw, py + 168, 26, alpha(kWarning, 44), kWarning,
+                           kTypeBadge, 11, Weight::Bold);
+            sub_max = std::max(140, card_w - rw - 18);
+        }
+        fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, py + 166, kTypeBody,
+                     16, sub_max, muted_color(ui), Weight::Regular);
+
+        // Zero telemetry rows: clean Cloud (5) and Remote Play (6) session controls.
+        struct RowSpec {
+            const char *label;
+            Icon icon;
+            bool danger;
+            bool is_toggle;
+        };
+        static const RowSpec kCloudRows[] = {
+            {"Resume game", Icon::Play, false, false},
+            {"Quit game", Icon::Power, true, false},
+            {"Browse while playing", Icon::PictureInPicture, false, false},
+            {"Local co-op", Icon::Controller, false, true},
+            {"Quit app", Icon::SignOut, true, false},
+        };
+        static const RowSpec kRemoteRows[] = {
+            {"Xbox Home button", Icon::Home, false, false},
+            {"Disconnect console", Icon::Power, true, false},
+            {"Browse while playing", Icon::PictureInPicture, false, false},
+            {"Local co-op", Icon::Controller, false, true},
+            {"Restart Xbox", Icon::Reset, false, false},
+            {"Quit app", Icon::SignOut, true, false},
+        };
+        const RowSpec *rows = cloud ? kCloudRows : kRemoteRows;
+        const int row_count = cloud ? 5 : 6;
+
+        const int iy0 = py + 218;  // y=234, generous clearance below subtitle at y=182..208
+        const int ih = 74;
+        const int igap = 12;
+        for (int i = 0; i < row_count; ++i) {
             const int iy = iy0 + i * (ih + igap);
             const bool f = !tab_bar_focused && focus == i;
-            const bool hov = ui.hover(hit::kStreamItemBase + i, ix, iy, iw, ih);
-            const bool danger = k == 1 || k == 6 || k == 7;
-            const bool toggle_row = k == 3 || k == 4 || k == 5;
-            ds::action_row(ui, ix, iy, iw, ih, kRadiusCard, f, hov);
-            const int icon_x = ix + 16 + 14, text_x = ix + 16 + 44;
-            ui.icon(icons[k], icon_x, iy + ih / 2, 24,
-                    danger ? kDangerText : (f || hov ? kText : kTextSoft));
-            fit_text(ui, T(items[k]), text_x, vcenter(ui, iy, ih, kTypeTitle, f ? Weight::Bold : Weight::Regular),
-                     kTypeTitle, 18, iw - 60 - (toggle_row ? 116 : 16),
-                     danger ? kDangerText : (f || hov ? kText : kTextSoft), f ? Weight::Bold : Weight::Regular);
-            if (toggle_row) {
-                const bool on = k == 3 ? hud_on : k == 4 ? logs_on : local_coop_on;
-                const int sw = kSettingsToggleW, sh = kSettingsToggleH;
-                const int toggle_x = ix + iw - 16 - sw;
-                draw_toggle(ui, toggle_x, iy + (ih - sh) / 2, on);
-                const char *st = T(on ? "On" : "Off");
-                const int sw_w = ui.measure(st, kTypeCaption, Weight::Regular);
-                ui.text(st, toggle_x - 10 - sw_w, vcenter(ui, iy, ih, kTypeCaption, Weight::Regular),
-                        kTypeCaption, on ? kTextSoft : muted_color(ui), Weight::Regular);
+            const bool hov = ui.hover(hit::kStreamItemBase + i, card_x, iy, card_w, ih);
+            ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
+            const Color ico_col = rows[i].danger ? kDanger : kText;
+            ui.icon(rows[i].icon, card_x + 34, iy + ih / 2, 26, ico_col);
+            const int text_max = card_w - (rows[i].is_toggle ? 160 : 108);
+            fit_text(ui, T(rows[i].label), card_x + 64,
+                     vcenter(ui, iy, ih, kTypeBody, Weight::Bold), kTypeBody, 16, text_max, kText,
+                     Weight::Bold);
+            if (rows[i].is_toggle) {
+                draw_toggle(ui, card_x + card_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
+            } else {
+                ui.icon(Icon::ChevronRight, card_x + card_w - 28, iy + ih / 2, 20, muted_color(ui));
             }
+            if (f) ds::focus_ring(ui, card_x, iy, card_w, ih, kRadiusCard, 1.0f, kFocusRing);
         }
 
-        if (!modal) {
+        // Optional compact session note & achievement progress strip above footer dock.
+        int info_y = iy0 + row_count * (ih + igap) + 12;
+        const bool has_ach =
+            game_achievement != nullptr && (game_achievement->total > 0 || game_achievement->unlocked > 0);
+        if (has_ach && info_y + 72 < footer_top) {
+            const int pct = std::clamp(game_achievement->progress_pct, 0, 100);
+            ui.rounded(card_x, info_y, card_w, 64, kRadiusCard, kCard);
+            ui.icon(Icon::Trophy, card_x + 28, info_y + 32, 22, kAccentHighlight);
+            ui.text(T("Achievements"), card_x + 54, info_y + 12, kTypeCaption, kTextSoft, Weight::Bold);
+            std::string ach_text;
+            if (game_achievement->total > 0) {
+                char ach_buf[64];
+                snprintf(ach_buf, sizeof ach_buf, "%d / %d (%d%%)", game_achievement->unlocked,
+                         game_achievement->total, pct);
+                ach_text = ach_buf;
+            } else {
+                ach_text = i18n::tr_replace(T("{n} unlocked"), "{n}",
+                                            std::to_string(game_achievement->unlocked));
+            }
+            ui.text_raw(ach_text, card_x + card_w - 16, info_y + 12, kTypeCaption, muted_color(ui),
+                        Weight::Bold, Align::Right);
+            ui.progress_bar(card_x + 54, info_y + 42, card_w - 70, 8, static_cast<float>(pct) / 100.0f,
+                            Color{255, 255, 255, 28}, kAccentCta);
+            info_y += 74;
+        }
+        if (!modal && info_y + 24 < footer_top) {
             const char *note = local_coop_pending ? T("Restart the session to apply Local co-op.")
                                                   : T("Local co-op applies on the next session.");
-            const int note_y = iy0 + count * (ih + igap) + 12;
-            fit_text(ui, note, card_x, note_y, kTypeCaption, 14, iw,
+            fit_text(ui, note, card_x + 4, info_y, kTypeBadge, 13, card_w - 8,
                      local_coop_pending ? kWarning : muted_color(ui), Weight::Regular);
         }
     }
 
+    // Bottom quick-action icon dock inside Guide (all 4 buttons focusable & pointer-interactive).
+    ui.fill(px + 24, footer_top, pw - 48, 1, kHairline);
+    const Icon footer_icons[4] = {Icon::Bell, Icon::Controller, Icon::Settings, Icon::Power};
+    const int dock_base_focus = cloud ? 5 : 6;
+    const int fw = (card_w - 3 * 16) / 4;
+    const int fy = footer_top + 16;
+    for (int i = 0; i < 4; ++i) {
+        const int fx = card_x + i * (fw + 16);
+        const bool dock_f =
+            active_tab == guide_tab::kPrimary && !tab_bar_focused && focus == dock_base_focus + i;
+        const bool dock_hov = ui.hover(hit::kStreamDockBase + i, fx, fy, fw, 64);
+        ui.rounded(fx, fy, fw, 64, kRadiusIcon, (dock_f || dock_hov) ? kGlassButtonHover : kCard);
+        ui.icon(footer_icons[i], fx + fw / 2, fy + 32, 26, i == 3 ? kDanger : kText);
+        if (dock_f) ds::focus_ring(ui, fx, fy, fw, 64, kRadiusIcon, 1.0f, kFocusRing);
+    }
+
     if (modal) {
         ui.set_hover_enabled(true);
-        const char *title_t = confirm_dialog == 1 ? "End session?"
-                              : confirm_dialog == 2 ? "Quit app?" : "Restart Xbox?";
-        const char *body = confirm_dialog == 1 ? "This closes the game on the server."
-                           : confirm_dialog == 2 ? "This ends your stream and closes the app."
-                           : "This restarts your console and ends Remote Play. Reconnect once it is back online.";
-        const char *action = confirm_dialog == 1 ? "End" : confirm_dialog == 2 ? "Quit" : "Restart";
-        const Icon icon = confirm_dialog == 1 ? Icon::Power : confirm_dialog == 2 ? Icon::Exit : Icon::Reset;
+        const char *title_t =
+            confirm_dialog == 1 ? (cloud ? "End session?" : "Disconnect console?")
+            : confirm_dialog == 2 ? "Quit app?"
+                                  : "Restart Xbox?";
+        const char *body =
+            confirm_dialog == 1
+                ? (cloud ? "This closes the game on the server."
+                         : "Your console will stay on until you turn it off.")
+            : confirm_dialog == 2
+                ? "This ends your stream and closes the app."
+                : "This restarts your console and ends Remote Play. Reconnect once it is back online.";
+        const char *action =
+            confirm_dialog == 1 ? (cloud ? "End" : "Disconnect")
+            : confirm_dialog == 2 ? "Quit"
+                                  : "Restart";
+        const Icon icon = confirm_dialog == 1 ? Icon::Power : confirm_dialog == 2 ? Icon::SignOut : Icon::Reset;
         draw_confirm_modal(ui, title_t, body, action, confirm_focus, icon, confirm_dialog != 3);
     }
 }
 
 void stream_hint(Ui &ui, const std::string &text) {
-    const int W = ui.width(), H = ui.height();
-    const int fs = scaled(19);
-    const int tw = ui.measure(text, fs, Weight::Regular);
-    const int pad = scaled(26), icon = scaled(20), gap = scaled(12);
-    int w = std::min(W - 2 * kMargin, tw + 2 * pad + icon + gap);
-    if (w & 1) --w;
-    const int h = scaled_even(50), x = (W - w) / 2, y = H - scaled(96);
-    soft_shadow(ui, x, y, w, h, 100);
-    ui.rounded(x, y, w, h, kRadiusPill, alpha(kOverlay, 238));
-    ui.icon(Icon::Controller, x + pad + icon / 2, y + h / 2, icon, muted_color(ui));
-    fit_text(ui, text, x + pad + icon + gap, vcenter(ui, y, h, fs, Weight::Regular), fs, scaled(15),
-             w - 2 * pad - icon - gap, kText, Weight::Regular, Align::Left);
-}
-
-void hud(Ui &ui, const std::vector<std::string> &lines) {
-    if (lines.empty()) return;
-    const int W = ui.width();
-    const int fs = scaled(17);
-    int max_w = 0;
-    for (size_t i = 0; i < lines.size(); i++) {
-        max_w = std::max(max_w, ui.measure_raw(lines[i], fs, i == 0 ? Weight::Bold : Weight::Regular));
-    }
-    const int w = std::clamp(max_w + scaled(44), scaled(360), W - scaled(48));
-    const int lh = scaled(27);
-    const int n = static_cast<int>(lines.size());
-    const int h = n == 1 ? scaled(44) : scaled(46) + (n - 1) * lh + scaled(12);
-    const int x = scaled(24), y = scaled(22);
-    const int pad_x = scaled(20);
-    ds::sheet_panel(ui, x, y, w, h, kRadiusTile, alpha(kOverlay, 238), 0);
-    fit_text_raw(ui, lines[0], x + pad_x, y + scaled(10), fs, scaled(14), w - 2 * pad_x, kText, Weight::Bold,
-                 Align::Left);
-    int ly = y + scaled(44);
-    for (size_t i = 1; i < lines.size(); i++) {
-        fit_text_raw(ui, lines[i], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft, Weight::Regular,
-                     Align::Left);
-        ly += lh;
-    }
-}
-
-void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
-    const int W = ui.width(), H = ui.height();
-    const int n = std::min<int>(static_cast<int>(lines.size()), 9);
-    if (n <= 0) return;
-    const int x = scaled(24), w = W - 2 * x, lh = scaled(27);
-    const int fs = scaled(17);
-    const int h = scaled(44) + n * lh + scaled(12);
-    const int y = H - scaled(24) - h;
-    const int pad_x = scaled(20);
-    ds::sheet_panel(ui, x, y, w, h, kRadiusTile, alpha(kOverlay, 238), 0);
-    ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, muted_color(ui), Weight::Bold);
-    int ly = y + scaled(42);
-    for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
-        fit_text_raw(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,
-                     Weight::Regular, Align::Left);
-        ly += lh;
-    }
+    // Minimal top-left floating OpenXCloud Stream Guide pill (zero numeric telemetry, i18n-routed).
+    const char *label = T(text.c_str());
+    const int fs = kTypeBody;
+    const int tw = ui.measure(label, fs, Weight::Bold);
+    const int x = 32, y = 28, h = 52;
+    const int w = std::clamp(56 + tw + 24, 210, 460);
+    ui.rounded(x, y, w, h, kRadiusPill, Color{27, 29, 32, 205});
+    ui.rounded_outline(x, y, w, h, kRadiusPill, 1, kGlassBorderBright);
+    ui.icon(Icon::Brand, x + 30, y + h / 2, 34, kText);
+    fit_text(ui, label, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 16, w - 76, kText, Weight::Bold);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -378,21 +358,24 @@ void pip_overlay(Ui &ui, const std::string &title, bool live, bool paused) {
     const bool is_live = live && !paused;
     const int strip = r.y - d.py;
     ui.hover(hit::kPip, d.px, d.py, d.pw, d.ph);
-    ds::sheet_panel(ui, d.px, d.py, d.pw, d.ph, kRadiusTile, kSurface, 130);
+    ds::sheet_panel(ui, d.px, d.py, d.pw, d.ph, kRadiusCard, kOverlay, 140,
+                    is_live ? kAccentCta : kGlassBorderBright);
 
     const int dot = scaled(8);
-    ui.rounded(r.x, d.py + (strip - dot) / 2, dot, dot, dot / 2, is_live ? kAccent : kWarning);
-    ui.text(T(is_live ? "Live" : "Paused"), r.x + dot + scaled(7), vcenter(ui, d.py, strip, scaled(17), Weight::Bold),
-            scaled(17), is_live ? kText : kWarning, Weight::Bold);
+    ui.rounded(r.x, d.py + (strip - dot) / 2, dot, dot, dot / 2, is_live ? kAccentHighlight : kWarning);
+    ui.text(T(is_live ? "Live" : "Paused"), r.x + dot + scaled(7),
+            vcenter(ui, d.py, strip, scaled(17), Weight::Bold), scaled(17),
+            is_live ? kAccentHighlight : kWarning, Weight::Bold);
 
     if (is_live) {
         ui.clear_rect_transparent(r.x, r.y, r.w, r.h);
-        ui.mask_corners(r.x, r.y, r.w, r.h, kRadiusSm, kSurface);
+        ui.mask_corners(r.x, r.y, r.w, r.h, kRadiusSm, kOverlay);
     } else {
-        ui.rounded(r.x, r.y, r.w, r.h, kRadiusSm, kBase);
+        ui.rounded(r.x, r.y, r.w, r.h, kRadiusSm, kStage);
         const int ccx = r.x + r.w / 2, ccy = r.y + r.h / 2;
         ui.icon(Icon::Pause, ccx, ccy - scaled(20), scaled(26), kWarning);
-        ui.text(T("Stream paused"), ccx, ccy + scaled(14), scaled(19), kTextSoft, Weight::Regular, Align::Center);
+        ui.text(T("Stream paused"), ccx, ccy + scaled(14), scaled(19), kTextSoft, Weight::Regular,
+                Align::Center);
     }
     fit_text(ui, title.empty() ? std::string(T("Session")) : title, r.x, r.y + r.h + scaled(11), scaled(19),
              scaled(14), r.w, kText, Weight::Bold, Align::Left);
@@ -450,7 +433,6 @@ std::vector<ToastBox> layout_toasts(Ui &ui, const std::vector<std::string> &mess
     const int n = std::min<int>(static_cast<int>(messages.size()), application::kMaxToasts);
     const int start = static_cast<int>(messages.size()) - n;
     int cursor_bottom = ui.height() - kHintBottom - kHintKeyH - kToastBottomGap;
-    // Newest toast sits at the bottom; older toasts stack upward.
     for (int i = static_cast<int>(messages.size()) - 1; i >= start; i--) {
         ToastBox box = measure_toast_box(ui, messages[static_cast<size_t>(i)], pip);
         box.y = cursor_bottom - box.h;
@@ -476,8 +458,10 @@ int toast_overlay_height(Ui &ui, const std::vector<std::string> &messages, bool 
 void toast_overlay(Ui &ui, const std::vector<std::string> &messages, bool pip) {
     const auto boxes = layout_toasts(ui, messages, pip);
     for (const auto &box : boxes) {
-        ds::sheet_panel(ui, box.x, box.y, box.w, box.h, kRadiusTile, kSurfaceHigh, 170);
-        ui.icon(Icon::Info, box.x + kToastPadX + kToastIcon / 2, box.y + box.h / 2, kToastIcon, kAccent);
+        const int radius = box.lines && box.lines->size() <= 1 ? kRadiusPill : kRadiusCard;
+        ds::sheet_panel(ui, box.x, box.y, box.w, box.h, radius, kOverlay, 170, kGlassBorderBright);
+        ui.icon(Icon::Info, box.x + kToastPadX + kToastIcon / 2, box.y + box.h / 2, kToastIcon,
+                kAccentHighlight);
         const int text_h = wrap_height(ui, box.lines, kTypeBody, kToastLineGap, Weight::Regular);
         draw_text_lines(ui, box.lines, box.x + kToastPadX + kToastIcon + kToastGap,
                         box.y + (box.h - text_h) / 2, kTypeBody, kToastLineGap, kText, Weight::Regular);

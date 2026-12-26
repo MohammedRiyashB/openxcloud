@@ -53,7 +53,6 @@
 #include "core/application/connected_controllers.hpp"
 #include "core/application/frame_policy.hpp"
 #include "core/application/runtime_events.hpp"
-#include "core/application/hud_format.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/preview_identity.hpp"
 #include "core/application/remote_pad.hpp"
@@ -206,6 +205,7 @@ private:
     void refresh_shell_locked();
     void normalize_shell_focus_locked();
     void rebuild_home_tiles_locked();
+    application::LibraryGridLayout library_grid_layout_locked() const;
     void apply_filter_locked();
     void set_titles(const std::vector<Game> &titles);
     void set_consoles(const std::vector<Console> &consoles);
@@ -338,7 +338,6 @@ private:
     void job_connect_cloud(const Game &t);
     void job_restart_console(const ConsoleId &console_id);
     void job_connect_console(const Console &c);
-    void update_hud();
     void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh);
     void capture_pending_ui_screenshot(Screen screen);
     void draw(Screen screen, double t);
@@ -455,10 +454,7 @@ private:
     std::atomic<bool> last_input_ps_{false};
     std::atomic<uint8_t> physical_pads_mask_{0};
     std::atomic<uint8_t> physical_guide_mask_{0};
-    std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_, drawn_toast_lines_;
-    bool drew_hud_ = false, drew_log_ = false;
-    std::chrono::steady_clock::time_point last_hud_{}, last_logs_{};
-    uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
+    std::vector<std::string> drawn_toast_lines_;
     // Shell-visible stream overlay state, cached on the main thread between events.
     std::vector<std::string> stream_toast_lines_;
     int64_t stream_toast_deadline_ms_ = -1;
@@ -528,7 +524,6 @@ private:
     int menu_focus_ = 0;
     bool drew_stream_menu_ = false;
     int drawn_menu_focus_ = -1;
-    bool drawn_menu_hud_ = false, drawn_menu_logs_ = false;
     bool drawn_menu_coop_ = false, drawn_menu_coop_pending_ = false;
     std::string drawn_menu_title_;
     bool drawn_menu_cloud_ = true;

@@ -26,8 +26,6 @@ void App::draw(App::Screen screen, double t) {
     }
 
     if (screen == Screen::Streaming && menu_open_) {
-        const bool hud = settings_.hud != 0;
-        const bool logs = settings_.logs != 0;
         const bool coop = settings_.local_coop != 0;
         const bool coop_pending = stream_live_.load(std::memory_order_acquire) && (coop != stream_local_coop_);
         int menu_tab = 0;
@@ -46,7 +44,7 @@ void App::draw(App::Screen screen, double t) {
             }
         }
         const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
-                             drawn_menu_hud_ != hud || drawn_menu_logs_ != logs || drawn_menu_coop_ != coop ||
+                             drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
                              drawn_menu_title_ != stream_desc_ || drawn_menu_cloud_ != stream_kind_cloud_ ||
                              drawn_menu_confirm_ != stream_confirm_ ||
@@ -64,7 +62,7 @@ void App::draw(App::Screen screen, double t) {
                              drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
         if (changed) {
             ui_.begin_frame();
-            screens::stream_menu(ui_, menu_focus_, hud, logs, coop, coop_pending, stream_desc_, stream_kind_cloud_,
+            screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
                                  stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
                                  has_running_ach ? &running_ach : nullptr);
             screens::preview_watermark(ui_);
@@ -72,8 +70,6 @@ void App::draw(App::Screen screen, double t) {
             SDL_RenderPresent(ui_.renderer());
             drew_stream_menu_ = true;
             drawn_menu_focus_ = menu_focus_;
-            drawn_menu_hud_ = hud;
-            drawn_menu_logs_ = logs;
             drawn_menu_coop_ = coop;
             drawn_menu_coop_pending_ = coop_pending;
             drawn_menu_title_ = stream_desc_;
@@ -93,8 +89,6 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_pointer_revision_ = pointer_revision_;
             drew_transparent_ = false;
             drew_stream_hint_ = false;
-            drew_hud_ = false;
-            drew_log_ = false;
             drew_idle_ = 0;
             drawn_toast_lines_.clear();
         }
@@ -118,8 +112,6 @@ void App::draw(App::Screen screen, double t) {
                 SDL_RenderPresent(ui_.renderer());
                 drew_idle_ = idle;
                 drew_transparent_ = false;
-                drew_hud_ = false;
-                drew_log_ = false;
                 drawn_toast_lines_ = toast_messages;
             }
             return;
@@ -142,8 +134,6 @@ void App::draw(App::Screen screen, double t) {
                 drawn_pad_lost_pointer_revision_ = pointer_revision_;
                 drew_transparent_ = pad_draw.next_drew_transparent;
                 drew_stream_hint_ = pad_draw.next_drew_stream_hint;
-                drew_hud_ = false;
-                drew_log_ = false;
                 drawn_toast_lines_ = toast_messages;
             }
             return;
@@ -153,9 +143,7 @@ void App::draw(App::Screen screen, double t) {
             drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
             drew_stream_hint_ = pad_draw.next_drew_stream_hint;
         }
-        bool want_hud = settings_.hud != 0;
-        bool want_logs = settings_.logs != 0;
-        if (!want_hud && !want_logs && !have_toasts) {
+        if (!have_toasts) {
             auto now = std::chrono::steady_clock::now();
             bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                now - stream_started_ < std::chrono::seconds(6);
@@ -164,7 +152,7 @@ void App::draw(App::Screen screen, double t) {
                     !drawn_toast_lines_.empty()) {
                     ui_.begin_frame();
                     ui_.clear({0, 0, 0, 0});
-                    screens::stream_hint(ui_, "EXIT / hold Guide: menu");
+                    screens::stream_hint(ui_, stream_kind_cloud_ ? "Cloud Gaming" : "Remote Play");
                     screens::preview_watermark(ui_);
                     capture_pending_ui_screenshot(screen);
                     SDL_RenderPresent(ui_.renderer());
@@ -174,7 +162,8 @@ void App::draw(App::Screen screen, double t) {
                 }
                 return;
             }
-            if (drew_stream_hint_ || clearing_pad_lost) {
+            if (drew_stream_hint_ || clearing_pad_lost || !drawn_toast_lines_.empty() ||
+                pending_ui_screenshot_) {
                 ui_.begin_frame();
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
@@ -182,31 +171,6 @@ void App::draw(App::Screen screen, double t) {
                 SDL_RenderPresent(ui_.renderer());
                 drew_transparent_ = true;
                 drew_stream_hint_ = false;
-                drawn_toast_lines_.clear();
-                return;
-            }
-            if (drew_hud_ || drew_log_ || !drawn_toast_lines_.empty()) {
-                ui_.begin_frame();
-                ui_.clear({0, 0, 0, 0});
-                screens::preview_watermark(ui_);
-                capture_pending_ui_screenshot(screen);
-                SDL_RenderPresent(ui_.renderer());
-                drew_transparent_ = true;
-                drew_hud_ = drew_log_ = false;
-                drawn_hud_lines_.clear();
-                drawn_log_lines_.clear();
-                drawn_toast_lines_.clear();
-                return;
-            }
-            if (pending_ui_screenshot_) {
-                ui_.begin_frame();
-                ui_.clear({0, 0, 0, 0});
-                screens::preview_watermark(ui_);
-                capture_pending_ui_screenshot(screen);
-                SDL_RenderPresent(ui_.renderer());
-                drew_transparent_ = true;
-                drew_stream_hint_ = false;
-                drew_hud_ = drew_log_ = false;
                 drawn_toast_lines_.clear();
                 return;
             }
@@ -220,44 +184,17 @@ void App::draw(App::Screen screen, double t) {
             }
             return;
         }
-        auto now = std::chrono::steady_clock::now();
-        if (want_hud && (last_hud_.time_since_epoch().count() == 0 ||
-                         now - last_hud_ >= std::chrono::milliseconds(400))) {
-            update_hud();
-            last_hud_ = now;
-        }
-        std::vector<std::string> fresh_logs;
-        const std::vector<std::string> *logs = &drawn_log_lines_;
-        bool logs_refreshed = false;
-        if (want_logs) {
-            if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 ||
-                now - last_logs_ >= std::chrono::milliseconds(200)) {
-                fresh_logs = ports::log_tail(9);
-                last_logs_ = now;
-                logs = &fresh_logs;
-                logs_refreshed = true;
-            }
-        }
-        bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
-        bool logs_changed = want_logs && logs_refreshed && fresh_logs != drawn_log_lines_;
-        bool clearing = clearing_pad_lost || drew_stream_hint_ || (drew_hud_ && !want_hud) ||
-                        (drew_log_ && !want_logs);
-        bool first_overlay = !drew_transparent_ || ((want_hud || want_logs) && !drew_hud_ && !drew_log_);
-        if (hud_changed || logs_changed || toast_changed || clearing || first_overlay || pending_ui_screenshot_) {
+        bool clearing = clearing_pad_lost || drew_stream_hint_;
+        bool first_overlay = !drew_transparent_;
+        if (toast_changed || clearing || first_overlay || pending_ui_screenshot_) {
             ui_.begin_frame();
             ui_.clear({0, 0, 0, 0});
-            if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
-            if (want_logs && !logs->empty()) screens::log_overlay(ui_, *logs);
-            if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
+            screens::toast_overlay(ui_, toast_messages, false);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
             drew_transparent_ = true;
             drew_stream_hint_ = false;
-            drew_hud_ = want_hud;
-            drew_log_ = want_logs;
-            drawn_hud_lines_ = want_hud ? hud_lines_ : std::vector<std::string>{};
-            drawn_log_lines_ = want_logs ? *logs : std::vector<std::string>{};
             drawn_toast_lines_ = toast_messages;
         }
         return;
@@ -378,6 +315,8 @@ void App::draw(App::Screen screen, double t) {
             ctx.console_type = busy_meta_.console_type;
             ctx.fluid = motion_.is_fluid(t);
             ctx.hint_pad = shell_.hint_pad;
+            ctx.remaining_playtime_seconds = stream_remaining_playtime_s_;
+            ctx.guide_focused = true;
             const ui::LaunchProgress progress =
                 ui::evaluate_launch_progress(ctx.is_remote_play, title, detail, ctx.queue_detail);
             ctx.progress = progress.progress;
@@ -393,6 +332,7 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::Home: {
             home_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+            home_.loading = startup_refreshing_ && home_.titles.empty() && home_.consoles.empty();
             // Draw directly from home_ under the lock: copying thousands of titles each frame is costly.
             screens::home(ui_, home_, shell_, pip_active, &motion_, t);
             motion_.had_active = motion_.active(t);
@@ -400,17 +340,22 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::Library: {
             library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+            library_.loading = startup_refreshing_ && all_titles_.empty();
             screens::library(ui_, library_, shell_, pip_active, &motion_, t);
             motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::Consoles: {
+            consoles_view_.loading = startup_refreshing_ && consoles_.empty();
             screens::consoles(ui_, consoles_view_, shell_, pip_active, &motion_, t);
             motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::GameDetail: {
             detail_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+            detail_.loading = !detail_.tile.meta_loaded && detail_.tile.name.empty() &&
+                              detail_.tile.description.empty() && !detail_.tile.product_id.empty() &&
+                              art_.is_meta_pending(detail_.tile.product_id);
             detail_.pad_present = shell_.pad_present;
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;

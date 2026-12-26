@@ -83,7 +83,7 @@ std::string App::home_hero_product_id_locked() const {
 
 std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
     std::vector<ArtNeed> needs;
-    const size_t max_textures = platform_.capabilities().modern_decoder ? 36 : 22;
+    const size_t max_textures = static_cast<size_t>(ui::tok::kMaxActiveArtworkTextures);
     auto has = [&](const std::string &pid, bool hero) {
         for (const auto &n : needs)
             if (n.product_id == pid && n.hero == hero) return true;
@@ -93,7 +93,7 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         if (pid.empty() || needs.size() >= max_textures || has(pid, hero)) return;
         needs.push_back({pid, hero});
     };
-    const bool want_home = screen_ == Screen::Home || screen_ == Screen::Settings;
+    const bool want_home = screen_ == Screen::Home;
     // The Guide card is the only shell surface that draws last-played artwork.
     if (shell_.overlay == screens::Overlay::Guide && shell_.has_last_played)
         add(shell_.last_played.product_id, false);
@@ -124,18 +124,13 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
     }
     if (screen_ == Screen::Library && !library_.titles.empty()) {
         const int n = static_cast<int>(library_.titles.size());
-        const int cols = screens::kLibraryColumns;
-        const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+        const auto layout = library_grid_layout_locked();
         const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
         const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
         const int scroll_row =
-            library_.keyboard_open
-                ? 0
-                : application::grid_scroll_row_for_focus(
-                      library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, cols, visible_rows);
-        const int start = scroll_row * cols;
-        const int end = std::min(n, start + visible_rows * cols);
-        for (int i = start; i < end; i++)
+            library_.keyboard_open ? 0 : layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+        const auto vis = layout.visible_index_range(scroll_row);
+        for (int i = vis.start; i < vis.end; i++)
             add(library_.titles[static_cast<size_t>(i)].product_id, false);
     }
     auto add_lookahead = [&](const std::string &pid, bool hero) {
@@ -149,19 +144,16 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         add_lookahead(pid, true);
         add_lookahead(pid, false);
     }
-    // Library vertical grid: next-row thumbnails when focus nears the bottom visible row.
+    // Library vertical grid: next-row thumbnails for grouped or flat layout.
     if (screen_ == Screen::Library && !library_.keyboard_open && !library_.titles.empty()) {
         const int n = static_cast<int>(library_.titles.size());
-        const int cols = screens::kLibraryColumns;
-        const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-        const int focus_idx =
-            (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
-        const auto win = application::grid_window(
-            focus_idx, n, cols, visible_rows, library_.scroll_row, 1, 1);
-        if (win.prefetch_next) {
-            for (int i = win.next_row_start; i < win.next_row_start + win.next_row_count; i++)
-                add_lookahead(library_.titles[static_cast<size_t>(i)].product_id, false);
-        }
+        const auto layout = library_grid_layout_locked();
+        const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
+        const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
+        const int scroll_row = layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+        const auto next = layout.next_row_index_range(scroll_row);
+        for (int i = next.start; i < next.end; i++)
+            add_lookahead(library_.titles[static_cast<size_t>(i)].product_id, false);
     }
     return needs;
 }
@@ -174,7 +166,7 @@ std::set<std::string> App::visible_art_keys_locked() const {
 }
 
 void App::refresh_art_pointers_locked() {
-    const bool want_home = screen_ == Screen::Home || screen_ == Screen::Settings;
+    const bool want_home = screen_ == Screen::Home;
     if (want_home) {
         const int n = static_cast<int>(home_.titles.size());
         const int cn = static_cast<int>(home_.consoles.size());
@@ -204,18 +196,13 @@ void App::refresh_art_pointers_locked() {
     }
     if (screen_ == Screen::Library && !library_.titles.empty()) {
         const int n = static_cast<int>(library_.titles.size());
-        const int cols = screens::kLibraryColumns;
-        const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+        const auto layout = library_grid_layout_locked();
         const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
         const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
         const int scroll_row =
-            library_.keyboard_open
-                ? 0
-                : application::grid_scroll_row_for_focus(
-                      library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, cols, visible_rows);
-        const int start = scroll_row * cols;
-        const int end = std::min(n, start + visible_rows * cols);
-        for (int i = start; i < end; i++) {
+            library_.keyboard_open ? 0 : layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+        const auto vis = layout.visible_index_range(scroll_row);
+        for (int i = vis.start; i < vis.end; i++) {
             auto &tile = library_.titles[static_cast<size_t>(i)];
             tile.art = art_texture(tile.product_id, false);
             tile.hero_art = nullptr;
@@ -232,7 +219,7 @@ void App::refresh_art_pointers_locked() {
 }
 
 void App::evict_art_locked() {
-    const size_t max_textures = platform_.capabilities().modern_decoder ? 36 : 22;
+    const size_t max_textures = static_cast<size_t>(ui::tok::kMaxActiveArtworkTextures);
     if (art_tex_.size() <= max_textures) return;
     auto keep = visible_art_keys_locked();
     while (art_tex_.size() > max_textures) {

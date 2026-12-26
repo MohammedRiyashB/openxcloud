@@ -21,12 +21,12 @@ struct SettingsState {
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
-    static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced"};
+    static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
     static constexpr const char *kTextScales[] = {"Normal", "Large"};
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
-    static constexpr int kUiAnimationCount = 3;
+    static constexpr int kUiAnimationCount = 4;
     static constexpr int kTextScaleCount = 2;
 
     int bitrate = 0;     // index into kBitrates
@@ -40,7 +40,7 @@ struct SettingsState {
     int rumble = 1;      // 0 off, 1 on (controller haptic/rumble output)
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
-    int ui_animations = 0;  // 0 Auto (Fluid on modern decoder), 1 Smooth, 2 Reduced
+    int ui_animations = 0;  // 0 Auto, 1 Full (smooth), 2 Reduced, 3 Minimal
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings
     int text_scale = 0;     // 0 normal, 1 large (~1.12x UI text scale)
@@ -52,7 +52,7 @@ struct SettingsState {
 
     bool resolve_motion_fluid(bool modern_decoder) const {
         if (ui_animations == 1) return true;
-        if (ui_animations == 2) return false;
+        if (ui_animations == 2 || ui_animations == 3) return false;
         return modern_decoder;
     }
 

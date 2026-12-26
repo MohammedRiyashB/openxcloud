@@ -76,6 +76,7 @@ public:
     bool has_meta(const std::string &product_id) const;
     TitleMeta meta(const std::string &product_id) const;  // empty fields when unknown
     bool did_attempt_meta(const std::string &product_id) const;
+    bool is_meta_pending(const std::string &product_id) const;
 
 private:
     bool aborting() const;
@@ -107,6 +108,7 @@ private:
 
     std::map<std::string, TitleMeta> cache_;
     std::set<std::string> attempted_meta_;
+    std::set<std::string> pending_meta_;
     std::set<std::string> requested_images_;
     std::deque<std::string> meta_queue_;
     std::deque<std::pair<std::string, std::string>> image_queue_;

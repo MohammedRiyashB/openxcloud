@@ -148,13 +148,10 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
             Console c = preflight_console_;
             preflight_state_.close();
             preflight_open_.store(false, std::memory_order_release);
-            if (f == 0) {
-                lock.unlock();
-                open_controllers();
-            } else if (f == 1 && kind == ui::ControllerPreflightState::TargetKind::Cloud) {
+            if (f == 0 && kind == ui::ControllerPreflightState::TargetKind::Cloud) {
                 lock.unlock();
                 connect_cloud(g, true);
-            } else if (f == 1 && kind == ui::ControllerPreflightState::TargetKind::Console) {
+            } else if (f == 0 && kind == ui::ControllerPreflightState::TargetKind::Console) {
                 lock.unlock();
                 connect_console(c, true);
             }
@@ -486,13 +483,13 @@ void App::library_key(UiAction k) {
                 break;
             case UiAction::Confirm: {
                 const std::string &key = rows[row][col];
-                if (key == "DEL") {
+                if (key == "DEL" || key == "BKSP") {
                     if (!l.query.empty()) l.query.pop_back();
                 } else if (key == "CLEAR") {
                     l.query.clear();
                 } else if (key == "SPACE") {
                     l.query.push_back(' ');
-                } else if (key == "SEARCH") {
+                } else if (key == "SEARCH" || key == "DONE") {
                     l.keyboard_open = false;
                     l.scroll_row = 0;
                     if (n > 0) {
@@ -539,7 +536,7 @@ void App::library_key(UiAction k) {
                                                            : screens::shell_focus::kLibrary);
         } else if (k == UiAction::Confirm) {
             l.keyboard_open = true;
-            l.key_focus = std::clamp(l.key_focus, 0, 30);
+            l.key_focus = std::clamp(l.key_focus, 0, 39);
         } else if (k == UiAction::Down) {
             if (l.search_mode) {
                 if (n > 0) {
@@ -575,26 +572,24 @@ void App::library_key(UiAction k) {
             toggle_library_facet_locked(l.filter_cursor);
         } else if (k == UiAction::Down) {
             if (n > 0) {
+                l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
                 l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
                 l.saved_focus = l.focus;
-                const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-                l.scroll_row = application::grid_scroll_row_for_focus(
-                    l.scroll_row, l.focus - 1, n, screens::kLibraryColumns, visible_rows);
+                const auto layout = library_grid_layout_locked();
+                l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
             }
         }
         return;
     }
     if (l.focus >= 1 && l.focus <= n) {
+        l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
         const int idx = l.focus - 1;
-        const int cols = screens::kLibraryColumns;
-        const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+        const auto layout = library_grid_layout_locked();
         auto sync_scroll = [&] {
-            l.scroll_row = application::grid_scroll_row_for_focus(
-                l.scroll_row, l.focus - 1, n, cols, visible_rows);
+            l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
         };
         if (k == UiAction::PageUp || k == UiAction::PageDown) {
-            const auto step = application::grid_page_step(
-                idx, n, cols, visible_rows, l.scroll_row, k == UiAction::PageDown ? 1 : -1);
+            const auto step = layout.page_step(idx, l.scroll_row, k == UiAction::PageDown ? 1 : -1);
             l.focus = step.focus_index + 1;
             l.saved_focus = l.focus;
             l.scroll_row = step.scroll_row;
@@ -616,7 +611,7 @@ void App::library_key(UiAction k) {
                 }
                 break;
             case UiAction::Up: {
-                const int target = application::grid_vertical_focus(idx, n, cols, -1);
+                const int target = layout.vertical_focus(idx, -1);
                 if (target >= 0) {
                     l.focus = target + 1;
                     l.saved_focus = l.focus;
@@ -629,7 +624,7 @@ void App::library_key(UiAction k) {
                 break;
             }
             case UiAction::Down: {
-                const int target = application::grid_vertical_focus(idx, n, cols, 1);
+                const int target = layout.vertical_focus(idx, 1);
                 if (target >= 0 && target != idx) {
                     l.focus = target + 1;
                     l.saved_focus = l.focus;

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -51,6 +52,22 @@ int main() {
     CHECK_EQ(webos::select_ca_bundle({root + "/missing.crt", system}), system);
     CHECK_EQ(webos::select_ca_bundle({root + "/missing.crt", ""}), std::string());
     CHECK_EQ(webos::select_ca_bundle({}), std::string());
+
+    // The IPK places the binary at bin/xcloud-native and the bundle at the app root; the
+    // exe-relative candidate resolves through bin/../ca-certificates.crt.
+    const std::string bin = root + "/bin";
+    CHECK(mkdir(bin.c_str(), 0700) == 0);
+    const std::string app_root_bundle = root + "/ca-certificates.crt";
+    {
+        std::ofstream out(app_root_bundle);
+        out << "app-root\n";
+    }
+    const std::string exe_candidate = webos::bundled_ca_path_for_exe(bin + "/xcloud-native");
+    CHECK_EQ(exe_candidate, root + "/bin/../ca-certificates.crt");
+    CHECK_EQ(webos::select_ca_bundle({exe_candidate}), exe_candidate);
+    CHECK_EQ(webos::bundled_ca_path_for_exe("xcloud-native"), std::string());
+    unlink(app_root_bundle.c_str());
+    rmdir(bin.c_str());
     unlink(bundled.c_str());
     unlink(system.c_str());
     rmdir(dir);

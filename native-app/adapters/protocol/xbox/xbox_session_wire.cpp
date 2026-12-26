@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -139,7 +140,7 @@ std::vector<std::string> teredo_candidates(const std::string &cand) {
         pos = next + 1;
     }
     parts.push_back(cand.substr(pos));
-    if (parts.size() <= 4) return {};
+    if (parts.size() <= 4 || parts[4].find('\0') != std::string::npos) return {};
     in6_addr a6{};
     if (inet_pton(AF_INET6, parts[4].c_str(), &a6) != 1) return {};
     const uint8_t *b = a6.s6_addr;
@@ -549,7 +550,7 @@ std::vector<std::string> console_server_candidates(const json &configuration) {
         auto ip_it = details.find(field.ip);
         if (ip_it == details.end() || !ip_it->is_string()) continue;
         const std::string ip = ip_it->get<std::string>();
-        if (ip.empty()) continue;
+        if (ip.empty() || ip.find('\0') != std::string::npos) continue;
         in_addr v4{};
         in6_addr v6{};
         const bool is_v4 = inet_pton(AF_INET, ip.c_str(), &v4) == 1;
@@ -557,17 +558,22 @@ std::vector<std::string> console_server_candidates(const json &configuration) {
         long long port = 0;
         auto port_it = details.find(field.port);
         if (port_it != details.end()) {
-            if (port_it->is_number_unsigned())
-                port = static_cast<long long>(port_it->get<uint64_t>());
-            else if (port_it->is_number_integer())
-                port = port_it->get<int64_t>();
-            else if (port_it->is_number_float())
-                port = static_cast<long long>(port_it->get<double>());
-            else if (port_it->is_string()) {
+            if (port_it->is_number_unsigned()) {
+                const uint64_t value = port_it->get<uint64_t>();
+                if (value > 0 && value <= 65535) port = static_cast<long long>(value);
+            } else if (port_it->is_number_integer()) {
+                const int64_t value = port_it->get<int64_t>();
+                if (value > 0 && value <= 65535) port = value;
+            } else if (port_it->is_number_float()) {
+                const double value = port_it->get<double>();
+                if (std::isfinite(value) && value > 0.0 && value <= 65535.0)
+                    port = static_cast<long long>(value);
+            } else if (port_it->is_string()) {
                 try {
+                    const std::string s = port_it->get<std::string>();
                     size_t used = 0;
-                    port = std::stoll(port_it->get<std::string>(), &used, 10);
-                    if (used != port_it->get<std::string>().size()) port = 0;
+                    const long long value = std::stoll(s, &used, 10);
+                    if (used == s.size() && value > 0 && value <= 65535) port = value;
                 } catch (...) {
                     port = 0;
                 }

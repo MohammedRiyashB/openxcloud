@@ -3795,6 +3795,17 @@ static void test_physicality_idle_settle_v2_and_legacy() {
         CHECK_EQ(rd32(settled, 30), uint32_t(0));
         CHECK_EQ(transport.next_wake_us(t + InputTransport::kPhysicalitySettleUs),
                  keepalive_wake(t + InputTransport::kPhysicalitySettleUs));
+
+        // Keepalive repeats the last sent physicality; it must not re-derive stick bits from
+        // the still-deflected small stick and oscillate right_bits/0 every 500 ms.
+        const int64_t keepalive_at = keepalive_wake(t + InputTransport::kPhysicalitySettleUs);
+        transport.tick(keepalive_at - 1);
+        CHECK_EQ(fake.count(InputChannel::Input), 4u);
+        transport.tick(keepalive_at);
+        CHECK_EQ(fake.count(InputChannel::Input), 5u);
+        const auto keepalive = fake.last(InputChannel::Input);
+        CHECK_EQ(static_cast<int16_t>(rd16(keepalive, 22)), int16_t(1000));
+        CHECK_EQ(rd32(keepalive, 30), uint32_t(0));
     }
 
     // Legacy v1 reports have no physicality field: no idle-settle scheduling or duplicate report.

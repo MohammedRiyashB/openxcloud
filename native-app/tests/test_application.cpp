@@ -1267,7 +1267,9 @@ static void test_control_bootstrap_ordering() {
     CHECK(!b.should_send_preferred_resolution());
     b.mark_authorization_sent();
     CHECK(b.should_send_video_preference());
-    CHECK(b.should_send_preferred_resolution());
+    CHECK(!b.should_send_preferred_resolution());
+    b.mark_preferred_resolution_sent();
+    CHECK(!b.should_send_preferred_resolution());
     b.mark_video_preference_sent();
     CHECK(!b.should_send_video_preference());
     CHECK(b.should_send_preferred_resolution());

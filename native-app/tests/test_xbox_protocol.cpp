@@ -933,9 +933,28 @@ static void test_remote_play_console_server_candidates() {
     CHECK(console_server_candidates(json{{"serverDetails", "bad"}}).empty());
     CHECK(console_server_candidates(json{{"serverDetails", {{"ipV4Address", "192.168.1.50"}}}}).size() == 1u);
 
+    // Out-of-range floating ports fall back without converting a non-finite value.
+    const json huge_float_port = {
+        {"serverDetails", {{"ipV4Address", "192.168.1.50"}, {"ipV4Port", 1e300}}}};
+    const auto default_port = console_server_candidates(huge_float_port);
+    CHECK_EQ(default_port.size(), 1u);
+    CHECK_EQ(default_port[0], std::string("candidate:12 1 UDP 1 192.168.1.50 9002 typ host"));
+
+    std::string nul_ip = "192.168.1.50";
+    nul_ip.push_back('\0');
+    nul_ip += "junk";
+    CHECK(console_server_candidates(
+              json{{"serverDetails", {{"ipV4Address", nul_ip}, {"ipV4Port", 9002}}}})
+              .empty());
+
     // Teredo expansion only applies to 2001:0000::/32, never to other 2001:: IPv6 addresses.
     CHECK(teredo_candidates("candidate:1 1 UDP 2130706431 2001:db8::1 5000 typ host").empty());
     CHECK(teredo_candidates("candidate:1 1 UDP 2130706431 2001:4860:4860::8888 5000 typ host").empty());
+    std::string nul_teredo =
+        "candidate:1 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2";
+    nul_teredo.push_back('\0');
+    nul_teredo += " 9002 typ host";
+    CHECK(teredo_candidates(nul_teredo).empty());
     const auto teredo =
         teredo_candidates("candidate:1 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host");
     CHECK_EQ(teredo.size(), 2u);

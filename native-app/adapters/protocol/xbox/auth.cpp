@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -93,22 +94,33 @@ bool json_bool(const json &j, const char *key, bool fallback = false) {
     return it != j.end() && it->is_boolean() ? it->get<bool>() : fallback;
 }
 
-// Tolerates numbers and numeric strings; never throws on unexpected wire types.
+// Tolerates finite numbers and numeric strings; never throws on unexpected wire types.
 double json_seconds(const json &j, const char *key, double fallback = 0) {
     if (!j.is_object()) return fallback;
     auto it = j.find(key);
     if (it == j.end()) return fallback;
-    if (it->is_number()) return it->get<double>();
+    if (it->is_number()) {
+        const double value = it->get<double>();
+        return std::isfinite(value) ? value : fallback;
+    }
     if (it->is_string()) {
         try {
             const std::string s = it->get<std::string>();
             size_t used = 0;
             const double value = std::stod(s, &used);
-            if (used == s.size()) return value;
+            if (used == s.size() && std::isfinite(value)) return value;
         } catch (...) {
         }
     }
     return fallback;
+}
+
+// Clamp before converting so non-finite or huge values cannot trigger UB in the cast.
+int json_seconds_int(const json &j, const char *key, int fallback, int min_value, int max_value) {
+    const double value = json_seconds(j, key, fallback);
+    if (!std::isfinite(value)) return fallback;
+    return static_cast<int>(std::clamp(value, static_cast<double>(min_value),
+                                       static_cast<double>(max_value)));
 }
 
 }  // namespace
@@ -187,14 +199,14 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
     if (!r.ok()) fail("Device code request", r);
     const json dc = r.json_body();
     if (!dc.is_object()) fail("Device code request", r);
-    const int expires_in = static_cast<int>(json_seconds(dc, "expires_in", 900));
+    const int expires_in = json_seconds_int(dc, "expires_in", 900, 1, 86400);
     const std::string verification_uri = json_string(dc, "verification_uri");
     const std::string user_code = json_string(dc, "user_code");
     const std::string device_code = json_string(dc, "device_code");
     if (device_code.empty()) fail("Device code request", r);
     on_code(verification_uri.empty() ? "https://www.microsoft.com/link" : verification_uri, user_code, expires_in);
 
-    int interval = std::max(0, static_cast<int>(json_seconds(dc, "interval", 5)));
+    int interval = json_seconds_int(dc, "interval", 5, 0, 60);
     double deadline = now() + expires_in;
     while (now() < deadline) {
         // Sleep in short steps so a cancel is noticed quickly.

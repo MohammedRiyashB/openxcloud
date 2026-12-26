@@ -46,6 +46,9 @@ struct FakeHttp {
             {"id":"Gamertag","value":"OldTag"},
             {"id":"GameDisplayName","value":"Display"},
             {"id":"GameDisplayPicRaw","value":"https://img"}]}]})";
+    std::string device_code_body =
+        R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link",
+            "expires_in":1,"interval":0})";
     long profile_status = 200;
     long xboxlive_xsts_status = 200;
     std::string xboxlive_xsts_body =
@@ -67,8 +70,7 @@ struct FakeHttp {
             return r;
         };
         if (url.find("login.microsoftonline.com/consumers/oauth2/v2.0/devicecode") != std::string::npos) {
-            return ok(R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link",
-                          "expires_in":1,"interval":0})");
+            return ok(device_code_body);
         }
         if (url.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos) {
             if (body.find("grant_type=refresh_token") != std::string::npos)
@@ -118,11 +120,15 @@ struct FakeHttp {
 
 FakeHttp g_http;
 
-bool login_auth(Auth &auth, std::string &error) {
+bool login_auth(Auth &auth, std::string &error, int *expires_out = nullptr) {
     bool code_shown = false;
     try {
         auth.login(
-            [&](const std::string &, const std::string &, int) { code_shown = true; }, {});
+            [&](const std::string &, const std::string &, int expires_in) {
+                code_shown = true;
+                if (expires_out) *expires_out = expires_in;
+            },
+            {});
     } catch (const std::exception &e) {
         error = e.what();
         return false;
@@ -240,6 +246,51 @@ static void test_malformed_xsts_does_not_fail_profile() {
     CHECK(denied.error().message_key.find("Xbox profile") != std::string::npos);
 }
 
+static void test_nonfinite_and_huge_device_code_numbers() {
+    struct ExpiresCase {
+        const char *json_value;
+        int expected;
+    };
+    const ExpiresCase cases[] = {
+        {R"("nan")", 900},    {R"("inf")", 900},    {R"("-inf")", 900},
+        {R"("1e999")", 900},  {R"("1e300")", 86400}, {R"(1e300)", 86400},
+        {R"("-5")", 1},
+    };
+    for (const auto &c : cases) {
+        g_http = FakeHttp{};
+        g_http.device_code_body =
+            std::string(R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":)") +
+            c.json_value + R"(,"interval":0})";
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        int seen = -1;
+        CHECK(login_auth(auth, error, &seen));
+        CHECK_EQ(seen, c.expected);
+    }
+
+    const char *intervals[] = {R"("nan")", R"("inf")", R"("1e300")", R"(1e300)"};
+    for (const char *interval : intervals) {
+        g_http = FakeHttp{};
+        g_http.device_code_body =
+            std::string(R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":60,"interval":)") +
+            interval + "}";
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        int seen = -1;
+        bool cancelled = false;
+        try {
+            auth.login(
+                [&](const std::string &, const std::string &, int expires_in) { seen = expires_in; },
+                []() { return true; });
+        } catch (const Auth::Cancelled &) {
+            cancelled = true;
+        }
+        CHECK(cancelled);
+        CHECK_EQ(seen, 60);
+    }
+}
+
 static void test_remote_play_only_login_with_numeric_string_duration() {
     g_http = FakeHttp{};
     g_http.cloud_denied = true;
@@ -273,6 +324,7 @@ static void test_remote_play_only_login_with_numeric_string_duration() {
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
+    test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

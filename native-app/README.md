@@ -150,8 +150,9 @@ Dependency provenance: libdatachannel v0.25.0, SS4S @ `dfba721`, Opus v1.5.2,
 webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0, Mozilla CA certificate
 bundle (MPL-2.0).
 
-HTTPS on webOS uses the bundled `ca-certificates.crt` next to the app binary when present
-(`CA_BUNDLE_SRC` overrides the host source at staging time), then `$HOME` and system stores.
+HTTPS on webOS uses the bundled `ca-certificates.crt` in the app root (`../ca-certificates.crt`
+relative to `bin/xcloud-native`, with `CA_BUNDLE_SRC` overriding the host source at staging
+time), then `$HOME` and system stores.
 
 ## Protocol notes
 

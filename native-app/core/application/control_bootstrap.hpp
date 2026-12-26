@@ -22,7 +22,8 @@ struct ControlBootstrapState {
         return video_preference_required && authorization_sent && !video_preference_sent;
     }
     bool should_send_preferred_resolution() const {
-        return video_preference_required && authorization_sent && !preferred_resolution_sent;
+        return video_preference_required && authorization_sent && video_preference_sent &&
+               !preferred_resolution_sent;
     }
     void mark_resolution_sent() {
         if (should_send_resolution()) resolution_sent = true;

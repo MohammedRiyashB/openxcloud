@@ -809,10 +809,13 @@ void InputTransport::tick(int64_t now_us) {
                                         config_.version >= 2 ? selected.physicality[i] : 0u};
             }
         } else {
+            const bool keepalive = legacy_have_sent_;
             for (int i = 0; i < 4; i++) {
                 if (!(input_mask_ & (1u << i))) continue;
-                entries[count++] = {static_cast<uint8_t>(i), pads_[i],
-                                    config_.version >= 2 ? gamepad_physicality(pads_[i]) : 0u};
+                uint32_t physicality = 0;
+                if (config_.version >= 2)
+                    physicality = keepalive ? legacy_last_sent_phys_[i] : gamepad_physicality(pads_[i]);
+                entries[count++] = {static_cast<uint8_t>(i), pads_[i], physicality};
             }
         }
         if (count == 0) break;

@@ -201,17 +201,16 @@ int main(int argc, char *argv[]) {
 
     http::global_init();
     // Prefer the IPK's bundled Mozilla CA store: legacy webOS 3.5-3.9 system stores can
-    // miss current Microsoft roots (login.microsoftonline.com / *.xboxlive.com).
+    // miss current Microsoft roots (login.microsoftonline.com / *.xboxlive.com). The bundle
+    // sits in the app root next to bin/xcloud-native.
     std::vector<std::string> ca_candidates;
     {
         char exe[4096];
         const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-        if (n > 0) {
+        if (n > 0 && n < static_cast<ssize_t>(sizeof exe - 1)) {
             exe[n] = '\0';
-            const std::string path(exe);
-            const size_t slash = path.rfind('/');
-            if (slash != std::string::npos)
-                ca_candidates.push_back(path.substr(0, slash + 1) + "ca-certificates.crt");
+            const std::string candidate = webos::bundled_ca_path_for_exe(exe);
+            if (!candidate.empty()) ca_candidates.push_back(candidate);
         }
     }
     if (!home.empty()) ca_candidates.push_back(home + "/ca-certificates.crt");

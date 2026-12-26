@@ -31,11 +31,11 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     ui.fill(0, 0, W, H, kScrim);
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 180, kGlassBorderBright);
 
-    // Top-right close X
+    // Top-right close X (always interactive on every modal that renders an X).
     const int close_s = 48;
     const int close_x = x + w - 72;
     const int close_y = y + 32;
-    const bool hov_close = !spec.secondary.empty() && ui.hover(hit::kDialogCancel, close_x, close_y, close_s, close_s);
+    const bool hov_close = ui.hover(hit::kDialogCancel, close_x, close_y, close_s, close_s);
     if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButton);
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
 

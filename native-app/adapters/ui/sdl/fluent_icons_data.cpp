@@ -8182,8 +8182,6 @@ constexpr std::uint8_t kFluent_SignOut[9216] = {
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 };
 
-// Source: microsoft/fluentui-system-icons/assets/Star/SVG/ic_fluent_star_24_filled.svg
-// Source: microsoft/fluentui-system-icons/assets/Star/SVG/ic_fluent_star_24_regular.svg
 // Source: microsoft/fluentui-system-icons/assets/Chevron Left/SVG/ic_fluent_chevron_left_24_regular.svg
 constexpr std::uint8_t kFluent_ChevronLeft[9216] = {
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,

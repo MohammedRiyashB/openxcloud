@@ -75,6 +75,7 @@ struct Settings : SettingsState {
     std::string ui_animations_label(bool fluid_motion) const {
         if (ui_animations == 1) return i18n::tr("Full");
         if (ui_animations == 2) return i18n::tr("Reduced");
+        if (ui_animations == 3) return i18n::tr("Minimal");
         return std::string(i18n::tr("Auto")) + " (" +
                std::string(i18n::tr(fluid_motion ? "Full" : "Reduced")) + ")";
     }

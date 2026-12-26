@@ -26,7 +26,50 @@ int library_visible_rows(int screen_h, bool keyboard_open) {
     return std::max(1, usable / kLibraryRowPitch);
 }
 
+application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h) {
+    std::vector<int64_t> epochs;
+    epochs.reserve(l.titles.size());
+    for (const auto &tile : l.titles) epochs.push_back(tile.last_played_epoch);
+
+    application::LibraryGridMetrics m;
+    m.origin_x = kMargin;
+    m.columns = kLibraryColumns;
+    m.gap_x = kLibraryGapX;
+    m.gap_y = kLibraryGapY;
+    if (l.search_mode) {
+        m.grouped = false;
+        m.section_y = l.keyboard_open ? 560 : kSearchHeadingY;
+        m.header_h = l.keyboard_open ? 56 : (kSearchGridY - kSearchHeadingY);
+        m.card_w = kSearchPosterW;
+        m.card_h = kSearchPosterH;
+        m.group_gap_y = 0;
+        m.viewport_bottom = l.keyboard_open ? (560 + 56 + kSearchPosterH)
+                                            : std::max(screen_h, kSearchGridY + 2 * kSearchPosterH + kLibraryGapY);
+    } else {
+        const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
+        m.grouped = is_recent && l.now_epoch > 0;
+        m.section_y = kLibrarySectionY;
+        m.header_h = kLibraryGridY - kLibrarySectionY;  // 48
+        m.card_w = kLibraryCardW;
+        m.card_h = kLibraryCardH;
+        m.group_gap_y = 20;
+        m.viewport_bottom = screen_h - kLibraryFooterSafe;
+    }
+    return application::build_library_grid_layout(epochs, l.now_epoch, m);
+}
+
 namespace {
+
+const char *recency_bucket_heading(application::RecencyBucket b) {
+    switch (b) {
+        case application::RecencyBucket::Today: return T("Today");
+        case application::RecencyBucket::Yesterday: return T("Yesterday");
+        case application::RecencyBucket::PastWeek: return T("Past week");
+        case application::RecencyBucket::PastMonth: return T("Past month");
+        case application::RecencyBucket::Older: return T("Older");
+        default: return T("Recently played");
+    }
+}
 
 const char *library_filter_name(int f) {
     static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
@@ -236,11 +279,12 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 primary_heading = std::string(T("Results for \"")) + l.query + "\" (" +
                                   std::to_string(n) + ")";
             }
-            ui.text_raw(primary_heading, M, head_y, kTypeSection, kText, Weight::Bold);
+            fit_text_raw(ui, primary_heading, M, head_y, kTypeSection, 20, cw, kText, Weight::Bold);
 
             if (n == 0) {
-                ui.text(T("No matching games found. Try a different title or press Back to clear."),
-                        M, head_y + 64, kTypeTitle, muted_color(ui), Weight::Regular);
+                draw_wrapped(ui, T("No matching games found. Try a different title or press Back to clear."),
+                             M, head_y + 64, kTypeTitle, cw, 6, muted_color(ui), Weight::Regular,
+                             Align::Left, 3);
             } else {
                 const int focus_idx = (l.focus >= 1 && l.focus <= n && !editing) ? (l.focus - 1) : -1;
                 const int row_pitch = kSearchPosterH + kLibraryGapY;
@@ -397,95 +441,63 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                     muted_color(ui), Weight::Regular, Align::Right);
     }
 
-    // 3. Tile Grid (chronological Today / Yesterday groups when Recently played, else flat 6-col grid)
+    // 3. Tile Grid powered by single-source LibraryGridLayout (chronological groups never reflow to flat).
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? (l.focus - 1) : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
-    const int visible_rows = library_visible_rows(H, false);
     if (n == 0) {
         empty_panel(ui, Icon::Cloud, "No games match this filter", "Try another filter.", M, kLibraryGridY, cw, 320);
-    } else if (is_recent && l.now_epoch > 0 && l.scroll_row == 0) {
-        // Chronological groups ("Today", "Yesterday", "Past week", ...) matching xbox-tv-ui-port 1:1
-        struct GroupSlice {
-            std::string label;
-            int start = 0;
-            int count = 0;
-        };
-        std::vector<GroupSlice> groups;
-        for (int i = 0; i < n; i++) {
-            const char *b = recency_bucket_label(l.titles[static_cast<size_t>(i)].last_played_epoch, l.now_epoch);
-            std::string lbl = (b && *b) ? std::string(b) : std::string(T("Recently played"));
-            if (groups.empty() || groups.back().label != lbl) {
-                groups.push_back({std::move(lbl), i, 1});
-            } else {
-                groups.back().count++;
+    } else {
+        const application::LibraryGridLayout layout = library_grid_layout(l, H);
+        const int scroll_row = layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+        const int64_t meta_now = is_recent ? l.now_epoch : 0;
+
+        auto heading_for_group = [&](int grp_idx) -> const char * {
+            if (!layout.metrics.grouped) {
+                if (is_recent && l.now_epoch > 0) {
+                    const char *b = recency_bucket_label(l.titles.front().last_played_epoch, l.now_epoch);
+                    return (b && *b) ? b : T("Recently played");
+                }
+                return T("My games");
             }
+            return recency_bucket_heading(layout.groups[static_cast<size_t>(grp_idx)].bucket);
+        };
+
+        // Sticky section heading when scrolled onto a continuation row inside a group.
+        if (scroll_row < layout.row_count() && !layout.rows[static_cast<size_t>(scroll_row)].starts_group) {
+            const int g = layout.rows[static_cast<size_t>(scroll_row)].group_index;
+            ui.text_raw(heading_for_group(g), M, kLibrarySectionY, kTypeTitle, muted_color(ui), Weight::Bold);
         }
-        int cur_y = kLibrarySectionY;
-        int focus_draw = -1, focus_x = 0, focus_y = 0;
-        for (const auto &grp : groups) {
-            if (cur_y > H + 40) break;
-            ui.text_raw(grp.label, M, cur_y, kTypeTitle, muted_color(ui), Weight::Bold);
-            cur_y += 48;
-            for (int k = 0; k < grp.count; k++) {
-                const int idx = grp.start + k;
-                const int col = k % kLibraryColumns;
-                const int row = k / kLibraryColumns;
-                const int x = M + col * (kLibraryCardW + kLibraryGapX);
-                const int y = cur_y + row * kLibraryRowPitch;
-                if (y > H + 20) continue;
+
+        int focus_draw = -1;
+        application::LibraryGridCell focus_cell{};
+        for (int r = scroll_row; r < layout.row_count(); ++r) {
+            const auto &row = layout.rows[static_cast<size_t>(r)];
+            const int row_y = layout.row_y(r, scroll_row);
+            if (row_y >= H + 24) break;
+            if (row.starts_group) {
+                const int hy = layout.row_header_y(r, scroll_row);
+                if (hy >= kLibrarySectionY - 4 && hy < H) {
+                    ui.text_raw(heading_for_group(row.group_index), M, hy, kTypeTitle, muted_color(ui),
+                                Weight::Bold);
+                }
+            }
+            for (int c = 0; c < row.count; ++c) {
+                const int idx = row.start_index + c;
+                const auto cell = layout.cell_for_index(idx, scroll_row);
                 if (idx == focus_idx) {
                     focus_draw = idx;
-                    focus_x = x;
-                    focus_y = y;
+                    focus_cell = cell;
                     continue;
                 }
-                const bool hov = ui.hover(hit::kTitleBase + idx, x, y, kLibraryCardW, kLibraryCardH);
-                home_jump_card_meta(ui, l.titles[static_cast<size_t>(idx)], x, y,
-                                    kLibraryCardW, kLibraryCardH, false, hov, kStage, l.now_epoch, motion, t);
+                const bool hov = ui.hover(hit::kTitleBase + idx, cell.x, cell.y, cell.w, cell.h);
+                home_jump_card_meta(ui, l.titles[static_cast<size_t>(idx)], cell.x, cell.y, cell.w, cell.h,
+                                    false, hov, kStage, meta_now, motion, t);
             }
-            const int rows_in_grp = std::max(1, (grp.count + kLibraryColumns - 1) / kLibraryColumns);
-            cur_y += rows_in_grp * kLibraryRowPitch + 28;
         }
         if (focus_draw >= 0) {
-            ui.hover(hit::kTitleBase + focus_draw, focus_x, focus_y, kLibraryCardW, kLibraryCardH);
-            home_jump_card_meta(ui, l.titles[static_cast<size_t>(focus_draw)], focus_x, focus_y,
-                                kLibraryCardW, kLibraryCardH, true, false, kStage, l.now_epoch, motion, t);
-        }
-    } else {
-        if (is_recent && l.now_epoch > 0) {
-            const char *b = recency_bucket_label(l.titles.front().last_played_epoch, l.now_epoch);
-            ui.text_raw((b && *b) ? b : T("Recently played"), M, kLibrarySectionY, kTypeTitle,
-                        muted_color(ui), Weight::Bold);
-        } else {
-            ui.text(T("My games"), M, kLibrarySectionY, kTypeTitle, muted_color(ui), Weight::Bold);
-        }
-        const int scroll_row = application::grid_scroll_row_for_focus(
-            l.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, kLibraryColumns, visible_rows);
-        const int start = scroll_row * kLibraryColumns;
-        const int end = std::min(n, start + visible_rows * kLibraryColumns);
-        int focus_local = -1;
-        const int64_t meta_now = is_recent ? l.now_epoch : 0;
-        for (int i = start; i < end; i++) {
-            const int row = i / kLibraryColumns;
-            const int col = i % kLibraryColumns;
-            const int x = M + col * (kLibraryCardW + kLibraryGapX);
-            const int y = kLibraryGridY + (row - scroll_row) * kLibraryRowPitch;
-            if (i == focus_idx) {
-                focus_local = i;
-                continue;
-            }
-            const bool hov = ui.hover(hit::kTitleBase + i, x, y, kLibraryCardW, kLibraryCardH);
-            home_jump_card_meta(ui, l.titles[static_cast<size_t>(i)], x, y,
-                                kLibraryCardW, kLibraryCardH, false, hov, kStage, meta_now, motion, t);
-        }
-        if (focus_local >= 0) {
-            const int row = focus_local / kLibraryColumns;
-            const int col = focus_local % kLibraryColumns;
-            const int x = M + col * (kLibraryCardW + kLibraryGapX);
-            const int y = kLibraryGridY + (row - scroll_row) * kLibraryRowPitch;
-            ui.hover(hit::kTitleBase + focus_local, x, y, kLibraryCardW, kLibraryCardH);
-            home_jump_card_meta(ui, l.titles[static_cast<size_t>(focus_local)], x, y,
-                                kLibraryCardW, kLibraryCardH, true, false, kStage, meta_now, motion, t);
+            ui.hover(hit::kTitleBase + focus_draw, focus_cell.x, focus_cell.y, focus_cell.w, focus_cell.h);
+            home_jump_card_meta(ui, l.titles[static_cast<size_t>(focus_draw)], focus_cell.x, focus_cell.y,
+                                focus_cell.w, focus_cell.h, true, false, kStage, meta_now, motion, t);
         }
     }
 
@@ -513,19 +525,14 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     for (int i = 0; i < 6; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));
     hash_text(k, l.query);
-    const int cols = kLibraryColumns;
-    const int visible_rows = library_visible_rows(ui.height(), l.keyboard_open);
+    const application::LibraryGridLayout layout = library_grid_layout(l, ui.height());
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? l.focus - 1 : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
     const int scroll_row =
-        l.keyboard_open
-            ? 0
-            : application::grid_scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, cols,
-                                                     visible_rows);
+        l.keyboard_open ? 0 : layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(scroll_row)));
-    const int start = scroll_row * cols;
-    const int end = std::min(n, start + visible_rows * cols);
-    for (int i = start; i < end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);
+    const auto vis = layout.visible_index_range(scroll_row);
+    for (int i = vis.start; i < vis.end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);
     return k;
 }
 

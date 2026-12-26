@@ -256,9 +256,14 @@ bool App::shell_animating_locked(Screen s, double t) const {
 }
 
 void App::sync_motion_tier_locked() {
-    const bool fluid = settings_.resolve_motion_fluid(platform_.capabilities().supports_fluid_motion);
-    motion_.set_tier(fluid ? ui::MotionTier::Fluid : ui::MotionTier::Minimal);
-    if (!fluid) {
+    ui::MotionTier tier = ui::MotionTier::Full;
+    if (settings_.ui_animations == 1) tier = ui::MotionTier::Full;
+    else if (settings_.ui_animations == 2) tier = ui::MotionTier::Reduced;
+    else if (settings_.ui_animations == 3) tier = ui::MotionTier::Minimal;
+    else tier = platform_.capabilities().supports_fluid_motion ? ui::MotionTier::Full
+                                                               : ui::MotionTier::Reduced;
+    motion_.set_tier(tier);
+    if (tier != ui::MotionTier::Full) {
         prev_hero_tex_ = nullptr;
         home_.prev_hero_art = nullptr;
         home_.hero_blend = 1.0f;
@@ -1317,6 +1322,8 @@ void App::on_key(UiAction k) {
                 break;
             }
             const int menu_count = stream_kind_cloud_ ? 5 : 6;
+            const int dock_base = menu_count;
+            const int dock_last = dock_base + 3;
             const int quit_index = stream_kind_cloud_ ? 4 : 5;
             const int restart_index = stream_kind_cloud_ ? -1 : 4;
             if (k == UiAction::PageUp || k == UiAction::PageDown) {
@@ -1366,7 +1373,9 @@ void App::on_key(UiAction k) {
                 break;
             }
             if (k == UiAction::Up) {
-                if (menu_focus_ == 0) {
+                if (menu_focus_ >= dock_base) {
+                    menu_focus_ = menu_count - 1;
+                } else if (menu_focus_ == 0) {
                     std::lock_guard<std::mutex> lock(m_);
                     stream_social_view_.tab_bar_focused = true;
                     mark_stream_dirty();
@@ -1374,9 +1383,43 @@ void App::on_key(UiAction k) {
                     menu_focus_ = std::max(0, menu_focus_ - 1);
                 }
             } else if (k == UiAction::Down) {
-                menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
+                if (menu_focus_ < menu_count - 1) {
+                    menu_focus_++;
+                } else if (menu_focus_ == menu_count - 1) {
+                    menu_focus_ = dock_base;
+                }
+            } else if (k == UiAction::Left && menu_focus_ >= dock_base) {
+                if (menu_focus_ > dock_base) menu_focus_--;
+            } else if (k == UiAction::Right && menu_focus_ >= dock_base) {
+                if (menu_focus_ < dock_last) menu_focus_++;
             } else if (k == UiAction::Confirm) {
-                if (menu_focus_ == 0) {
+                if (menu_focus_ >= dock_base && menu_focus_ <= dock_last) {
+                    const int dock_idx = menu_focus_ - dock_base;
+                    if (dock_idx == 0) {
+                        {
+                            std::lock_guard<std::mutex> lock(m_);
+                            if (toasts_.empty()) {
+                                toasts_.push("notifications", i18n::tr("No new notifications"),
+                                             clock_.monotonic_ms(), 3000);
+                            } else {
+                                toasts_.clear();
+                            }
+                            menu_open_ = false;
+                            refresh_input_live_locked();
+                        }
+                        sync_stream_toasts(false);
+                        mark_stream_dirty();
+                    } else if (dock_idx == 1) {
+                        enter_pip_browse();
+                        open_controllers();
+                    } else if (dock_idx == 2) {
+                        enter_pip_browse();
+                        open_settings();
+                    } else if (dock_idx == 3) {
+                        stream_confirm_ = 1;
+                        stream_dialog_focus_ = 1;
+                    }
+                } else if (menu_focus_ == 0) {
                     const bool send_xbox_home = !stream_kind_cloud_;
                     {
                         std::lock_guard<std::mutex> lock(m_);

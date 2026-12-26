@@ -145,12 +145,10 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     draw_modal_cta(ui, ix, by, inner_w, bh, hit::kStreamPadLostContinue, T("Continue anyway"), true, true);
 }
 
-void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on, bool local_coop_pending,
+void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                  const std::string &title, bool cloud, int confirm_dialog, int confirm_focus,
                  int remaining_playtime_seconds, int active_tab, const SocialListView *social,
                  const AchievementSummary *game_achievement) {
-    (void)hud_on;
-    (void)logs_on;
     const int W = ui.width(), H = ui.height();
     ui.clear({0, 0, 0, 0});
     const bool modal = confirm_dialog != 0;
@@ -280,55 +278,55 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
         }
     }
 
-    // Bottom quick-action icon dock inside Guide.
+    // Bottom quick-action icon dock inside Guide (all 4 buttons focusable & pointer-interactive).
     ui.fill(px + 24, footer_top, pw - 48, 1, kHairline);
     const Icon footer_icons[4] = {Icon::Bell, Icon::Controller, Icon::Settings, Icon::Power};
+    const int dock_base_focus = cloud ? 5 : 6;
     const int fw = (card_w - 3 * 16) / 4;
     const int fy = footer_top + 16;
     for (int i = 0; i < 4; ++i) {
         const int fx = card_x + i * (fw + 16);
-        ui.rounded(fx, fy, fw, 64, kRadiusIcon, kCard);
-        ui.icon(footer_icons[i], fx + fw / 2, fy + 32, 26, kText);
+        const bool dock_f =
+            active_tab == guide_tab::kPrimary && !tab_bar_focused && focus == dock_base_focus + i;
+        const bool dock_hov = ui.hover(hit::kStreamDockBase + i, fx, fy, fw, 64);
+        ui.rounded(fx, fy, fw, 64, kRadiusIcon, (dock_f || dock_hov) ? kGlassButtonHover : kCard);
+        ui.icon(footer_icons[i], fx + fw / 2, fy + 32, 26, i == 3 ? kDanger : kText);
+        if (dock_f) ds::focus_ring(ui, fx, fy, fw, 64, kRadiusIcon, 1.0f, kFocusRing);
     }
 
     if (modal) {
         ui.set_hover_enabled(true);
-        const char *title_t = confirm_dialog == 1 ? "End session?"
-                              : confirm_dialog == 2 ? "Quit app?"
-                                                    : "Restart Xbox?";
+        const char *title_t =
+            confirm_dialog == 1 ? (cloud ? "End session?" : "Disconnect console?")
+            : confirm_dialog == 2 ? "Quit app?"
+                                  : "Restart Xbox?";
         const char *body =
-            confirm_dialog == 1 ? "This closes the game on the server."
+            confirm_dialog == 1
+                ? (cloud ? "This closes the game on the server."
+                         : "Your console will stay on until you turn it off.")
             : confirm_dialog == 2
                 ? "This ends your stream and closes the app."
                 : "This restarts your console and ends Remote Play. Reconnect once it is back online.";
-        const char *action = confirm_dialog == 1 ? "End" : confirm_dialog == 2 ? "Quit" : "Restart";
+        const char *action =
+            confirm_dialog == 1 ? (cloud ? "End" : "Disconnect")
+            : confirm_dialog == 2 ? "Quit"
+                                  : "Restart";
         const Icon icon = confirm_dialog == 1 ? Icon::Power : confirm_dialog == 2 ? Icon::SignOut : Icon::Reset;
         draw_confirm_modal(ui, title_t, body, action, confirm_focus, icon, confirm_dialog != 3);
     }
 }
 
 void stream_hint(Ui &ui, const std::string &text) {
-    // Minimal top-left floating OpenXCloud Stream Guide pill (zero numeric telemetry).
+    // Minimal top-left floating OpenXCloud Stream Guide pill (zero numeric telemetry, i18n-routed).
+    const char *label = T(text.c_str());
     const int fs = kTypeBody;
-    const int tw = ui.measure(text, fs, Weight::Bold);
+    const int tw = ui.measure(label, fs, Weight::Bold);
     const int x = 32, y = 28, h = 52;
     const int w = std::clamp(56 + tw + 24, 210, 460);
     ui.rounded(x, y, w, h, kRadiusPill, Color{27, 29, 32, 205});
     ui.rounded_outline(x, y, w, h, kRadiusPill, 1, kGlassBorderBright);
     ui.icon(Icon::Brand, x + 30, y + h / 2, 34, kText);
-    fit_text(ui, text, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 16, w - 76, kText, Weight::Bold);
-}
-
-void hud(Ui &ui, const std::vector<std::string> &lines) {
-    // Zero stream telemetry UI policy: never draw performance overlay telemetry pills.
-    (void)ui;
-    (void)lines;
-}
-
-void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
-    // Zero stream telemetry UI policy: never draw raw log overlay during streaming.
-    (void)ui;
-    (void)lines;
+    fit_text(ui, label, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 16, w - 76, kText, Weight::Bold);
 }
 
 // ---------------------------------------------------------------------------------------------

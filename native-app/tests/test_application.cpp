@@ -18,6 +18,7 @@
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/controller_input.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/library_grid_layout.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
@@ -1711,7 +1712,107 @@ static void test_background_write_admission_interleaving() {
     joiner.join();
 }
 
+static void test_library_grid_layout() {
+    using application::LibraryGridLayout;
+    using application::LibraryGridMetrics;
+    using application::RecencyBucket;
+    using application::build_library_grid_layout;
+
+    // 7 Today + 5 Yesterday (n=12, 6 columns, 1080p viewport):
+    // Row 0 = Today [0..5], Row 1 = Today [6], Row 2 = Yesterday [7..11].
+    const int64_t now = 1735170000;
+    std::vector<int64_t> epochs;
+    for (int i = 0; i < 7; ++i) epochs.push_back(now - 3600 - i * 600);
+    for (int i = 0; i < 5; ++i) epochs.push_back(now - 90000 - i * 600);
+
+    LibraryGridMetrics m;
+    m.grouped = true;
+    m.columns = 6;
+    m.origin_x = 80;
+    m.section_y = 355;
+    m.header_h = 48;
+    m.card_w = 280;
+    m.card_h = 280;
+    m.gap_x = 16;
+    m.gap_y = 20;
+    m.group_gap_y = 20;
+    m.viewport_bottom = 1056;
+
+    const LibraryGridLayout layout = build_library_grid_layout(epochs, now, m);
+    CHECK_EQ(layout.item_count, 12);
+    CHECK_EQ(static_cast<int>(layout.groups.size()), 2);
+    CHECK(layout.groups[0].bucket == RecencyBucket::Today);
+    CHECK_EQ(layout.groups[0].start_index, 0);
+    CHECK_EQ(layout.groups[0].count, 7);
+    CHECK_EQ(layout.groups[0].row_count, 2);
+    CHECK(layout.groups[1].bucket == RecencyBucket::Yesterday);
+    CHECK_EQ(layout.groups[1].start_index, 7);
+    CHECK_EQ(layout.groups[1].count, 5);
+    CHECK_EQ(layout.groups[1].row_count, 1);
+    CHECK_EQ(layout.row_count(), 3);
+
+    // Visual row/col mapping keeps Yesterday on its own visual row (row 2, cols 0..4).
+    for (int i = 0; i < 6; ++i) {
+        CHECK_EQ(layout.item_visual_row[static_cast<size_t>(i)], 0);
+        CHECK_EQ(layout.item_col[static_cast<size_t>(i)], i);
+    }
+    CHECK_EQ(layout.item_visual_row[6], 1);
+    CHECK_EQ(layout.item_col[6], 0);
+    for (int i = 7; i < 12; ++i) {
+        CHECK_EQ(layout.item_visual_row[static_cast<size_t>(i)], 2);
+        CHECK_EQ(layout.item_col[static_cast<size_t>(i)], i - 7);
+    }
+
+    // D-pad Down: idx0 -> idx6 -> idx7 (Yesterday, no dead-end).
+    CHECK_EQ(layout.vertical_focus(0, 1), 6);
+    CHECK_EQ(layout.vertical_focus(2, 1), 6);
+    CHECK_EQ(layout.vertical_focus(6, 1), 7);
+    CHECK_EQ(layout.vertical_focus(7, 1), 7);
+
+    // Right from idx6 -> idx7 scrolls cleanly into view and preserves grouped layout (scroll_row > 0).
+    int scroll = 0;
+    scroll = layout.scroll_row_for_focus(scroll, 6);
+    CHECK_EQ(scroll, 0);
+    const int scroll_for_7 = layout.scroll_row_for_focus(scroll, 7);
+    CHECK(scroll_for_7 > 0);
+    const auto cell7 = layout.cell_for_index(7, scroll_for_7);
+    CHECK_EQ(cell7.group_index, 1);
+    CHECK_EQ(cell7.visual_row, 2);
+    CHECK_EQ(cell7.col, 0);
+    CHECK_EQ(cell7.x, m.origin_x);
+    CHECK(cell7.y >= m.section_y);
+    CHECK(cell7.y + cell7.h <= m.viewport_bottom);
+    CHECK_EQ(layout.row_header_y(2, scroll_for_7) + m.header_h, cell7.y);
+
+    // D-pad Up returns cleanly from Yesterday -> Today row 1 -> Today row 0, resetting scroll to 0.
+    CHECK_EQ(layout.vertical_focus(7, -1), 6);
+    CHECK_EQ(layout.vertical_focus(9, -1), 6);
+    CHECK_EQ(layout.vertical_focus(6, -1), 0);
+    CHECK_EQ(layout.vertical_focus(0, -1), -1);
+    CHECK_EQ(layout.scroll_row_for_focus(scroll_for_7, 0), 0);
+
+    // Visible range and next-row prefetch agree with exact grouped rows.
+    const auto vis0 = layout.visible_index_range(0);
+    CHECK_EQ(vis0.start, 0);
+    CHECK_EQ(vis0.end, 7);
+    const auto next0 = layout.next_row_index_range(0);
+    CHECK_EQ(next0.start, 7);
+    CHECK_EQ(next0.end, 12);
+    const auto vis_scrolled = layout.visible_index_range(scroll_for_7);
+    CHECK(vis_scrolled.start <= 7 && vis_scrolled.end == 12);
+
+    // Flat mode (My games) collapses into one group with 2 rows of 6.
+    LibraryGridMetrics flat_m = m;
+    flat_m.grouped = false;
+    const LibraryGridLayout flat = build_library_grid_layout(epochs, now, flat_m);
+    CHECK_EQ(static_cast<int>(flat.groups.size()), 1);
+    CHECK_EQ(flat.row_count(), 2);
+    CHECK_EQ(flat.vertical_focus(0, 1), 6);
+    CHECK_EQ(flat.vertical_focus(1, 1), 7);
+}
+
 int main() {
+    test_library_grid_layout();
     test_social_enrichment();
     test_background_work_policy();
     test_background_write_admission_interleaving();

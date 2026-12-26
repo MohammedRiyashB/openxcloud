@@ -78,8 +78,15 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
 
     stage_bg(ui);
 
+    const bool modal = shell && (shell->overlay != Overlay::None || shell->confirm != kConfirmNone);
     if (d.loading) {
+        if (modal) ui.set_hover_enabled(false);
         draw_detail_loading(ui, shell, t, fluid);
+        if (modal) {
+            ui.set_hover_enabled(true);
+            const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+            draw_shell_overlay(ui, *shell, t, op);
+        }
         return;
     }
 
@@ -96,7 +103,6 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         ui.radial_wash(0, 0, W, 920, 0.65f, 0.25f, 0.50f, 0.65f, kHomeAmbientDefault);
     }
 
-    const bool modal = shell && (shell->overlay != Overlay::None || shell->confirm != kConfirmNone);
     if (modal) ui.set_hover_enabled(false);
 
     // 2. Hero H1 title: 96px Bold bottom-aligned above publisher row (y=456), up to 2 lines.

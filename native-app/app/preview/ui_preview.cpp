@@ -15,7 +15,6 @@
 
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens.hpp"
-#include "core/application/hud_format.hpp"
 #include "core/application/preview_identity.hpp"
 #include "core/application/shell_focus.hpp"
 
@@ -201,7 +200,7 @@ int main(int argc, char *argv[]) {
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"UI animations", "Auto (Full)",
              "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false,
-             ui::Icon::Display, screens::kGroupStreaming, 0, 3},
+             ui::Icon::Display, screens::kGroupStreaming, 0, 4},
             {"Startup sound", "On",
              "Plays a short startup sound during the opening animation.", false,
              ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true},
@@ -491,6 +490,21 @@ int main(int argc, char *argv[]) {
             auto l = base_library;
             l.focus = 10;
             l.saved_focus = 10;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh);
+        }});
+        shots.push_back({"library-recent-grouped-scroll", [&] {
+            screens::LibraryState l = base_library;
+            l.filters = catalog_filter::kRecent;
+            l.now_epoch = 1735170000;
+            l.titles.assign(all_tiles.begin(), all_tiles.begin() + 12);
+            for (int i = 0; i < 7; i++) l.titles[static_cast<size_t>(i)].last_played_epoch = l.now_epoch - 3600 - i * 600;
+            for (int i = 7; i < 12; i++) l.titles[static_cast<size_t>(i)].last_played_epoch = l.now_epoch - 90000 - i * 600;
+            refresh_facet_counts(l);
+            l.focus = 8;  // idx 7 (first Yesterday tile)
+            l.saved_focus = 8;
+            l.scroll_row = 1;
             screens::Shell sh = base_shell;
             sh.header_cursor = screens::shell_focus::kLibrary;
             screens::library(ui, l, sh);
@@ -1041,7 +1055,7 @@ int main(int argc, char *argv[]) {
             screens::home(ui, base_home, sh);
         }});
         shots.push_back({"stream-menu-unified", [&] {
-            screens::stream_menu(ui, 1, false, false, false, false, "Sea of Thieves", true, 0, 1, 2640,
+            screens::stream_menu(ui, 1, false, false, "Sea of Thieves", true, 0, 1, 2640,
                                  screens::guide_tab::kPrimary, &base_social, &base_social.achievements[0]);
         }});
         shots.push_back({"update-available-qr", [&] {
@@ -1093,22 +1107,25 @@ int main(int argc, char *argv[]) {
         }});
 
         shots.push_back({"stream-menu", [&] {
-            screens::stream_menu(ui, 2, false, false, false, false, "Sea of Thieves", true);
+            screens::stream_menu(ui, 2, false, false, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-coop-pending", [&] {
-            screens::stream_menu(ui, 3, false, false, true, true, "Sea of Thieves", true);
+            screens::stream_menu(ui, 3, true, true, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-confirm", [&] {
-            screens::stream_menu(ui, 1, false, false, false, false, "Sea of Thieves", true, 1, 1);
+            screens::stream_menu(ui, 1, false, false, "Sea of Thieves", true, 1, 1);
         }});
         shots.push_back({"stream-menu-quit-confirm", [&] {
-            screens::stream_menu(ui, 4, false, false, false, false, "Sea of Thieves", true, 2, 1);
+            screens::stream_menu(ui, 4, false, false, "Sea of Thieves", true, 2, 1);
         }});
         shots.push_back({"stream-menu-remote", [&] {
-            screens::stream_menu(ui, 0, false, false, false, false, "Living Room", false);
+            screens::stream_menu(ui, 0, false, false, "Living Room", false);
+        }});
+        shots.push_back({"stream-menu-remote-disconnect-confirm", [&] {
+            screens::stream_menu(ui, 1, false, false, "Living Room", false, 1, 1);
         }});
         shots.push_back({"stream-menu-restart-confirm", [&] {
-            screens::stream_menu(ui, 4, false, false, false, false, "Living Room", false, 3, 1);
+            screens::stream_menu(ui, 4, false, false, "Living Room", false, 3, 1);
         }});
         shots.push_back({"stream-hint", [&] {
             clear_transparent(ui);

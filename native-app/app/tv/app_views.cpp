@@ -224,6 +224,13 @@ void App::rebuild_home_tiles_locked() {
     normalize_shell_focus_locked();
 }
 
+// With m_ held: single-source grouped/flat Library grid layout matching draw & hit-testing.
+application::LibraryGridLayout App::library_grid_layout_locked() const {
+    screens::LibraryState copy = library_;
+    if (copy.now_epoch <= 0) copy.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+    return screens::library_grid_layout(copy, ui_.height());
+}
+
 // With m_ held: rebuild Library results from AND-combined filters and the inline query.
 void App::apply_filter_locked() {
     std::string focused_id;
@@ -264,12 +271,12 @@ void App::apply_filter_locked() {
             library_.saved_focus = library_.focus;
         }
     }
+    library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
     if (n == 0 || library_.focus < 1 || library_.keyboard_open) {
         library_.scroll_row = 0;
     } else {
-        const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-        library_.scroll_row = application::grid_scroll_row_for_focus(
-            library_.scroll_row, library_.focus - 1, n, screens::kLibraryColumns, visible_rows);
+        const auto layout = library_grid_layout_locked();
+        library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, library_.focus - 1);
     }
 }
 
@@ -357,19 +364,19 @@ void App::open_library_locked(bool search_ready) {
     shell_.header_focused = false;
     shell_.header_cursor = search_ready ? screens::shell_focus::kSearch : screens::shell_focus::kLibrary;
     const int n = static_cast<int>(library_titles_.size());
+    library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
     if (search_ready) {
         library_.focus = screens::kLibraryFocusSearch;
         library_.keyboard_open = true;
-        library_.key_focus = std::clamp(library_.key_focus, 0, 30);
+        library_.key_focus = std::clamp(library_.key_focus, 0, 39);
         library_.scroll_row = 0;
     } else {
         library_.keyboard_open = false;
         library_.focus = n > 0 ? std::clamp(std::max(1, library_.saved_focus), 1, n)
                                : screens::kLibraryFocusFilters;
         if (n > 0) {
-            const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-            library_.scroll_row = application::grid_scroll_row_for_focus(
-                library_.scroll_row, library_.focus - 1, n, screens::kLibraryColumns, visible_rows);
+            const auto layout = library_grid_layout_locked();
+            library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, library_.focus - 1);
         } else {
             library_.scroll_row = 0;
         }

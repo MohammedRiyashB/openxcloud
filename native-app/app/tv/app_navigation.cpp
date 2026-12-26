@@ -572,26 +572,24 @@ void App::library_key(UiAction k) {
             toggle_library_facet_locked(l.filter_cursor);
         } else if (k == UiAction::Down) {
             if (n > 0) {
+                l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
                 l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
                 l.saved_focus = l.focus;
-                const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-                l.scroll_row = application::grid_scroll_row_for_focus(
-                    l.scroll_row, l.focus - 1, n, screens::kLibraryColumns, visible_rows);
+                const auto layout = library_grid_layout_locked();
+                l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
             }
         }
         return;
     }
     if (l.focus >= 1 && l.focus <= n) {
+        l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
         const int idx = l.focus - 1;
-        const int cols = screens::kLibraryColumns;
-        const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+        const auto layout = library_grid_layout_locked();
         auto sync_scroll = [&] {
-            l.scroll_row = application::grid_scroll_row_for_focus(
-                l.scroll_row, l.focus - 1, n, cols, visible_rows);
+            l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
         };
         if (k == UiAction::PageUp || k == UiAction::PageDown) {
-            const auto step = application::grid_page_step(
-                idx, n, cols, visible_rows, l.scroll_row, k == UiAction::PageDown ? 1 : -1);
+            const auto step = layout.page_step(idx, l.scroll_row, k == UiAction::PageDown ? 1 : -1);
             l.focus = step.focus_index + 1;
             l.saved_focus = l.focus;
             l.scroll_row = step.scroll_row;
@@ -613,7 +611,7 @@ void App::library_key(UiAction k) {
                 }
                 break;
             case UiAction::Up: {
-                const int target = application::grid_vertical_focus(idx, n, cols, -1);
+                const int target = layout.vertical_focus(idx, -1);
                 if (target >= 0) {
                     l.focus = target + 1;
                     l.saved_focus = l.focus;
@@ -626,7 +624,7 @@ void App::library_key(UiAction k) {
                 break;
             }
             case UiAction::Down: {
-                const int target = application::grid_vertical_focus(idx, n, cols, 1);
+                const int target = layout.vertical_focus(idx, 1);
                 if (target >= 0 && target != idx) {
                     l.focus = target + 1;
                     l.saved_focus = l.focus;

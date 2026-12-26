@@ -10,6 +10,7 @@
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/tokens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
+#include "core/application/library_grid_layout.hpp"
 #include "core/domain/catalog.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/game.hpp"
@@ -238,6 +239,7 @@ struct LibraryState {
 };
 void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false,
              ui::MotionState *motion = nullptr, double t = 0.0);
+application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h);
 
 struct ConsolesState {
     std::vector<ConsoleTile> consoles;
@@ -324,17 +326,13 @@ void idle_warning(ui::Ui &ui, int seconds);
 void controller_disconnected_overlay(ui::Ui &ui, bool hint_pad = false);
 // Pre-flight modal shown before launch when no physical controller is connected.
 void controller_preflight_modal(ui::Ui &ui, int focus, bool hint_pad = false);
-// confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
-void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on,
+// confirm_dialog: 0 = none, 1 = end session/disconnect, 2 = quit app, 3 = restart Xbox (Remote Play).
+void stream_menu(ui::Ui &ui, int focus, bool local_coop_on,
                  bool local_coop_pending, const std::string &title = "", bool cloud = true,
                  int confirm_dialog = 0, int confirm_focus = 1, int remaining_playtime_seconds = 0,
                  int active_tab = guide_tab::kPrimary, const SocialListView *social = nullptr,
                  const AchievementSummary *game_achievement = nullptr);
-// Transparent on-stream log overlay (caller clears to transparent first).
-void log_overlay(ui::Ui &ui, const std::vector<std::string> &lines);
 void stream_hint(ui::Ui &ui, const std::string &text);
-// Transparent overlay (caller clears to transparent first): performance statistics box.
-void hud(ui::Ui &ui, const std::vector<std::string> &lines);
 
 // Floating bottom-right video window while browsing with a live session (PiP).
 struct PipRect {
@@ -403,6 +401,7 @@ constexpr int kStreamTabBase = 435;          // + In-Stream Guide tab (435..437)
 constexpr int kConsolesRefresh = 440;        // Consoles empty onboarding / Connect a console card
 constexpr int kHomeRecentlyPlayed = 441;     // Home 6th "Recently played" collage tile
 constexpr int kBusyGuide = 442;              // Provisioning top-left frosted Guide button
+constexpr int kStreamDockBase = 444;         // + In-Stream Guide bottom quick-action dock (444..447)
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -421,7 +420,7 @@ static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose
                   kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
                   kGuideClose != kProfileClose,
               "overlay dismiss/close hit ids must be unique");
-static_assert(kTitleBase > kBusyGuide, "title hit range must stay above fixed controls");
+static_assert(kTitleBase > kStreamDockBase + 4, "title hit range must stay above fixed controls");
 static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
               "console hit range must not alias title hit range");
 static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");

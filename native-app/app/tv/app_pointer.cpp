@@ -376,13 +376,12 @@ void App::dispatch_pointer(int hit_id) {
             if (hit_id >= kTitleBase && hit_id < kTitleBase + screens::hit::kTitleCapacity) {
                 const int i = hit_id - kTitleBase;
                 if (i >= 0 && i < static_cast<int>(library_titles_.size())) {
+                    library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
                     library_.focus = i + 1;
                     library_.saved_focus = i + 1;
                     library_.keyboard_open = false;
-                    const int visible_rows = screens::library_visible_rows(ui_.height(), false);
-                    library_.scroll_row = application::grid_scroll_row_for_focus(
-                        library_.scroll_row, i, static_cast<int>(library_titles_.size()),
-                        screens::kLibraryColumns, visible_rows);
+                    const auto layout = library_grid_layout_locked();
+                    library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, i);
                     Game t = library_titles_[static_cast<size_t>(i)];
                     lock.unlock();
                     open_game_detail(t);
@@ -420,10 +419,13 @@ void App::dispatch_pointer(int hit_id) {
                 if (hit_id == kDialogConfirm) {
                     update_dialog_focus_ = 0;
                     settings_key_locked(UiAction::Confirm, lock);
-                } else if (hit_id == kDialogCancel &&
-                           screens::update_dialog::two_buttons(update_dialog_)) {
-                    update_dialog_focus_ = 1;
-                    settings_key_locked(UiAction::Confirm, lock);
+                } else if (hit_id == kDialogCancel) {
+                    if (screens::update_dialog::two_buttons(update_dialog_)) {
+                        update_dialog_focus_ = 1;
+                        settings_key_locked(UiAction::Confirm, lock);
+                    } else {
+                        close_update_dialog_locked();
+                    }
                 }
                 return;
             }
@@ -540,6 +542,15 @@ void App::dispatch_pointer(int hit_id) {
                 switch_stream_menu_tab_locked(hit_id - kStreamTabBase);
                 stream_social_view_.tab_bar_focused = false;
                 mark_stream_dirty();
+                return;
+            }
+            if (hit_id >= kStreamDockBase && hit_id < kStreamDockBase + 4) {
+                const int menu_count = stream_kind_cloud_ ? 5 : 6;
+                stream_menu_tab_ = screens::guide_tab::kPrimary;
+                menu_focus_ = menu_count + (hit_id - kStreamDockBase);
+                stream_social_view_.tab_bar_focused = false;
+                lock.unlock();
+                on_key(UiAction::Confirm);
                 return;
             }
             if (stream_menu_tab_ != screens::guide_tab::kPrimary) return;

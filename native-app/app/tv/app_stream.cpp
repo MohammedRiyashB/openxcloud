@@ -71,17 +71,11 @@ void App::resume_session() {
             pip_paused_ = false;
             stream_idle_kick_ = 0;
             drew_transparent_ = false;
-            drew_hud_ = false;
-            drew_log_ = false;
             drew_stream_hint_ = false;
             stream_started_ = {};
-            drawn_hud_lines_.clear();
-            hud_lines_.clear();
-            drawn_log_lines_.clear();
             drawn_toast_lines_.clear();
             stream_toast_lines_.clear();
             stream_toast_deadline_ms_ = -1;
-            last_hud_ = {};
             last_stats_ = std::chrono::steady_clock::now();
             // Arm the sink before resuming the stream so the resume keyframe request is ready.
             if (paused) sink_.set_background(false);
@@ -1121,10 +1115,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     stream_toast_lines_.clear();
     stream_toast_deadline_ms_ = -1;
     drew_stream_hint_ = false;
-    hud_lines_.clear();
-    drawn_hud_lines_.clear();
     drawn_toast_lines_.clear();
-    last_hud_ = {};
     // Starting a stream suspends non-game shell background refresh.
     suspend_background_work();
     bool cancelled = false;
@@ -1402,48 +1393,6 @@ void App::sync_stream_toasts(bool advance) {
     stream_toast_deadline_ms_ = remaining >= 0 ? steady_now_ms() + remaining : -1;
 }
 
-void App::update_hud() {
-    if (!stream_) return;
-    auto now = std::chrono::steady_clock::now();
-    if (last_hud_.time_since_epoch().count() == 0) {
-        auto initial = stream_adapter_.stats_snapshot();
-        last_hud_ = now;
-        hud_prev_frames_ = initial.video_frames;
-        hud_prev_bytes_ = initial.video_bytes;
-        return;
-    }
-    double dt = std::chrono::duration<double>(now - last_hud_).count();
-    auto s = stream_adapter_.stats_snapshot();
-    uint64_t frames = s.video_frames, bytes = s.video_bytes;
-    double fps = dt > 0.05 ? (frames - hud_prev_frames_) / dt : 0;
-    double mbps = dt > 0.05 ? (bytes - hud_prev_bytes_) * 8.0 / dt / 1e6 : 0;
-    last_hud_ = now;
-    hud_prev_frames_ = frames;
-    hud_prev_bytes_ = bytes;
-    const int requested_w = s.requested_width ? static_cast<int>(s.requested_width) : stream_width_.load();
-    const int requested_h = s.requested_height ? static_cast<int>(s.requested_height) : stream_height_.load();
-    const bool have_delivered = s.delivered_resolution_valid;
-    const uint32_t delivered_w = s.delivered_width;
-    const uint32_t delivered_h = s.delivered_height;
-    application::HudInputs in;
-    in.stats = std::move(s);
-    in.cloud = stream_kind_cloud_;
-    in.width = requested_w;
-    in.height = requested_h;
-    if (have_delivered) {
-        in.delivered_width = delivered_w;
-        in.delivered_height = delivered_h;
-    }
-    in.fps_tenths = static_cast<uint32_t>(std::max(0.0, fps) * 10.0 + 0.5);
-    in.mbps_tenths = static_cast<uint32_t>(std::max(0.0, mbps) * 10.0 + 0.5);
-    in.decoded_frames = sink_.fed();
-    in.decoder_errors = sink_.errors();
-    const uint64_t dropped = sink_.audio_dropped();
-    in.audio_dropped_ms_tenths = static_cast<uint32_t>((dropped * 10 + 24) / 48);
-    in.audio_feed_errors = sink_.audio_feed_errors();
-    hud_lines_ = application::format_hud_lines(in, &i18n::tr);
-}
-
 // Main thread only, with the worker finished or not touching the stream.
 void App::service_stream_pad_watch() {
     bool changed = false;
@@ -1500,16 +1449,10 @@ void App::stop_stream() {
     stream_started_ = {};
     stream_toast_lines_.clear();
     stream_toast_deadline_ms_ = -1;
-    hud_lines_.clear();
-    drawn_hud_lines_.clear();
-    drawn_log_lines_.clear();
     drawn_toast_lines_.clear();
-    drew_hud_ = false;
-    drew_log_ = false;
     drew_transparent_ = false;
     drew_stream_hint_ = false;
     drew_idle_ = 0;
-    last_hud_ = {};
     session_overlay_ = false;
     pip_live_ = false;
     pip_paused_ = false;

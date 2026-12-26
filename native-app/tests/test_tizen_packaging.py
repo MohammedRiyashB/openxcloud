@@ -74,7 +74,7 @@ def check_config():
     assert app_id.startswith(package_id + ".") and re.fullmatch(r"[A-Za-z0-9]+\.[A-Za-z0-9]+", app_id)
 
     profile = root.find(f"{{{TIZEN_NS}}}profile")
-    assert profile is not None and profile.attrib.get("name") == "tizen"
+    assert profile is not None and profile.attrib.get("name") == "tv-samsung"
 
     access = root.find(f"{{{WIDGET_NS}}}access")
     assert access is not None and access.attrib.get("origin") == "*" and access.attrib.get("subdomains") == "true", (

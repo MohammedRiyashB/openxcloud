@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Samsung Tizen sign-in no longer fails before showing the device code on real TVs:
+  Tizen Sockets are now detected on the background pthread Worker that performs HTTP
+  (`tizentvwasm.SocketsManager` + `HostResolverSync`) instead of the browser main thread,
+  with Samsung's main-thread socket host bindings disabled and a gated direct Tizen TV
+  `fetch()` fallback when native Worker sockets are unavailable. Packaging now requires the
+  preloaded `xcloud-tizen.data` assets and the widget uses the Samsung TV `tv-samsung` profile.
+
 ## [1.0.0] - 2026-12-26
 
 ### Changed

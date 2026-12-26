@@ -73,10 +73,10 @@ struct Settings : SettingsState {
         return kResolutions[std::clamp(resolution, 1, 2)];
     }
     std::string ui_animations_label(bool fluid_motion) const {
-        if (ui_animations == 1) return i18n::tr("Smooth");
+        if (ui_animations == 1) return i18n::tr("Full");
         if (ui_animations == 2) return i18n::tr("Reduced");
         return std::string(i18n::tr("Auto")) + " (" +
-               std::string(i18n::tr(fluid_motion ? "Smooth" : "Reduced")) + ")";
+               std::string(i18n::tr(fluid_motion ? "Full" : "Reduced")) + ")";
     }
     std::vector<screens::SettingRow> rows(bool modern, bool bluetooth_pairing,
                                           const std::string &current_region = "",
@@ -106,10 +106,8 @@ struct Settings : SettingsState {
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
             {"Prefer IPv6", prefer_ipv6 ? "On" : "Off",
              "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
-            {"Performance HUD", hud ? "On" : "Off",
-             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"UI animations", ui_animations_label(supports_fluid_motion),
-             "Auto uses smooth transitions on modern TVs and reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
+             "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Startup sound", startup_sound ? "On" : "Off",
              "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",

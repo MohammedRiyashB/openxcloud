@@ -68,6 +68,8 @@ $cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" 
     "$here/adapters/ui/sdl/screens_overlays.cpp" \
     "$here/adapters/ui/sdl/screens_signin.cpp" \
     "$here/adapters/ui/sdl/ui.cpp" \
+    "$here/adapters/ui/sdl/brand_logo_data.cpp" \
+    "$here/adapters/ui/sdl/fluent_icons_data.cpp" \
     "$here/adapters/ui/sdl/i18n.cpp" \
     "$here/core/application/update_check.cpp" \
     "$qr" $cflags -o "$bin" $libs

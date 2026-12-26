@@ -225,10 +225,10 @@ void App::dispatch_pointer(int hit_id) {
         cur == Screen::GameDetail) {
         std::unique_lock<std::mutex> lock(m_);
         if (preflight_state_.open) {
-            if (hit_id == kPreflightConnect) {
+            if (hit_id == kPreflightContinue) {
                 preflight_state_.focus = 0;
                 shell_modal_key_locked(UiAction::Confirm, lock);
-            } else if (hit_id == kPreflightContinue) {
+            } else if (hit_id == kPreflightConnect) {
                 preflight_state_.focus = 1;
                 shell_modal_key_locked(UiAction::Confirm, lock);
             } else if (hit_id == kPreflightClose) {
@@ -357,7 +357,7 @@ void App::dispatch_pointer(int hit_id) {
                 shell_.header_focused = false;
                 library_.focus = screens::kLibraryFocusSearch;
                 library_.keyboard_open = true;
-                library_.key_focus = std::clamp(library_.key_focus, 0, 30);
+                library_.key_focus = std::clamp(library_.key_focus, 0, 39);
                 return;
             }
             if (hit_id == kSearchClear) {
@@ -490,6 +490,10 @@ void App::dispatch_pointer(int hit_id) {
             }
             return;
         }
+        case Screen::Busy: {
+            if (hit_id == kBusyGuide) on_key(UiAction::Back);
+            return;
+        }
         case Screen::Error: {
             std::unique_lock<std::mutex> lock(m_);
             if (hit_id == kErrorOk) {
@@ -539,7 +543,7 @@ void App::dispatch_pointer(int hit_id) {
                 return;
             }
             if (stream_menu_tab_ != screens::guide_tab::kPrimary) return;
-            const int menu_count = stream_kind_cloud_ ? 7 : 8;
+            const int menu_count = stream_kind_cloud_ ? 5 : 6;
             if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + menu_count) {
                 menu_focus_ = hit_id - kStreamItemBase;
                 stream_social_view_.tab_bar_focused = false;

@@ -10,6 +10,24 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Integrated the full C++17 + SDL2 XDS TV UI system across every post-boot screen (Top Shell
+  Header, Home, Library, Search with 280x420 portrait posters and 40-key TV on-screen keyboard,
+  Remote Play, Game Detail, "Let's get ready" controller preflight modal, Cloud and Remote Play
+  provisioning launch screens with white comet-glow progress bar and focusable Guide button,
+  Home and in-stream Guide drawers, right-anchored Profile sheet, two-pane Settings with live
+  PiP clearance and scannable Update Available QR modal, Sign-In, Controllers, Idle Warning,
+  and Error) on `#060709` XDS surfaces while preserving OpenXCloud's `#000000` OLED `BootIntro`
+  and procedural startup chime intact.
+- Compiled 29 MIT-licensed Microsoft Fluent UI System Icons and the 256x256 OpenXCloud Arched
+  Cloud X brand mark directly into `xc_ui_sdl` (zero new runtime dependencies; attribution and
+  license added to `THIRD_PARTY_NOTICES.md` and `licenses/MIT-fluentui-system-icons.txt`),
+  paired with clean-room SDF console silhouettes, monochrome `GAME PASS` / `EA Play` / `U+`
+  badges, analytical SDF rounded focus halos, Bayer-dithered radial washes, shimmer loading
+  skeletons, 7 measured XDS spring curves, a strict `<= 22` active artwork texture cap, and
+  9-language UI translations.
+- Removed all stream telemetry UI surfaces (Performance HUD toggle/overlay, live stream
+  telemetry pills, and in-stream session log overlay) while retaining the opt-in local
+  diagnostics harness and `Screen::Error` diagnostic logs.
 - 1:1 Xbox TV (XDS) UI parity across Home, Top Header, Guide, Profile, Library, Search,
   Remote Play, Game Detail, "Let's get ready" pre-flight modal, Cloud/Remote Play launch,
   Settings, Sign-In, Controllers, and Error screens: pure `#000000` OLED stage, pure white

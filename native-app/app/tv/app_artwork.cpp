@@ -83,7 +83,7 @@ std::string App::home_hero_product_id_locked() const {
 
 std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
     std::vector<ArtNeed> needs;
-    const size_t max_textures = platform_.capabilities().modern_decoder ? 36 : 22;
+    const size_t max_textures = static_cast<size_t>(ui::tok::kMaxActiveArtworkTextures);
     auto has = [&](const std::string &pid, bool hero) {
         for (const auto &n : needs)
             if (n.product_id == pid && n.hero == hero) return true;
@@ -232,7 +232,7 @@ void App::refresh_art_pointers_locked() {
 }
 
 void App::evict_art_locked() {
-    const size_t max_textures = platform_.capabilities().modern_decoder ? 36 : 22;
+    const size_t max_textures = static_cast<size_t>(ui::tok::kMaxActiveArtworkTextures);
     if (art_tex_.size() <= max_textures) return;
     auto keep = visible_art_keys_locked();
     while (art_tex_.size() > max_textures) {

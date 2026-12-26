@@ -153,8 +153,8 @@ void App::draw(App::Screen screen, double t) {
             drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
             drew_stream_hint_ = pad_draw.next_drew_stream_hint;
         }
-        bool want_hud = settings_.hud != 0;
-        bool want_logs = settings_.logs != 0;
+        const bool want_hud = false;
+        const bool want_logs = false;
         if (!want_hud && !want_logs && !have_toasts) {
             auto now = std::chrono::steady_clock::now();
             bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
@@ -164,7 +164,7 @@ void App::draw(App::Screen screen, double t) {
                     !drawn_toast_lines_.empty()) {
                     ui_.begin_frame();
                     ui_.clear({0, 0, 0, 0});
-                    screens::stream_hint(ui_, "EXIT / hold Guide: menu");
+                    screens::stream_hint(ui_, stream_kind_cloud_ ? "Cloud Gaming" : "Remote Play");
                     screens::preview_watermark(ui_);
                     capture_pending_ui_screenshot(screen);
                     SDL_RenderPresent(ui_.renderer());
@@ -378,6 +378,8 @@ void App::draw(App::Screen screen, double t) {
             ctx.console_type = busy_meta_.console_type;
             ctx.fluid = motion_.is_fluid(t);
             ctx.hint_pad = shell_.hint_pad;
+            ctx.remaining_playtime_seconds = stream_remaining_playtime_s_;
+            ctx.guide_focused = true;
             const ui::LaunchProgress progress =
                 ui::evaluate_launch_progress(ctx.is_remote_play, title, detail, ctx.queue_detail);
             ctx.progress = progress.progress;

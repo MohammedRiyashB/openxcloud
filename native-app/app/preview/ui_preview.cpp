@@ -199,11 +199,8 @@ int main(int argc, char *argv[]) {
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
             {"Prefer IPv6", "Off", "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
-            {"Performance HUD", "On",
-             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.",
-             false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
-            {"UI animations", "Auto (Smooth)",
-             "Auto uses smooth transitions on modern TVs and reduced motion on legacy TVs.", false,
+            {"UI animations", "Auto (Full)",
+             "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false,
              ui::Icon::Display, screens::kGroupStreaming, 0, 3},
             {"Startup sound", "On",
              "Plays a short startup sound during the opening animation.", false,
@@ -274,6 +271,38 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"boot-intro-preview-end", [&] {
             screens::boot_intro(ui, 2.50, true);
+        }});
+        shots.push_back({"home-loading", [&] {
+            screens::Home h = base_home;
+            h.loading = true;
+            screens::home(ui, h, base_shell, false, nullptr, 0.35);
+        }});
+        shots.push_back({"library-loading", [&] {
+            screens::LibraryState l = base_library;
+            l.loading = true;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh, false, nullptr, 0.35);
+        }});
+        shots.push_back({"search-loading", [&] {
+            screens::LibraryState l = base_library;
+            l.search_mode = true;
+            l.loading = true;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kSearch;
+            screens::library(ui, l, sh, false, nullptr, 0.35);
+        }});
+        shots.push_back({"consoles-loading", [&] {
+            screens::ConsolesState c = base_consoles;
+            c.loading = true;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kConsoles;
+            screens::consoles(ui, c, sh, false, nullptr, 0.35);
+        }});
+        shots.push_back({"game-detail-loading", [&] {
+            screens::GameDetailState d;
+            d.loading = true;
+            screens::game_detail(ui, d, nullptr, 0.35, &base_shell);
         }});
         shots.push_back({"home", [&] {
             screens::Shell sh = base_shell;
@@ -627,30 +656,30 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-deadzone-4pct", [&] {
             auto rows = settings_rows;
-            rows[12].value = "4%";
-            rows[12].value_index = 1;
+            rows[14].value = "4%";
+            rows[14].value_index = 1;
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 14;
             v.category = screens::kGroupInput;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-account", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-update-auto", [&] {
             auto rows = settings_rows;
-            rows[14].value = "On";
+            rows[16].value = "On";
             screens::SettingsState v;
-            v.focus = 14;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-confirm", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 18;
             v.category = screens::kGroupAccount;
             v.confirm_action = 2;
             v.dialog_focus = 1;
@@ -658,7 +687,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-checking", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kChecking;
             v.update_dialog_focus = 0;
@@ -667,7 +696,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-up-to-date", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kUpToDate;
             v.update_dialog_focus = 0;
@@ -676,7 +705,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-available", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -685,7 +714,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-error", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kNetworkError;
             v.update_dialog_focus = 1;
@@ -693,7 +722,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-browser-error", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kBrowserError;
             v.update_dialog_focus = 0;
@@ -701,7 +730,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-server-error", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kServerError;
             v.update_dialog_focus = 0;
@@ -710,7 +739,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.toast_height = screens::toast_overlay_height(ui, toasts, false);
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
@@ -727,7 +756,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-pip-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.pip = true;
             v.toast_height = screens::toast_overlay_height(ui, toasts, true);
@@ -740,7 +769,7 @@ int main(int argc, char *argv[]) {
         {
             static const char *const locales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
             static const char *const cat_ids[] = {"audio", "streaming", "input", "account"};
-            static const int cat_focus[] = {2, 8, 10, 13};
+            static const int cat_focus[] = {2, 8, 10, 15};
             for (const char *locale : locales) {
                 for (int cat = 0; cat < screens::kSettingCategories; cat++) {
                     const std::string lang = locale;
@@ -763,9 +792,9 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-auto-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      auto rows = settings_rows;
-                                     rows[14].value = i18n::tr("On");
+                                     rows[16].value = i18n::tr("On");
                                      screens::SettingsState v;
-                                     v.focus = 14;
+                                     v.focus = 16;
                                      v.category = screens::kGroupAccount;
                                      screens::settings(ui, rows, v, &base_home, &base_shell);
                                      i18n::set_language("en");
@@ -773,7 +802,7 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-available-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      screens::SettingsState v;
-                                     v.focus = 13;
+                                     v.focus = 15;
                                      v.category = screens::kGroupAccount;
                                      v.update_dialog = screens::update_dialog::kAvailable;
                                      v.update_dialog_focus = 0;
@@ -865,7 +894,7 @@ int main(int argc, char *argv[]) {
             d.pad_present = true;
             d.pad_name = "Xbox Wireless Controller";
             d.hint_pad = true;
-            screens::game_detail(ui, d);
+            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
         }});
         shots.push_back({"game-detail-unavailable", [&] {
             screens::GameDetailState d;
@@ -881,7 +910,7 @@ int main(int argc, char *argv[]) {
             d.focus = screens::detail_focus::kBack;
             d.pad_present = false;
             d.hint_pad = false;
-            screens::game_detail(ui, d);
+            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
         }});
         shots.push_back({"controller-preflight", [&] {
             screens::Shell sh = base_shell;
@@ -893,9 +922,10 @@ int main(int argc, char *argv[]) {
             screens::BusyContext ctx;
             ctx.hero_art = all_tiles[0].hero_art;
             ctx.display_name = "Sea of Thieves";
-            ctx.progress = 0.48f;
+            ctx.progress = 0.62f;
             ctx.step_index = 3;
             ctx.step_count = 5;
+            ctx.guide_focused = true;
             screens::busy(ui, "Starting cloud session", "Provisioning your cloud session", 0.45, {}, &ctx);
         }});
         shots.push_back({"connecting-queue", [&] {
@@ -906,6 +936,8 @@ int main(int argc, char *argv[]) {
             ctx.progress = 0.27f;
             ctx.step_index = 2;
             ctx.step_count = 5;
+            ctx.remaining_playtime_seconds = 300;
+            ctx.guide_focused = true;
             screens::busy(ui, "Waiting in queue\xE2\x80\xA6", "", 0.45, {}, &ctx);
         }});
         shots.push_back({"connecting-remote-play", [&] {
@@ -916,6 +948,7 @@ int main(int argc, char *argv[]) {
             ctx.progress = 0.45f;
             ctx.step_index = 2;
             ctx.step_count = 4;
+            ctx.guide_focused = true;
             screens::busy(ui, "Connecting to your Xbox", "", 0.75, {}, &ctx);
         }});
         shots.push_back({"connecting-hero-logs", [&] {
@@ -984,6 +1017,13 @@ int main(int argc, char *argv[]) {
         };
         application::apply_preview_identity(base_social.friends);
 
+        shots.push_back({"home-guide-achievements-loading", [&] {
+            screens::Shell sh = base_shell;
+            sh.overlay = screens::Overlay::Guide;
+            sh.guide_tab = screens::guide_tab::kAchievements;
+            sh.social.achievements_loading = true;
+            screens::home(ui, base_home, sh, false, nullptr, 0.35);
+        }});
         shots.push_back({"home-guide-achievements", [&] {
             screens::Shell sh = base_shell;
             sh.overlay = screens::Overlay::Guide;
@@ -1001,12 +1041,12 @@ int main(int argc, char *argv[]) {
             screens::home(ui, base_home, sh);
         }});
         shots.push_back({"stream-menu-unified", [&] {
-            screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true, 0, 1, 2640,
+            screens::stream_menu(ui, 1, false, false, false, false, "Sea of Thieves", true, 0, 1, 2640,
                                  screens::guide_tab::kPrimary, &base_social, &base_social.achievements[0]);
         }});
         shots.push_back({"update-available-qr", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -1049,74 +1089,30 @@ int main(int argc, char *argv[]) {
             d.pad_present = true;
             d.pad_name = "Xbox Wireless Controller";
             d.hint_pad = true;
-            screens::game_detail(ui, d);
+            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
         }});
 
         shots.push_back({"stream-menu", [&] {
-            screens::stream_menu(ui, 2, true, false, false, false, "Sea of Thieves", true);
+            screens::stream_menu(ui, 2, false, false, false, false, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-coop-pending", [&] {
-            screens::stream_menu(ui, 5, true, false, true, true, "Sea of Thieves", true);
+            screens::stream_menu(ui, 3, false, false, true, true, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-confirm", [&] {
-            screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true, 1, 1);
+            screens::stream_menu(ui, 1, false, false, false, false, "Sea of Thieves", true, 1, 1);
         }});
         shots.push_back({"stream-menu-quit-confirm", [&] {
-            screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", true, 2, 1);
+            screens::stream_menu(ui, 4, false, false, false, false, "Sea of Thieves", true, 2, 1);
         }});
         shots.push_back({"stream-menu-remote", [&] {
-            screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", false);
+            screens::stream_menu(ui, 0, false, false, false, false, "Living Room", false);
         }});
         shots.push_back({"stream-menu-restart-confirm", [&] {
-            screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", false, 3, 1);
+            screens::stream_menu(ui, 4, false, false, false, false, "Living Room", false, 3, 1);
         }});
         shots.push_back({"stream-hint", [&] {
             clear_transparent(ui);
-            screens::stream_hint(ui, "EXIT / hold Guide: menu");
-        }});
-        shots.push_back({"hud", [&] {
-            clear_transparent(ui);
-            application::HudInputs in;
-            in.cloud = true;
-            in.width = 1920;
-            in.height = 1080;
-            in.fps_tenths = 600;
-            in.mbps_tenths = 148;
-            in.decoded_frames = 4198;
-            in.decoder_errors = 0;
-            in.audio_dropped_ms_tenths = 0;
-            in.audio_feed_errors = 0;
-            in.stats.region = "weu";
-            in.stats.video_codec = "H.264 Main L4.2";
-            in.stats.backend = "ndl-webos5";
-            in.stats.rtt_valid = true;
-            in.stats.rtt_ms = 24;
-            in.stats.effective_cap_kbps = 15000;
-            in.stats.cap_reason = CapReason::Auto;
-            in.stats.window.window_ms = 3000;
-            in.stats.window.arrival_packets = 300;
-            in.stats.window.packets = 300;
-            in.stats.window.max_gap_ms = 18;
-            in.stats.window.p95_gap_ms = 12;
-            in.stats.window.jitter_ms = 2;
-            in.stats.window.loss_permille = 0;
-            in.stats.receive_buffer_kib = 1024;
-            in.stats.recovery.packets = 6200;
-            in.stats.recovery.recovered = 0;
-            in.stats.recovery.rtx = 0;
-            in.stats.recovery.nacks = 0;
-            in.stats.recovery.plis = 0;
-            in.stats.keyframes = 12;
-            in.stats.keyframe_age_valid = true;
-            in.stats.keyframe_age_ms = 1234;
-            in.stats.reorder_buffer = 0;
-            in.stats.pending_missing = 0;
-            in.stats.frame_queue = 0;
-            screens::hud(ui, application::format_hud_lines(in, nullptr));
-        }});
-        shots.push_back({"log-overlay", [&] {
-            clear_transparent(ui);
-            screens::log_overlay(ui, logs);
+            screens::stream_hint(ui, "Cloud Gaming");
         }});
 
         for (auto &[name, draw] : shots) {

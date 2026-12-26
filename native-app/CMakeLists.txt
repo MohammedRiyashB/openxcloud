@@ -175,6 +175,8 @@ endif ()
 
 add_library(xc_ui_sdl STATIC
     adapters/ui/sdl/artwork.cpp
+    adapters/ui/sdl/brand_logo_data.cpp
+    adapters/ui/sdl/fluent_icons_data.cpp
     adapters/ui/sdl/i18n.cpp
     adapters/ui/sdl/screens.cpp
     adapters/ui/sdl/screens_boot.cpp
@@ -202,6 +204,8 @@ endif()
 target_link_libraries(xc_ui_sdl PUBLIC SDL2 xc_core)
 set_source_files_properties(
     adapters/ui/sdl/ui.cpp
+    adapters/ui/sdl/brand_logo_data.cpp
+    adapters/ui/sdl/fluent_icons_data.cpp
     adapters/ui/sdl/screens.cpp
     adapters/ui/sdl/screens_boot.cpp
     adapters/ui/sdl/screens_shell.cpp

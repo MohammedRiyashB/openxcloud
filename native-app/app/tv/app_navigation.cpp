@@ -148,13 +148,10 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
             Console c = preflight_console_;
             preflight_state_.close();
             preflight_open_.store(false, std::memory_order_release);
-            if (f == 0) {
-                lock.unlock();
-                open_controllers();
-            } else if (f == 1 && kind == ui::ControllerPreflightState::TargetKind::Cloud) {
+            if (f == 0 && kind == ui::ControllerPreflightState::TargetKind::Cloud) {
                 lock.unlock();
                 connect_cloud(g, true);
-            } else if (f == 1 && kind == ui::ControllerPreflightState::TargetKind::Console) {
+            } else if (f == 0 && kind == ui::ControllerPreflightState::TargetKind::Console) {
                 lock.unlock();
                 connect_console(c, true);
             }
@@ -486,13 +483,13 @@ void App::library_key(UiAction k) {
                 break;
             case UiAction::Confirm: {
                 const std::string &key = rows[row][col];
-                if (key == "DEL") {
+                if (key == "DEL" || key == "BKSP") {
                     if (!l.query.empty()) l.query.pop_back();
                 } else if (key == "CLEAR") {
                     l.query.clear();
                 } else if (key == "SPACE") {
                     l.query.push_back(' ');
-                } else if (key == "SEARCH") {
+                } else if (key == "SEARCH" || key == "DONE") {
                     l.keyboard_open = false;
                     l.scroll_row = 0;
                     if (n > 0) {
@@ -539,7 +536,7 @@ void App::library_key(UiAction k) {
                                                            : screens::shell_focus::kLibrary);
         } else if (k == UiAction::Confirm) {
             l.keyboard_open = true;
-            l.key_focus = std::clamp(l.key_focus, 0, 30);
+            l.key_focus = std::clamp(l.key_focus, 0, 39);
         } else if (k == UiAction::Down) {
             if (l.search_mode) {
                 if (n > 0) {

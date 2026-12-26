@@ -1,4 +1,4 @@
-// Unified 1:1 Xbox TV (XDS) OLED design system primitives (zero extra persistent textures).
+// Unified 1:1 Xbox TV (XDS) design system primitives (zero extra persistent dependencies).
 #pragma once
 
 #include <algorithm>
@@ -11,27 +11,16 @@
 
 namespace xs::ui::ds {
 
-// Pitch-black OLED skeleton tile with subtle moving shimmer band when fluid.
+// XDS dark loading skeleton tile with smooth diagonal shimmer band (#FFFFFF1A -> #FFFFFF3A).
 inline void shimmer_tile(Ui &ui, int x, int y, int w, int h, int radius, double t, bool fluid,
                          Color mask_bg = tok::kBase) {
     if (w <= 0 || h <= 0) return;
-    if (!fluid || t <= 0.0) {
-        ui.rounded(x, y, w, h, radius, tok::kShimmerStatic);
-        return;
-    }
-    ui.rounded(x, y, w, h, radius, tok::kShimmerBase);
-    const motion::ShimmerHalves spans = motion::shimmer_halves(x, w, t);
-    if (spans.left.w > 0 || spans.right.w > 0) {
-        constexpr Color kEdge{tok::kShimmerBand.r, tok::kShimmerBand.g, tok::kShimmerBand.b, 0};
-        constexpr Color kPeak{tok::kShimmerBand.r, tok::kShimmerBand.g, tok::kShimmerBand.b,
-                              motion::kShimmerAlphaPeak};
-        if (spans.left.w > 0) ui.gradient(spans.left.x, y, spans.left.w, h, kEdge, kPeak, true);
-        if (spans.right.w > 0) ui.gradient(spans.right.x, y, spans.right.w, h, kPeak, kEdge, true);
-        if (radius > 0) ui.mask_corners(x, y, w, h, radius, mask_bg);
-    }
+    ui.rounded(x, y, w, h, radius, tok::kCard);
+    const float phase = fluid ? motion::shimmer_phase(t, MotionTier::Fluid) : 0.5f;
+    ui.shimmer_rect(x, y, w, h, radius, phase, mask_bg);
 }
 
-// Cover-art renderer with OLED shimmer placeholder and smooth alpha fade-in (restores alpha 255).
+// Cover-art renderer with XDS shimmer placeholder and smooth alpha fade-in (restores alpha 255).
 inline void cover_image(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int radius,
                         float alpha_01, double t, bool fluid, Color mask_bg = tok::kBase,
                         Icon fallback = Icon::Cloud) {
@@ -56,47 +45,30 @@ struct FocusBox {
     int radius = 0;
 };
 
-// Exact XDS focus outline (.foc-item-density-low / .foc-pill-density-low): crisp 3px solid
-// #FFFFFF ring (4px HC) with subtle outer white halo and r + ring outer radius (pill on pills).
+// Exact XDS focus outline: 4px crisp solid #FFFFFF ring offset outside the control with soft
+// 12px outer white Gaussian halo (box-shadow: 0 0 12px #fff) and subtle 4px inner glow.
 inline void focus_ring(Ui &ui, int x, int y, int w, int h, int radius, float progress = 1.0f,
                        Color color = tok::kFocusRing) {
     const float p = motion::clamp01(progress);
     if (p <= 0.001f || w <= 0 || h <= 0) return;
-    const int ring = tok::focus_ring_width(ui);
-    const bool pill = radius >= tok::kRadiusPill / 2;
-    const int outer_r = pill ? tok::kRadiusPill : (radius + ring);
-    const uint8_t a = static_cast<uint8_t>(std::lround(255.0f * p));
-    const uint8_t halo_outer = static_cast<uint8_t>(std::lround(24.0f * p));
-    const uint8_t halo_inner = static_cast<uint8_t>(std::lround(56.0f * p));
-    if (halo_outer > 0) {
-        const int g2 = ring + 4;
-        ui.rounded_outline(x - g2, y - g2, w + 2 * g2, h + 2 * g2,
-                           pill ? tok::kRadiusPill : (radius + g2), 2, tok::alpha(color, halo_outer));
-    }
-    if (halo_inner > 0) {
-        const int g1 = ring + 2;
-        ui.rounded_outline(x - g1, y - g1, w + 2 * g1, h + 2 * g1,
-                           pill ? tok::kRadiusPill : (radius + g1), 2, tok::alpha(color, halo_inner));
-    }
-    ui.rounded_outline(x - ring, y - ring, w + 2 * ring, h + 2 * ring, outer_r, ring,
-                       tok::alpha(color, a));
+    ui.focus_ring_halo(x, y, w, h, radius, p, color);
 }
 
-// XDS glass button surface: rgba(64,69,77,0.55) with 1px rgba(107,117,132,0.25) border.
+// XDS glass button surface: rgba(64,69,77,0.55) with 1px rgba(107,117,132,0.20) border.
 inline void glass_surface(Ui &ui, int x, int y, int w, int h, int radius, bool focused = false,
                           bool hovered = false, Color fill_override = {0, 0, 0, 0}) {
     if (w <= 0 || h <= 0) return;
     const Color fill = fill_override.a > 0
                            ? fill_override
-                           : (focused ? tok::kGlassButtonFocus
+                           : (focused ? tok::kGlassButtonHover
                                       : (hovered ? tok::kGlassButtonHover : tok::kGlassButton));
     ui.rounded(x, y, w, h, radius, fill);
-    ui.rounded_outline(x, y, w, h, radius, 1, tok::kGlassButtonBorder);
+    ui.rounded_outline(x, y, w, h, radius, 1,
+                       focused ? tok::kGlassBorderBright : tok::kGlassButtonBorder);
     if (focused) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
 }
 
-// XDS focus treatment: gentle scale lift without heavy dark smudge; caller invokes focus_ring()
-// after drawing card art so the crisp #FFFFFF outer outline sits cleanly around rounded corners.
+// Measured play.xbox.com tile scale on focus: 280 -> 288px (4px outward expansion per side) in Full tier.
 inline FocusBox focus_frame(Ui &ui, int x, int y, int w, int h, int radius, float focus_progress,
                             Color accent, bool fluid, bool hovered = false,
                             Color gap_bg = tok::kBase, bool has_art_mask = true) {
@@ -106,21 +78,21 @@ inline FocusBox focus_frame(Ui &ui, int x, int y, int w, int h, int radius, floa
     (void)has_art_mask;
     const float p = motion::clamp01(focus_progress);
     const bool active = p > 0.001f;
-    const float scale = active ? (1.0f + (fluid ? 0.02f : 0.015f) * p) : (hovered ? 1.01f : 1.0f);
-    const int cw = static_cast<int>(std::lround(w * scale));
-    const int ch = static_cast<int>(std::lround(h * scale));
-    const int cx = x - (cw - w) / 2;
-    const int cy = y - (ch - h) / 2;
-    return {cx, cy, cw, ch, radius};
+    const int expand_x = (active && fluid) ? static_cast<int>(std::lround(4.0f * p))
+                                           : (hovered ? 2 : 0);
+    const int expand_y = (w > 0 && h > 0 && w > h + 80)
+                             ? static_cast<int>(std::lround(expand_x * static_cast<float>(h) / static_cast<float>(w)))
+                             : expand_x;
+    return {x - expand_x, y - expand_y, w + expand_x * 2, h + expand_y * 2, radius};
 }
 
-// Unified fading OLED backdrop scrim for Guide, Profile, Settings, and modals.
+// Unified fading XDS backdrop scrim for Guide, Profile, Settings, and modals.
 inline void sheet_scrim(Ui &ui, float progress, int target_alpha) {
     const int a = std::clamp(static_cast<int>(std::lround(motion::clamp01(progress) * target_alpha)), 0, 255);
     if (a > 0) ui.fill(0, 0, ui.width(), ui.height(), tok::alpha(tok::kStage, a));
 }
 
-// Unified OLED elevated sheet (#14161A) with shadow and crisp 1px rgba(255,255,255,0.08) border.
+// Unified XDS elevated sheet (#1B1D20FA) with crisp 1px glass border.
 inline void sheet_panel(Ui &ui, int x, int y, int w, int h, int radius, Color fill_color,
                         int shadow_strength = 170, Color border = tok::kOverlayBorder) {
     if (w <= 0 || h <= 0) return;
@@ -151,13 +123,10 @@ inline int pill_badge(Ui &ui, const std::string &label, int x, int y, int h, Col
 
 // Unified focusable action row background used by Guide, Profile, and stream menu lists.
 inline void action_row(Ui &ui, int x, int y, int w, int h, int radius, bool focused, bool hovered,
-                       Color focus_bg = tok::kGlassButtonFocus, Color hover_bg = tok::kGlassButtonHover) {
-    if (focused) {
-        ui.rounded(x, y, w, h, radius, focus_bg);
-        focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
-    } else if (hovered) {
-        ui.rounded(x, y, w, h, radius, hover_bg);
-    }
+                       Color focus_bg = tok::kGlassButtonHover, Color rest_bg = tok::kCard) {
+    const Color bg = focused ? focus_bg : (hovered ? tok::kSurfaceRaised : rest_bg);
+    ui.rounded(x, y, w, h, radius, bg);
+    if (focused) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
 }
 
 }  // namespace xs::ui::ds

@@ -1,5 +1,7 @@
 #include "adapters/ui/sdl/ui.hpp"
 
+#include "adapters/ui/sdl/brand_logo_data.hpp"
+#include "adapters/ui/sdl/fluent_icons_data.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/rounded_rect_mask.hpp"
 
@@ -9,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -158,15 +161,21 @@ Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_
             }
         return nullptr;
     };
-    regular_ = load({"LG_Display-Regular.ttf", "DroidSans.ttf", "DejaVuSans.ttf"});
+    regular_ = load({"LG_Display-Regular.ttf", "NotoSans-Regular.ttf", "AdwaitaSans-Regular.ttf",
+                     "LiberationSans-Regular.ttf", "DroidSans.ttf", "DejaVuSans.ttf"});
     if (!regular_) throw std::runtime_error("no usable font found");
-    light_ = load({"LG_Display-Light.ttf"});
-    bold_ = load({"MuseoSans-Bold.ttf", "DroidSans-Bold.ttf", "DejaVuSans-Bold.ttf"});
+    light_ = load({"LG_Display-Light.ttf", "NotoSans-Light.ttf"});
+    bold_ = load({"MuseoSans-Bold.ttf", "NotoSans-Bold.ttf", "NotoSans-Medium.ttf",
+                  "LiberationSans-Bold.ttf", "DroidSans-Bold.ttf", "DejaVuSans-Bold.ttf"});
 }
 
 Ui::~Ui() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
     for (auto &[key, m] : rounded_masks_) SDL_DestroyTexture(m.tex);
+    for (auto &[key, m] : focus_halos_) SDL_DestroyTexture(m.tex);
+    for (auto &[key, t] : radial_washes_) SDL_DestroyTexture(t);
+    for (auto &[key, t] : fades_1d_) SDL_DestroyTexture(t);
+    for (auto &[key, t] : vgrad_boxes_) SDL_DestroyTexture(t);
     for (auto &[key, e] : corners_)
         for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
     for (auto &[key, e] : corner_rings_)
@@ -902,6 +911,401 @@ void Ui::glow(int cx, int cy, int rx, int ry, Color c) {
     draw_shape(t, dst, c);
 }
 
+namespace {
+inline float xds_clamp01(float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+inline float xds_smoothstep(float e0, float e1, float x) noexcept {
+    const float t = xds_clamp01((x - e0) / (e1 - e0));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+inline float xds_sd_rounded_box(float px, float py, float hw, float hh, float r) noexcept {
+    const float rr = std::min(r, std::min(hw, hh));
+    const float qx = std::fabs(px) - (hw - rr);
+    const float qy = std::fabs(py) - (hh - rr);
+    const float ox = std::max(qx, 0.0f);
+    const float oy = std::max(qy, 0.0f);
+    return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - rr;
+}
+
+inline float xds_sample_alpha_bilinear(const uint8_t *alpha_map, int map_size, float u, float v) noexcept {
+    const float fx = xds_clamp01(u) * static_cast<float>(map_size - 1);
+    const float fy = xds_clamp01(v) * static_cast<float>(map_size - 1);
+    const int x0 = static_cast<int>(fx);
+    const int y0 = static_cast<int>(fy);
+    const int x1 = std::min(x0 + 1, map_size - 1);
+    const int y1 = std::min(y0 + 1, map_size - 1);
+    const float tx = fx - static_cast<float>(x0);
+    const float ty = fy - static_cast<float>(y0);
+    const float a00 = static_cast<float>(alpha_map[y0 * map_size + x0]);
+    const float a10 = static_cast<float>(alpha_map[y0 * map_size + x1]);
+    const float a01 = static_cast<float>(alpha_map[y1 * map_size + x0]);
+    const float a11 = static_cast<float>(alpha_map[y1 * map_size + x1]);
+    const float top = a00 + (a10 - a00) * tx;
+    const float bot = a01 + (a11 - a01) * tx;
+    return (top + (bot - top) * ty) / 255.0f;
+}
+}  // namespace
+
+SDL_Texture *Ui::focus_halo_texture(int pw, int ph, double radius_px, bool is_pill, int &pad_px) {
+    const float sc = k();
+    pad_px = std::max(10, static_cast<int>(std::lround(22.0f * sc)));
+    const int tw = pw + pad_px * 2;
+    const int th = ph + pad_px * 2;
+    const int r_key = is_pill ? 0xFFFF : static_cast<int>(std::lround(radius_px * 2.0));
+    const uint64_t key = (static_cast<uint64_t>(pw & 0xFFFF) << 40) |
+                         (static_cast<uint64_t>(ph & 0xFFFF) << 24) |
+                         (static_cast<uint64_t>(r_key & 0xFFFF) << 8) |
+                         static_cast<uint64_t>(high_contrast_ ? 1u : 0u);
+    if (auto it = focus_halos_.find(key); it != focus_halos_.end()) {
+        focus_halo_lru_.touch(key);
+        return it->second.tex;
+    }
+
+    const size_t count = static_cast<size_t>(tw) * static_cast<size_t>(th);
+    const size_t bytes = count * 4u;
+    std::vector<uint8_t> px(bytes, 0);
+    const float cx = static_cast<float>(tw) * 0.5f;
+    const float cy = static_cast<float>(th) * 0.5f;
+    const float gap = (is_pill ? 2.5f : 4.0f) * sc;
+    const float border = (high_contrast_ ? 5.0f : 4.0f) * sc;
+    const float ring_hw = static_cast<float>(pw) * 0.5f + gap + border * 0.5f;
+    const float ring_hh = static_cast<float>(ph) * 0.5f + gap + border * 0.5f;
+    const float ring_r = is_pill ? std::min(ring_hw, ring_hh)
+                                 : (static_cast<float>(radius_px) + gap + border * 0.5f);
+    const float half_stroke = border * 0.5f;
+    const float sigma = 4.5f * sc;
+    const float max_outer = 13.5f * sc;
+    const float max_inner = 5.0f * sc;
+    const float inv_2sigma2 = 1.0f / std::max(0.01f, 2.0f * sigma * sigma);
+
+    for (int y = 0; y < th; ++y) {
+        uint8_t *row = px.data() + static_cast<size_t>(y) * static_cast<size_t>(tw) * 4u;
+        const float py = (static_cast<float>(y) + 0.5f) - cy;
+        for (int x = 0; x < tw; ++x) {
+            const float pxf = (static_cast<float>(x) + 0.5f) - cx;
+            const float d = xds_sd_rounded_box(pxf, py, ring_hw, ring_hh, ring_r);
+            const float abs_d = std::fabs(d);
+            const float stroke_alpha = 1.0f - xds_smoothstep(half_stroke - 0.7f, half_stroke + 0.7f, abs_d);
+            float outer_glow = 0.0f;
+            if (d > half_stroke) {
+                const float gdist = d - half_stroke;
+                if (gdist <= max_outer) {
+                    outer_glow = 0.56f * std::exp(-(gdist * gdist) * inv_2sigma2);
+                }
+            }
+            float inner_glow = 0.0f;
+            if (d < -half_stroke) {
+                const float idist = -d - half_stroke;
+                if (idist < max_inner) {
+                    const float t = 1.0f - (idist / max_inner);
+                    inner_glow = 0.34f * t * t;
+                }
+            }
+            const float alpha = xds_clamp01(std::max(stroke_alpha, std::max(outer_glow, inner_glow)));
+            row[x * 4 + 0] = 255;
+            row[x * 4 + 1] = 255;
+            row[x * 4 + 2] = 255;
+            row[x * 4 + 3] = static_cast<uint8_t>(alpha * 255.0f + 0.5f);
+        }
+    }
+
+    SDL_Texture *tex = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, tw, th);
+    if (!tex || SDL_UpdateTexture(tex, nullptr, px.data(), tw * 4) != 0) {
+        if (tex) SDL_DestroyTexture(tex);
+        return nullptr;
+    }
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+
+    std::vector<uint64_t> evicted;
+    if (!focus_halo_lru_.put(key, bytes, evicted)) {
+        SDL_DestroyTexture(tex);
+        return nullptr;
+    }
+    for (uint64_t old_key : evicted) {
+        auto old = focus_halos_.find(old_key);
+        if (old != focus_halos_.end()) {
+            SDL_DestroyTexture(old->second.tex);
+            focus_halos_.erase(old);
+        }
+    }
+    focus_halos_.emplace(key, MaskEntry{tex, bytes});
+    return tex;
+}
+
+void Ui::focus_ring_halo(int x, int y, int w, int h, int radius, float alpha_factor, Color c) {
+    if (w <= 1 || h <= 1 || alpha_factor <= 0.01f || c.a == 0) return;
+    const SDL_FRect d = snap(static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(w), static_cast<float>(h));
+    const float sc = k();
+    const int pw = std::max(1, static_cast<int>(std::lround(d.w * sc)));
+    const int ph = std::max(1, static_cast<int>(std::lround(d.h * sc)));
+    const bool is_pill = radius >= 500 || radius >= (std::min(w, h) / 2);
+    const double rad_px = is_pill ? (std::min(pw, ph) * 0.5)
+                                  : std::min<double>(radius * sc, std::min(pw, ph) * 0.5);
+    int pad_px = 0;
+    SDL_Texture *tex = focus_halo_texture(pw, ph, rad_px, is_pill, pad_px);
+    if (!tex) {
+        const int ring = high_contrast_ ? 5 : 4;
+        const int gap = is_pill ? 2 : 4;
+        const int off = ring + gap;
+        rounded_outline(x - off, y - off, w + 2 * off, h + 2 * off,
+                        is_pill ? 9999 : (radius + off), ring,
+                        Color{c.r, c.g, c.b,
+                              static_cast<uint8_t>(std::lround(xds_clamp01(alpha_factor) * c.a))});
+        return;
+    }
+    const float pad_l = static_cast<float>(pad_px) / sc;
+    const SDL_FRect dst{d.x - pad_l, d.y - pad_l, d.w + pad_l * 2.0f, d.h + pad_l * 2.0f};
+    const uint8_t a = static_cast<uint8_t>(std::lround(xds_clamp01(alpha_factor) * static_cast<float>(c.a)));
+    draw_shape(tex, dst, Color{c.r, c.g, c.b, a});
+}
+
+SDL_Texture *Ui::radial_wash_texture(float cx_norm, float cy_norm, float rx_norm, float ry_norm) {
+    const uint64_t key =
+        (static_cast<uint64_t>(static_cast<int>(std::lround(cx_norm * 1000.0f)) & 0xFFFF) << 48) |
+        (static_cast<uint64_t>(static_cast<int>(std::lround(cy_norm * 1000.0f)) & 0xFFFF) << 32) |
+        (static_cast<uint64_t>(static_cast<int>(std::lround(rx_norm * 1000.0f)) & 0xFFFF) << 16) |
+        static_cast<uint64_t>(static_cast<int>(std::lround(ry_norm * 1000.0f)) & 0xFFFF);
+    if (auto it = radial_washes_.find(key); it != radial_washes_.end()) return it->second;
+    if (radial_washes_.size() >= 16 && !radial_wash_order_.empty()) {
+        auto old = radial_washes_.find(radial_wash_order_.back());
+        if (old != radial_washes_.end()) {
+            SDL_DestroyTexture(old->second);
+            radial_washes_.erase(old);
+        }
+        radial_wash_order_.pop_back();
+    }
+    constexpr int kW = 480;
+    constexpr int kH = 270;
+    std::vector<uint8_t> px(static_cast<size_t>(kW) * kH * 4u);
+    constexpr float kBayer4[4][4] = {
+        {-0.46875f,  0.03125f, -0.34375f,  0.15625f},
+        { 0.28125f, -0.21875f,  0.40625f, -0.09375f},
+        {-0.28125f,  0.21875f, -0.40625f,  0.09375f},
+        { 0.46875f, -0.03125f,  0.34375f, -0.15625f},
+    };
+    const float inv_rx = 1.0f / std::max(0.01f, rx_norm);
+    const float inv_ry = 1.0f / std::max(0.01f, ry_norm);
+    for (int y = 0; y < kH; ++y) {
+        uint8_t *row = px.data() + static_cast<size_t>(y) * kW * 4u;
+        const float ny = (static_cast<float>(y) + 0.5f) / static_cast<float>(kH);
+        const float dy = (ny - cy_norm) * inv_ry;
+        for (int x = 0; x < kW; ++x) {
+            const float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(kW);
+            const float dx = (nx - cx_norm) * inv_rx;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            const float t = xds_clamp01(1.0f - dist);
+            const float falloff = t * t * (1.85f - 0.85f * t);
+            const float dither = kBayer4[y & 3][x & 3];
+            const float af = xds_clamp01((255.0f * falloff + dither) / 255.0f);
+            row[x * 4 + 0] = 255;
+            row[x * 4 + 1] = 255;
+            row[x * 4 + 2] = 255;
+            row[x * 4 + 3] = static_cast<uint8_t>(af * 255.0f + 0.5f);
+        }
+    }
+    SDL_Texture *tex = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kW, kH);
+    if (!tex || SDL_UpdateTexture(tex, nullptr, px.data(), kW * 4) != 0) {
+        if (tex) SDL_DestroyTexture(tex);
+        return nullptr;
+    }
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+    radial_washes_[key] = tex;
+    radial_wash_order_.push_front(key);
+    return tex;
+}
+
+void Ui::radial_wash(int x, int y, int w, int h, float cx_norm, float cy_norm, float rx_norm, float ry_norm,
+                     Color peak_color) {
+    if (w <= 1 || h <= 1 || peak_color.a == 0) return;
+    SDL_Texture *tex = radial_wash_texture(cx_norm, cy_norm, rx_norm, ry_norm);
+    if (!tex) return;
+    const SDL_FRect dst = snap(static_cast<float>(x), static_cast<float>(y),
+                               static_cast<float>(w), static_cast<float>(h));
+    draw_shape(tex, dst, peak_color);
+}
+
+SDL_Texture *Ui::fade_1d_texture(bool horizontal, Color base_color, float s0, float s1, float s2,
+                                 uint8_t a0, uint8_t a1, uint8_t a2) {
+    std::ostringstream oss;
+    oss << (horizontal ? 'h' : 'v') << '_' << static_cast<int>(base_color.r) << '_'
+        << static_cast<int>(base_color.g) << '_' << static_cast<int>(base_color.b) << '_'
+        << static_cast<int>(std::lround(s0 * 1000.0f)) << '_'
+        << static_cast<int>(std::lround(s1 * 1000.0f)) << '_'
+        << static_cast<int>(std::lround(s2 * 1000.0f)) << '_'
+        << static_cast<int>(a0) << '_' << static_cast<int>(a1) << '_' << static_cast<int>(a2);
+    const std::string key = oss.str();
+    if (auto it = fades_1d_.find(key); it != fades_1d_.end()) return it->second;
+    if (fades_1d_.size() >= 48 && !fade_1d_order_.empty()) {
+        auto old = fades_1d_.find(fade_1d_order_.back());
+        if (old != fades_1d_.end()) {
+            SDL_DestroyTexture(old->second);
+            fades_1d_.erase(old);
+        }
+        fade_1d_order_.pop_back();
+    }
+    constexpr int kN = 256;
+    const int w = horizontal ? kN : 1;
+    const int h = horizontal ? 1 : kN;
+    std::vector<uint8_t> px(static_cast<size_t>(kN) * 4u);
+    for (int i = 0; i < kN; ++i) {
+        const float v = (static_cast<float>(i) + 0.5f) / static_cast<float>(kN);
+        float a = 0.0f;
+        if (v <= s0) {
+            a = static_cast<float>(a0);
+        } else if (v <= s1) {
+            const float t = (s1 > s0) ? (v - s0) / (s1 - s0) : 1.0f;
+            const float s = t * t * (3.0f - 2.0f * t);
+            a = static_cast<float>(a0) + (static_cast<float>(a1) - static_cast<float>(a0)) * s;
+        } else if (v <= s2) {
+            const float t = (s2 > s1) ? (v - s1) / (s2 - s1) : 1.0f;
+            const float s = t * t * (3.0f - 2.0f * t);
+            a = static_cast<float>(a1) + (static_cast<float>(a2) - static_cast<float>(a1)) * s;
+        } else {
+            a = static_cast<float>(a2);
+        }
+        px[static_cast<size_t>(i) * 4u + 0] = base_color.r;
+        px[static_cast<size_t>(i) * 4u + 1] = base_color.g;
+        px[static_cast<size_t>(i) * 4u + 2] = base_color.b;
+        px[static_cast<size_t>(i) * 4u + 3] = static_cast<uint8_t>(std::min(255.0f, a + 0.5f));
+    }
+    SDL_Texture *tex = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!tex || SDL_UpdateTexture(tex, nullptr, px.data(), w * 4) != 0) {
+        if (tex) SDL_DestroyTexture(tex);
+        return nullptr;
+    }
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+    fades_1d_[key] = tex;
+    fade_1d_order_.push_front(key);
+    return tex;
+}
+
+void Ui::vertical_fade(int x, int y, int w, int h, Color base_color, float s0, float s1, float s2,
+                       uint8_t a0, uint8_t a1, uint8_t a2) {
+    if (w <= 0 || h <= 0) return;
+    SDL_Texture *tex = fade_1d_texture(false, base_color, s0, s1, s2, a0, a1, a2);
+    if (!tex) return;
+    const SDL_FRect dst = snap(static_cast<float>(x), static_cast<float>(y),
+                               static_cast<float>(w), static_cast<float>(h));
+    SDL_RenderCopyF(ren_, tex, nullptr, &dst);
+    ++draw_calls_;
+}
+
+void Ui::vertical_scrim(int x, int y, int w, int h, float s0, float s1, float s2,
+                        uint8_t a0, uint8_t a1, uint8_t a2) {
+    vertical_fade(x, y, w, h, Color{0, 0, 0, 255}, s0, s1, s2, a0, a1, a2);
+}
+
+void Ui::horizontal_scrim(int x, int y, int w, int h, Color base_color, float s0, float s1, float s2,
+                          uint8_t a0, uint8_t a1, uint8_t a2) {
+    if (w <= 0 || h <= 0) return;
+    SDL_Texture *tex = fade_1d_texture(true, base_color, s0, s1, s2, a0, a1, a2);
+    if (!tex) return;
+    const SDL_FRect dst = snap(static_cast<float>(x), static_cast<float>(y),
+                               static_cast<float>(w), static_cast<float>(h));
+    SDL_RenderCopyF(ren_, tex, nullptr, &dst);
+    ++draw_calls_;
+}
+
+void Ui::vertical_gradient_rounded(int x, int y, int w, int h, int radius, Color top, Color bottom) {
+    if (w <= 1 || h <= 1) return;
+    const SDL_FRect d = snap(static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(w), static_cast<float>(h));
+    const float sc = k();
+    const int pw = std::max(1, static_cast<int>(std::lround(d.w * sc)));
+    const int ph = std::max(1, static_cast<int>(std::lround(d.h * sc)));
+    const float eff_r = std::min(static_cast<float>(radius) * sc, std::min(pw, ph) * 0.5f);
+    std::ostringstream oss;
+    oss << pw << '_' << ph << '_' << static_cast<int>(std::lround(eff_r * 2.0f)) << '_'
+        << rgba32(top) << '_' << rgba32(bottom);
+    const std::string key = oss.str();
+    SDL_Texture *tex = nullptr;
+    if (auto it = vgrad_boxes_.find(key); it != vgrad_boxes_.end()) {
+        tex = it->second;
+    } else {
+        if (vgrad_boxes_.size() >= 16 && !vgrad_order_.empty()) {
+            auto old = vgrad_boxes_.find(vgrad_order_.back());
+            if (old != vgrad_boxes_.end()) {
+                SDL_DestroyTexture(old->second);
+                vgrad_boxes_.erase(old);
+            }
+            vgrad_order_.pop_back();
+        }
+        std::vector<uint8_t> px(static_cast<size_t>(pw) * ph * 4u);
+        const float hw = static_cast<float>(pw) * 0.5f;
+        const float hh = static_cast<float>(ph) * 0.5f;
+        for (int yy = 0; yy < ph; ++yy) {
+            const float t = (ph > 1) ? static_cast<float>(yy) / static_cast<float>(ph - 1) : 0.0f;
+            const float py = (static_cast<float>(yy) + 0.5f) - hh;
+            const uint8_t cr = static_cast<uint8_t>(top.r + (bottom.r - top.r) * t + 0.5f);
+            const uint8_t cg = static_cast<uint8_t>(top.g + (bottom.g - top.g) * t + 0.5f);
+            const uint8_t cb = static_cast<uint8_t>(top.b + (bottom.b - top.b) * t + 0.5f);
+            const float ca = top.a + (bottom.a - top.a) * t;
+            uint8_t *row = px.data() + static_cast<size_t>(yy) * pw * 4u;
+            for (int xx = 0; xx < pw; ++xx) {
+                const float pxf = (static_cast<float>(xx) + 0.5f) - hw;
+                const float dist = xds_sd_rounded_box(pxf, py, hw, hh, eff_r);
+                const float cov = 1.0f - xds_smoothstep(-0.75f, 0.75f, dist);
+                row[xx * 4 + 0] = cr;
+                row[xx * 4 + 1] = cg;
+                row[xx * 4 + 2] = cb;
+                row[xx * 4 + 3] = static_cast<uint8_t>(std::min(255.0f, ca * cov + 0.5f));
+            }
+        }
+        tex = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, pw, ph);
+        if (!tex || SDL_UpdateTexture(tex, nullptr, px.data(), pw * 4) != 0) {
+            if (tex) SDL_DestroyTexture(tex);
+            return;
+        }
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+        vgrad_boxes_[key] = tex;
+        vgrad_order_.push_front(key);
+    }
+    SDL_RenderCopyF(ren_, tex, nullptr, &d);
+    ++draw_calls_;
+}
+
+void Ui::shimmer_rect(int x, int y, int w, int h, int radius, float phase, Color mask_bg) {
+    if (w <= 1 || h <= 1) return;
+    // Base #FFFFFF1A fill + moving highlight band #FFFFFF3A, rounded via mask_corners (zero per-frame alloc).
+    rounded(x, y, w, h, radius, Color{255, 255, 255, 26});
+    const int band_w = std::max(48, w * 42 / 100);
+    const int cx = x + static_cast<int>(std::lround(phase * static_cast<float>(w)));
+    const int lx0 = std::max(x, cx - band_w / 2);
+    const int mid = std::clamp(cx, x, x + w);
+    const int rx1 = std::min(x + w, cx + band_w / 2);
+    if (mid > lx0) gradient(lx0, y, mid - lx0, h, Color{255, 255, 255, 0}, Color{255, 255, 255, 34}, true);
+    if (rx1 > mid) gradient(mid, y, rx1 - mid, h, Color{255, 255, 255, 34}, Color{255, 255, 255, 0}, true);
+    if (radius > 0) mask_corners(x, y, w, h, radius, mask_bg);
+}
+
+void Ui::progress_bar(int x, int y, int w, int h, float progress01, Color track, Color fill) {
+    if (w <= 0 || h <= 0) return;
+    const int r = h / 2;
+    rounded(x, y, w, h, r, track);
+    const float p = xds_clamp01(progress01);
+    const int fw = static_cast<int>(std::lround(static_cast<float>(w) * p));
+    if (fw > 1) rounded(x, y, std::max(h, fw), h, r, fill);
+}
+
+void Ui::comet_progress_bar(int x, int y, int w, int h, float progress01) {
+    if (w <= 0 || h <= 0) return;
+    const int r = h / 2;
+    rounded(x, y, w, h, r, Color{255, 255, 255, 51});
+    const float p = xds_clamp01(progress01);
+    const int fill_w = std::min(w, std::max(24, static_cast<int>(std::lround(static_cast<float>(w) * p))));
+    rounded(x, y, fill_w, h, r, Color{255, 255, 255, 255});
+    const int lead_x = x + fill_w;
+    const int cy = y + h / 2;
+    radial_wash(lead_x - 64, cy - 22, 128, 44, 0.50f, 0.50f, 0.48f, 0.48f, Color{255, 255, 255, 195});
+    radial_wash(lead_x - 36, cy - 11, 56, 22, 0.58f, 0.50f, 0.46f, 0.46f, Color{255, 255, 255, 240});
+}
+
 SDL_Texture *Ui::gradient_texture(Color a, Color b, bool horizontal) {
     GradKey key{rgba32(a), rgba32(b), horizontal};
     if (auto it = gradients_.find(key); it != gradients_.end()) return it->second;
@@ -989,44 +1393,104 @@ float icon_sdf(Icon ic, float u, float v) {
             return d;
         }
         case Icon::Console: {
-            // Sleek upright console silhouette on the left with two wireless streaming arcs
-            // radiating to the upper right (Remote Play).
-            float body = sdf_box(u, v, -0.24f, 0.10f, 0.20f, 0.44f, 0.07f);
-            float dot = sdf_circle(u, v, -0.24f, -0.10f, 0.04f);
-            float console = std::max(body, -dot);
-            float arc1 = std::abs(sdf_circle(u, v, -0.02f, 0.28f, 0.42f)) - 0.055f;
-            arc1 = std::max({arc1, -0.02f - u, v - 0.28f});
-            float arc2 = std::abs(sdf_circle(u, v, -0.02f, 0.28f, 0.66f)) - 0.055f;
-            arc2 = std::max({arc2, -0.02f - u, v - 0.28f});
-            return std::min({console, arc1, arc2});
+            // Exact play.xbox.com Remote Play icon: vertical Series X monolith on left + 2 signal arcs on right.
+            const float x = (u + 1.0f) * 16.0f;
+            const float y = (v + 1.0f) * 16.0f;
+            const float outer_box = sdf_box(x, y, 10.0f, 16.0f, 8.2f, 13.5f, 2.0f);
+            const float inner_box = sdf_box(x, y, 10.0f, 16.0f, 6.2f, 11.5f, 0.8f);
+            const float frame = std::max(outer_box, -inner_box);
+            const float power_dot = sdf_circle(x, y, 5.8f, 6.2f, 1.15f);
+            const float slot = sdf_seg(x, y, 5.6f, 17.5f, 5.6f, 27.5f) - 0.95f;
+            const float dx = x - 19.8f;
+            const float dy = y - 16.0f;
+            const float r = std::sqrt(dx * dx + dy * dy);
+            const float ang = std::atan2(dy, dx);
+            const bool in_wedge = (dx > 0.0f) && (std::fabs(ang) <= 0.86f);
+            const float arc1 = in_wedge ? (std::fabs(r - 5.2f) - 1.05f) : 10.0f;
+            const float arc2 = in_wedge ? (std::fabs(r - 9.8f) - 1.05f) : 10.0f;
+            return std::min(std::min(frame, std::min(power_dot, slot)), std::min(arc1, arc2)) / 16.0f;
         }
         case Icon::XboxSeriesX: {
-            // Upright monolith tower with recessed top vent band, lower-left vertical disc
-            // slot, upper-left power dot and a floating base accent.
-            float body = sdf_box(u, v, 0.0f, 0.0f, 0.30f, 0.72f, 0.05f);
-            float vent = sdf_box(u, v, 0.0f, -0.46f, 0.20f, 0.04f, 0.02f);
-            float slot = sdf_box(u, v, -0.16f, 0.30f, 0.032f, 0.15f, 0.016f);
-            float dot = sdf_circle(u, v, -0.16f, -0.20f, 0.042f);
-            float base = sdf_box(u, v, 0.0f, 0.635f, 0.19f, 0.02f, 0.02f);
-            return std::max(body, -std::min({vent, slot, dot, base}));
+            // Sleek clean-room vertical Series X monolith outline (64x64 grid).
+            const float x = (u + 1.0f) * 32.0f;
+            const float y = (v + 1.0f) * 32.0f;
+            const float body_o = sdf_box(x, y, 32.0f, 32.0f, 14.0f, 25.0f, 2.6f);
+            const float body_i = sdf_box(x, y, 32.0f, 32.0f, 11.6f, 22.6f, 1.2f);
+            const float frame = std::max(body_o, -body_i);
+            const float power = sdf_circle(x, y, 24.5f, 14.5f, 2.1f);
+            const float disc_slot = sdf_seg(x, y, 24.0f, 34.0f, 24.0f, 50.0f) - 1.35f;
+            const float eject = sdf_circle(x, y, 24.0f, 30.5f, 1.0f);
+            return std::min(std::min(frame, power), std::min(disc_slot, eject)) / 32.0f;
         }
         case Icon::XboxSeriesS: {
-            // Iconic upright sleek vertical monolith with a solid dark circular upper
-            // speaker grille cutout, lower-right power dot and tiny pairing button accent.
-            float body = sdf_box(u, v, 0.0f, 0.0f, 0.36f, 0.68f, 0.06f);
-            float grille = sdf_circle(u, v, 0.0f, -0.20f, 0.23f);
-            float dot = sdf_circle(u, v, 0.20f, 0.42f, 0.042f);
-            float pair = sdf_box(u, v, -0.18f, 0.42f, 0.055f, 0.022f, 0.011f);
-            return std::max(body, -std::min({grille, dot, pair}));
+            // Sleek clean-room horizontal Series S chassis outline with circular vent (64x64 grid).
+            const float x = (u + 1.0f) * 32.0f;
+            const float y = (v + 1.0f) * 32.0f;
+            const float body_o = sdf_box(x, y, 32.0f, 34.0f, 24.0f, 14.5f, 2.6f);
+            const float body_i = sdf_box(x, y, 32.0f, 34.0f, 21.6f, 12.1f, 1.2f);
+            const float frame = std::max(body_o, -body_i);
+            const float vent_o = sdf_circle(x, y, 22.5f, 34.0f, 8.2f);
+            const float vent_i = sdf_circle(x, y, 22.5f, 34.0f, 6.2f);
+            const float vent = std::max(vent_o, -vent_i);
+            const float vent_dot = sdf_circle(x, y, 22.5f, 34.0f, 2.2f);
+            const float power = sdf_circle(x, y, 47.0f, 27.5f, 2.0f);
+            return std::min(std::min(frame, vent), std::min(vent_dot, power)) / 32.0f;
         }
         case Icon::XboxOne: {
-            // Crisp wide horizontal console chassis with a subtle front divide seam,
-            // disc slot on the left and power dot on the right.
-            float body = sdf_box(u, v, 0.0f, 0.0f, 0.74f, 0.24f, 0.05f);
-            float seam = sdf_box(u, v, 0.05f, 0.02f, 0.34f, 0.016f, 0.012f);
-            float slot = sdf_box(u, v, -0.48f, 0.02f, 0.14f, 0.035f, 0.017f);
-            float dot = sdf_circle(u, v, 0.56f, 0.02f, 0.042f);
-            return std::max(body, -std::min({seam, slot, dot}));
+            // Crisp clean-room horizontal Xbox One chassis outline (64x64 grid).
+            const float x = (u + 1.0f) * 32.0f;
+            const float y = (v + 1.0f) * 32.0f;
+            const float body_o = sdf_box(x, y, 32.0f, 34.0f, 26.0f, 11.0f, 2.2f);
+            const float body_i = sdf_box(x, y, 32.0f, 34.0f, 23.6f, 8.6f, 1.0f);
+            const float frame = std::max(body_o, -body_i);
+            const float slot = sdf_seg(x, y, 12.0f, 34.0f, 26.0f, 34.0f) - 1.3f;
+            const float power = sdf_circle(x, y, 50.0f, 34.0f, 2.0f);
+            return std::min(frame, std::min(slot, power)) / 32.0f;
+        }
+        case Icon::BadgeEAPlay: {
+            // Monochrome EA Play emblem (84x32 aspect): solid circle with EA slash cutout + "Play".
+            const float x = (u + 1.0f) * 42.0f;
+            const float y = (v + 1.0f) * 16.0f;
+            const float circle = sdf_circle(x, y, 16.0f, 16.0f, 15.0f);
+            if (circle <= 0.0f) {
+                const float e1 = sdf_seg(x, y, 9.0f, 11.2f, 17.0f, 11.2f) - 1.3f;
+                const float e2 = sdf_seg(x, y, 7.6f, 15.5f, 14.5f, 15.5f) - 1.3f;
+                const float e3 = sdf_seg(x, y, 6.2f, 19.8f, 15.2f, 19.8f) - 1.3f;
+                const float a1 = sdf_seg(x, y, 15.5f, 20.0f, 20.5f, 11.2f) - 1.35f;
+                const float a2 = sdf_seg(x, y, 20.5f, 11.2f, 25.0f, 20.0f) - 1.35f;
+                const float ea = std::min(std::min(e1, std::min(e2, e3)), std::min(a1, a2));
+                return std::max(circle, -ea) / 16.0f;
+            }
+            const float p1 = sdf_seg(x, y, 39.0f, 9.5f, 39.0f, 23.0f) - 1.6f;
+            const float p2 = sdf_box(x, y, 42.6f, 13.0f, 4.4f, 4.2f, 2.8f);
+            const float p2i = sdf_box(x, y, 42.4f, 13.0f, 1.8f, 1.8f, 1.0f);
+            const float ch_p = std::min(p1, std::max(p2, -p2i));
+            const float ch_l = sdf_seg(x, y, 51.5f, 9.0f, 51.5f, 23.0f) - 1.55f;
+            const float a_o = sdf_circle(x, y, 60.5f, 18.0f, 5.2f);
+            const float a_i = sdf_circle(x, y, 60.5f, 18.0f, 2.4f);
+            const float a_stem = sdf_seg(x, y, 64.8f, 13.5f, 64.8f, 23.0f) - 1.5f;
+            const float ch_a = std::min(std::max(a_o, -a_i), a_stem);
+            const float y1 = sdf_seg(x, y, 71.0f, 13.5f, 75.5f, 21.5f) - 1.5f;
+            const float y2 = sdf_seg(x, y, 80.2f, 13.5f, 73.5f, 27.5f) - 1.5f;
+            const float ch_y = std::min(y1, y2);
+            return std::min(std::min(ch_p, ch_l), std::min(ch_a, ch_y)) / 16.0f;
+        }
+        case Icon::BadgeUbisoftPlus: {
+            // Monochrome Ubisoft+ ribbon (59x32): notched white ribbon with "U+" cutout.
+            const float x = (u + 1.0f) * 29.5f;
+            const float y = (v + 1.0f) * 16.0f;
+            const float max_x = 58.0f - 16.5f * std::pow(std::max(0.0f, y) / 32.0f, 1.35f);
+            const float ribbon = std::max(std::max(0.5f - x, x - max_x), std::max(0.5f - y, y - 31.5f));
+            if (ribbon > 2.0f) return 1.0f;
+            const float u_left = sdf_seg(x, y, 9.2f, 8.2f, 9.2f, 18.0f) - 2.1f;
+            const float u_right = sdf_seg(x, y, 19.6f, 8.2f, 19.6f, 18.0f) - 2.1f;
+            const float u_arc_d = std::fabs(sdf_circle(x, y, 14.4f, 18.0f, 5.2f)) - 2.1f;
+            const float u_arc = (y >= 18.0f) ? u_arc_d : 10.0f;
+            const float ch_u = std::min(std::min(u_left, u_right), u_arc);
+            const float p_v = sdf_box(x, y, 35.2f, 16.0f, 2.3f, 8.6f, 0.4f);
+            const float p_h = sdf_box(x, y, 35.2f, 16.0f, 8.6f, 2.3f, 0.4f);
+            const float ch_plus = std::min(p_v, p_h);
+            return std::max(ribbon, -std::min(ch_u, ch_plus)) / 16.0f;
         }
         case Icon::Search:
             return std::min(std::abs(sdf_circle(u, v, -0.18f, -0.18f, 0.44f)) - 0.105f,
@@ -1251,6 +1715,8 @@ float icon_sdf(Icon ic, float u, float v) {
             float b2 = std::max(sdf_box(u, v, 0.36f, 0.38f, 0.26f, 0.24f, 0.20f), v - 0.44f);
             return std::min({h1, b1, h2, b2});
         }
+        default:
+            return 1.0f;
     }
     return 1.0f;
 }
@@ -1259,21 +1725,97 @@ float icon_sdf(Icon ic, float u, float v) {
 SDL_Texture *Ui::icon_texture(Icon ic) {
     int key = static_cast<int>(ic);
     if (auto it = icons_.find(key); it != icons_.end()) return it->second;
-    constexpr int N = 128;
-    std::vector<uint8_t> px(static_cast<size_t>(N) * N * 4);
-    for (int y = 0; y < N; y++) {
-        for (int x = 0; x < N; x++) {
-            float u = (x + 0.5f) / N * 2.0f - 1.0f, v = (y + 0.5f) / N * 2.0f - 1.0f;
-            float d = icon_sdf(ic, u, v);
-            float cov = std::clamp(0.5f - d * (N / 2.0f), 0.0f, 1.0f);
-            size_t o = (static_cast<size_t>(y) * N + x) * 4;
+
+    // 1. Compiled 256x256 OpenXCloud Arched Cloud X mark (pre-rasterized AA alpha mask)
+    if (ic == Icon::Brand) {
+        constexpr int N = 128;
+        std::vector<uint8_t> px(static_cast<size_t>(N) * N * 4u);
+        const uint8_t *mask = brand_logo_alpha_mask();
+        for (int y = 0; y < N; ++y) {
+            for (int x = 0; x < N; ++x) {
+                float cov = 0.0f;
+                for (int sy = 0; sy < 2; ++sy) {
+                    const float v = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.5f) / N;
+                    for (int sx = 0; sx < 2; ++sx) {
+                        const float u = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.5f) / N;
+                        cov += xds_sample_alpha_bilinear(mask, kBrandLogoMaskSize, u, v);
+                    }
+                }
+                cov *= 0.25f;
+                const size_t o = (static_cast<size_t>(y) * N + x) * 4u;
+                px[o] = px[o + 1] = px[o + 2] = 255;
+                px[o + 3] = static_cast<uint8_t>(xds_clamp01(cov) * 255.0f + 0.5f);
+            }
+        }
+        SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, N, N);
+        if (!t) return nullptr;
+        SDL_UpdateTexture(t, nullptr, px.data(), N * 4);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+        icons_[key] = t;
+        return t;
+    }
+
+    // 2. Compiled MIT-licensed Microsoft Fluent UI System Icons (96x96 AA alpha masks)
+    const bool is_disc_pad = (ic == Icon::ControllerDisconnected);
+    const uint8_t *fluent_alpha = find_fluent_icon_alpha(is_disc_pad ? Icon::Controller : ic);
+    if (fluent_alpha != nullptr) {
+        constexpr int N = 96;
+        std::vector<uint8_t> px(static_cast<size_t>(N) * N * 4u);
+        for (int y = 0; y < N; ++y) {
+            for (int x = 0; x < N; ++x) {
+                float cov = 0.0f;
+                if (!is_disc_pad) {
+                    cov = static_cast<float>(fluent_alpha[y * N + x]) / 255.0f;
+                } else {
+                    for (int sy = 0; sy < 2; ++sy) {
+                        const float v = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.5f) / N;
+                        for (int sx = 0; sx < 2; ++sx) {
+                            const float u = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.5f) / N;
+                            float a = xds_sample_alpha_bilinear(fluent_alpha, kFluentIconSize, u, v);
+                            const float px32 = u * 32.0f;
+                            const float py32 = v * 32.0f;
+                            const float gap_slash = sdf_seg(px32, py32, 4.8f, 27.0f, 27.2f, 5.0f) - 2.5f;
+                            const float slash = sdf_seg(px32, py32, 5.4f, 26.4f, 26.6f, 5.6f) - 1.25f;
+                            if (gap_slash <= 0.0f) a = 0.0f;
+                            if (slash <= 0.0f) a = 1.0f;
+                            cov += a;
+                        }
+                    }
+                    cov *= 0.25f;
+                }
+                const size_t o = (static_cast<size_t>(y) * N + x) * 4u;
+                px[o] = px[o + 1] = px[o + 2] = 255;
+                px[o + 3] = static_cast<uint8_t>(xds_clamp01(cov) * 255.0f + 0.5f);
+            }
+        }
+        SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, N, N);
+        if (!t) return nullptr;
+        SDL_UpdateTexture(t, nullptr, px.data(), N * 4);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+        icons_[key] = t;
+        return t;
+    }
+
+    // 3. Clean-room SDF icons & aspect-preserved monochrome badges
+    const int W = (ic == Icon::BadgeEAPlay) ? 168 : ((ic == Icon::BadgeUbisoftPlus) ? 118 : 128);
+    const int H = (ic == Icon::BadgeEAPlay || ic == Icon::BadgeUbisoftPlus) ? 64 : 128;
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4u);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / W * 2.0f - 1.0f;
+            const float v = (static_cast<float>(y) + 0.5f) / H * 2.0f - 1.0f;
+            const float d = icon_sdf(ic, u, v);
+            const float cov = std::clamp(0.5f - d * (H / 2.0f), 0.0f, 1.0f);
+            const size_t o = (static_cast<size_t>(y) * W + x) * 4u;
             px[o] = px[o + 1] = px[o + 2] = 255;
             px[o + 3] = static_cast<uint8_t>(std::lround(cov * 255));
         }
     }
-    SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, N, N);
+    SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, W, H);
     if (!t) return nullptr;
-    SDL_UpdateTexture(t, nullptr, px.data(), N * 4);
+    SDL_UpdateTexture(t, nullptr, px.data(), W * 4);
     SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
     icons_[key] = t;
@@ -1283,7 +1825,15 @@ SDL_Texture *Ui::icon_texture(Icon ic) {
 void Ui::icon(Icon ic, int cx, int cy, int size, Color c) {
     SDL_Texture *t = icon_texture(ic);
     if (!t) return;
-    SDL_FRect dst = snap(cx - size / 2.0f, cy - size / 2.0f, size, size);
+    SDL_FRect dst = snap(cx - size / 2.0f, cy - size / 2.0f, static_cast<float>(size), static_cast<float>(size));
+    draw_shape(t, dst, c);
+}
+
+void Ui::icon_rect(Icon ic, int x, int y, int w, int h, Color c) {
+    if (w <= 0 || h <= 0) return;
+    SDL_Texture *t = icon_texture(ic);
+    if (!t) return;
+    SDL_FRect dst = snap(static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h));
     draw_shape(t, dst, c);
 }
 

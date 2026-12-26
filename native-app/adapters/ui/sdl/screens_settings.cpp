@@ -1,4 +1,6 @@
-// screens_settings
+// XDS Full-Screen Two-Pane Settings: 456px #17191B left rail + #060709 right pane with
+// grouped r=20 XDS setting cards, smooth toggles/steppers, contextual right-side help card
+// positioned clear of live PiP, and notify-only Update Available QR modal.
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
@@ -13,20 +15,47 @@ namespace xs::screens {
 using namespace ui;
 using namespace ui::tok;
 
-// ---------------------------------------------------------------------------------------------
-// Settings: floating rounded window over dimmed Home
-// ---------------------------------------------------------------------------------------------
 const char *setting_group_label(int group) {
     static const char *const names[] = {"Audio & video", "Streaming", "Input", "Account"};
     return T(names[std::clamp(group, 0, 3)]);
 }
 
+namespace {
+
+Icon setting_group_icon(int group) {
+    switch (std::clamp(group, 0, 3)) {
+        case 0: return Icon::Audio;
+        case 1: return Icon::Wifi;
+        case 2: return Icon::Controller;
+        case 3: return Icon::Info;
+        default: return Icon::Settings;
+    }
+}
+
+void draw_stepper_slider(Ui &ui, int x, int y, int w, int h, float norm, const std::string &value,
+                         bool focused) {
+    const float p = std::clamp(norm, 0.0f, 1.0f);
+    const int label_w = 124;
+    const int track_w = std::max(80, w - label_w - 14);
+    const int track_h = kSettingsSliderH;
+    const int track_y = y + (h - track_h) / 2;
+    ui.progress_bar(x, track_y, track_w, track_h, p, Color{255, 255, 255, 36},
+                    focused ? kAccentCtaHover : kAccentCta);
+    const int knob = kSettingsSliderThumb;
+    const int kx = x + static_cast<int>(std::lround(track_w * p)) - knob / 2;
+    const int ky = y + (h - knob) / 2;
+    ui.rounded(std::clamp(kx, x, x + track_w - knob), ky, knob, knob, knob / 2, kText);
+    fit_text_raw(ui, value, x + w, vcenter(ui, y, h, kTypeCaption, Weight::Bold), kTypeCaption, 14,
+                 label_w, focused ? kText : kTextSoft, Weight::Bold, Align::Right);
+}
+
+}  // namespace
 
 void draw_toggle(Ui &ui, int x, int y, bool on) {
     const int sw = kSettingsToggleW, sh = kSettingsToggleH;
-    ui.rounded(x, y, sw, sh, sh / 2, on ? kAccentCta : kGlassButton);
-    const int knob = sh - 6;
-    const int margin = 3;
+    ui.rounded(x, y, sw, sh, sh / 2, on ? kAccentCta : Color{58, 62, 70, 255});
+    const int knob = sh - 8;
+    const int margin = 4;
     const int kx = on ? x + sw - knob - margin : x + margin;
     ui.rounded(kx, y + margin, knob, knob, knob / 2, kText);
 }
@@ -37,112 +66,76 @@ struct SettingRowLayout {
     int h = 0;
     bool toggle = false;
     bool slider = false;
-    SettingsRowColumns cols;
     WrappedLines label_lines;
-    WrappedLines value_lines;
 };
 
 void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive,
                      float progress = 1.0f) {
-    // Exact play.xbox.com full-screen two-pane Settings (456px left rail + OLED right content pane).
     const int W = ui.width(), H = ui.height();
-    const int x = 0;
-    const int w = v.pip ? std::max(960, pip_left(W) - 16) : W;
-    const int y = 0;
-    const int h = H;
     const float p = motion::clamp01(progress);
-    const int slide_y = static_cast<int>(std::lround((1.0f - p) * 28.0f));
-    const int lw = std::min(kSettingsLeftW, w * 30 / 100);
-    const int pad = kSettingsPad;
+    const int slide_y = static_cast<int>(std::lround((1.0f - p) * 20.0f));
+    const int lw = kSettingsLeftW;  // 456
 
-    ui.fill(x, y, w, h, kStage);
-    ui.fill(x, y + slide_y, lw, h, kSidebar);
-    ui.fill(x + lw, y + slide_y, 1, h, border_color(ui));
+    // 1. Base surface + 456px #17191B left navigation rail.
+    ui.fill(0, 0, W, H, kStage);
+    ui.fill(0, slide_y, lw, H, kSidebar);
+    ui.fill(lw - 1, slide_y, 1, H, kHairline);
 
-    // Left rail: "Settings" heading + category buttons.
-    const int heading_y = y + slide_y + 44;
-    ui.text(T("Settings"), x + pad, heading_y, kTypeSection, kText, Weight::Bold);
-    const int cat_inset = 24;
-    const int cat_y = y + slide_y + 116;
-    const int cat_row_h = 64, cat_gap = 8;
-    const int cat_text_pad = 20;
-    const int cat_lines_gap = 3;
+    ui.text(T("Settings"), 44, slide_y + 56, kTypePageTitle, kText, Weight::Bold);
+
+    const int cat_y0 = slide_y + 152;
+    const int cat_h = 64, cat_gap = 12;
     for (int g = 0; g < kSettingCategories; g++) {
-        const int ry = cat_y + g * (cat_row_h + cat_gap);
-        const int rx = x + cat_inset, rw = lw - 2 * cat_inset;
+        const int rx = 36, ry = cat_y0 + g * (cat_h + cat_gap), rw = lw - 72;
         const bool selected = v.category == g;
         const bool focused = v.category_focus && selected;
-        const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_row_h);
+        const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_h);
         if (focused) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonFocus);
-            ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusCard, 1.0f, kFocusRing);
+            ui.rounded(rx, ry, rw, cat_h, kRadiusIcon, kGlassButtonHover);
         } else if (selected) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kTabActiveBg);
+            ui.rounded(rx, ry, rw, cat_h, kRadiusIcon, Color{255, 255, 255, 20});
         } else if (hov) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 10});
+            ui.rounded(rx, ry, rw, cat_h, kRadiusIcon, Color{255, 255, 255, 10});
         }
-        const Color tc = (focused || selected || hov) ? kText : muted_color(ui);
-        const Weight cat_weight = selected ? Weight::Bold : Weight::Regular;
-        const auto cat_lines =
-            wrap_lines(ui, setting_group_label(g), kTypeTitle, rw - 2 * cat_text_pad, cat_weight);
-        const int cat_h = wrap_height(ui, cat_lines, kTypeTitle, cat_lines_gap, cat_weight);
-        draw_text_lines(ui, cat_lines, rx + cat_text_pad, ry + (cat_row_h - cat_h) / 2, kTypeTitle,
-                        cat_lines_gap, tc, cat_weight);
+        if (selected) {
+            ui.rounded(rx + 4, ry + 16, 4, 32, 2, kAccentHighlight);
+        }
+        const Color col = (focused || selected || hov) ? kText : muted_color(ui);
+        ui.icon(setting_group_icon(g), rx + 36, ry + cat_h / 2, 26, col);
+        fit_text(ui, setting_group_label(g), rx + 66,
+                 vcenter(ui, ry, cat_h, kTypeBody, selected ? Weight::Bold : Weight::Regular), kTypeBody,
+                 16, rw - 82, col, selected ? Weight::Bold : Weight::Regular);
+        if (focused) ds::focus_ring(ui, rx, ry, rw, cat_h, kRadiusIcon, 1.0f, kFocusRing);
     }
 
-    // Right pane heading + 63x63 r=12 Close button.
-    const int rx0 = x + lw;
-    const int rw = w - lw;
-    const int right_pad = 56;
-    const int close_s = 63, close_x = x + w - right_pad - close_s, close_y = y + slide_y + 32;
+    // 2. Right Detail Pane heading + Close X.
+    const int list_x = 520;
+    const int list_w = 876;  // 520..1396 leaves 1444..1868 for right help card & PiP clearance
+    const int close_s = 56, close_x = W - 52 - close_s, close_y = slide_y + 52;
     const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, close_y, close_s, close_s);
-    if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon, kGlassButtonHover);
-    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 22, hov_close ? kText : kTextSoft);
+    if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButtonHover);
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, hov_close ? kText : kTextSoft);
 
-    const int list_x = rx0 + right_pad, list_w = rw - 2 * right_pad;
-    const int heading_max = list_w - close_s - 16;
-    const auto heading_lines =
-        wrap_lines(ui, setting_group_label(v.category), kTypeSection, heading_max, Weight::Bold);
-    const int heading_gap = 3;
-    draw_text_lines(ui, heading_lines, list_x, heading_y, kTypeSection, heading_gap, kText, Weight::Bold);
+    fit_text(ui, setting_group_label(v.category), list_x, slide_y + 60, kTypePageTitle, 28,
+             close_x - list_x - 24, kText, Weight::Bold);
 
-    // Rows for the active category use fixed shared columns: every slider track shares one x and
-    // width, every readout right-aligns in the fixed value column, and labels wrap inside the
-    // remaining label column. Row heights grow for wrapped text instead of truncating or shrinking.
-    const int lx0 = list_x + kSettingsRowPadX, lx1 = list_x + list_w - kSettingsRowPadX;
-    const int list_y = y + slide_y + 116;
-    const int row_gap = kSettingRowGap;
-    const int label_fs = kTypeCard;
-    const int value_fs = kTypeValue;
-    const int lines_gap = kSettingsLineGap;
-
+    // 3. Grouped XDS setting cards (r=20, #1E2023 rest / #25282C focused + 1px hairline).
     std::vector<SettingRowLayout> layout;
     layout.reserve(rows.size());
-    int row_y = list_y;
+    int row_y = slide_y + 156;
+    const int row_gap = 14;
     for (int i = 0; i < static_cast<int>(rows.size()); i++) {
         const SettingRow &row = rows[static_cast<size_t>(i)];
         if (row.group != v.category) continue;
-        const bool focused = !v.category_focus && v.focus == i;
-        const Weight label_weight = focused ? Weight::Bold : Weight::Regular;
-        const bool toggle = row.toggle;
-        const bool slider = !row.action && !toggle && row.value_index >= 0 && row.value_count > 1;
-        const std::string label = T(row.label.c_str());
-        const std::string value = T(row.value.c_str());
-
         SettingRowLayout item;
         item.index = i;
-        item.toggle = toggle;
-        item.slider = slider;
-        item.cols = settings_row_columns(lx0, lx1, toggle, slider);
-        item.label_lines = wrap_lines(ui, label, label_fs, item.cols.label_w, label_weight);
-        item.value_lines = wrap_lines(ui, value, value_fs, item.cols.value_w, Weight::Regular);
-        const int label_h = wrap_height(ui, item.label_lines, label_fs, lines_gap, label_weight);
-        const int value_h = wrap_height(ui, item.value_lines, value_fs, lines_gap, Weight::Regular);
-        const int control_h = toggle ? kSettingsToggleH
-                                     : (slider ? std::max(kSettingsSliderH, kSettingsSliderThumb)
-                                               : kSettingsActionIcon);
-        const int content_h = std::max(label_h, std::max(value_h, control_h));
-        item.h = std::max(kSettingsRowH, content_h + 2 * kSettingsRowPadY);
+        item.toggle = row.toggle;
+        item.slider = !row.action && !row.toggle && row.value_index >= 0 && row.value_count > 1;
+        const int control_reserve = item.slider ? 344 : (item.toggle ? 120 : 210);
+        const int label_w = std::max(240, list_w - 56 - control_reserve);
+        item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, label_w, Weight::Bold);
+        const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
+        item.h = std::max(84, label_h + 36);
         item.y = row_y;
         row_y += item.h + row_gap;
         layout.push_back(std::move(item));
@@ -151,64 +144,52 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     for (const auto &item : layout) {
         const SettingRow &row = rows[static_cast<size_t>(item.index)];
         const bool focused = !v.category_focus && v.focus == item.index;
-        const bool hov = interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
-        if (focused || hov) {
-            ui.rounded(list_x, item.y, list_w, item.h, kRadiusMd,
-                       focused ? kGlassButtonFocus : kGlassButtonHover);
-            if (focused) {
-                ds::focus_ring(ui, list_x, item.y, list_w, item.h, kRadiusMd, 1.0f, kFocusRing);
-            } else {
-                ui.rounded_outline(list_x - 1, item.y - 1, list_w + 2, item.h + 2, kRadiusMd + 1, 1,
-                                   Color{255, 255, 255, 90});
-            }
-        }
+        const bool hov =
+            interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
         const bool danger = row.label == "Sign out";
-        const Weight label_weight = focused ? Weight::Bold : Weight::Regular;
-        const Color label_color = focused || hov ? (danger ? kDangerText : kText) : kTextSoft;
-        const int label_h = wrap_height(ui, item.label_lines, label_fs, lines_gap, label_weight);
-        draw_text_lines(ui, item.label_lines, item.cols.label_x, item.y + (item.h - label_h) / 2, label_fs,
-                        lines_gap, label_color, label_weight);
-        const int value_h = wrap_height(ui, item.value_lines, value_fs, lines_gap, Weight::Regular);
-        const int value_y = item.y + (item.h - value_h) / 2;
-        const Color value_color =
-            item.toggle ? (focused || hov ? kTextSoft : muted_color(ui))
-                        : (item.slider ? (focused || hov ? kText : kTextSoft)
-                                       : (focused || hov ? (danger ? kDangerText : kText) : muted_color(ui)));
-        draw_text_lines(ui, item.value_lines, item.cols.value_right, value_y, value_fs, lines_gap, value_color,
-                        Weight::Regular, Align::Right);
+
+        ui.rounded(list_x, item.y, list_w, item.h, 20, focused || hov ? kSurfaceRaised : kCard);
+        ui.rounded_outline(list_x, item.y, list_w, item.h, 20, 1, kHairline);
+
+        const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
+        draw_text_lines(ui, item.label_lines, list_x + 28, item.y + (item.h - label_h) / 2, kTypeTitle, 4,
+                        danger ? kDangerText : kText, Weight::Bold);
+
         const int cy = item.y + item.h / 2;
         if (item.toggle) {
-            draw_toggle(ui, item.cols.control_x, cy - kSettingsToggleH / 2, row.value == "On");
+            draw_toggle(ui, list_x + list_w - 88, cy - kSettingsToggleH / 2, row.value == "On");
         } else if (item.slider) {
-            const int th = kSettingsSliderH;
-            const int tx = item.cols.control_x, ty = cy - th / 2;
-            ui.rounded(tx, ty, item.cols.control_w, th, th / 2, kButton);
             const int count = std::max(2, row.value_count);
             const int idx = std::clamp(row.value_index, 0, count - 1);
-            const int fw = std::max(th, item.cols.control_w * idx / (count - 1));
-            ui.rounded(tx, ty, fw, th, th / 2, kAccentCta);
-            const int thumb = kSettingsSliderThumb;
-            ui.rounded(tx + fw - thumb / 2, cy - thumb / 2, thumb, thumb, thumb / 2, kText);
+            const float norm = static_cast<float>(idx) / static_cast<float>(count - 1);
+            draw_stepper_slider(ui, list_x + list_w - 328, cy - 18, 300, 36, norm, T(row.value.c_str()),
+                                focused);
         } else {
-            const int icon_x = item.cols.control_x + item.cols.control_w / 2;
-            ui.icon(Icon::ChevronRight, icon_x, cy, kSettingsActionIcon, focused || hov ? kText : kTextDim);
+            const std::string val = row.value.empty() ? std::string(T("Open")) : std::string(T(row.value.c_str()));
+            const int cw = std::clamp(ui.measure_raw(val, kTypeCaption, Weight::Bold) + 40, 116, 220);
+            const int chip_x = list_x + list_w - 28 - cw;
+            const int chip_y = cy - 22;
+            const Color chip_bg =
+                focused ? (danger ? kDanger : kAccentCta) : (hov ? kGlassButtonHover : kGlassButton);
+            ui.rounded(chip_x, chip_y, cw, 44, kRadiusPill, chip_bg);
+            fit_text_raw(ui, val, chip_x + cw / 2, vcenter(ui, chip_y, 44, kTypeCaption, Weight::Bold),
+                         kTypeCaption, 14, cw - 20, kText, Weight::Bold, Align::Center);
         }
+
+        if (focused) ds::focus_ring(ui, list_x, item.y, list_w, item.h, 20, 1.0f, kFocusRing);
     }
 
-    // Open contextual help under a single hairline at the bottom of the right pane.
+    // 4. Right-side contextual Help Card [1444, 156, 424, 384] r=24 (#17191B), strictly above PiP.
     const int sel = std::clamp(v.focus, 0, std::max(0, static_cast<int>(rows.size()) - 1));
     if (!rows.empty()) {
-        const int help_pad = 20, help_gap = 5, help_gap_top = 18;
-        const auto help_lines = wrap_lines(ui, T(rows[static_cast<size_t>(sel)].help.c_str()), kTypeSmall,
-                                           list_w - 2 * help_pad, Weight::Regular);
-        if (help_lines && !help_lines->empty()) {
-            const int help_h = wrap_height(ui, help_lines, kTypeSmall, help_gap, Weight::Regular);
-            const int bottom_clear = v.toast_height > 0 ? (v.toast_height + 48) : 44;
-            const int hy = y + h - bottom_clear - help_h;
-            ui.fill(list_x, hy - help_gap_top, list_w, 1, border_color(ui));
-            draw_text_lines(ui, help_lines, list_x + help_pad, hy, kTypeSmall, help_gap, muted_color(ui),
-                            Weight::Regular);
-        }
+        const int hx = 1444, hy = slide_y + 156, hw = W - 52 - hx, hh = 384;
+        ui.rounded(hx, hy, hw, hh, 24, kSidebar);
+        ui.rounded_outline(hx, hy, hw, hh, 24, 1, kHairline);
+        ui.icon(Icon::Info, hx + 38, hy + 42, 26, kAccentHighlight);
+        fit_text(ui, T(rows[static_cast<size_t>(sel)].label.c_str()), hx + 62, hy + 28, kTypeBody, 16,
+                 hw - 86, kText, Weight::Bold);
+        draw_wrapped(ui, T(rows[static_cast<size_t>(sel)].help.c_str()), hx + 28, hy + 82, kTypeBody,
+                     hw - 56, 8, muted_color(ui), Weight::Regular, Align::Left, 8);
     }
 }
 
@@ -238,84 +219,60 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
             spec.title = T("Checking for updates");
             spec.body = T("Checking the latest published release.");
             spec.icon = Icon::Info;
-            spec.icon_color = kAccent;
+            spec.icon_color = kAccentHighlight;
             spec.spinner = true;
             break;
         case update_dialog::kUpToDate:
             spec.title = T("Up to date");
             spec.body = i18n::tr_format("You have the latest version, {version}.", version);
             spec.icon = Icon::Check;
-            spec.icon_color = kAccent;
+            spec.icon_color = kAccentHighlight;
             break;
         case update_dialog::kAvailable:
             spec.title = T("Update available");
             spec.body = i18n::tr_format("Update {version} available", version);
             spec.icon = Icon::Info;
-            spec.icon_color = kAccent;
-            if (application::is_release_page_url(v.update_dialog_url))
-                spec.qr_url = v.update_dialog_url;
+            spec.icon_color = kAccentHighlight;
+            if (application::is_release_page_url(v.update_dialog_url)) spec.qr_url = v.update_dialog_url;
             spec.qr_note = T(v.supports_store_update
                                  ? "Scan the QR code or open Homebrew Channel to update."
                                  : "Scan the QR code or install the new .wgt from your PC.");
             break;
         case update_dialog::kNetworkError:
-            spec.title = T("Couldn’t check for updates");
+            spec.title = T("Couldn\xE2\x80\x99t check for updates");
             spec.body = T("Check your internet connection and try again.");
             spec.icon = Icon::Warning;
             spec.icon_color = kWarning;
             break;
         case update_dialog::kServerError:
-            spec.title = T("Couldn’t check for updates");
+            spec.title = T("Couldn\xE2\x80\x99t check for updates");
             spec.body = T("The update server returned an unexpected response. Try again later.");
             spec.icon = Icon::Warning;
             spec.icon_color = kWarning;
             break;
         case update_dialog::kBrowserError:
-            spec.title = T("Couldn’t open the browser");
+            spec.title = T("Couldn\xE2\x80\x99t open the browser");
             spec.body = T("Update through Homebrew Channel on your TV instead.");
             spec.icon = Icon::Warning;
             spec.icon_color = kWarning;
-            if (application::is_release_page_url(v.update_dialog_url))
-                spec.qr_url = v.update_dialog_url;
+            if (application::is_release_page_url(v.update_dialog_url)) spec.qr_url = v.update_dialog_url;
             spec.qr_note = T(v.supports_store_update
                                  ? "Scan the QR code or open Homebrew Channel to update."
                                  : "Scan the QR code or install the new .wgt from your PC.");
             break;
-        default:
-            break;
+        default: break;
     }
     return spec;
 }
 
 void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, const Home *backdrop,
               const Shell *backdrop_shell, double t, MotionState *motion) {
+    (void)backdrop;
+    (void)backdrop_shell;
     const bool confirm = v.confirm_action != 0;
     const bool update_modal = v.update_dialog != update_dialog::kNone;
     const bool modal = confirm || update_modal;
-
-    // Dimmed Home behind the floating window.
-    ui.set_hover_enabled(false);
-    if (backdrop && backdrop_shell) {
-        Shell plain = *backdrop_shell;
-        plain.overlay = Overlay::None;
-        plain.confirm = kConfirmNone;
-        plain.header_focused = false;
-        const uint64_t key = home_backdrop_key(ui, *backdrop, plain);
-        const bool hero_crossfading = backdrop->prev_hero_art && backdrop->hero_blend < 0.999f;
-        bool drawn = !hero_crossfading && ui.draw_cached_layer(key);
-        if (!drawn) {
-            if (!hero_crossfading && ui.begin_cached_layer(key)) {
-                home_contents(ui, *backdrop, plain, false, nullptr, 0.0);
-                ui.end_cached_layer();
-                drawn = ui.draw_cached_layer(key);
-            }
-            if (!drawn) home_contents(ui, *backdrop, plain, false, nullptr, 0.0);
-        }
-    } else {
-        stage_bg(ui);
-    }
     const float op = (motion && !modal) ? motion->overlay_progress(t) : 1.0f;
-    ds::sheet_scrim(ui, op, 150);
 
     ui.set_hover_enabled(!modal);
     settings_window(ui, rows, v, !modal, op);
@@ -324,8 +281,8 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         ui.set_hover_enabled(true);
         const bool signout = v.confirm_action == 1;
         if (signout)
-            draw_confirm_modal(ui, "Sign out?", "This TV will forget your account.", "Sign out", v.dialog_focus,
-                               Icon::SignOut, true);
+            draw_confirm_modal(ui, "Sign out?", "This TV will forget your account.", "Sign out",
+                               v.dialog_focus, Icon::SignOut, true);
         else
             draw_confirm_modal(ui, "Restore defaults?",
                                "Reset all settings to their recommended values.", "Reset", v.dialog_focus,

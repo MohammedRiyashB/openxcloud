@@ -91,6 +91,7 @@ struct GameDetailState {
     bool suppress_hints = false;
     int total_playtime_minutes = 0;
     int64_t now_epoch = 0;
+    bool loading = false;
 };
 struct Shell;
 void game_detail(ui::Ui &ui, const GameDetailState &d, ui::MotionState *motion = nullptr, double t = 0.0,
@@ -196,6 +197,7 @@ struct Shell {
     bool has_last_played = false;
     int cloud_count = 0;
     int console_count = 0;
+    int unread_notifications = 0;
     int confirm = kConfirmNone;
     bool confirm_session = false;
     int dialog_focus = 1;  // 0 = confirm action, 1 = cancel
@@ -211,6 +213,7 @@ struct Home {
     SDL_Texture *prev_hero_art = nullptr;  // borrowed previous hero texture during crossfade
     float hero_blend = 1.0f;               // 0..1 crossfade progress from prev_hero_art -> current
     int64_t now_epoch = 0;
+    bool loading = false;
 };
 void home(ui::Ui &ui, const Home &h, const Shell &sh, bool pip = false,
           ui::MotionState *motion = nullptr, double t = 0.0);
@@ -231,6 +234,7 @@ struct LibraryState {
     int saved_focus = 1;
     int scroll_row = 0;                        // first visible grid row
     int64_t now_epoch = 0;
+    bool loading = false;
 };
 void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false,
              ui::MotionState *motion = nullptr, double t = 0.0);
@@ -239,6 +243,7 @@ struct ConsolesState {
     std::vector<ConsoleTile> consoles;
     int focus = 0;       // -2 header, >=0 console index
     int saved_focus = 0;
+    bool loading = false;
 };
 void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false,
               ui::MotionState *motion = nullptr, double t = 0.0);
@@ -397,6 +402,7 @@ constexpr int kGuideTabBase = 430;           // + Home Guide tab (430..432)
 constexpr int kStreamTabBase = 435;          // + In-Stream Guide tab (435..437)
 constexpr int kConsolesRefresh = 440;        // Consoles empty onboarding / Connect a console card
 constexpr int kHomeRecentlyPlayed = 441;     // Home 6th "Recently played" collage tile
+constexpr int kBusyGuide = 442;              // Provisioning top-left frosted Guide button
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -415,7 +421,7 @@ static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose
                   kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
                   kGuideClose != kProfileClose,
               "overlay dismiss/close hit ids must be unique");
-static_assert(kTitleBase > kHomeRecentlyPlayed, "title hit range must stay above fixed controls");
+static_assert(kTitleBase > kBusyGuide, "title hit range must stay above fixed controls");
 static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
               "console hit range must not alias title hit range");
 static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");
@@ -443,6 +449,8 @@ struct BusyContext {
     float progress = -1.0f;            // determinate launch progress; < 0 derives from stage text
     int step_index = 0;                // 1-based launch stage
     int step_count = 0;                // total launch stages (5 cloud, 4 remote play)
+    int remaining_playtime_seconds = 0;  // optional right-aligned remaining playtime (0 = hidden)
+    bool guide_focused = false;        // top-left frosted Guide button focus state
     bool fluid = true;                 // smooth motion enabled; false renders static loading bar
     bool hint_pad = false;             // true when controller prompts (B) should be shown
 };

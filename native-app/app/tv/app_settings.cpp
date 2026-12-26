@@ -54,7 +54,6 @@ void App::cycle_setting(int dir) {
         request_refresh();  // let Home's background refresh re-fetch tokens/catalog for the region
         LOGI("main", "Cloud region preference: %s", settings_.region.empty() ? "Auto" : settings_.region.c_str());
     } else if (label == "Prefer IPv6") settings_.prefer_ipv6 = (settings_.prefer_ipv6 + dir + 2) % 2;
-    else if (label == "Performance HUD") settings_.hud = (settings_.hud + dir + 2) % 2;
     else if (label == "UI animations") {
         settings_.ui_animations =
             (settings_.ui_animations + dir + Settings::kUiAnimationCount) % Settings::kUiAnimationCount;

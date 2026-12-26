@@ -4,108 +4,51 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adopts [Semantic Versioning](https://semver.org/) from the first public release
 (see [`SEMVER.md`](docs/SEMVER.md)). The first public pre-release is `0.1.0`;
-`1.0.0` remains the first stable release once the legacy webOS 4 TV is verified.
+`1.0.0` is the first major stable release.
 
 ## [Unreleased]
 
-### Added
-
-- Integrated the full C++17 + SDL2 XDS TV UI system across every post-boot screen (Top Shell
-  Header, Home, Library, Search with 280x420 portrait posters and 40-key TV on-screen keyboard,
-  Remote Play, Game Detail, "Let's get ready" controller preflight modal, Cloud and Remote Play
-  provisioning launch screens with white comet-glow progress bar and focusable Guide button,
-  Home and in-stream Guide drawers, right-anchored Profile sheet, two-pane Settings with live
-  PiP clearance and scannable Update Available QR modal, Sign-In, Controllers, Idle Warning,
-  and Error) on `#060709` XDS surfaces while preserving OpenXCloud's `#000000` OLED `BootIntro`
-  and procedural startup chime intact.
-- Compiled 29 MIT-licensed Microsoft Fluent UI System Icons and the 256x256 OpenXCloud Arched
-  Cloud X brand mark directly into `xc_ui_sdl` (zero new runtime dependencies; attribution and
-  license added to `THIRD_PARTY_NOTICES.md` and `licenses/MIT-fluentui-system-icons.txt`),
-  paired with clean-room SDF console silhouettes, monochrome `GAME PASS` / `EA Play` / `U+`
-  badges, analytical SDF rounded focus halos, Bayer-dithered radial washes, shimmer loading
-  skeletons, 7 measured XDS spring curves, a strict `<= 22` active artwork texture cap, and
-  9-language UI translations.
-- Removed all stream telemetry UI surfaces (Performance HUD toggle/overlay, live stream
-  telemetry pills, and in-stream session log overlay) while retaining the opt-in local
-  diagnostics harness and `Screen::Error` diagnostic logs.
-- 1:1 Xbox TV (XDS) UI parity across Home, Top Header, Guide, Profile, Library, Search,
-  Remote Play, Game Detail, "Let's get ready" pre-flight modal, Cloud/Remote Play launch,
-  Settings, Sign-In, Controllers, and Error screens: pure `#000000` OLED stage, pure white
-  Arched Cloud X Guide mark, 5 square recent tiles plus 6th "Recently played" 2x2 collage
-  tile, clean monochrome card stickers, wide 724x407 lower shelf, translucent Library tabs
-  and dedicated Search view, D-pad focusable "Connect a console" card, live focusable
-  header and PEGI/ESRB glass card on Game Detail, full-width Profile Online status bar,
-  r=32 dialogs with footer hint bars and extra chrome removed, and 9-language i18n coverage.
-- Real Xbox Live recency and total playtime enrichment from title history and userstats,
-  persisted rich game metadata and recency in the warm-start cache, lazy Home recency
-  refresh, and polish fixes: masked preview friends, trimmed trailing colons in friend
-  presence text, `{n} unlocked` achievements with no totals/score, singular `1 Console`,
-  and a clean Game Detail metadata block with no stray caption.
-- Unified Home and in-stream Guide with `Home`/`Session`, `Achievements`, and `Friends` tabs
-  powered lazily by Xbox Live social data (`SocialPort` / `XboxSocialClient`), using a 60s
-  in-memory TTL cache per tab, zero gameplay polling, and calm unavailable/empty states.
-- Reordered in-stream Guide `Session` tab with OLED running-game card, live remaining cloud
-  playtime countdown badge, cached achievement progress mini-bar, and prominent `End session`
-  action near the top.
-- Playtime displays via pure C++17 `core/application/time_format.hpp`: relative last-played
-  labels on Home Jump back in and Game Detail, lazy per-title total playtime on Game Detail,
-  and remaining cloud playtime countdown inside the in-stream Guide.
-- Update Available dialog now renders a scannable zero-texture QR code with short release URL
-  (kept visible on browser launch failure), opens LG Homebrew Channel first with automatic
-  browser fallback on webOS, and shows a `.wgt` PC-install hint on Samsung Tizen.
-- Trademark-safe OLED subscription badges (`GAME PASS`, `EA PLAY`, `UBISOFT+`) with 3px accent
-  bars across Home, Library, Guide, and Game Detail (zero extra GPU textures).
-- Library chronological recency pills (`Today`, `Past week`, `Past month`, `Older`) under the
-  `Recently played` filter, clearer `Owned (BYOG)` filter chip, empty-query search discovery
-  strip (`Popular & recently played`), and a 3-step Remote Play onboarding card with `Refresh`.
-- Accessibility settings (`High contrast` and `Text size`: `Normal` / `Large`) persisted in
-  `settings.json` with stronger borders, muted text contrast, bright `#FFFFFF` focus rings,
-  and full 9-language UI translations (`nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`).
-- Samsung Tizen 5.5+ WebAssembly (`.wgt`) support on the shared C++17 core, UI and WebRTC
-  stack: EMSS hardware media sink, Tizen remote and Gamepad API input, Tizen 6.5+ Game Mode
-  metadata, IDBFS `/conf` storage, unified containerized build/E2E/install helpers
-  (`tools/build-tizen.sh`, `tools/e2e-tizen.sh`, `tools/containers.sh`), cached GitHub Actions
-  CI and Release `.wgt` artifacts, and `prepare-release.sh` syncing `tizen/app/config.xml`.
-  Verified via containerized build and headless Chromium WASM E2E for Tizen 5.5 and 6.5;
-  physical Samsung TV hardware validation remains pending.
-- Tizen HTTP transport now dispatches to native libcurl over `tizentvwasm` POSIX sockets on
-  real Samsung TVs (avoiding CORS blocks on OAuth and update redirects), falls back to a
-  debug-only binary-safe JS fetch proxy in headless Chromium E2E (`--live-auth`, `--tour`,
-  `--from-beanjar`), and fails cleanly when native sockets are absent in release mode.
-  Added `<access origin="*" subdomains="true"/>` to `tizen/app/config.xml` and enabled
-  `-s DISABLE_EXCEPTION_CATCHING=0` on `XC_TARGET_TIZEN`.
+## [1.0.0] - 2026-12-26
 
 ### Changed
 
-- 1:1 Xbox Bayside/Edgewater visual parity polish: exact play.xbox.com 1920x1080 coordinates,
-  tokens, and copy across all screens on pure OLED `#000000`: soft-glow white focus rings
-  (`r+4` outer halo), frameless UI without extra bottom hint bars, 65px header buttons with
-  32px icons/avatar and dynamic Guide friend-count pill, edge-to-edge 280x280 cards with
-  unfocused bottom gradient + clean badge and focused title + "Played X ago" reveal, Game
-  Detail with top header, 2-line 96px H1, capsule badges, and 458x95 Play CTA, full-bleed
-  logo-free Cloud Launch hero screen, floating 520px r=32 Guide drawer, and full-screen
-  two-pane 456px Settings layout with emerald toggles and sliders.
-- Replaced the brand mark with the Arched Cloud X mark across brand masters (including new
-  white mark master), webOS and Tizen release icons/logos, splash screen, and preview-ribbon
-  assets.
-- Removed the static OS launch splash on webOS (`noSplashOnLaunch: true`,
-  `spinnerOnLaunch: false`, `bgColor: "#000000"`, unused `splash.png` assets deleted) and
-  Tizen (pure `#000000` `#xc-boot` curtain without a static SVG mark) so launch goes directly
-  into the animated opening screen.
-- Native `Screen::BootIntro` opening animation (`3.40s`, always plays on launch regardless of
-  UI animations setting or platform tier, with a `400ms` input-skip grace period so
-  launch-button bounce cannot dismiss it before Frame 1): fills the Arched Cloud X from white
-  to Signal Lime on release builds, or with a leading Preview Blue wave crest transitioning to
-  Signal Lime plus an inline `PREVIEW` pill on preview builds, running in parallel with
-  background auth and cache loading.
-- Pure C++17 procedural startup sound (`core/application/boot_chime.hpp`, Final C "Cloud Sax +
-  Spark Dissolve") synthesized off the UI thread and played via a one-shot webOS SDL2 audio
-  adapter (closing `SDL_INIT_AUDIO` on completion, skip, exit, background, or before any
-  stream starts) and an ES5-safe Tizen Web Audio API bridge, controlled by a persisted
-  `Startup sound` setting (default On) with translations across all 9 non-English languages.
-- Switched brand masters, splash, webOS `iconColor`, Tizen boot background, and shared SDL
-  UI stage/base/scrim tokens to pitch-black OLED (`#000000`) with elevated dark panels, and
-  added a vertical cloud-fill loader on the shared busy screen.
+- Full 1:1 Xbox TV (XDS) C++17 + SDL2 UI overhaul across every post-boot screen: Top Shell
+  Header, Home (5 recent tiles, 2x2 collage, and lower spotlight shelf), Library (chronological
+  Today/Yesterday groups), Search (280x420 portrait posters and 40-key TV OSK), Remote Play
+  (console cards and onboarding), Game Detail (hero art and capabilities), "Let's get ready"
+  controller preflight modal, exact 1:1 Cloud and Remote Play provisioning launch screens
+  (unobstructed hero art and glowing white progress bar), unified Home and in-stream Guide
+  drawers, right-anchored Profile sheet, two-pane Settings with live PiP clearance, Sign-In,
+  Controllers, Idle Warning, and Error, all on `#060709` XDS surfaces.
+- Seamless `#000000` OLED BootIntro with the static OS splash removed: Signal Lime Arched Cloud
+  X mark fill animation, Preview wave crest and pill on preview builds, a 400ms input-skip
+  grace period, and a procedural Final C startup chime (SDL2 audio on webOS, Web Audio on
+  Tizen) controlled by a persisted Startup sound setting.
+
+### Added
+
+- Samsung Tizen 5.5+ WebAssembly (`.wgt`) support on the shared C++17 core, UI, and WebRTC
+  stack: EMSS hardware media sink, Tizen remote and Gamepad API input, Tizen 6.5+ Game Mode
+  metadata, native libcurl over `tizentvwasm` sockets, IDBFS `/conf` storage, and containerized
+  build and Chromium E2E for Tizen 5.5 and 6.5 (physical Samsung TV hardware validation
+  pending).
+- Unified Home and in-stream Guide with lazy Xbox Live `Achievements` and `Friends` tabs (60s
+  TTL cache, zero gameplay polling), plus live recency and total playtime enrichment and a
+  warm-start metadata cache.
+- 29 compiled MIT-licensed Microsoft Fluent UI System Icons (`THIRD_PARTY_NOTICES.md` and
+  `licenses/MIT-fluentui-system-icons.txt`), compiled 256x256 OpenXCloud Arched Cloud X mark,
+  clean-room console silhouettes, monochrome `GAME PASS` / `EA Play` / `U+` badges, 7 XDS
+  spring curves (`Full` / `Reduced` / `Minimal`), strict `<= 22` active artwork texture cap,
+  High contrast and Text size accessibility settings, and full 9-language UI translations
+  (`nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`).
+- Notify-only Update Available modal with a scannable zero-texture QR code, LG Homebrew
+  Channel launch with browser fallback on webOS, and a `.wgt` install hint on Tizen.
+
+### Removed
+
+- All stream telemetry UI surfaces (Performance HUD toggle and overlay, stream telemetry pills,
+  and in-stream log overlay), while keeping opt-in local diagnostics and `Screen::Error`
+  diagnostic logs.
 
 ## [0.4.2] - 2026-12-25
 
@@ -858,7 +801,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/batjeciftci/openxcloud/compare/v0.4.2...v1.0.0
 [0.4.2]: https://github.com/batjeciftci/openxcloud/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/batjeciftci/openxcloud/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/batjeciftci/openxcloud/compare/v0.3.1...v0.4.0

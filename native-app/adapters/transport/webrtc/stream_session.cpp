@@ -392,6 +392,12 @@ void Stream::fetch_configuration() {
     input_offer_ = parse_input_offer_config(body);
     const bool server_v2 = input_offer_.use_unreliable;
     input_offer_ = resolve_input_offer(input_offer_, options_.allow_modern_input);
+    if (home_mode_) {
+        console_candidates_ = console_server_candidates(body);
+        if (!console_candidates_.empty())
+            LOGI("webrtc", "Remote Play configuration listed %zu console server candidate(s)",
+                 console_candidates_.size());
+    }
     LOGI("stream", "Configuration: keepalive every %d s, server input %s v%d; offering %s%s",
          keepalive_s_.load(), server_v2 ? "V2" : "legacy", input_offer_.max_version,
          input_offer_.use_unreliable ? "V2 unreliable input" : "ordered input",
@@ -758,6 +764,13 @@ void Stream::negotiate() {
             }
         }
         to_add.push_back({rc.candidate, rc.mid});
+    }
+    if (home_mode_) {
+        for (const auto &candidate : console_candidates_) {
+            to_add.push_back({candidate, "0"});
+            remote_eps.push_back(candidate_endpoint(candidate));
+            LOGI("webrtc", "Remote Play serverDetails candidate -> %s", candidate.c_str());
+        }
     }
     if (options_.prefer_ipv6 && to_add.size() > 1) {
         bool has_v6 = false, has_v4 = false;

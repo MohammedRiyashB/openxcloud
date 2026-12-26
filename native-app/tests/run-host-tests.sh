@@ -84,6 +84,14 @@ compile evdev-lifecycle -I . -I core -pthread \
     webos/adapters/evdev/gamepad_discovery.cpp
 compile webos-release -I . -I core \
     tests/test_webos_release.cpp
+compile webos-ca-bundle -I . -I core \
+    tests/test_webos_ca_bundle.cpp
+compile auth -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_auth.cpp \
+    adapters/protocol/xbox/auth.cpp \
+    adapters/protocol/xbox/xbox_protocol.cpp \
+    adapters/protocol/xbox/xbox_session_wire.cpp
 compile tizen -I . -I core \
     tests/test_tizen.cpp \
     tizen/adapters/tizen_input_map.cpp \
@@ -145,8 +153,10 @@ run_test log-queue
 run_test session-teardown
 run_test evdev-lifecycle
 run_test webos-release
+run_test webos-ca-bundle
 run_test tizen
 run_test input
+run_test auth
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 [[ $have_rtp == 1 ]] && run_test rtp-receive
 

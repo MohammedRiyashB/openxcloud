@@ -219,6 +219,7 @@ private:
     bool home_mode_ = false;  // false = xCloud session, true = xHome Remote Play session
     bool capable_1080p60_ = false;
     std::string base_, session_path_, transfer_uri_;
+    std::vector<std::string> console_candidates_;  // Remote Play /configuration serverDetails hosts
     std::optional<SessionDeleteRequest> pending_session_delete_;
 
     // Declared before pc_ so media-handler gates referencing it cannot outlive it on teardown.

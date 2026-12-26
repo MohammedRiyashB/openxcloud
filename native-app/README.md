@@ -147,7 +147,12 @@ cmake --build build/host --target xcloud-native-host
   [`docs/DIAGNOSTICS.md`](../docs/DIAGNOSTICS.md).
 
 Dependency provenance: libdatachannel v0.25.0, SS4S @ `dfba721`, Opus v1.5.2,
-webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
+webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0, Mozilla CA certificate
+bundle (MPL-2.0).
+
+HTTPS on webOS uses the bundled `ca-certificates.crt` in the app root (`../ca-certificates.crt`
+relative to `bin/xcloud-native`, with `CA_BUNDLE_SRC` overriding the host source at staging
+time), then `$HOME` and system stores.
 
 ## Protocol notes
 
@@ -159,7 +164,9 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   tokens atomically in `conf/tokens.json` (0600, temp+fsync+rename).
 - Authenticate to XBL/XSTS for `http://gssv.xboxlive.com/`. Keep and merge both `xgpuweb` and
   `xgpuwebf2p` offerings; Remote Play uses the `xhome` token. Region changes drop cached cloud
-  tokens on next login unless a live session pins them.
+  tokens on next login unless a live session pins them. Missing, null or mistyped XSTS/profile/
+  offering fields are treated as non-fatal; Remote Play-only accounts sign in without cloud
+  access.
 - Long Play Token on `ReadyToConnect`: scope
   `service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN`, then
   `POST {session}/connect {"userToken":"<lpt>"}`.
@@ -184,11 +191,17 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
 ### WebRTC, media and input
 
 - libdatachannel with public STUN (Google/Cloudflare). Post SDP offer to `{session}/sdp` with
-  chat/control/input/message channel versions and `useUnreliableInput: true`. Explicit cap
-  patches `b=AS:<kbps>`. Video: H.264 PT 99/101/103 plus RTX pairs; Main preferred at 60 fps,
-  Baseline fallback.
+  chat/control/input/message channel versions; V2 `unreliableinput`/`reliableinput` channels
+  and input max version 10 are offered only when `/configuration` advertises
+  `inputConfiguration.useUnreliableInput`, otherwise legacy `input` offers max version 8.
+  Explicit cap patches `b=AS:<kbps>`. Video: H.264 PT 99/101/103 plus RTX pairs; Main
+  preferred at 60 fps, Baseline fallback.
 - Post local ICE candidates as JSON; poll remote candidates from `{session}/ice`. IPv6-first
-  ordering keeps IPv4 fallback; expand xHome Teredo candidates to embedded IPv4 hosts.
+  ordering keeps IPv4 fallback; Remote Play appends `/configuration`
+  `offeringSettings.serverDetails` console addresses; expand xHome Teredo candidates to
+  embedded IPv4 hosts.
+- Remote Play sends post-authorization `VideoPreference` and `userRequestedResolutionUpdate`
+  control messages for the active stream size.
 - Media path: H.264 RTP depacketizer, RTP NACK/RTX/PLI recovery with bounded maps, paused
   background gate, Opus decoder to PCM, SS4S/NDL hardware decode. The decoder opens on the
   first keyframe and is closed or reloaded only for required platform fallback (audio-open
@@ -205,9 +218,11 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   service decides the actual bitrate.
 - Data channels: message handshake (`Handshake`/`HandshakeAck`), control
   `authorizationRequest`/`gamepadChanged`, and system UI/install/orientation/touch/capability/
-  dimension envelopes. V2 input sends metadata on `reliableinput` and change-driven,
-  transition-counted gamepad frames immediately on `unreliableinput` with server frame acks
-  (only an unchanged newest frame retries at 16 ms). Input sends have no byte-size
+  dimension envelopes. Input reports carry stream-relative timestamps and both modes send a
+  current-state keepalive every 500 ms when unchanged; after the bounded retransmit budget a
+  V2 keepalive sends a fresh frame. V2 input sends metadata on `reliableinput` and
+  change-driven, transition-counted gamepad frames immediately on `unreliableinput` with
+  server frame acks (retries at 16 ms). Input sends have no byte-size
   bufferedAmount threshold: any existing libdatachannel queued backlog (`bufferedAmount > 0`)
   defers new messages, V2 preserves button/trigger/mask edges while coalescing stale
   intermediate analog stick states and cumulative transition counters, legacy ordered input

@@ -1227,6 +1227,8 @@ static void test_control_bootstrap_ordering() {
     application::ControlBootstrapState b;
     CHECK(!b.should_send_resolution());
     CHECK(b.should_send_authorization());
+    CHECK(!b.should_send_video_preference());
+    CHECK(!b.should_send_preferred_resolution());
     b.configure(true);
     CHECK(b.should_send_resolution());
     CHECK(!b.should_send_authorization());
@@ -1252,6 +1254,30 @@ static void test_control_bootstrap_ordering() {
     CHECK(!b.should_send_resolution());
     b.mark_authorization_sent();
     CHECK(!b.should_send_authorization());
+
+    // Remote Play requests VideoPreference then its resolution only after authorization.
+    b.channel_closed();
+    b.configure(false, true);
+    CHECK(b.should_send_authorization());
+    CHECK(!b.should_send_video_preference());
+    CHECK(!b.should_send_preferred_resolution());
+    b.mark_video_preference_sent();
+    b.mark_preferred_resolution_sent();
+    CHECK(!b.should_send_video_preference());
+    CHECK(!b.should_send_preferred_resolution());
+    b.mark_authorization_sent();
+    CHECK(b.should_send_video_preference());
+    CHECK(!b.should_send_preferred_resolution());
+    b.mark_preferred_resolution_sent();
+    CHECK(!b.should_send_preferred_resolution());
+    b.mark_video_preference_sent();
+    CHECK(!b.should_send_video_preference());
+    CHECK(b.should_send_preferred_resolution());
+    b.mark_preferred_resolution_sent();
+    CHECK(!b.should_send_preferred_resolution());
+    b.channel_closed();
+    CHECK(!b.should_send_video_preference());
+    CHECK(!b.should_send_preferred_resolution());
 }
 
 static void test_preview_identity() {

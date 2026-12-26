@@ -147,6 +147,8 @@ def stage_preview_and_check(root, env, td):
 
     stage = Path(run([root / "tools" / "stage-app.sh", "--preview", NEXT_VERSION, "xcloud-native"], env))
     stage_info = json.loads((stage / "appinfo.json").read_text(encoding="utf-8"))
+    expected_ca = Path(env["CA_BUNDLE_SRC"]).read_bytes()
+    assert (stage / "ca-certificates.crt").read_bytes() == expected_ca
     assert stage_info["id"] == PREVIEW_ID
     assert stage_info["title"] == PREVIEW_TITLE
     assert stage_info["version"] == NEXT_VERSION
@@ -163,6 +165,7 @@ def stage_preview_and_check(root, env, td):
     app_prefix, info = assert_single_app(files, dirs, PREVIEW_ID, PREVIEW_TITLE, NEXT_VERSION)
     for name in preview_assets:
         assert files[app_prefix + name] == preview_assets[name], name
+    assert files[app_prefix + "ca-certificates.crt"] == expected_ca
     assert f"Package: {PREVIEW_ID}" in control
     assert f"Version: {NEXT_VERSION}" in control
     assert f"Description: {PREVIEW_TITLE}" in control
@@ -209,6 +212,8 @@ def stage_preview_and_check(root, env, td):
 def stage_release_and_check(root, env, td):
     stage = Path(run([root / "tools" / "stage-app.sh", VERSION, "xcloud-native"], env))
     stage_info = json.loads((stage / "appinfo.json").read_text(encoding="utf-8"))
+    expected_ca = Path(env["CA_BUNDLE_SRC"]).read_bytes()
+    assert (stage / "ca-certificates.crt").read_bytes() == expected_ca
     assert stage_info["id"] == RELEASE_ID
     assert stage_info["title"] == "OpenXCloud"
     assert stage_info["version"] == VERSION
@@ -223,6 +228,7 @@ def stage_release_and_check(root, env, td):
     app_prefix, _ = assert_single_app(files, dirs, RELEASE_ID, "OpenXCloud", VERSION)
     for name in ("icon.png", "icon_large.png", "logo.png"):
         assert files[app_prefix + name] == (root / "webos" / "app" / name).read_bytes(), name
+    assert files[app_prefix + "ca-certificates.crt"] == expected_ca
     assert f"Package: {RELEASE_ID}" in control
     assert not any(n.startswith(f"usr/palm/applications/{PREVIEW_ID}/") for n in list(files) + list(dirs))
     for text in (control, files[f"usr/palm/applications/{RELEASE_ID}/appinfo.json"].decode()):
@@ -470,10 +476,13 @@ def main():
             encoding="utf-8",
         )
 
+        ca_fixture = td / "ca-certificates.crt"
+        ca_fixture.write_text("fixture Mozilla CA bundle\n", encoding="utf-8")
         env = os.environ.copy()
         env.pop("PREVIEW_BUILD", None)
         env.pop("PREVIEW_SUFFIX", None)
         env.pop("BUILD_DIR", None)
+        env["CA_BUNDLE_SRC"] = str(ca_fixture)
         env["WEBOS_TOOLCHAIN"] = str(toolchain)
         env["TMPDIR"] = str(work_tmp)
         env["SOURCE_DATE_EPOCH"] = "1700000000"

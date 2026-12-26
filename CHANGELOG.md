@@ -16,6 +16,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   with Samsung's main-thread socket host bindings disabled and a gated direct Tizen TV
   `fetch()` fallback when native Worker sockets are unavailable. Packaging now requires the
   preloaded `xcloud-tizen.data` assets and the widget uses the Samsung TV `tv-samsung` profile.
+- Remote Play drops after about 3 minutes with `KickForNoClientConnection`: input sends a
+  2 Hz unchanged-state keepalive report in both legacy and V2 modes and uses stream-relative
+  wire timestamps instead of device uptime.
+- Remote Play connection setup consumes `/configuration` `serverDetails` console ICE
+  candidates, sends `VideoPreference` and the requested resolution after authorization, and
+  leaves legacy `input` negotiating max version 8 unless the service advertises V2 input.
+- LG webOS 3.9 sign-in failures: IPKs bundle the Mozilla CA certificate store and the app
+  prefers the bundled `ca-certificates.crt` before falling back to the system store.
+- "Couldn't load your profile": malformed or partial XSTS, profile and offering JSON no
+  longer aborts sign-in or profile loading, Remote Play-only accounts can sign in with
+  string or numeric durations, and the profile error label uses the correct apostrophe.
 
 ## [1.0.0] - 2026-12-26
 

@@ -6,11 +6,6 @@
 #include "core/ports/log_port.hpp"
 
 namespace xs {
-namespace {
-
-double timestamp_ms_from_us(int64_t now_us) { return static_cast<double>(now_us) / 1000.0; }
-
-}  // namespace
 
 InputTransport::InputTransport(InputTransportConfig config, InputSendFn send)
     : config_(config), send_(std::move(send)) {}
@@ -30,6 +25,12 @@ void InputTransport::record_sample_delay(int64_t delay_us) {
     stats_.last_sample_to_send_us = delay_us;
     if (delay_us > stats_.max_sample_to_send_us) stats_.max_sample_to_send_us = delay_us;
     if (delay_us >= kSampleSendSpikeThresholdUs) stats_.sample_send_spikes++;
+}
+
+// Wire timestamps are milliseconds since stream start (reference clients), not device uptime.
+double InputTransport::wire_timestamp_ms(int64_t now_us) const {
+    if (!wire_origin_set_ || now_us <= wire_origin_us_) return 0.0;
+    return static_cast<double>(now_us - wire_origin_us_) / 1000.0;
 }
 
 InputTransport::PendingFrame &InputTransport::pending_at(size_t i) {
@@ -93,6 +94,7 @@ void InputTransport::reset_modern_state() {
     input_changed_since_settle_ = true;
     clear_pending_frames();
     pending_states_.clear();
+    last_report_us_ = -1;
 }
 
 void InputTransport::reset_legacy_cache() {
@@ -107,6 +109,7 @@ void InputTransport::reset_legacy_cache() {
     pending_states_.clear();
     reset_physicality_settle_schedule();
     input_changed_since_settle_ = true;
+    last_report_us_ = -1;
 }
 
 void InputTransport::note_backpressured(int64_t now_us) {
@@ -475,7 +478,7 @@ bool InputTransport::flush_registration(int64_t now_us) {
 void InputTransport::drain_modern_backlog(int64_t now_us) {
     auto send_current = [&](int64_t now_us) -> InputSendDisposition {
         const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
-        const auto report = make_modern_input_report(config_.version, next_token(), timestamp_ms_from_us(now_us),
+        const auto report = make_modern_input_report(config_.version, next_token(), wire_timestamp_ms(now_us),
                                                      latest_frame_);
         if (report.empty()) return InputSendDisposition::Closed;
         const auto disposition = send_(InputChannel::UnreliableInput, report.data(), report.size());
@@ -486,6 +489,7 @@ void InputTransport::drain_modern_backlog(int64_t now_us) {
             LOGI("input", "V2 report stream started: %u logical pad slot(s) per frame, aggregation=%s",
                  latest_frame_.pad_count, config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
         stats_.reports_sent++;
+        last_report_us_ = now_us;
         if (retransmit) stats_.retransmits++;
         const bool first_send = mark_pending_frame_sent(latest_frame_.frame_id, now_us);
         if (first_send && latest_frame_change_us_ > 0) {
@@ -576,6 +580,10 @@ void InputTransport::drain_modern_backlog(int64_t now_us) {
 }
 
 void InputTransport::tick(int64_t now_us) {
+    if (!wire_origin_set_) {
+        wire_origin_set_ = true;
+        wire_origin_us_ = now_us;
+    }
     // Match the xbox.com bootstrap: client metadata is sent as soon as its channel opens
     // (reliableinput for V2, input after the message handshake for legacy), then controller
     // registration and gameplay reports wait until video is actually decoded/flowing. Sending
@@ -586,7 +594,7 @@ void InputTransport::tick(int64_t now_us) {
         if (!metadata_sent_) {
             if (metadata_retry_at_us_ != 0 && now_us < metadata_retry_at_us_) return;
             const auto metadata = make_modern_input_client_metadata(config_.version, next_token(),
-                                                                    timestamp_ms_from_us(now_us));
+                                                                    wire_timestamp_ms(now_us));
             if (metadata.empty()) return;
             const auto disposition = send_(InputChannel::ReliableInput, metadata.data(), metadata.size());
             if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
@@ -648,15 +656,25 @@ void InputTransport::tick(int64_t now_us) {
             if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
             build_modern_frame();
         } else {
-            if (!pending_unacked_ || !has_latest_frame_) return;
-            if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
-            const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
-            if (retransmit && now_us < last_sent_us_ + kRetransmitIntervalUs) return;
-            if (retransmit && unacked_repeats_ >= repeat_limit()) return;
+            const bool keepalive_due =
+                last_report_us_ >= 0 && now_us >= last_report_us_ + kKeepAliveIntervalUs;
+            if (pending_unacked_ && has_latest_frame_) {
+                if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
+                const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
+                if (retransmit && now_us < last_sent_us_ + kRetransmitIntervalUs) return;
+                if (retransmit && unacked_repeats_ >= repeat_limit()) {
+                    if (!keepalive_due) return;
+                    build_modern_frame();  // fresh keepalive frame supersedes the stalled retry budget
+                }
+            } else {
+                if (!keepalive_due) return;
+                if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
+                build_modern_frame();
+            }
         }
         if (!pending_unacked_ || !has_latest_frame_) return;
         const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
-        const auto report = make_modern_input_report(config_.version, next_token(), timestamp_ms_from_us(now_us),
+        const auto report = make_modern_input_report(config_.version, next_token(), wire_timestamp_ms(now_us),
                                                      latest_frame_);
         if (report.empty()) return;
         const auto disposition = send_(InputChannel::UnreliableInput, report.data(), report.size());
@@ -667,6 +685,7 @@ void InputTransport::tick(int64_t now_us) {
                 LOGI("input", "V2 report stream started: %u logical pad slot(s) per frame, aggregation=%s",
                      latest_frame_.pad_count, config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
             stats_.reports_sent++;
+            last_report_us_ = now_us;
             if (retransmit) {
                 stats_.retransmits++;
                 ++unacked_repeats_;
@@ -706,7 +725,7 @@ void InputTransport::tick(int64_t now_us) {
         if (!legacy_metadata_sent_) {
             if (legacy_metadata_retry_at_us_ != 0 && now_us < legacy_metadata_retry_at_us_) return;
             const auto metadata = make_legacy_input_client_metadata(config_.version, next_token(),
-                                                                    timestamp_ms_from_us(now_us));
+                                                                    wire_timestamp_ms(now_us));
             if (metadata.empty()) return;
             const auto disposition = send_(InputChannel::Input, metadata.data(), metadata.size());
             if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
@@ -772,7 +791,10 @@ void InputTransport::tick(int64_t now_us) {
             legacy_last_sent_mask_ = candidate.mask;
             pending_states_.pop_front();
         }
-        if (!have_selected && legacy_have_sent_) break;
+        const bool keepalive_due = !have_selected && legacy_have_sent_ && pending_states_.empty() &&
+                                   !backpressured_ && last_report_us_ >= 0 &&
+                                   now_us >= last_report_us_ + kKeepAliveIntervalUs;
+        if (!have_selected && legacy_have_sent_ && !keepalive_due) break;
 
         LegacyGamepadEntry entries[4];
         size_t count = 0;
@@ -787,21 +809,25 @@ void InputTransport::tick(int64_t now_us) {
                                         config_.version >= 2 ? selected.physicality[i] : 0u};
             }
         } else {
+            const bool keepalive = legacy_have_sent_;
             for (int i = 0; i < 4; i++) {
                 if (!(input_mask_ & (1u << i))) continue;
-                entries[count++] = {static_cast<uint8_t>(i), pads_[i],
-                                    config_.version >= 2 ? gamepad_physicality(pads_[i]) : 0u};
+                uint32_t physicality = 0;
+                if (config_.version >= 2)
+                    physicality = keepalive ? legacy_last_sent_phys_[i] : gamepad_physicality(pads_[i]);
+                entries[count++] = {static_cast<uint8_t>(i), pads_[i], physicality};
             }
         }
         if (count == 0) break;
         const auto report = make_legacy_input_report(config_.version, next_token(),
-                                                     timestamp_ms_from_us(now_us), entries, count);
+                                                     wire_timestamp_ms(now_us), entries, count);
         if (report.empty()) break;
         const auto disposition = send_(InputChannel::Input, report.data(), report.size());
         if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
             const bool queued = disposition == InputSendDisposition::Queued;
             if (queued) stats_.queued_sends++;
             stats_.reports_sent++;
+            last_report_us_ = now_us;
             if (have_selected) {
                 if (selected.captured_us > 0 && now_us >= selected.captured_us)
                     record_sample_delay(now_us - selected.captured_us);
@@ -886,10 +912,19 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
             consider(due);
         } else if (pending_unacked_) {
             int64_t due = report_ready_us;
+            bool retransmit_due = true;
             if (have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_) {
-                due = std::max(due, last_sent_us_ + kRetransmitIntervalUs);
-                if (unacked_repeats_ >= repeat_limit()) return best;
+                if (unacked_repeats_ >= repeat_limit()) retransmit_due = false;
+                else due = std::max(due, last_sent_us_ + kRetransmitIntervalUs);
             }
+            if (retransmit_due) {
+                if (report_retry_at_us_ > due) due = report_retry_at_us_;
+                if (due < now_us) due = now_us;
+                consider(due);
+            }
+        }
+        if (last_report_us_ >= 0) {
+            int64_t due = last_report_us_ + kKeepAliveIntervalUs;
             if (report_retry_at_us_ > due) due = report_retry_at_us_;
             if (due < now_us) due = now_us;
             consider(due);
@@ -921,6 +956,12 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
     if (!legacy_have_sent_ || !pending_states_.empty()) {
         int64_t due = now_us;
         if (report_retry_at_us_ > due) due = report_retry_at_us_;
+        consider(due);
+    }
+    if (legacy_have_sent_ && pending_states_.empty() && last_report_us_ >= 0) {
+        int64_t due = last_report_us_ + kKeepAliveIntervalUs;
+        if (report_retry_at_us_ > due) due = report_retry_at_us_;
+        if (due < now_us) due = now_us;
         consider(due);
     }
     return best;

@@ -72,6 +72,15 @@ cp "$here"/licenses/* "$stage/licenses/"
 cp "$here/LICENSE" "$stage/licenses/xcloud-native-LICENSE.txt"
 cp "$here/LICENSE" "$stage/licenses/xbStreamTV-LICENSE.txt"
 cp "$here/THIRD_PARTY_NOTICES.md" "$stage/"
+
+# Modern Mozilla CA store: legacy webOS 3.5-3.9 system stores can lack current roots for
+# login.microsoftonline.com and *.xboxlive.com. main_webos.cpp prefers this app-local copy.
+ca_bundle_src=${CA_BUNDLE_SRC:-/etc/ssl/certs/ca-certificates.crt}
+if [[ ! -r $ca_bundle_src ]]; then
+    echo "stage-app.sh: missing CA bundle source '$ca_bundle_src' (set CA_BUNDLE_SRC)" >&2
+    exit 1
+fi
+cp -L "$ca_bundle_src" "$stage/ca-certificates.crt"
 python3 - "$stage/appinfo.json" "$version" "$program" "$preview" "$preview_id" "$preview_title" <<'PY'
 import json, sys
 path, version, program, preview, preview_id, preview_title = sys.argv[1:7]

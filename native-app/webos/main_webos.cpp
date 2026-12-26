@@ -35,6 +35,7 @@
 #include "webos/adapters/evdev/evdev_gamepad_port.hpp"
 #include "webos/adapters/sdl_window.hpp"
 #include "webos/adapters/ss4s_media_sink.hpp"
+#include "webos/adapters/webos_ca_bundle.hpp"
 #include "webos/adapters/webos_network.hpp"
 #include "webos/adapters/webos_platform.hpp"
 #include "webos/adapters/webos_platform_port.hpp"
@@ -199,11 +200,25 @@ int main(int argc, char *argv[]) {
     if (argc > 1) LOGD("main", "Launch parameters present");
 
     http::global_init();
-    std::string ca_bundle;
-    if (access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0) {
-        ca_bundle = "/etc/ssl/certs/ca-certificates.crt";
-        http::set_ca_bundle(ca_bundle);
+    // Prefer the IPK's bundled Mozilla CA store: legacy webOS 3.5-3.9 system stores can
+    // miss current Microsoft roots (login.microsoftonline.com / *.xboxlive.com). The bundle
+    // sits in the app root next to bin/xcloud-native.
+    std::vector<std::string> ca_candidates;
+    {
+        char exe[4096];
+        const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (n > 0 && n < static_cast<ssize_t>(sizeof exe - 1)) {
+            exe[n] = '\0';
+            const std::string candidate = webos::bundled_ca_path_for_exe(exe);
+            if (!candidate.empty()) ca_candidates.push_back(candidate);
+        }
     }
+    if (!home.empty()) ca_candidates.push_back(home + "/ca-certificates.crt");
+    ca_candidates.push_back("ca-certificates.crt");
+    ca_candidates.push_back("/etc/ssl/certs/ca-certificates.crt");
+    std::string ca_bundle = webos::select_ca_bundle(ca_candidates);
+    if (!ca_bundle.empty()) http::set_ca_bundle(ca_bundle);
+    LOGI("main", "CA bundle: %s", ca_bundle.empty() ? "system default" : ca_bundle.c_str());
 
     // Capability probe: cloudgame_active window hint only on webOS 8.3+ (not on legacy webOS 3.5-4).
     WebosPlatformPort platform_port;

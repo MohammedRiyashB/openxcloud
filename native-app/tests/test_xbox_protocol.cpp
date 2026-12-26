@@ -901,6 +901,77 @@ static uint32_t read_u32(const std::vector<uint8_t> &b, size_t off) {
            (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24);
 }
 
+static void test_remote_play_console_server_candidates() {
+    const json configuration = {
+        {"keepAlivePulseInSeconds", 300},
+        {"serverDetails",
+         {{"ipAddress", "203.0.113.7"},
+          {"port", 51234},
+          {"ipV4Address", "203.0.113.7"},
+          {"ipV4Port", 51234},
+          {"ipV6Address", nullptr},
+          {"ipV6Port", 0}}}};
+    const auto candidates = console_server_candidates(configuration);
+    CHECK_EQ(candidates.size(), 2u);
+    CHECK_EQ(candidates[0], std::string("candidate:12 1 UDP 1 203.0.113.7 51234 typ host"));
+    CHECK_EQ(candidates[1], std::string("candidate:13 1 UDP 1 203.0.113.7 9002 typ host"));
+
+    const json dual = {
+        {"serverDetails",
+         {{"ipAddress", "not-an-ip"},
+          {"port", 1234},
+          {"ipV4Address", "192.168.1.50"},
+          {"ipV4Port", 9002},
+          {"ipV6Address", "2001:db8::10"},
+          {"ipV6Port", "9002"}}}};
+    const auto dual_candidates = console_server_candidates(dual);
+    CHECK_EQ(dual_candidates.size(), 2u);
+    CHECK_EQ(dual_candidates[0], std::string("candidate:12 1 UDP 1 192.168.1.50 9002 typ host"));
+    CHECK_EQ(dual_candidates[1], std::string("candidate:13 1 UDP 1 2001:db8::10 9002 typ host"));
+
+    CHECK(console_server_candidates(json::object()).empty());
+    CHECK(console_server_candidates(json{{"serverDetails", "bad"}}).empty());
+    CHECK(console_server_candidates(json{{"serverDetails", {{"ipV4Address", "192.168.1.50"}}}}).size() == 1u);
+
+    // Out-of-range floating ports fall back without converting a non-finite value.
+    const json huge_float_port = {
+        {"serverDetails", {{"ipV4Address", "192.168.1.50"}, {"ipV4Port", 1e300}}}};
+    const auto default_port = console_server_candidates(huge_float_port);
+    CHECK_EQ(default_port.size(), 1u);
+    CHECK_EQ(default_port[0], std::string("candidate:12 1 UDP 1 192.168.1.50 9002 typ host"));
+
+    std::string nul_ip = "192.168.1.50";
+    nul_ip.push_back('\0');
+    nul_ip += "junk";
+    CHECK(console_server_candidates(
+              json{{"serverDetails", {{"ipV4Address", nul_ip}, {"ipV4Port", 9002}}}})
+              .empty());
+
+    // Teredo expansion only applies to 2001:0000::/32, never to other 2001:: IPv6 addresses.
+    CHECK(teredo_candidates("candidate:1 1 UDP 2130706431 2001:db8::1 5000 typ host").empty());
+    CHECK(teredo_candidates("candidate:1 1 UDP 2130706431 2001:4860:4860::8888 5000 typ host").empty());
+    std::string nul_teredo =
+        "candidate:1 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2";
+    nul_teredo.push_back('\0');
+    nul_teredo += " 9002 typ host";
+    CHECK(teredo_candidates(nul_teredo).empty());
+    const auto teredo =
+        teredo_candidates("candidate:1 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host");
+    CHECK_EQ(teredo.size(), 2u);
+    CHECK_EQ(teredo[0], std::string("candidate:10 1 UDP 1 192.0.2.45 9002 typ host"));
+    CHECK_EQ(teredo[1], std::string("candidate:11 1 UDP 1 192.0.2.45 40000 typ host"));
+
+    const json pref = json::parse(make_video_preference_message(1920, 1080, 60));
+    CHECK_EQ(pref.value("message", ""), std::string("VideoPreference"));
+    CHECK_EQ(pref.value("type", ""), std::string("VideoPreference"));
+    CHECK_EQ(pref["resolution"]["width"].get<int>(), 1920);
+    CHECK_EQ(pref["resolution"]["height"].get<int>(), 1080);
+    CHECK_EQ(pref["dimensions"]["width"].get<int>(), 1920);
+    CHECK_EQ(pref["maxFPS"].get<int>(), 60);
+    CHECK_EQ(json::parse(make_video_preference_message(1280, 720, 0)).value("maxFPS", 0), 60);
+    CHECK_EQ(json::parse(make_video_preference_message(1280, 720, 30)).value("maxFPS", 0), 30);
+}
+
 static void test_modern_input_protocol() {
     auto answer = parse_sdp_answer(json{{"status", "success"},
                                         {"sdp", "v=0"},
@@ -917,9 +988,13 @@ static void test_modern_input_protocol() {
     CHECK_EQ(legacy.unreliable_input_version, 0);
     CHECK_EQ(legacy.reliable_input_version, 0);
 
+    // Without a service V2 override only the legacy ordered input channel is offered, at
+    // the reference home max version 8; V2 channels stay out of the SDP configuration.
     const auto default_offer = make_sdp_offer_body("v=0");
     CHECK_EQ(default_offer["configuration"]["useUnreliableInput"].get<bool>(), false);
-    CHECK_EQ(default_offer["configuration"]["input"]["maxVersion"].get<int>(), 10);
+    CHECK_EQ(default_offer["configuration"]["input"]["maxVersion"].get<int>(), 8);
+    CHECK(!default_offer["configuration"].contains("unreliableinput"));
+    CHECK(!default_offer["configuration"].contains("reliableinput"));
     InputOfferConfig offer_cfg;
     offer_cfg.use_unreliable = true;
     offer_cfg.max_version = 9;
@@ -939,6 +1014,10 @@ static void test_modern_input_protocol() {
          {{"inputConfiguration", {{"useUnreliableInput", false}, {"inputChannelMaxVersion", 10}}}}}});
     CHECK(!object_override.use_unreliable);
     CHECK_EQ(object_override.max_version, 10);
+    const auto legacy_offer = make_sdp_offer_body("v=0", object_override);
+    CHECK_EQ(legacy_offer["configuration"]["input"]["maxVersion"].get<int>(), 8);
+    CHECK(!legacy_offer["configuration"].contains("unreliableinput"));
+    CHECK(!legacy_offer["configuration"].contains("reliableinput"));
     const auto absent_override = parse_input_offer_config(json{{"keepAlivePulseInSeconds", 60}});
     CHECK(!absent_override.use_unreliable);
     CHECK_EQ(absent_override.max_version, 10);
@@ -1777,6 +1856,7 @@ int main() {
     test_sdp_bitrate_patch();
     test_rtx_ssrc_sdp_patch();
     test_modern_input_protocol();
+    test_remote_play_console_server_candidates();
     test_uuid();
     test_input_domain();
     test_http_body_cap();

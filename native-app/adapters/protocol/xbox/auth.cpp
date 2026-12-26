@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -87,6 +88,41 @@ std::string json_string(const json &j, const char *key) {
     return it != j.end() && it->is_string() ? it->get<std::string>() : "";
 }
 
+bool json_bool(const json &j, const char *key, bool fallback = false) {
+    if (!j.is_object()) return fallback;
+    auto it = j.find(key);
+    return it != j.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+
+// Tolerates finite numbers and numeric strings; never throws on unexpected wire types.
+double json_seconds(const json &j, const char *key, double fallback = 0) {
+    if (!j.is_object()) return fallback;
+    auto it = j.find(key);
+    if (it == j.end()) return fallback;
+    if (it->is_number()) {
+        const double value = it->get<double>();
+        return std::isfinite(value) ? value : fallback;
+    }
+    if (it->is_string()) {
+        try {
+            const std::string s = it->get<std::string>();
+            size_t used = 0;
+            const double value = std::stod(s, &used);
+            if (used == s.size() && std::isfinite(value)) return value;
+        } catch (...) {
+        }
+    }
+    return fallback;
+}
+
+// Clamp before converting so non-finite or huge values cannot trigger UB in the cast.
+int json_seconds_int(const json &j, const char *key, int fallback, int min_value, int max_value) {
+    const double value = json_seconds(j, key, fallback);
+    if (!std::isfinite(value)) return fallback;
+    return static_cast<int>(std::clamp(value, static_cast<double>(min_value),
+                                       static_cast<double>(max_value)));
+}
+
 }  // namespace
 
 Auth::Auth(ports::StoragePort &storage, std::string token_key)
@@ -99,32 +135,36 @@ void Auth::load() {
     auto loaded = storage_.load(token_key_);
     if (!loaded || !loaded->has_value()) return;
     json j = json::parse(**loaded, nullptr, false);
-    if (j.is_discarded()) return;
-    refresh_token_ = j.value("/msa/refresh_token"_json_pointer, "");
-    if (j.contains("xhome") && j["xhome"].is_object()) {
-        const auto &x = j["xhome"];
-        xhome_ = {x.value("gsToken", ""), x.value("baseUri", ""), x.value("region", ""), x.value("expires", 0.0)};
+    if (!j.is_object()) return;
+    refresh_token_ = "";
+    if (auto msa = j.find("msa"); msa != j.end() && msa->is_object())
+        refresh_token_ = json_string(*msa, "refresh_token");
+    if (auto xh = j.find("xhome"); xh != j.end() && xh->is_object()) {
+        xhome_ = {json_string(*xh, "gsToken"), json_string(*xh, "baseUri"), json_string(*xh, "region"),
+                  json_seconds(*xh, "expires")};
     } else {
         xhome_ = {};
     }
     cloud_.clear();
-    if (j.contains("cloud") && j["cloud"].is_object() && j["cloud"].contains("tokens") &&
-        j["cloud"]["tokens"].is_array()) {
-        for (const auto &t : j["cloud"]["tokens"]) {
-            CloudToken ct{t.value("offering", ""), t.value("gsToken", ""), t.value("baseUri", ""),
-                          t.value("region", ""), t.value("expires", 0.0)};
-            if (!ct.gs_token.empty()) cloud_.push_back(std::move(ct));
+    if (auto cloud = j.find("cloud"); cloud != j.end() && cloud->is_object()) {
+        if (auto tokens = cloud->find("tokens"); tokens != cloud->end() && tokens->is_array()) {
+            for (const auto &t : *tokens) {
+                if (!t.is_object()) continue;
+                CloudToken ct{json_string(t, "offering"), json_string(t, "gsToken"), json_string(t, "baseUri"),
+                              json_string(t, "region"), json_seconds(t, "expires")};
+                if (!ct.gs_token.empty()) cloud_.push_back(std::move(ct));
+            }
         }
     }
     regions_.clear();
-    if (j.contains("regions") && j["regions"].is_array()) {
-        for (const auto &r : j["regions"])
+    if (auto regions = j.find("regions"); regions != j.end() && regions->is_array()) {
+        for (const auto &r : *regions)
             if (r.is_string() && !r.get<std::string>().empty()) regions_.push_back(r.get<std::string>());
     }
     if (regions_.empty())
         for (const auto &c : cloud_)
             if (!c.region.empty()) regions_.push_back(c.region);
-    preferred_region_ = j.value("preferred_region", "");
+    preferred_region_ = json_string(j, "preferred_region");
     cloud_unavailable_ = false;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
@@ -157,11 +197,16 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
     auto r = http::post_form("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
                              {{"client_id", client_id()}, {"scope", kScope}});
     if (!r.ok()) fail("Device code request", r);
-    json dc = r.json_body();
-    int expires_in = dc.value("expires_in", 900);
-    on_code(dc.value("verification_uri", "https://www.microsoft.com/link"), dc.value("user_code", ""), expires_in);
+    const json dc = r.json_body();
+    if (!dc.is_object()) fail("Device code request", r);
+    const int expires_in = json_seconds_int(dc, "expires_in", 900, 1, 86400);
+    const std::string verification_uri = json_string(dc, "verification_uri");
+    const std::string user_code = json_string(dc, "user_code");
+    const std::string device_code = json_string(dc, "device_code");
+    if (device_code.empty()) fail("Device code request", r);
+    on_code(verification_uri.empty() ? "https://www.microsoft.com/link" : verification_uri, user_code, expires_in);
 
-    int interval = dc.value("interval", 5);
+    int interval = json_seconds_int(dc, "interval", 5, 0, 60);
     double deadline = now() + expires_in;
     while (now() < deadline) {
         // Sleep in short steps so a cancel is noticed quickly.
@@ -171,15 +216,17 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
         }
         auto t = http::post_form(kMsaToken, {{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"},
                                              {"client_id", client_id()},
-                                             {"device_code", dc.value("device_code", "")}});
-        json tok = t.json_body();
+                                             {"device_code", device_code}});
+        const json tok = t.json_body();
         if (t.ok()) {
+            if (!tok.is_object()) fail("Sign-in", t);
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             ++session_epoch_;
-            refresh_token_ = tok.value("refresh_token", "");
-            msa_access_ = tok.value("access_token", "");
-            msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
-            if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
+            refresh_token_ = json_string(tok, "refresh_token");
+            msa_access_ = json_string(tok, "access_token");
+            msa_access_expires_ = msa_access_.empty() ? 0 : now() + json_seconds(tok, "expires_in", 3600);
+            if (const auto id_token = tok.find("id_token"); id_token != tok.end() && id_token->is_string())
+                id_claims_ = jwt_claims(id_token->get<std::string>());
             xbl_user_token_.clear();
             xbl_user_token_expires_ = 0;
             gssv_xsts_.clear();
@@ -221,9 +268,12 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
             }
             return;
         }
-        std::string err = tok.is_object() ? tok.value("error", "") : "";
-        if (err == "slow_down") interval += 5;
-        else if (err != "authorization_pending") fail("Sign-in", t);
+        const std::string err = json_string(tok, "error");
+        if (err == "slow_down") {
+            interval += 5;
+        } else if (err != "authorization_pending") {
+            fail("Sign-in", t);
+        }
     }
     throw Expired();
 }
@@ -267,11 +317,14 @@ std::string Auth::refresh_msa() {
         throw SignInRejected();
     }
     if (!r.ok()) fail("Token refresh", r);
-    json tok = r.json_body();
-    refresh_token_ = tok.value("refresh_token", refresh_token_);
-    msa_access_ = tok.value("access_token", "");
-    msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
-    if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
+    const json tok = r.json_body();
+    if (!tok.is_object()) fail("Token refresh", r);
+    const std::string rotated = json_string(tok, "refresh_token");
+    if (!rotated.empty()) refresh_token_ = rotated;
+    msa_access_ = json_string(tok, "access_token");
+    msa_access_expires_ = msa_access_.empty() ? 0 : now() + json_seconds(tok, "expires_in", 3600);
+    if (const auto id_token = tok.find("id_token"); id_token != tok.end() && id_token->is_string())
+        id_claims_ = jwt_claims(id_token->get<std::string>());
     save();
     return msa_access_;
 }
@@ -294,7 +347,7 @@ std::string Auth::xbl_user_token(const std::string &msa_access_token) {
                               {"TokenType", "JWT"}},
                              kXblHeaders);
     if (!u.ok()) throw_xsts_failure("Xbox user auth", u);
-    xbl_user_token_ = u.json_body().value("Token", "");
+    xbl_user_token_ = json_string(u.json_body(), "Token");
     const double exp = jwt_expiry(xbl_user_token_);
     xbl_user_token_expires_ = exp > 0 ? exp : 0;
     return xbl_user_token_;
@@ -303,37 +356,55 @@ std::string Auth::xbl_user_token(const std::string &msa_access_token) {
 PlayerProfile Auth::profile() {
     std::unique_lock<std::recursive_mutex> lock(mutex_);
     ensure_session();
-    std::string user = xbl_user_token(refresh_msa());
+    const std::string user = xbl_user_token(refresh_msa());
 
     PlayerProfile p;
-    if (id_claims_.is_object()) {
-        p.real_name = id_claims_.value("name", "");
-    }
+    if (id_claims_.is_object()) p.real_name = json_string(id_claims_, "name");
     const uint64_t epoch = session_epoch_;
     // Token provisioning is complete; profile HTTP can run alongside catalog/consoles reads.
     lock.unlock();
 
-    // XSTS for Xbox Live services, then the profile settings.
+    // XSTS for Xbox Live services, then the profile settings. Remote JSON is read defensively:
+    // a malformed or incomplete profile response must not fail startup.
     auto x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
                              {{"Properties", {{"SandboxId", "RETAIL"}, {"UserTokens", {user}}}},
                               {"RelyingParty", "http://xboxlive.com"},
                               {"TokenType", "JWT"}},
                              kXblHeaders);
     if (!x.ok()) throw_xsts_failure("XSTS (xboxlive)", x);
-    json xj = x.json_body();
-    json xui = xj["DisplayClaims"]["xui"][0];
-    std::string uhs = xui.value("uhs", ""), xid = xui.value("xid", "");
-    p.gamertag = xui.value("gtg", "");
+    const json xj = x.json_body();
     const std::string xbl_token = json_string(xj, "Token");
+    std::string uhs, xid, gtg;
+    if (xj.is_object()) {
+        if (auto dc = xj.find("DisplayClaims"); dc != xj.end() && dc->is_object()) {
+            if (auto xui = dc->find("xui"); xui != dc->end() && xui->is_array() && !xui->empty() &&
+                                                (*xui)[0].is_object()) {
+                const json &first = (*xui)[0];
+                uhs = json_string(first, "uhs");
+                xid = json_string(first, "xid");
+                gtg = json_string(first, "gtg");
+            }
+        }
+    }
+    p.gamertag = gtg;
+    if (xbl_token.empty() || uhs.empty()) {
+        LOGW("auth", "XSTS (xboxlive) response incomplete (token=%s uhs=%s)",
+             xbl_token.empty() ? "missing" : "ok", uhs.empty() ? "missing" : "ok");
+        return p;
+    }
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (session_epoch_ == epoch && !refresh_token_.empty() && !uhs.empty() && !xbl_token.empty()) {
+        if (session_epoch_ == epoch && !refresh_token_.empty()) {
             const double exp = jwt_expiry(xbl_token);
             xbl_xuid_ = xid;
             xbl_uhs_ = uhs;
             xbl_xsts_ = xbl_token;
             xbl_xsts_expires_ = exp > 0 ? exp : now() + 3600;
         }
+    }
+    if (xid.empty()) {
+        LOGW("auth", "XSTS (xboxlive) response missing xuid; using basic profile");
+        return p;
     }
 
     auto r = http::get("https://profile.xboxlive.com/users/xuid(" + xid + ")/profile/settings?settings="
@@ -345,14 +416,28 @@ PlayerProfile Auth::profile() {
         LOGW("auth", "Profile lookup failed (%ld)", r.status);
         return p;
     }
-    json body = r.json_body();
+    const json body = r.json_body();
+    if (!body.is_object()) return p;
+    auto users = body.find("profileUsers");
+    if (users == body.end() || !users->is_array() || users->empty() || !(*users)[0].is_object()) return p;
+    auto settings_it = (*users)[0].find("settings");
+    if (settings_it == (*users)[0].end() || !settings_it->is_array()) return p;
     std::map<std::string, std::string> settings;
-    for (const auto &s : body["profileUsers"][0]["settings"]) settings[s.value("id", "")] = s.value("value", "");
-    std::string modern = settings["ModernGamertag"], suffix = settings["ModernGamertagSuffix"];
+    for (const auto &s : *settings_it) {
+        if (!s.is_object()) continue;
+        const std::string id = json_string(s, "id");
+        if (!id.empty()) settings[id] = json_string(s, "value");
+    }
+    const auto value_of = [&](const char *key) {
+        auto it = settings.find(key);
+        return it == settings.end() ? std::string() : it->second;
+    };
+    const std::string modern = value_of("ModernGamertag"), suffix = value_of("ModernGamertagSuffix");
+    const std::string gamertag = value_of("Gamertag"), display_name = value_of("GameDisplayName");
     if (!modern.empty()) p.gamertag = suffix.empty() ? modern : modern + "#" + suffix;
-    else if (!settings["Gamertag"].empty()) p.gamertag = settings["Gamertag"];
-    p.display_name = settings["GameDisplayName"].empty() ? p.gamertag : settings["GameDisplayName"];
-    p.picture_url = settings["GameDisplayPicRaw"];
+    else if (!gamertag.empty()) p.gamertag = gamertag;
+    p.display_name = display_name.empty() ? p.gamertag : display_name;
+    p.picture_url = value_of("GameDisplayPicRaw");
     return p;
 }
 
@@ -430,40 +515,42 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
         LOGW("auth", "%s", err.c_str());
         return false;
     }
-    json body = h.json_body();
+    const json body = h.json_body();
     if (!body.is_object()) {
         err = offering + " login: response is not JSON";
         return false;
     }
-    std::string gs = body.value("gsToken", "");
+    const std::string gs = json_string(body, "gsToken");
     const json *regions = nullptr;
-    if (body.contains("offeringSettings") && body["offeringSettings"].is_object() &&
-        body["offeringSettings"].contains("regions") && body["offeringSettings"]["regions"].is_array())
-        regions = &body["offeringSettings"]["regions"];
+    if (auto settings = body.find("offeringSettings");
+        settings != body.end() && settings->is_object()) {
+        if (auto list = settings->find("regions"); list != settings->end() && list->is_array())
+            regions = &*list;
+    }
     std::string base, region;
     if (regions) {
         std::string pref_base, pref_name;
         for (const auto &r : *regions) {
             if (!r.is_object()) continue;
-            std::string bu = r.value("baseUri", "");
+            const std::string bu = json_string(r, "baseUri");
             if (bu.empty()) continue;
-            std::string name = r.value("name", "");
+            const std::string name = json_string(r, "name");
             if (!name.empty() && std::find(regions_.begin(), regions_.end(), name) == regions_.end())
                 regions_.push_back(name);
             if (!preferred_region_.empty() && name == preferred_region_) {
                 pref_base = bu;
                 pref_name = name;
             }
-            if (region.empty() || r.value("isDefault", false)) {
+            if (region.empty() || json_bool(r, "isDefault")) {
                 base = bu;
                 region = name;
-                if (r.value("isDefault", false)) break;
+                if (json_bool(r, "isDefault")) break;
             }
         }
         // The default loop may break early; finish collecting region names for the picker.
         for (const auto &r : *regions) {
             if (!r.is_object()) continue;
-            std::string name = r.value("name", "");
+            const std::string name = json_string(r, "name");
             if (!name.empty() && std::find(regions_.begin(), regions_.end(), name) == regions_.end())
                 regions_.push_back(name);
         }
@@ -481,7 +568,7 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     out.gs_token = gs;
     out.base_uri = trim_slash(base);
     out.region = region;
-    out.expires = now() + body.value("durationInSeconds", 0);
+    out.expires = now() + json_seconds(body, "durationInSeconds", 0);
     LOGI("auth", "xCloud offering %s region %s (%s)", offering.c_str(), region.c_str(), out.base_uri.c_str());
     return true;
 }
@@ -496,7 +583,7 @@ std::string Auth::gssv_xsts_token(const std::string &user_token) {
                               {"TokenType", "JWT"}},
                              kXblHeaders);
     if (!x.ok()) throw_xsts_failure("XSTS (gssv)", x);
-    gssv_xsts_ = x.json_body().value("Token", "");
+    gssv_xsts_ = json_string(x.json_body(), "Token");
     const double exp = jwt_expiry(gssv_xsts_);
     gssv_xsts_expires_ = exp > 0 ? exp : 0;
     return gssv_xsts_;
@@ -658,20 +745,24 @@ void Auth::fetch_xhome_with_xsts(const std::string &xsts) {
                              {{"token", xsts}, {"offeringId", "xhome"}},
                              {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}});
     if (!h.ok()) fail("xHome login", h);
-    json xh = h.json_body();
+    const json xh = h.json_body();
     if (!xh.is_object()) throw std::runtime_error("xHome login: response is not JSON");
-    std::string gs = xh.value("gsToken", ""), base, region;
-    const bool has_regions = xh.contains("offeringSettings") && xh["offeringSettings"].is_object() &&
-                             xh["offeringSettings"].contains("regions") &&
-                             xh["offeringSettings"]["regions"].is_array();
+    const std::string gs = json_string(xh, "gsToken");
+    std::string base, region;
+    const json *regions = nullptr;
+    if (auto settings = xh.find("offeringSettings");
+        settings != xh.end() && settings->is_object()) {
+        if (auto list = settings->find("regions"); list != settings->end() && list->is_array())
+            regions = &*list;
+    }
     std::string regions_log;
-    if (has_regions) {
+    if (regions) {
         bool selected_default = false;
-        for (const auto &r : xh["offeringSettings"]["regions"]) {
+        for (const auto &r : *regions) {
             if (!r.is_object()) continue;
-            const std::string bu = r.value("baseUri", "");
-            const std::string name = r.value("name", "");
-            const bool is_default = r.value("isDefault", false);
+            const std::string bu = json_string(r, "baseUri");
+            const std::string name = json_string(r, "name");
+            const bool is_default = json_bool(r, "isDefault");
             if (!regions_log.empty()) regions_log += ", ";
             regions_log += name + "=" + bu + (is_default ? " (default)" : "");
             if (bu.empty() || selected_default) continue;
@@ -683,9 +774,9 @@ void Auth::fetch_xhome_with_xsts(const std::string &xsts) {
         }
     }
     LOGI("auth", "xHome regions: %s",
-         has_regions ? (regions_log.empty() ? "none" : regions_log.c_str()) : "absent");
+         regions ? (regions_log.empty() ? "none" : regions_log.c_str()) : "absent");
     if (gs.empty() || base.empty()) throw std::runtime_error("xHome login: missing gsToken or region");
-    xhome_ = {gs, trim_slash(base), region, now() + xh.value("durationInSeconds", 0)};
+    xhome_ = {gs, trim_slash(base), region, now() + json_seconds(xh, "durationInSeconds", 0)};
     LOGI("auth", "xHome region %s (%s)", region.c_str(), xhome_.base_uri.c_str());
 }
 
@@ -752,7 +843,7 @@ std::string Auth::transfer_token() {
                               {"refresh_token", refresh_token_},
                               {"scope", kLptScope}});
     if (!r.ok()) fail("Cloud transfer token", r);
-    std::string lpt = r.json_body().value("access_token", "");
+    const std::string lpt = json_string(r.json_body(), "access_token");
     if (lpt.empty()) throw std::runtime_error("Cloud transfer token: empty access_token");
     return lpt;
 }

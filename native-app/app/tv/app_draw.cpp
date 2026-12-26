@@ -354,7 +354,8 @@ void App::draw(App::Screen screen, double t) {
         case Screen::GameDetail: {
             detail_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
             detail_.loading = !detail_.tile.meta_loaded && detail_.tile.name.empty() &&
-                              detail_.tile.description.empty();
+                              detail_.tile.description.empty() && !detail_.tile.product_id.empty() &&
+                              art_.is_meta_pending(detail_.tile.product_id);
             detail_.pad_present = shell_.pad_present;
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;

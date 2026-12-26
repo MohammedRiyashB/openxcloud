@@ -1734,9 +1734,9 @@ static void test_library_grid_layout() {
     m.card_w = 280;
     m.card_h = 280;
     m.gap_x = 16;
-    m.gap_y = 20;
+    m.gap_y = 16;
     m.group_gap_y = 20;
-    m.viewport_bottom = 1056;
+    m.viewport_bottom = 1032;
 
     const LibraryGridLayout layout = build_library_grid_layout(epochs, now, m);
     CHECK_EQ(layout.item_count, 12);

@@ -26,7 +26,9 @@ int library_visible_rows(int screen_h, bool keyboard_open) {
     return std::max(1, usable / kLibraryRowPitch);
 }
 
-application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h) {
+application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h,
+                                                   int64_t now_epoch_override) {
+    const int64_t now_epoch = now_epoch_override > 0 ? now_epoch_override : l.now_epoch;
     std::vector<int64_t> epochs;
     epochs.reserve(l.titles.size());
     for (const auto &tile : l.titles) epochs.push_back(tile.last_played_epoch);
@@ -47,7 +49,7 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
                                             : std::max(screen_h, kSearchGridY + 2 * kSearchPosterH + kLibraryGapY);
     } else {
         const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
-        m.grouped = is_recent && l.now_epoch > 0;
+        m.grouped = is_recent && now_epoch > 0;
         m.section_y = kLibrarySectionY;
         m.header_h = kLibraryGridY - kLibrarySectionY;  // 48
         m.card_w = kLibraryCardW;
@@ -55,7 +57,7 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
         m.group_gap_y = 20;
         m.viewport_bottom = screen_h - kLibraryFooterSafe;
     }
-    return application::build_library_grid_layout(epochs, l.now_epoch, m);
+    return application::build_library_grid_layout(epochs, now_epoch, m);
 }
 
 namespace {

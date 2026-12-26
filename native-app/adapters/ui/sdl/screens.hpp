@@ -239,7 +239,8 @@ struct LibraryState {
 };
 void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false,
              ui::MotionState *motion = nullptr, double t = 0.0);
-application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h);
+application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h,
+                                                   int64_t now_epoch_override = -1);
 
 struct ConsolesState {
     std::vector<ConsoleTile> consoles;

@@ -764,6 +764,8 @@ const ExtraRow kExtraRows[] = {
         {"Disconnect console?", {"Console loskoppelen?", "Konsol bağlantısı kesilsin mi?", "Déconnecter la console ?", "Konsole trennen?", "¿Desconectar consola?", "Disconnettere la console?", "Desligar consola?", "Rozłączyć konsolę?", "Отключить консоль?"}},
         {"Your console will stay on until you turn it off.", {"Je console blijft aan totdat je hem uitschakelt.", "Konsolunuz siz kapatana kadar açık kalacaktır.", "Votre console restera allumée jusqu'à ce que vous l'éteigniez.", "Deine Konsole bleibt eingeschaltet, bis du sie ausschaltest.", "Tu consola permanecerá encendida hasta que la apagues.", "La console rimarrà accesa finché non la spegni.", "A sua consola permanecerá ligada até a desligar.", "Konsola pozostanie włączona, dopóki jej nie wyłączysz.", "Консоль останется включённой, пока вы её не выключите."}},
         {"No new notifications", {"Geen nieuwe meldingen", "Yeni bildirim yok", "Aucune nouvelle notification", "Keine neuen Benachrichtigungen", "No hay notificaciones nuevas", "Nessuna nuova notifica", "Sem novas notificações", "Brak nowych powiadomień", "Нет новых уведомлений"}},
+        {"Notifications", {"Meldingen", "Bildirimler", "Notifications", "Benachrichtigungen", "Notificaciones", "Notifiche", "Notificações", "Powiadomienia", "Уведомления"}},
+        {"Power", {"Aan/uit", "Güç", "Alimentation", "Energie", "Energía", "Alimentazione", "Energia", "Zasilanie", "Питание"}},
 };
 
 const std::unordered_map<std::string, Table> &extra_tables() {

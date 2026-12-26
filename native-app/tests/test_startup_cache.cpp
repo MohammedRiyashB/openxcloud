@@ -663,6 +663,100 @@ void test_art_service_suspend_drops_inflight_image() {
     rmdir(base.c_str());
 }
 
+class FailingMetaArtworkPort : public ports::ArtworkPort {
+public:
+    mutable std::mutex mutex;
+    std::condition_variable cv;
+    bool block = false;
+    bool entered = false;
+    bool return_error = true;
+
+    Result<std::vector<ports::ArtworkMeta>> fetch_meta(const std::vector<ProductId> &) override {
+        std::unique_lock<std::mutex> lock(mutex);
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [this] { return !block; });
+        if (return_error)
+            return Result<std::vector<ports::ArtworkMeta>>::failure(DomainError{"network", "meta_failed"});
+        return std::vector<ports::ArtworkMeta>{};
+    }
+
+    Result<ports::ImageBytes> fetch_image(const std::string &, const std::string &) override {
+        return Result<ports::ImageBytes>::failure(DomainError{"network", "img_failed"});
+    }
+};
+
+void test_art_service_meta_failure_settles() {
+    char dir_template[] = "/tmp/xc-fail-meta-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+
+    auto verify_case = [&](const std::string &pid, bool return_error) {
+        FailingMetaArtworkPort port;
+        port.block = true;
+        port.return_error = return_error;
+        ArtService service(port, cache_path);
+        service.start();
+
+        bool meta_loaded = false;
+        const std::string name;
+        const std::string desc;
+        auto is_detail_loading = [&] {
+            return !meta_loaded && name.empty() && desc.empty() && !pid.empty() &&
+                   service.is_meta_pending(pid);
+        };
+
+        // Before request, nameless title is not stuck in loading.
+        CHECK(!service.is_meta_pending(pid));
+        CHECK(!is_detail_loading());
+
+        // While fetch is in flight, loading skeleton is active.
+        service.request_meta({pid});
+        CHECK(service.is_meta_pending(pid));
+        CHECK(is_detail_loading());
+        {
+            std::unique_lock<std::mutex> lock(port.mutex);
+            CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.entered; }));
+            port.block = false;
+        }
+        port.cv.notify_all();
+
+        // Once metadata fetch fails or returns empty, pending clears and a settled update is emitted.
+        std::set<std::string> settled;
+        CHECK(wait_until([&] {
+            for (const auto &u : service.take_meta_updates()) {
+                settled.insert(u.product_id);
+                if (u.product_id == pid) {
+                    CHECK(u.meta.name.empty());
+                    meta_loaded = true;
+                }
+            }
+            return settled.count(pid) == 1 && !service.is_meta_pending(pid);
+        }));
+        CHECK(!service.has_meta(pid));
+        CHECK(service.did_attempt_meta(pid));
+        CHECK(!is_detail_loading());
+
+        // Reopening GameDetail for the same failed nameless title must never re-enter stuck loading.
+        meta_loaded = false;
+        service.request_meta({pid});
+        CHECK(!service.is_meta_pending(pid));
+        CHECK(!is_detail_loading());
+
+        service.stop();
+    };
+
+    verify_case("NAMELESS_ERR", true);
+    verify_case("NAMELESS_EMPTY", false);
+
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -672,6 +766,7 @@ int main() {
     test_art_service_suspend_resume();
     test_art_service_stop_cancels_inflight();
     test_art_service_suspend_drops_inflight_image();
+    test_art_service_meta_failure_settles();
     if (g_fail) {
         fprintf(stderr, "%d checks, %d failures\n", g_checks, g_fail);
         return 1;

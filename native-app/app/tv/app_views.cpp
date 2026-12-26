@@ -226,9 +226,9 @@ void App::rebuild_home_tiles_locked() {
 
 // With m_ held: single-source grouped/flat Library grid layout matching draw & hit-testing.
 application::LibraryGridLayout App::library_grid_layout_locked() const {
-    screens::LibraryState copy = library_;
-    if (copy.now_epoch <= 0) copy.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
-    return screens::library_grid_layout(copy, ui_.height());
+    const int64_t now =
+        library_.now_epoch > 0 ? library_.now_epoch : static_cast<int64_t>(clock_.unix_seconds());
+    return screens::library_grid_layout(library_, ui_.height(), now);
 }
 
 // With m_ held: rebuild Library results from AND-combined filters and the inline query.

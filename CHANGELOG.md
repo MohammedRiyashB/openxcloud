@@ -8,24 +8,29 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-27
+
 ### Fixed
 
 - Samsung Tizen sign-in no longer fails before showing the device code on real TVs:
-  Tizen Sockets are now detected on the background pthread Worker that performs HTTP
+  Tizen Sockets are detected on the background pthread Worker that performs HTTP
   (`tizentvwasm.SocketsManager` + `HostResolverSync`) instead of the browser main thread,
-  with Samsung's main-thread socket host bindings disabled and a gated direct Tizen TV
-  `fetch()` fallback when native Worker sockets are unavailable. Packaging now requires the
+  `curl_global_init()` is deferred to the first native Worker request, and Samsung's
+  main-thread socket host bindings are disabled, with a Tizen-gated direct TV `fetch()`
+  fallback when native Worker sockets are unavailable. Packaging now validates the
   preloaded `xcloud-tizen.data` assets and the widget uses the Samsung TV `tv-samsung` profile.
 - Remote Play drops after about 3 minutes with `KickForNoClientConnection`: input sends a
-  2 Hz unchanged-state keepalive report in both legacy and V2 modes and uses stream-relative
-  wire timestamps instead of device uptime.
-- Remote Play connection setup consumes `/configuration` `serverDetails` console ICE
-  candidates, sends `VideoPreference` and the requested resolution after authorization, and
-  leaves legacy `input` negotiating max version 8 unless the service advertises V2 input.
-- LG webOS 3.9 sign-in failures: IPKs bundle the Mozilla CA certificate store and the app
-  prefers the bundled `ca-certificates.crt` before falling back to the system store.
-- "Couldn't load your profile": malformed or partial XSTS, profile and offering JSON no
-  longer aborts sign-in or profile loading, Remote Play-only accounts can sign in with
+  2 Hz unchanged-state keepalive report in both legacy and V2 modes, uses stream-relative
+  wire timestamps instead of device uptime, and recovers V2 retransmits.
+- Remote Play connection setup keeps legacy `input` negotiating max version 8 unless the
+  service advertises V2 input (`useUnreliableInput` off), appends `/configuration`
+  `serverDetails` console ICE candidates with exact `2001:0000::/32` Teredo filtering, and
+  sends `VideoPreference` plus the preferred resolution update after authorization.
+- LG webOS 3.5-3.9 sign-in TLS failures: IPKs bundle the Mozilla CA certificate store, and
+  the app prefers the bundled `ca-certificates.crt` with an app-root lookup fallback before
+  using the system store.
+- "Couldn't load your profile": malformed, null or mistyped XSTS, profile and offering JSON
+  no longer aborts sign-in or profile loading, Remote Play-only accounts can sign in with
   string or numeric durations, and the profile error label uses the correct apostrophe.
 
 ## [1.0.0] - 2026-12-26
@@ -821,7 +826,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/batjeciftci/openxcloud/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/batjeciftci/openxcloud/compare/v0.4.2...v1.0.0
 [0.4.2]: https://github.com/batjeciftci/openxcloud/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/batjeciftci/openxcloud/compare/v0.4.0...v0.4.1

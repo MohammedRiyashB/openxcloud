@@ -9,22 +9,14 @@
   <p><img src="https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/tools/preview/icon_large.png" alt="OpenXCloud Preview" width="65" height="65"></p>
   <h1>OpenXCloud Preview</h1>
   <p><strong>Automated test channel.</strong> Preview builds come from the latest app changes on the main branch and install side by side with the stable OpenXCloud app under the separate app id <code>io.github.batjeciftci.openxcloud.preview</code>, with separate tokens and settings. They carry the PREVIEW ribbon and watermark, may be less stable than releases, and never require a new release version.</p>
-  <h2>What is new in 1.0.0</h2>
-  <h3>Changed</h3>
+  <h2>What is new in 1.0.1</h2>
+  <h3>Fixed</h3>
   <ul>
-    <li>Full 1:1 Xbox TV (XDS) C++17 + SDL2 UI overhaul across every post-boot screen: Top Shell Header, Home (5 recent tiles, 2x2 collage, and lower spotlight shelf), Library (chronological Today/Yesterday groups), Search (280x420 portrait posters and 40-key TV OSK), Remote Play (console cards and onboarding), Game Detail (hero art and capabilities), &quot;Let&#x27;s get ready&quot; controller preflight modal, exact 1:1 Cloud and Remote Play provisioning launch screens (unobstructed hero art and glowing white progress bar), unified Home and in-stream Guide drawers, right-anchored Profile sheet, two-pane Settings with live PiP clearance, Sign-In, Controllers, Idle Warning, and Error, all on <code>#060709</code> XDS surfaces.</li>
-    <li>Seamless <code>#000000</code> OLED BootIntro with the static OS splash removed: Signal Lime Arched Cloud X mark fill animation, Preview wave crest and pill on preview builds, a 400ms input-skip grace period, and a procedural Final C startup chime (SDL2 audio on webOS, Web Audio on Tizen) controlled by a persisted Startup sound setting.</li>
-  </ul>
-  <h3>Added</h3>
-  <ul>
-    <li>Samsung Tizen 5.5+ WebAssembly (<code>.wgt</code>) support on the shared C++17 core, UI, and WebRTC stack: EMSS hardware media sink, Tizen remote and Gamepad API input, Tizen 6.5+ Game Mode metadata, native libcurl over <code>tizentvwasm</code> sockets, IDBFS <code>/conf</code> storage, and containerized build and Chromium E2E for Tizen 5.5 and 6.5 (physical Samsung TV hardware validation pending).</li>
-    <li>Unified Home and in-stream Guide with lazy Xbox Live <code>Achievements</code> and <code>Friends</code> tabs (60s TTL cache, zero gameplay polling), plus live recency and total playtime enrichment and a warm-start metadata cache.</li>
-    <li>29 compiled MIT-licensed Microsoft Fluent UI System Icons (<code>THIRD_PARTY_NOTICES.md</code> and <code>licenses/MIT-fluentui-system-icons.txt</code>), compiled 256x256 OpenXCloud Arched Cloud X mark, clean-room console silhouettes, monochrome <code>GAME PASS</code> / <code>EA Play</code> / <code>U+</code> badges, 7 XDS spring curves (<code>Full</code> / <code>Reduced</code> / <code>Minimal</code>), strict <code>&lt;= 22</code> active artwork texture cap, High contrast and Text size accessibility settings, and full 9-language UI translations (<code>nl</code>, <code>tr</code>, <code>fr</code>, <code>de</code>, <code>es</code>, <code>it</code>, <code>pt</code>, <code>pl</code>, <code>ru</code>).</li>
-    <li>Notify-only Update Available modal with a scannable zero-texture QR code, LG Homebrew Channel launch with browser fallback on webOS, and a <code>.wgt</code> install hint on Tizen.</li>
-  </ul>
-  <h3>Removed</h3>
-  <ul>
-    <li>All stream telemetry UI surfaces (Performance HUD toggle and overlay, stream telemetry pills, and in-stream log overlay), while keeping opt-in local diagnostics and <code>Screen::Error</code> diagnostic logs.</li>
+    <li>Samsung Tizen sign-in no longer fails before showing the device code on real TVs: Tizen Sockets are detected on the background pthread Worker that performs HTTP (<code>tizentvwasm.SocketsManager</code> + <code>HostResolverSync</code>) instead of the browser main thread, <code>curl_global_init()</code> is deferred to the first native Worker request, and Samsung&#x27;s main-thread socket host bindings are disabled, with a Tizen-gated direct TV <code>fetch()</code> fallback when native Worker sockets are unavailable. Packaging now validates the preloaded <code>xcloud-tizen.data</code> assets and the widget uses the Samsung TV <code>tv-samsung</code> profile.</li>
+    <li>Remote Play drops after about 3 minutes with <code>KickForNoClientConnection</code>: input sends a 2 Hz unchanged-state keepalive report in both legacy and V2 modes, uses stream-relative wire timestamps instead of device uptime, and recovers V2 retransmits.</li>
+    <li>Remote Play connection setup keeps legacy <code>input</code> negotiating max version 8 unless the service advertises V2 input (<code>useUnreliableInput</code> off), appends <code>/configuration</code> <code>serverDetails</code> console ICE candidates with exact <code>2001:0000::/32</code> Teredo filtering, and sends <code>VideoPreference</code> plus the preferred resolution update after authorization.</li>
+    <li>LG webOS 3.5-3.9 sign-in TLS failures: IPKs bundle the Mozilla CA certificate store, and the app prefers the bundled <code>ca-certificates.crt</code> with an app-root lookup fallback before using the system store.</li>
+    <li>&quot;Couldn&#x27;t load your profile&quot;: malformed, null or mistyped XSTS, profile and offering JSON no longer aborts sign-in or profile loading, Remote Play-only accounts can sign in with string or numeric durations, and the profile error label uses the correct apostrophe.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

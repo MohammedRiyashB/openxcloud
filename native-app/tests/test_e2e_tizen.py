@@ -44,6 +44,7 @@ def make_wgt(path, members=None, extra=None, symlink_entry=None):
         "platform.js": b"// platform shim test\n",
         "xcloud-tizen.wasm": b"\x00asm\x01\x00\x00\x00",
         "xcloud-tizen.js": b"var Module = {};\n",
+        "xcloud-tizen.data": b"PKG\x00",
         "xcloud-tizen.worker.js": b"// worker\n",
         "author-signature.xml": b"<Signature/>",
         "signature1.xml": b"<Signature/>",
@@ -695,6 +696,111 @@ esac
                 mock_srv.shutdown()
                 mock_srv.server_close()
                 mock_thread.join(timeout=3.0)
+
+            # 13. Worker-thread Tizen native socket probe: main-thread SocketsHostBindings/
+            # HostResolverSync must never enable native sockets; Workers need SocketsManager
+            # + HostResolverSync + value types.
+            runtime_js_path = NATIVE_APP / "tizen" / "tizen_runtime.js"
+            check(runtime_js_path.is_file(), "missing tizen/tizen_runtime.js runtime probe")
+            probe_js = (
+                "const fs = require('fs');\n"
+                "const vm = require('vm');\n"
+                f"const code = fs.readFileSync({json.dumps(str(runtime_js_path))}, 'utf8');\n"
+                "function run(sandbox) { vm.createContext(sandbox); vm.runInContext(code, sandbox); return sandbox; }\n"
+                "const full = {\n"
+                "  HostResolverSync: function () {}, AddressInfo: function () {},\n"
+                "  SocketsManager: { create: function(){}, poll: function(){}, send: function(){}, recv: function(){} },\n"
+                "  NetAddress: function () {}, PollFd: function () {}, PollFlags: {}, SockFlags: {}, MsgFlags: {}, ErrorCodes: {}\n"
+                "};\n"
+                "const mainWin = { tizentvwasm: Object.assign({ SocketsHostBindings: { create: function(){} } }, full) };\n"
+                "const mainSandbox = { window: mainWin, navigator: { userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 5.5)' } };\n"
+                "mainSandbox.self = mainWin;\n"
+                "run(mainSandbox);\n"
+                "if (mainWin.xcTizenHasNativeSockets() !== false) process.exit(61);\n"
+                "if (mainWin.xcTizenIsTvUserAgent() !== true) process.exit(62);\n"
+                "const worker = { importScripts: function () {}, navigator: { userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 5.5)' }, tizentvwasm: full };\n"
+                "worker.self = worker;\n"
+                "run(worker);\n"
+                "if (worker.xcTizenHasNativeSockets() !== true) process.exit(63);\n"
+                "if (worker.xcTizenIsTvUserAgent() !== true) process.exit(64);\n"
+                "const noResolver = Object.assign({}, full); delete noResolver.HostResolverSync;\n"
+                "const w2 = { importScripts: function () {}, navigator: { userAgent: 'HeadlessChrome' }, tizentvwasm: noResolver };\n"
+                "w2.self = w2; run(w2);\n"
+                "if (w2.xcTizenHasNativeSockets() !== false) process.exit(65);\n"
+                "if (w2.xcTizenIsTvUserAgent() !== false) process.exit(66);\n"
+                "const noManager = Object.assign({}, full, { SocketsHostBindings: { create: function(){} } });\n"
+                "delete noManager.SocketsManager;\n"
+                "const w3 = { importScripts: function () {}, navigator: { userAgent: 'HeadlessChrome' }, tizentvwasm: noManager };\n"
+                "w3.self = w3; run(w3);\n"
+                "if (w3.xcTizenHasNativeSockets() !== false) process.exit(67);\n"
+                "const partial = Object.assign({}, full); delete partial.PollFd;\n"
+                "const w4 = { importScripts: function () {}, navigator: { userAgent: 'HeadlessChrome' }, tizentvwasm: partial };\n"
+                "w4.self = w4; run(w4);\n"
+                "if (w4.xcTizenHasNativeSockets() !== false) process.exit(68);\n"
+                "console.log('TIZEN_RUNTIME_PROBES_OK');\n"
+            )
+            r = subprocess.run([node, "-e", probe_js], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "TIZEN_RUNTIME_PROBES_OK" in r.stdout,
+                  f"tizen_runtime.js probe failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+            # 14. Real Tizen TV direct fetch fallback (only with window.tizen + Tizen UA) and
+            # strict gating against desktop Chromium/E2E shim release behavior.
+            direct_probe = (
+                "let captured = null;\n"
+                "global.location = { search: '' };\n"
+                "global.document = { getElementById: () => null };\n"
+                "global.window = { tizen: {}, xcTizenIsTvUserAgent: () => true };\n"
+                "global.fetch = (url, init) => {\n"
+                "  captured = { url: url, init: init };\n"
+                "  const bytes = new Uint8Array([0, 1, 254, 255]);\n"
+                "  return Promise.resolve({\n"
+                "    status: 201,\n"
+                "    headers: { get: function (name) { return name.toLowerCase() === 'content-length' ? '4' : null; } },\n"
+                "    arrayBuffer: () => Promise.resolve(bytes.buffer)\n"
+                "  });\n"
+                "};\n"
+                + platform_js
+                + "\n"
+                "global.window.xcFetchBridge(7, 'POST', 'https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode',\n"
+                "  JSON.stringify({'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'}),\n"
+                "  new Uint8Array([65, 66]), 5000,\n"
+                "  (status, bytes, err) => {\n"
+                "    if (status !== 201 || err) process.exit(71);\n"
+                "    if (!bytes || bytes.length !== 4 || bytes[2] !== 254 || bytes[3] !== 255) process.exit(72);\n"
+                "    if (!captured || captured.url !== 'https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode') process.exit(73);\n"
+                "    if (captured.init.method !== 'POST') process.exit(74);\n"
+                "    if (!(captured.init.body instanceof Uint8Array)) process.exit(75);\n"
+                "    if (captured.init.headers['Content-Type'] !== 'application/x-www-form-urlencoded') process.exit(76);\n"
+                "    if (captured.init.headers['Accept'] !== 'application/json') process.exit(77);\n"
+                "    console.log('TIZEN_TV_DIRECT_FETCH_OK');\n"
+                "  });\n"
+            )
+            r = subprocess.run([node, "-e", direct_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "TIZEN_TV_DIRECT_FETCH_OK" in r.stdout,
+                  f"platform.js Tizen direct fetch check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+            for label, window_expr, code in (
+                ("e2e_shim_headless_ua", "{ tizen: {}, xcTizenIsTvUserAgent: () => false }", 81),
+                ("missing_window_tizen", "{ xcTizenIsTvUserAgent: () => true }", 82),
+            ):
+                gate_probe = (
+                    "let fetchCalled = false;\n"
+                    "global.location = { search: '' };\n"
+                    "global.document = { getElementById: () => null };\n"
+                    f"global.window = {window_expr};\n"
+                    "global.fetch = () => { fetchCalled = true; return Promise.reject(new Error('must not fetch')); };\n"
+                    + platform_js
+                    + "\n"
+                    "global.window.xcFetchBridge(8, 'GET', 'https://profile.xboxlive.com/test', '{}', null, 5000,\n"
+                    "  (status, bytes, err) => {\n"
+                    f"    if (fetchCalled) process.exit({code});\n"
+                    "    if (status !== 0 || bytes !== null || err !== 'debug proxy disabled') process.exit(83);\n"
+                    "    console.log('TIZEN_TV_FETCH_GATED_OK');\n"
+                    "  });\n"
+                )
+                r = subprocess.run([node, "-e", gate_probe], capture_output=True, text=True, timeout=10)
+                check(r.returncode == 0 and "TIZEN_TV_FETCH_GATED_OK" in r.stdout,
+                      f"platform.js Tizen fetch gating ({label}) failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

@@ -1,13 +1,16 @@
 // Tizen/Emscripten HTTPS client:
-//  - On real Samsung TVs (tizentvwasm.SocketsHostBindings + HostResolverSync present), uses
-//    native libcurl + OpenSSL over POSIX sockets with zero CORS restrictions.
-//  - In desktop Chromium E2E debug mode (when native sockets are absent and __xcHttpProxy is
-//    explicitly active), uses the binary-safe pthread-to-main-thread JS fetch proxy bridge.
-//  - Otherwise (e.g. desktop Chromium release mode without native sockets), fails cleanly
-//    without calling into Emscripten libcurl/tizentvwasm JS glue.
+//  - On real Samsung TVs, pthread Workers with Samsung's Tizen Sockets runtime
+//    (tizentvwasm.SocketsManager + HostResolverSync) use native libcurl + OpenSSL over POSIX
+//    sockets. Capability is probed on the calling Worker, never on the browser main thread.
+//  - When native sockets are absent on that Worker, real Tizen TV widgets fall back to a
+//    direct main-thread fetch() bridge. Desktop Chromium E2E debug mode uses the binary-safe
+//    local proxy bridge when __xcHttpProxy is explicitly active.
+//  - Desktop Chromium release mode never calls fetch(); it fails cleanly without touching
+//    Emscripten libcurl/tizentvwasm JS glue.
 #if defined(__EMSCRIPTEN__)
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "core/ports/log_port.hpp"
 #include "tizen/adapters/tizen_http_policy.hpp"
 
 #include <curl/curl.h>
@@ -57,7 +60,6 @@ const char *kDefaultUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 
 std::string g_ca_bundle;
-std::atomic<bool> g_has_native_sockets{false};
 std::atomic<bool> g_debug_proxy_allowed{false};
 std::atomic<uint32_t> g_next_request_id{1};
 
@@ -82,15 +84,30 @@ bool is_cancelled(const RequestOptions &options) {
     return tc && tc();
 }
 
+// Probes are inlined into xcloud-tizen.js via --pre-js and evaluated on the calling thread.
 bool detect_native_tizen_sockets() {
     return EM_ASM_INT({
-        var g = (typeof globalThis !== "undefined") ? globalThis
-              : ((typeof window !== "undefined") ? window
-              : ((typeof self !== "undefined") ? self : null));
-        if (!g || !g.tizentvwasm) return 0;
-        var tw = g.tizentvwasm;
-        return (tw.SocketsHostBindings && tw.HostResolverSync) ? 1 : 0;
+        if (typeof self !== "undefined" && typeof self.xcTizenHasNativeSockets === "function")
+            return self.xcTizenHasNativeSockets() ? 1 : 0;
+        return 0;
     }) != 0;
+}
+
+bool detect_tizen_tv_fetch_fallback() {
+    return EM_ASM_INT({
+        if (typeof self !== "undefined" && typeof self.xcTizenIsTvUserAgent === "function")
+            return self.xcTizenIsTvUserAgent() ? 1 : 0;
+        return 0;
+    }) != 0;
+}
+
+// curl_global_init() probes IPv6 by creating a socket, so on Tizen it must run on the
+// pthread Worker that first uses native sockets and never on the browser main thread.
+CURLcode global_init_once() {
+    static std::once_flag once;
+    static CURLcode result = CURLE_OK;
+    std::call_once(once, [] { result = curl_global_init(CURL_GLOBAL_DEFAULT); });
+    return result;
 }
 
 struct BodySink {
@@ -145,6 +162,10 @@ int progress_cb(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) 
 Response native_curl_request(const std::string &method, const std::string &url, const Headers &headers,
                              const std::string &body, const RequestOptions &options) {
     Response res;
+    if (global_init_once() != CURLE_OK) {
+        res.error = "curl_global_init failed";
+        return res;
+    }
     BodySink sink;
     CURL *curl = thread_curl();
     if (!curl) {
@@ -338,23 +359,28 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
     }, request_id, method_p, url_p, headers_p, body_p, body_len, timeout_i);
 }
 
-Response debug_proxy_request(const std::string &method, const std::string &url, const Headers &headers,
-                             const std::string &body, const RequestOptions &options) {
+// Runs the JS fetch bridge on the browser main thread. Debug proxy requests keep full
+// headers; direct Tizen TV fetch strips browser-forbidden headers (UA/Origin/Referer/etc.).
+Response fetch_bridge_request(const std::string &method, const std::string &url, const Headers &headers,
+                              const std::string &body, const RequestOptions &options,
+                              bool direct_tizen_fetch) {
     Response res;
     if (emscripten_is_main_runtime_thread()) {
         res.error = "HTTP request blocked on main thread";
         return res;
     }
 
-    Headers effective_headers = headers;
-    bool has_ua = false;
-    for (const auto &[k, v] : effective_headers) {
-        if (tizen::ascii_iequals(k, "User-Agent")) {
-            has_ua = true;
-            break;
+    Headers effective_headers = direct_tizen_fetch ? tizen::filter_browser_headers(headers) : headers;
+    if (!direct_tizen_fetch) {
+        bool has_ua = false;
+        for (const auto &[k, v] : effective_headers) {
+            if (tizen::ascii_iequals(k, "User-Agent")) {
+                has_ua = true;
+                break;
+            }
         }
+        if (!has_ua) effective_headers.emplace("User-Agent", kDefaultUserAgent);
     }
-    if (!has_ua) effective_headers.emplace("User-Agent", kDefaultUserAgent);
 
     json hjson = json::object();
     for (const auto &[k, v] : effective_headers) {
@@ -419,9 +445,7 @@ CancelScope::~CancelScope() { thread_cancel() = std::move(previous_); }
 std::function<bool()> current_cancel_check() { return thread_cancel(); }
 
 void global_init() {
-    const bool has_native = detect_native_tizen_sockets();
-    g_has_native_sockets.store(has_native, std::memory_order_release);
-    if (has_native) curl_global_init(CURL_GLOBAL_DEFAULT);
+    // Native Tizen curl is initialized lazily on the first Worker request; see global_init_once().
 }
 
 void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
@@ -433,12 +457,29 @@ Response request(const std::string &method, const std::string &url, const Header
         res.error = "cancelled";
         return res;
     }
-    if (g_has_native_sockets.load(std::memory_order_acquire)) {
-        return native_curl_request(method, url, headers, body, options);
+    if (emscripten_is_main_runtime_thread()) {
+        res.error = "HTTP request blocked on main thread";
+        return res;
+    }
+    if (detect_native_tizen_sockets()) {
+        res = native_curl_request(method, url, headers, body, options);
+        if (res.status == 0 && !res.error.empty())
+            LOGW("tizen-http", "Native HTTPS %s failed: %.160s", method.c_str(), res.error.c_str());
+        return res;
     }
     if (g_debug_proxy_allowed.load(std::memory_order_acquire)) {
-        return debug_proxy_request(method, url, headers, body, options);
+        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/false);
+        if (res.status == 0 && !res.error.empty())
+            LOGW("tizen-http", "Fetch proxy %s failed: %.160s", method.c_str(), res.error.c_str());
+        return res;
     }
+    if (detect_tizen_tv_fetch_fallback()) {
+        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/true);
+        if (res.status == 0 && !res.error.empty())
+            LOGW("tizen-http", "Tizen TV fetch %s failed: %.160s", method.c_str(), res.error.c_str());
+        return res;
+    }
+    LOGW("tizen-http", "No Tizen HTTP transport available for %s request", method.c_str());
     res.error = "Tizen native socket runtime unavailable";
     return res;
 }
@@ -466,6 +507,10 @@ namespace tizen {
 void set_http_debug_proxy_allowed(bool allowed) {
     http::g_debug_proxy_allowed.store(allowed, std::memory_order_release);
 }
+
+bool native_sockets_available_here() { return http::detect_native_tizen_sockets(); }
+
+bool tizen_tv_fetch_fallback_supported() { return http::detect_tizen_tv_fetch_fallback(); }
 
 }  // namespace tizen
 }  // namespace xs

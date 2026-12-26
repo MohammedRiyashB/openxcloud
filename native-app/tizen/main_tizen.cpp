@@ -47,6 +47,8 @@
 
 namespace xs::tizen {
 void set_http_debug_proxy_allowed(bool allowed);
+bool native_sockets_available_here();
+bool tizen_tv_fetch_fallback_supported();
 }  // namespace xs::tizen
 
 using namespace xs;
@@ -267,6 +269,12 @@ void install_js_hooks() {
                 }
                 return {};
             },
+            nativeSockets: function() {
+                if (window.Module && typeof Module._xc_tizen_debug_native_sockets === "function") {
+                    return Module._xc_tizen_debug_native_sockets() !== 0;
+                }
+                return false;
+            },
             screenshot: function() {
                 return new Promise(function(resolve) {
                     waiters.push(resolve);
@@ -420,6 +428,9 @@ void initialize_runtime(Runtime *rt) {
         rt->ca_bundle = kCaBundlePath;
         http::set_ca_bundle(rt->ca_bundle);
     }
+    LOGI("main", "Tizen HTTP: CA bundle %s, debug fetch proxy %s, direct TV fetch fallback %s",
+         rt->ca_bundle.empty() ? "missing" : "ready", proxy_allowed ? "enabled" : "disabled",
+         tizen_tv_fetch_fallback_supported() ? "eligible" : "disabled");
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         LOGE("main", "SDL_Init: %s", SDL_GetError());
@@ -624,6 +635,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_debug_state() {
     EM_ASM({
         window.__xcDiagState = UTF8ToString($0);
     }, json.c_str());
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int xc_tizen_debug_native_sockets() {
+    if (!g_runtime || !g_runtime->diag_enabled) return 0;
+    return tizen::native_sockets_available_here() ? 1 : 0;
 }
 
 int main(int argc, char **argv) {

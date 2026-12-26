@@ -41,6 +41,7 @@ REQUIRED_WGT_MEMBERS = (
     "platform.js",
     "xcloud-tizen.wasm",
     "xcloud-tizen.js",
+    "xcloud-tizen.data",
     "xcloud-tizen.worker.js",
     "author-signature.xml",
     "signature1.xml",
@@ -832,7 +833,33 @@ def build_tizen_shim_js(tizen_version):
                 (feature === 'base-emss' || feature === 'construct-with-modes' || feature === 'video-texture');
         }},
         ElementaryMediaStreamSource: MockElementaryMediaStreamSource,
-        ElementaryMediaTrack: MockElementaryMediaTrack
+        ElementaryMediaTrack: MockElementaryMediaTrack,
+        // Model the main-thread tizentvwasm surface observed on Samsung TVs. Native socket
+        // detection must ignore these main-thread objects and probe the calling pthread Worker.
+        SocketsHostBindings: {{
+            create: function () {{ return -1; }},
+            close: function () {{}},
+            connect: function () {{ return -1; }},
+            bind: function () {{ return -1; }},
+            listen: function () {{ return -1; }},
+            accept: function () {{ return -1; }},
+            poll: function () {{ return 0; }},
+            select: function () {{ return null; }},
+            recv: function () {{ return -1; }},
+            recvFrom: function () {{ return -1; }},
+            recvMsg: function () {{ return -1; }},
+            send: function () {{ return -1; }},
+            sendTo: function () {{ return -1; }},
+            sendMsg: function () {{ return -1; }},
+            getSockOpt: function () {{ return null; }},
+            setSockOpt: function () {{ return -1; }},
+            getPeerName: function () {{ return null; }},
+            getSockName: function () {{ return null; }},
+            shutdown: function () {{ return -1; }}
+        }},
+        HostResolverSync: function () {{
+            this.getHostByName = function () {{ throw new Error('HostResolverSync unavailable in E2E shim'); }};
+        }}
     }};
 }})();
 """
@@ -1508,6 +1535,25 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                         "tizen_version_detected",
                         release == tizen_version or release.startswith(tizen_version + "."),
                         f"expected={tizen_version} actual={release}",
+                    )
+                    probe, probe_exc = cdp.evaluate(
+                        "(function(){"
+                        "return {"
+                        "nativeSockets: (window.__xcDiag && typeof window.__xcDiag.nativeSockets === 'function')"
+                        " ? window.__xcDiag.nativeSockets() : null,"
+                        "hasSocketProbe: typeof window.xcTizenHasNativeSockets === 'function',"
+                        "hasUaProbe: typeof window.xcTizenIsTvUserAgent === 'function'"
+                        "};"
+                        "})()",
+                        timeout=remaining_timeout(),
+                    )
+                    probe = probe or {}
+                    record_check(
+                        "worker_native_socket_probe",
+                        probe_exc is None and probe.get("nativeSockets") is False
+                        and probe.get("hasSocketProbe") is True and probe.get("hasUaProbe") is True,
+                        f"nativeSockets={probe.get('nativeSockets')!r} "
+                        f"probes={probe.get('hasSocketProbe')}/{probe.get('hasUaProbe')}",
                     )
                 else:
                     record_check("diag_state_fields", False, "window.__xcDiag.state() returned empty")

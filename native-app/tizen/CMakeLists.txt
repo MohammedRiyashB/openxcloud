@@ -26,6 +26,9 @@ endif()
 target_compile_options(xcloud-tizen PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 target_compile_options(xcloud-tizen PRIVATE -include "${PROJECT_SOURCE_DIR}/tizen/compat/sdl2_compat.h")
 
+target_link_options(xcloud-tizen PRIVATE
+    "SHELL:--pre-js ${PROJECT_SOURCE_DIR}/tizen/tizen_runtime.js")
+
 # Tizen runtime assets are preloaded into the Emscripten virtual filesystem.
 if (XC_TIZEN_FONT)
     target_link_options(xcloud-tizen PRIVATE "SHELL:--preload-file ${XC_TIZEN_FONT}@/fonts/DejaVuSans.ttf")

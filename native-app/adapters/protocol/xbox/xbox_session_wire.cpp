@@ -139,10 +139,11 @@ std::vector<std::string> teredo_candidates(const std::string &cand) {
         pos = next + 1;
     }
     parts.push_back(cand.substr(pos));
-    if (parts.size() <= 4 || parts[4].rfind("2001:", 0) != 0) return {};
+    if (parts.size() <= 4) return {};
     in6_addr a6{};
     if (inet_pton(AF_INET6, parts[4].c_str(), &a6) != 1) return {};
     const uint8_t *b = a6.s6_addr;
+    if (!(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00)) return {};
     in_addr a4{};
     uint8_t client[4] = {static_cast<uint8_t>(~b[12]), static_cast<uint8_t>(~b[13]),
                          static_cast<uint8_t>(~b[14]), static_cast<uint8_t>(~b[15])};
@@ -493,7 +494,12 @@ InputOfferConfig parse_input_offer_config(const json &configuration) {
 }
 
 json make_sdp_offer_body(const std::string &offer_sdp, const InputOfferConfig &input) {
-    const int max_version = input.max_version >= 9 && input.max_version <= 10 ? input.max_version : 10;
+    // The service advertises V2 input through /configuration; without that override stay on
+    // the legacy ordered input channel (max version 8) like the browser home client.
+    const bool modern_input = input.use_unreliable;
+    const int max_version = modern_input
+                                ? (input.max_version >= 9 && input.max_version <= 10 ? input.max_version : 10)
+                                : 8;
     json configuration = {
         {"chatConfiguration", {{"bytesPerSample", 2}, {"expectedClipDurationMs", 20},
                                {"format", {{"codec", "opus"}, {"container", "webm"}}},
@@ -502,14 +508,75 @@ json make_sdp_offer_body(const std::string &offer_sdp, const InputOfferConfig &i
         {"control", {{"minVersion", 1}, {"maxVersion", 3}}},
         {"input", {{"minVersion", 1}, {"maxVersion", max_version}}},
         {"message", {{"minVersion", 1}, {"maxVersion", 1}}},
-        {"reliableinput", {{"minVersion", 9}, {"maxVersion", max_version}}},
-        {"unreliableinput", {{"minVersion", 9}, {"maxVersion", max_version}}},
-        {"useUnreliableInput", input.use_unreliable}};
+        {"useUnreliableInput", modern_input}};
+    if (modern_input) {
+        configuration["reliableinput"] = {{"minVersion", 9}, {"maxVersion", max_version}};
+        configuration["unreliableinput"] = {{"minVersion", 9}, {"maxVersion", max_version}};
+    }
     return {{"messageType", "offer"}, {"sdp", offer_sdp}, {"requestId", "1"}, {"configuration", configuration}};
 }
 
 json make_connect_body(const std::string &transfer_token) {
     return json{{"userToken", transfer_token}};
+}
+
+std::vector<std::string> console_server_candidates(const json &configuration) {
+    std::vector<std::string> out;
+    if (!configuration.is_object()) return out;
+    auto server_it = configuration.find("serverDetails");
+    if (server_it == configuration.end() || !server_it->is_object()) return out;
+    const auto &details = *server_it;
+    struct AddressField {
+        const char *ip;
+        const char *port;
+    };
+    static constexpr AddressField kFields[] = {{"ipAddress", "port"},
+                                               {"ipV4Address", "ipV4Port"},
+                                               {"ipV6Address", "ipV6Port"}};
+    static constexpr unsigned kDefaultPort = 9002;
+    std::set<std::string> seen;
+    unsigned foundation = 12;
+    auto add_port = [&](const std::string &ip, long long port) {
+        if (port <= 0 || port > 65535) return false;
+        const std::string key = ip + ":" + std::to_string(port);
+        if (!seen.insert(key).second) return false;
+        out.push_back("candidate:" + std::to_string(foundation) + " 1 UDP 1 " + ip + " " +
+                      std::to_string(port) + " typ host");
+        foundation++;
+        return true;
+    };
+    for (const auto &field : kFields) {
+        auto ip_it = details.find(field.ip);
+        if (ip_it == details.end() || !ip_it->is_string()) continue;
+        const std::string ip = ip_it->get<std::string>();
+        if (ip.empty()) continue;
+        in_addr v4{};
+        in6_addr v6{};
+        const bool is_v4 = inet_pton(AF_INET, ip.c_str(), &v4) == 1;
+        if (!is_v4 && inet_pton(AF_INET6, ip.c_str(), &v6) != 1) continue;
+        long long port = 0;
+        auto port_it = details.find(field.port);
+        if (port_it != details.end()) {
+            if (port_it->is_number_unsigned())
+                port = static_cast<long long>(port_it->get<uint64_t>());
+            else if (port_it->is_number_integer())
+                port = port_it->get<int64_t>();
+            else if (port_it->is_number_float())
+                port = static_cast<long long>(port_it->get<double>());
+            else if (port_it->is_string()) {
+                try {
+                    size_t used = 0;
+                    port = std::stoll(port_it->get<std::string>(), &used, 10);
+                    if (used != port_it->get<std::string>().size()) port = 0;
+                } catch (...) {
+                    port = 0;
+                }
+            }
+        }
+        add_port(ip, port);
+        if (port != static_cast<long long>(kDefaultPort)) add_port(ip, kDefaultPort);
+    }
+    return out;
 }
 
 ControlEvent parse_control_message(const std::string &raw) {
@@ -551,6 +618,17 @@ std::string make_transaction_complete_message(const std::string &id, const std::
 
 std::string make_authorization_request_message() {
     return json{{"message", "authorizationRequest"}, {"accessKey", "4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E"}}.dump();
+}
+
+std::string make_video_preference_message(int width, int height, int max_fps) {
+    const int fps = max_fps > 0 ? max_fps : 60;
+    const json size = {{"width", width}, {"height", height}};
+    return json{{"message", "VideoPreference"},
+                {"type", "VideoPreference"},
+                {"resolution", size},
+                {"dimensions", size},
+                {"maxFPS", fps}}
+        .dump();
 }
 
 std::vector<std::string> make_handshake_ack_messages(int width, int height, const std::string &install_id) {

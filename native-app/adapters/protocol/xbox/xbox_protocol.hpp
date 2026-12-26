@@ -119,6 +119,8 @@ InputOfferConfig parse_input_offer_config(const nlohmann::json &configuration);
 InputOfferConfig resolve_input_offer(const InputOfferConfig &server_config, bool allow_modern);
 nlohmann::json make_sdp_offer_body(const std::string &offer_sdp, const InputOfferConfig &input = {});
 nlohmann::json make_connect_body(const std::string &transfer_token);
+// Remote Play /configuration serverDetails console addresses as host ICE candidates.
+std::vector<std::string> console_server_candidates(const nlohmann::json &configuration);
 
 struct ControlEvent {
     enum class Kind { Other, HandshakeAck, DisconnectWarning, Disconnect, ShowMessageDialog };
@@ -132,6 +134,7 @@ std::string make_handshake_message();
 std::string make_gamepad_changed_message(int index, bool added);
 std::string make_transaction_complete_message(const std::string &id, const std::string &content_json);
 std::string make_authorization_request_message();
+std::string make_video_preference_message(int width, int height, int max_fps);
 std::vector<std::string> make_handshake_ack_messages(int width, int height, const std::string &install_id);
 
 // Wire headers, endpoint paths and SDP/ICE response parsing.

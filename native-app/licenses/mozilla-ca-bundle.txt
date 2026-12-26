@@ -1,0 +1,7 @@
+Mozilla CA Certificate Store
+
+The bundled `ca-certificates.crt` is the Mozilla CA certificate store as shipped by the
+build host's ca-certificates package. The certificate data is maintained by Mozilla and
+published under the Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/); the full
+MPL-2.0 text accompanies this package in `libdatachannel-MPL-2.0.txt`. Certificate
+sources: https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/

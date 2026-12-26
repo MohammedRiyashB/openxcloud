@@ -20,6 +20,7 @@ installed app).
 | QR Code generator | MIT | sign-in QR code | https://www.nayuki.io/page/qr-code-generator-library |
 | GCC runtime (libstdc++, libgcc, libatomic) | GPL-3.0 with the GCC Runtime Library Exception | C++ runtime | https://gcc.gnu.org |
 | DejaVu Sans (Tizen WASM bundle) | Bitstream Vera / DejaVu public domain | UI fallback font in the Tizen WGT | https://dejavu-fonts.github.io/ |
+| Mozilla CA certificate store | MPL-2.0 | Bundled `ca-certificates.crt` TLS roots for the webOS app | https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/ |
 | Microsoft Fluent UI System Icons | MIT | 29 pre-rasterized 96x96 monochrome UI chrome icons (`adapters/ui/sdl/fluent_icons_data.cpp`) | https://github.com/microsoft/fluentui-system-icons |
 
 **LGPL (SS4S):** the complete source of xbStreamTV and the build scripts are in this

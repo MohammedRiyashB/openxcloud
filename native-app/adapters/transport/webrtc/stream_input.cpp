@@ -135,7 +135,7 @@ void Stream::input_loop() {
     uint64_t logged_input_queued = 0;
     uint64_t logged_input_backpressure = 0;
     uint64_t logged_input_stale_drops = 0;
-    control_bootstrap_.configure(!options_.resolution_alias.empty());
+    control_bootstrap_.configure(!home_mode_ && !options_.resolution_alias.empty(), home_mode_);
     std::deque<InputSample> samples;
     std::deque<PendingAck> acks;
     while (true) {
@@ -214,6 +214,37 @@ void Stream::input_loop() {
                     control_auth_retry_us = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_auth_retry_us = now_us + InputTransport::kClosedRetryUs;
+                }
+            }
+            if (control_bootstrap_.should_send_video_preference() && now_us >= control_resolution_retry_us_) {
+                const std::string msg =
+                    make_video_preference_message(options_.width, options_.height, options_.max_fps);
+                const auto disposition = send_input_bytes(InputChannel::Control,
+                                                          reinterpret_cast<const uint8_t *>(msg.data()), msg.size());
+                if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
+                    control_bootstrap_.mark_video_preference_sent();
+                    control_resolution_retry_us_ = 0;
+                    LOGI("input", "Video preference queued (%dx%d @ %d fps)", options_.width, options_.height,
+                         options_.max_fps);
+                } else if (disposition == InputSendDisposition::Backpressured) {
+                    control_resolution_retry_us_ = now_us + InputTransport::kBackpressureRetryUs;
+                } else {
+                    control_resolution_retry_us_ = now_us + InputTransport::kClosedRetryUs;
+                }
+            }
+            if (control_bootstrap_.should_send_preferred_resolution() && now_us >= control_resolution_retry_us_) {
+                const std::string alias = std::to_string(options_.height);
+                const std::string msg = make_user_requested_resolution_update_message(alias);
+                const auto disposition = send_input_bytes(InputChannel::Control,
+                                                          reinterpret_cast<const uint8_t *>(msg.data()), msg.size());
+                if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
+                    control_bootstrap_.mark_preferred_resolution_sent();
+                    control_resolution_retry_us_ = 0;
+                    LOGI("input", "Requested stream resolution queued (%s)", alias.c_str());
+                } else if (disposition == InputSendDisposition::Backpressured) {
+                    control_resolution_retry_us_ = now_us + InputTransport::kBackpressureRetryUs;
+                } else {
+                    control_resolution_retry_us_ = now_us + InputTransport::kClosedRetryUs;
                 }
             }
         }
@@ -365,6 +396,10 @@ void Stream::input_loop() {
                 if (deadline == InputTransport::kNoDeadline || due < deadline) deadline = due;
             } else if (control_bootstrap_.should_send_authorization()) {
                 const int64_t due = control_auth_retry_us > now_us ? control_auth_retry_us : now_us;
+                if (deadline == InputTransport::kNoDeadline || due < deadline) deadline = due;
+            } else if (control_bootstrap_.should_send_video_preference() ||
+                       control_bootstrap_.should_send_preferred_resolution()) {
+                const int64_t due = control_resolution_retry_us_ > now_us ? control_resolution_retry_us_ : now_us;
                 if (deadline == InputTransport::kNoDeadline || due < deadline) deadline = due;
             }
         }

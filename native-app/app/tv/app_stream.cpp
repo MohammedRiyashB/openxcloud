@@ -604,7 +604,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     {
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         if (startup_background_cancelled(background_epoch)) return;
-        set_failure_title("Couldn't load your profile");
+        set_failure_title("Couldn\xE2\x80\x99t load your profile");
     }
     auto session = sign_in_.restore_session();
     if (cancelled()) return;

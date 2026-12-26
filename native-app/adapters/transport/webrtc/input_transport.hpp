@@ -95,6 +95,11 @@ public:
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;    // queued send backlog retry/poll
     static constexpr int64_t kClosedRetryUs = 50000;
+    // Unchanged-state refresh: the console ends Remote Play with KickForNoClientConnection
+    // when no input report arrives for about a minute, and reference clients resend the
+    // current slot state continuously (unchanged slot every 50 ms). 2 Hz keeps that
+    // liveness contract without the removed 60 Hz idle traffic.
+    static constexpr int64_t kKeepAliveIntervalUs = 500000;
     static constexpr int64_t kLegacyStallTrimUs = 100000;    // sustained backpressure before trim
     static constexpr int64_t kLegacyStallRecentUs = 100000;  // keep snapshots captured this recently
     static constexpr int64_t kSampleSendSpikeThresholdUs = 50000;  // 50 ms sample->send
@@ -187,6 +192,7 @@ private:
     void maybe_schedule_legacy_settle(int64_t now_us);
     void apply_legacy_settle();
     void record_sample_delay(int64_t delay_us);
+    double wire_timestamp_ms(int64_t now_us) const;
     PendingFrame &pending_at(size_t i);
     const PendingFrame &pending_at(size_t i) const;
     void clear_pending_frames();
@@ -213,6 +219,9 @@ private:
 
     // Shared monotonic token sequence.
     uint32_t token_ = 0;
+    int64_t wire_origin_us_ = 0;
+    bool wire_origin_set_ = false;
+    int64_t last_report_us_ = -1;
 
     GamepadState pads_[4] = {};
 

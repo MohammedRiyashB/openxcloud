@@ -175,10 +175,40 @@ def check_platform_js():
     )
 
 
+def check_tizen_startup_budget():
+    cmake = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
+    match = re.search(r'set\(XC_TIZEN_EMCC_FLAGS\s+"([^"]*)"\)', cmake)
+    assert match, "XC_TIZEN_EMCC_FLAGS not found in CMakeLists.txt"
+    flags = match.group(1)
+
+    def flag_value(name):
+        found = re.search(rf"-s {name}=(\d+)", flags)
+        assert found, f"missing -s {name} in XC_TIZEN_EMCC_FLAGS"
+        return int(found.group(1))
+
+    assert "-s ALLOW_MEMORY_GROWTH=1" in flags, "Tizen build must keep memory growth enabled"
+    pool = flag_value("PTHREAD_POOL_SIZE")
+    total_memory = flag_value("TOTAL_MEMORY")
+    wasm_mem_max = flag_value("WASM_MEM_MAX")
+    assert 1 <= pool <= 8, f"Tizen PTHREAD_POOL_SIZE={pool} must stay bounded to at most 8 boot Workers"
+    assert total_memory <= 64 * 1024 * 1024, (
+        f"Tizen TOTAL_MEMORY={total_memory} exceeds the 64 MiB startup memory budget"
+    )
+    assert wasm_mem_max <= 256 * 1024 * 1024, (
+        f"Tizen WASM_MEM_MAX={wasm_mem_max} exceeds the 256 MiB growth cap"
+    )
+    assert total_memory <= wasm_mem_max, "TOTAL_MEMORY must not exceed WASM_MEM_MAX"
+
+    artwork = (NATIVE_APP / "adapters" / "ui" / "sdl" / "artwork.cpp").read_text(encoding="utf-8")
+    worker = re.search(r"#if defined\(__EMSCRIPTEN__\)\s+constexpr int kWorkerCount = (\d+);", artwork)
+    assert worker and int(worker.group(1)) == 1, "Tizen ArtService must keep one artwork worker"
+
+
 def main():
     check_config()
     check_index_html()
     check_platform_js()
+    check_tizen_startup_budget()
     print("tizen packaging checks passed")
 
 

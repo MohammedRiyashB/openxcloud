@@ -73,7 +73,7 @@ void ArtService::start() {
     if (running_.exchange(true)) return;
     artwork_.set_cancel_check([this] { return aborting(); });
 #if defined(__EMSCRIPTEN__)
-    constexpr int kWorkerCount = 2;
+    constexpr int kWorkerCount = 1;
 #else
     constexpr int kWorkerCount = 3;
 #endif

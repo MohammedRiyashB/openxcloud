@@ -61,11 +61,17 @@ find_package(Threads REQUIRED)
 if (XC_TARGET_TIZEN)
     # Emscripten ports supply SDL2, OpenSSL and curl. Tizen sockets run on pthread Workers via
     # SOCKFS/SocketsManager (+ HostResolverSync); SOCKET_HOST_BINDINGS is disabled because its
-    # main-thread host imports share libc socket pointers across instances. Preallocating a
-    # pthread pool avoids nested worker starvation during catalog/home/WebRTC startup.
+    # main-thread host imports share libc socket pointers across instances. The Emscripten
+    # 1.39.4.7 preRun warms every pooled Worker and holds calledRun behind a 'pthreads'
+    # run dependency until all of them load, so an entry-level Tizen 5.5 TV (Chromium 69,
+    # 1.5 GB RAM) must not pre-spawn dozens of Workers. Four pooled Workers cover the permanent
+    # startup threads (session teardown, artwork fetch, art decode, guide timer); extra threads
+    # spawn dynamically and proxy pthread_create through the main-thread event loop.
+    # 64 MiB initial memory with 256 MiB growth cap bounds startup SAB reservation while leaving
+    # room for UI textures, the 8 MiB art cache, 16 MiB HTTP response cap and WebRTC buffers.
     # tizen_http.cpp adds the gated Tizen TV fetch and debug-only E2E proxy fallbacks.
     # libdatachannel and Opus are built for wasm by tools/build-deps.sh tizen.
-    set(XC_TIZEN_EMCC_FLAGS "-D_GNU_SOURCE -pthread -s USE_SDL=2 -s USE_CURL=1 -s USE_CRYPTO=1 -s USE_SSL=1 -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=24 -s DEFAULT_PTHREAD_STACK_SIZE=524288 -s DISABLE_EXCEPTION_CATCHING=0 -s ENVIRONMENT_MAY_BE_TIZEN=1 -s SOCKET_HOST_BINDINGS=0 -s ALLOW_MEMORY_GROWTH=1 -s WASM_MEM_MAX=1073741824 -s TOTAL_MEMORY=134217728 -s FORCE_FILESYSTEM=1")
+    set(XC_TIZEN_EMCC_FLAGS "-D_GNU_SOURCE -pthread -s USE_SDL=2 -s USE_CURL=1 -s USE_CRYPTO=1 -s USE_SSL=1 -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=4 -s DEFAULT_PTHREAD_STACK_SIZE=524288 -s DISABLE_EXCEPTION_CATCHING=0 -s ENVIRONMENT_MAY_BE_TIZEN=1 -s SOCKET_HOST_BINDINGS=0 -s ALLOW_MEMORY_GROWTH=1 -s WASM_MEM_MAX=268435456 -s TOTAL_MEMORY=67108864 -s FORCE_FILESYSTEM=1")
     string(APPEND CMAKE_C_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
     string(APPEND CMAKE_CXX_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
     string(APPEND CMAKE_EXE_LINKER_FLAGS " -lidbfs.js")

@@ -2624,7 +2624,39 @@ static void test_aspect_ratio_persistence_and_i18n() {
     i18n::set_language("en");
 }
 
+static void test_two_button_dialog_focus() {
+    using namespace application;
+
+    // Vertical confirm modals (0 = top primary action, 1 = bottom Cancel/Close).
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Up, true), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Up, true), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Down, true), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Down, true), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Left, true), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Left, true), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Right, true), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Right, true), 1);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Confirm, true), 0);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Back, true), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Menu, true), 1);
+    CHECK_EQ(step_two_button_dialog_focus(-3, UiAction::None, true), 0);
+    CHECK_EQ(step_two_button_dialog_focus(9, UiAction::None, true), 1);
+
+    // Horizontal two-button dialogs (0 = left primary action, 1 = right secondary action).
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Left, false), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Left, false), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Right, false), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Right, false), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Up, false), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Up, false), 1);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Down, false), 0);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Down, false), 1);
+    CHECK_EQ(step_two_button_dialog_focus(0, UiAction::Confirm, false), 0);
+    CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Exit, false), 1);
+}
+
 int main() {
+    test_two_button_dialog_focus();
     test_aspect_ratio_persistence_and_i18n();
     test_guide_chord_and_stream_menu();
     test_favorites_and_library_sort();

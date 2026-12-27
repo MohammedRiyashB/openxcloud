@@ -8,6 +8,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- D-pad Up and Down now move focus between the vertically stacked buttons in all confirmation,
+  update, and two-button error modals (Quit app, Sign out, Remove account, Restore defaults,
+  Unpair controller, End session, Restart Xbox, Update available/error, and two-button Error
+  screens), while keeping Left and Right toggling for remote muscle memory.
+
 ## [1.4.0] - 2026-12-27
 
 ### Added

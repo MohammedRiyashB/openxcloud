@@ -190,7 +190,7 @@ int main(int argc, char *argv[]) {
              "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.",
              false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 9},
             {"Video codec", "Compatibility",
-             "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false,
+             "Auto and Higher quality negotiate H.264 High or Main on modern hardware with Baseline fallback. Compatibility forces Baseline.", false,
              ui::Icon::Display, screens::kGroupAudioVideo, 0, 3},
             {"Audio buffer", "100 ms", "Raise it if you hear crackles; lower means less audio delay.", false,
              ui::Icon::Audio, screens::kGroupAudioVideo, 1, 5},
@@ -232,7 +232,7 @@ int main(int argc, char *argv[]) {
              false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true},
             {"Text size", "Normal",
              "Increases UI text size for easier reading from the couch.",
-             false, ui::Icon::Display, screens::kGroupAccount, 0, 2},
+             false, ui::Icon::Display, screens::kGroupAccount, 0, 3},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -1258,32 +1258,87 @@ int main(int argc, char *argv[]) {
         }});
 
         shots.push_back({"stream-menu", [&] {
-            screens::stream_menu(ui, 3, false, false, "Sea of Thieves", true, 0, 1, 0,
+            screens::stream_menu(ui, 1, false, false, "Sea of Thieves", true, 0, 1, 0,
                                  screens::guide_tab::kPrimary, nullptr, nullptr, 2);
         }});
         shots.push_back({"stream-menu-coop-pending", [&] {
-            screens::stream_menu(ui, 4, true, true, "Sea of Thieves", true, 0, 1, 0,
+            screens::stream_menu(ui, 5, true, true, "Sea of Thieves", true, 0, 1, 0,
                                  screens::guide_tab::kPrimary, nullptr, nullptr, 1);
         }});
         shots.push_back({"stream-menu-confirm", [&] {
-            screens::stream_menu(ui, 1, false, false, "Sea of Thieves", true, 1, 1);
+            screens::stream_menu(ui, 2, false, false, "Sea of Thieves", true, 1, 1);
         }});
         shots.push_back({"stream-menu-quit-confirm", [&] {
-            screens::stream_menu(ui, 5, false, false, "Sea of Thieves", true, 2, 1);
+            screens::stream_menu(ui, 6, false, false, "Sea of Thieves", true, 2, 1);
         }});
         shots.push_back({"stream-menu-remote", [&] {
-            screens::stream_menu(ui, 0, false, false, "Living Room", false, 0, 1, 0,
-                                 screens::guide_tab::kPrimary, nullptr, nullptr, 1);
+            screens::stream_menu(ui, 1, false, false, "Living Room", false, 0, 1, 0,
+                                 screens::guide_tab::kPrimary, nullptr, &base_social.achievements[0], 1);
         }});
         shots.push_back({"stream-menu-remote-disconnect-confirm", [&] {
-            screens::stream_menu(ui, 1, false, false, "Living Room", false, 1, 1);
+            screens::stream_menu(ui, 2, false, false, "Living Room", false, 1, 1);
         }});
         shots.push_back({"stream-menu-restart-confirm", [&] {
-            screens::stream_menu(ui, 5, false, false, "Living Room", false, 3, 1);
+            screens::stream_menu(ui, 6, false, false, "Living Room", false, 3, 1);
         }});
         shots.push_back({"stream-hint", [&] {
             clear_transparent(ui);
-            screens::stream_hint(ui, "Cloud Gaming");
+            screens::stream_hint(ui, "Hold View + Menu for Guide");
+        }});
+        shots.push_back({"home-xlarge", [&] {
+            ui.set_accessibility(false, 2);
+            screens::home(ui, base_home, base_shell);
+            ui.set_accessibility(false, 0);
+        }});
+        shots.push_back({"library-xlarge-de", [&] {
+            i18n::set_language("de");
+            ui.set_accessibility(false, 2);
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, base_library, sh);
+            ui.set_accessibility(false, 0);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"detail-xlarge", [&] {
+            ui.set_accessibility(false, 2);
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "PEGI 12";
+            d.tile.description =
+                "Set sail in a shared-world pirate adventure filled with treasure voyages and naval battles.";
+            d.tile.badges.game_pass = true;
+            d.tile.badges.cloud_playable = true;
+            d.total_playtime_minutes = 750;
+            d.now_epoch = 1735170000;
+            d.focus = screens::detail_focus::kPlay;
+            d.pad_present = true;
+            d.hint_pad = true;
+            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
+            ui.set_accessibility(false, 0);
+        }});
+        shots.push_back({"settings-xlarge-ru", [&] {
+            i18n::set_language("ru");
+            ui.set_accessibility(false, 2);
+            auto rows = settings_rows;
+            rows[18].value = "Extra large";
+            rows[18].value_index = 2;
+            screens::SettingsState v;
+            v.focus = 18;
+            v.category = screens::kGroupAccount;
+            screens::settings(ui, rows, v, &base_home, &base_shell);
+            ui.set_accessibility(false, 0);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"stream-menu-remote-xlarge-de", [&] {
+            i18n::set_language("de");
+            ui.set_accessibility(false, 2);
+            screens::stream_menu(ui, 1, true, true, "Wohnzimmer Xbox", false, 0, 1, 0,
+                                 screens::guide_tab::kPrimary, nullptr, &base_social.achievements[0], 2);
+            ui.set_accessibility(false, 0);
+            i18n::set_language("en");
         }});
         shots.push_back({"stream-hud-compact", [&] {
             ui.image_cover(all_tiles[0].hero_art, 0, 0, ui.width(), ui.height());

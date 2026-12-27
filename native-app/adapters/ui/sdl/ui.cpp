@@ -255,7 +255,7 @@ void Ui::refresh_render_state() {
 
 void Ui::set_accessibility(bool high_contrast, int text_scale) {
     high_contrast_ = high_contrast;
-    text_scale_ = std::clamp(text_scale, 0, 1);
+    text_scale_ = std::clamp(text_scale, 0, 2);
 }
 
 uint64_t Ui::render_state_key() const {
@@ -346,7 +346,8 @@ int Ui::text_px(int logical_size) const {
     float d = 1.0f;
     if (out_h_ >= 1440) d = 1.06f;
     else if (out_h_ > 0 && out_h_ < 800) d = 1.03f;
-    if (text_scale_ == 1) d *= 1.12f;
+    if (text_scale_ == 1) d *= 1.14f;
+    else if (text_scale_ == 2) d *= 1.28f;
     int ps = std::max(1, static_cast<int>(std::lround(logical_size * d * k())));
     if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 16 && ps < 14) ps = 14;
     if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 11 && ps < 11) ps = 11;

@@ -22,7 +22,7 @@ struct SettingsState {
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
-    static constexpr const char *kTextScales[] = {"Normal", "Large"};
+    static constexpr const char *kTextScales[] = {"Normal", "Large", "Extra large"};
     static constexpr const char *kHudModes[] = {"Off", "Compact", "Detailed"};
     static constexpr const char *kHudModeCodes[] = {"off", "compact", "detailed"};
     static constexpr int kHudModeCount = 3;
@@ -33,7 +33,7 @@ struct SettingsState {
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
     static constexpr int kUiAnimationCount = 4;
-    static constexpr int kTextScaleCount = 2;
+    static constexpr int kTextScaleCount = 3;
 
     int bitrate = 0;     // index into kBitrates
     int audio = 1;       // index into kAudio
@@ -45,11 +45,11 @@ struct SettingsState {
     int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)
     int rumble = 1;      // 0 off, 1 on (controller haptic/rumble output)
     int logs = 0;        // on-stream session log overlay
-    int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
+    int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (High/Main first)
     int ui_animations = 0;  // 0 Auto, 1 Full (smooth), 2 Reduced, 3 Minimal
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings
-    int text_scale = 0;     // 0 normal, 1 large (~1.12x UI text scale)
+    int text_scale = 0;     // 0 normal, 1 large (1.14x), 2 extra large (1.28x) UI text scale
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first

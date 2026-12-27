@@ -57,6 +57,7 @@
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/guide_chord.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/spatial_navigation.hpp"
@@ -66,6 +67,7 @@
 #include "core/application/shell_focus.hpp"
 #include "core/application/social_enrichment.hpp"
 #include "core/application/stream_hud.hpp"
+#include "core/application/stream_menu.hpp"
 #include "core/application/stream_profile.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
@@ -187,6 +189,7 @@ private:
     void request_shell_event(uint32_t bits);
     void on_session_wake();
     void note_guide_hold_input();
+    void reset_guide_detectors();
     void guide_timer_loop();
     void stop_guide_timer();
     void open_stream_menu();
@@ -270,6 +273,7 @@ private:
     bool try_resume_target(const application::SessionTarget &requested);
     void connect_cloud(const Game &t, bool bypass_preflight = false);
     void connect_console(const Console &c, bool bypass_preflight = false);
+    void restart_stream();
     void restart_console(ConsoleId console_id);
     void sync_controller_settings();
     void apply_language();
@@ -489,6 +493,7 @@ private:
     std::atomic<bool> last_input_ps_{false};
     std::atomic<uint8_t> physical_pads_mask_{0};
     std::atomic<uint8_t> physical_guide_mask_{0};
+    std::atomic<uint8_t> physical_chord_mask_{0};
     std::vector<std::string> drawn_toast_lines_;
     // Shell-visible stream overlay state, cached on the main thread between events.
     std::vector<std::string> stream_toast_lines_;
@@ -500,6 +505,8 @@ private:
     uint64_t stream_session_checks_ = 0;
     bool stream_kind_cloud_ = true;
     ConsoleId stream_console_id_;
+    Game stream_game_;
+    Console stream_console_;
     std::atomic<int> stream_width_{1280}, stream_height_{720};
     bool session_overlay_ = false;
     bool app_backgrounded_ = false;
@@ -615,6 +622,7 @@ private:
     std::atomic<bool> stream_dirty_{false};
     std::mutex input_mode_mutex_;
     application::GuideHoldDetector guide_hold_;
+    std::array<application::GuideChordDetector, 4> guide_chord_;
     std::mutex guide_mutex_;
     std::condition_variable guide_cv_;
     std::thread guide_thread_;

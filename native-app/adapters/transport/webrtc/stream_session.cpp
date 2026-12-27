@@ -483,31 +483,8 @@ void Stream::setup_peer() {
 
     std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
     rtc::Description::Video video("1", rtc::Description::Direction::RecvOnly);
-    struct H264Offer {
-        int pt, rtx;
-        const char *fmtp;
-    };
-    const H264Offer kBaseline420{99, 100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"};
-    const H264Offer kBaseline42e{101, 102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"};
-    // Main profile L4.2 covers 1080p60 and 720p60 (the Baseline L3.1 offers cannot signal 60 fps); the
-    // other offers stay available for the service to fall back on older decoders.
-    const H264Offer kMain42{103, 104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a"};
-    const bool prefer_main = options_.h264_profile == 2 ||
-                             (options_.h264_profile == 0 && options_.max_fps >= 60);
-    std::vector<H264Offer> offers;
-    offers.reserve(3);
-    if (options_.h264_profile == 1) {
-        offers.push_back(kBaseline420);
-        offers.push_back(kBaseline42e);
-    } else if (prefer_main) {
-        offers.push_back(kMain42);
-        offers.push_back(kBaseline42e);
-        offers.push_back(kBaseline420);
-    } else {
-        offers.push_back(kBaseline42e);
-        offers.push_back(kBaseline420);
-        offers.push_back(kMain42);
-    }
+    const std::vector<H264OfferSpec> offers =
+        select_h264_offers(capable_1080p60_, options_.h264_profile, options_.max_fps);
     for (const auto &o : offers) {
         video.addH264Codec(o.pt, std::string(o.fmtp) + fps_hint);
     }
@@ -523,7 +500,7 @@ void Stream::setup_peer() {
     // reassembles Annex B access units. Recovery sends the single rate-limited PLI on loss;
     // the Stream keyframe path is reserved for app/resume/startup requests.
     RtpRecovery::Config rc;
-    rc.rtx_to_media = {{100, 99}, {102, 101}, {104, 103}};
+    rc.rtx_to_media = {{100, 99}, {102, 101}, {104, 103}, {106, 105}};
     rc.max_queue_packets = capable_1080p60_ ? 1024 : 512;
     auto recovery = std::make_shared<RtpRecovery>(rc);
     recovery->set_metrics_enabled(true, steady_ms());

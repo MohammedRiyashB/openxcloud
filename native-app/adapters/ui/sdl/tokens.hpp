@@ -132,7 +132,7 @@ constexpr int kSpace12 = 48;
 constexpr int kSpace14 = 56;
 constexpr int kSpace16 = 64;
 
-// Exact 1080p typography ramp (text_scale == 1 applies 1.12x boost in Ui::text_px).
+// Exact 1080p typography ramp (text_scale 1 = 1.14x, 2 = 1.28x in Ui::text_px).
 constexpr int kTypeDisplay = 96;   // Bold, Game Detail hero H1
 constexpr int kTypeHero = 48;      // Bold, page title / Sign-in headline
 constexpr int kTypePageTitle = 48; // Bold, Remote Play / Settings H1

@@ -519,23 +519,31 @@ static void test_settings_backward_compat() {
     storage::load_settings_text(storage::save_settings_text(sound_off), sound_loaded);
     CHECK_EQ(sound_loaded.startup_sound, 1);
 
-    // Accessibility settings defaults, clamping and round-trip persistence.
+    // Accessibility settings defaults, clamping and round-trip persistence (Normal=0, Large=1, Extra large=2).
     SettingsState acc_defaults;
     CHECK_EQ(acc_defaults.high_contrast, 0);
     CHECK_EQ(acc_defaults.text_scale, 0);
-    SettingsState acc_set;
-    acc_set.high_contrast = 1;
-    acc_set.text_scale = 1;
+    CHECK_EQ(SettingsState::kTextScaleCount, 3);
+    for (int scale = 0; scale < SettingsState::kTextScaleCount; ++scale) {
+        SettingsState s;
+        s.high_contrast = scale == 1 ? 1 : 0;
+        s.text_scale = scale;
+        SettingsState loaded;
+        storage::load_settings_text(storage::save_settings_text(s), loaded);
+        CHECK_EQ(loaded.high_contrast, s.high_contrast);
+        CHECK_EQ(loaded.text_scale, scale);
+    }
     SettingsState acc_loaded;
-    storage::load_settings_text(storage::save_settings_text(acc_set), acc_loaded);
-    CHECK_EQ(acc_loaded.high_contrast, 1);
-    CHECK_EQ(acc_loaded.text_scale, 1);
     storage::load_settings_text(R"({"high_contrast":9,"text_scale":-3})", acc_loaded);
     CHECK_EQ(acc_loaded.high_contrast, 1);
     CHECK_EQ(acc_loaded.text_scale, 0);
+    storage::load_settings_text(R"({"text_scale":99})", acc_loaded);
+    CHECK_EQ(acc_loaded.text_scale, 2);
     storage::load_settings_text(R"({"high_contrast":true,"text_scale":true})", acc_loaded);
     CHECK_EQ(acc_loaded.high_contrast, 1);
     CHECK_EQ(acc_loaded.text_scale, 1);
+    storage::load_settings_text(R"({"text_scale":"extra_large"})", acc_loaded);
+    CHECK_EQ(acc_loaded.text_scale, 2);
 
     // Performance overlay (hud) 3-mode round-trip + legacy bool/int/string compatibility.
     for (int mode = 0; mode < SettingsState::kHudModeCount; mode++) {

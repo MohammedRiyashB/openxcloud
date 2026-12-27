@@ -183,7 +183,7 @@ void App::draw(App::Screen screen, double t) {
             ui_.begin_frame();
             ui_.clear({0, 0, 0, 0});
             if (active_hint) {
-                screens::stream_hint(ui_, stream_kind_cloud_ ? "Cloud Gaming" : "Remote Play");
+                screens::stream_hint(ui_, "Hold View + Menu for Guide");
             }
             if (hud_mode > 0) {
                 StreamStats stats = stream_adapter_.stats_snapshot();

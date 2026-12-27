@@ -286,7 +286,8 @@ std::string parse_h264_info(const std::string &sdp) {
             val = std::stoul(id.substr(4, 2), nullptr, 16);
         } catch (...) {
         }
-        const std::string prefix = id.substr(0, 2);
+        std::string prefix = id.substr(0, 2);
+        for (char &c : prefix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         std::string profile = prefix == "64" ? "High" : prefix == "4d" ? "Main" : "Baseline";
         unsigned level = static_cast<unsigned>(val);
         char lv[16];
@@ -294,6 +295,44 @@ std::string parse_h264_info(const std::string &sdp) {
         return "H.264 " + profile + " " + lv;
     }
     return "H.264";
+}
+
+std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_profile, int max_fps) {
+    static constexpr H264OfferSpec kBaseline420{
+        99, 100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"};
+    static constexpr H264OfferSpec kBaseline42e{
+        101, 102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"};
+    // Main and High profile L4.2 cover 1080p60 and 720p60 (the Baseline L3.1 offers cannot
+    // signal 60 fps). High profile stays gated to modern capable decoders so legacy webOS 4
+    // decoders only ever receive Baseline/Main offers.
+    static constexpr H264OfferSpec kMain42{
+        103, 104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a"};
+    static constexpr H264OfferSpec kHigh42{
+        105, 106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a"};
+
+    std::vector<H264OfferSpec> offers;
+    offers.reserve(4);
+    if (h264_profile == 1) {
+        offers.push_back(kBaseline420);
+        offers.push_back(kBaseline42e);
+        return offers;
+    }
+    const bool prefer_higher = (h264_profile == 2) || (h264_profile == 0 && max_fps >= 60);
+    if (capable_1080p60 && prefer_higher) {
+        offers.push_back(kHigh42);
+        offers.push_back(kMain42);
+        offers.push_back(kBaseline42e);
+        offers.push_back(kBaseline420);
+    } else if (prefer_higher) {
+        offers.push_back(kMain42);
+        offers.push_back(kBaseline42e);
+        offers.push_back(kBaseline420);
+    } else {
+        offers.push_back(kBaseline42e);
+        offers.push_back(kBaseline420);
+        offers.push_back(kMain42);
+    }
+    return offers;
 }
 
 

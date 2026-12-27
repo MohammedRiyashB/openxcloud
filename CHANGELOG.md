@@ -10,6 +10,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- H.264 High Profile Level 4.2 (`profile-level-id=64002a`, with RFC 4588 RTX recovery) offered
+  first in WebRTC SDP on modern 60 fps hardware under `Auto` and `Higher quality`, keeping
+  `Compatibility` strictly Baseline and legacy webOS 4 decoders on Baseline/Main only.
+- Universal `View + Menu` 350 ms hold chord during streaming to open OpenXCloud's In-Stream
+  Guide across Android/handhelds, LG webOS, and Samsung Tizen without triggering the Xbox
+  console's own Guide during Remote Play.
+- One-click `Restart stream` action inside both Cloud Gaming and Remote Play In-Stream Guides
+  to apply updated video quality, bitrate, codec, audio buffer, or local co-op settings
+  immediately without returning to Home.
+- `Extra large` (`1.28x`) text size option in Settings -> Account alongside `Normal` (`1.00x`)
+  and `Large` (`1.14x`) for improved readability on handheld displays.
 - Multi-account household profile switcher in the Profile overlay supporting up to 8 saved
   accounts with 2-click switching from Home, `Add account` device-code sign-in with Back
   cancellation and gamertag deduplication, isolated per-account tokens, startup cache and

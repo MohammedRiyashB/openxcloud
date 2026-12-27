@@ -18,11 +18,13 @@ set(XC_PREVIEW_LABEL "" CACHE STRING "Preview build label shown in the preview w
 
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
-# Target platform: cross builds default to webOS; native builds are host tools/test client.
-set(XC_TARGET_PLATFORM "" CACHE STRING "Target platform: host, webos or tizen (empty = webos when cross-compiling)")
+# Target platform: cross builds default to webOS (or android/tizen from toolchain); native builds are host tools/test client.
+set(XC_TARGET_PLATFORM "" CACHE STRING "Target platform: host, webos, tizen or android (empty = auto)")
 if (NOT XC_TARGET_PLATFORM)
     if (EMSCRIPTEN)
         set(XC_TARGET_PLATFORM tizen)
+    elseif (ANDROID)
+        set(XC_TARGET_PLATFORM android)
     elseif (CMAKE_CROSSCOMPILING)
         set(XC_TARGET_PLATFORM webos)
     else ()
@@ -32,18 +34,23 @@ endif ()
 string(TOLOWER "${XC_TARGET_PLATFORM}" XC_TARGET_PLATFORM)
 set(XC_TARGET_WEBOS OFF)
 set(XC_TARGET_TIZEN OFF)
+set(XC_TARGET_ANDROID OFF)
 if (XC_TARGET_PLATFORM STREQUAL "webos")
     set(XC_TARGET_WEBOS ON)
 elseif (XC_TARGET_PLATFORM STREQUAL "tizen")
     set(XC_TARGET_TIZEN ON)
+elseif (XC_TARGET_PLATFORM STREQUAL "android")
+    set(XC_TARGET_ANDROID ON)
 elseif (NOT XC_TARGET_PLATFORM STREQUAL "host")
-    message(FATAL_ERROR "Unsupported XC_TARGET_PLATFORM='${XC_TARGET_PLATFORM}' (expected host, webos or tizen)")
+    message(FATAL_ERROR "Unsupported XC_TARGET_PLATFORM='${XC_TARGET_PLATFORM}' (expected host, webos, tizen or android)")
 endif ()
 
 if (XC_TARGET_WEBOS)
     set(LDC_PREFIX ${TP}/install-webos)
 elseif (XC_TARGET_TIZEN)
     set(LDC_PREFIX ${TP}/install-tizen)
+elseif (XC_TARGET_ANDROID)
+    set(LDC_PREFIX ${TP}/install-android/${ANDROID_ABI})
 else ()
     set(LDC_PREFIX ${TP}/install-host)
 endif ()
@@ -72,6 +79,32 @@ if (XC_TARGET_TIZEN)
     set_target_properties(Opus::opus PROPERTIES
         IMPORTED_LOCATION "${TP}/install-tizen/lib/libopus.a"
         INTERFACE_INCLUDE_DIRECTORIES "${TP}/install-tizen/include")
+    set(XC_OPUS Opus::opus)
+elseif (XC_TARGET_ANDROID)
+    # Android NDK cross-build: OpenSSL, curl, libdatachannel, Opus and SDL2 built into install-android/<abi>.
+    add_library(OpenSSL::Crypto STATIC IMPORTED)
+    set_target_properties(OpenSSL::Crypto PROPERTIES
+        IMPORTED_LOCATION "${LDC_PREFIX}/lib/libcrypto.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${LDC_PREFIX}/include")
+    add_library(OpenSSL::SSL STATIC IMPORTED)
+    set_target_properties(OpenSSL::SSL PROPERTIES
+        IMPORTED_LOCATION "${LDC_PREFIX}/lib/libssl.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${LDC_PREFIX}/include"
+        INTERFACE_LINK_LIBRARIES "OpenSSL::Crypto")
+    add_library(CURL::libcurl STATIC IMPORTED)
+    set_target_properties(CURL::libcurl PROPERTIES
+        IMPORTED_LOCATION "${LDC_PREFIX}/lib/libcurl.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${LDC_PREFIX}/include"
+        INTERFACE_LINK_LIBRARIES "OpenSSL::SSL;OpenSSL::Crypto;z")
+    add_library(LibDataChannel::LibDataChannel STATIC IMPORTED)
+    set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
+        IMPORTED_LOCATION "${LDC_PREFIX}/lib/libdatachannel.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${TP}/libdatachannel/include;${TP}/libdatachannel/deps/json/include;${LDC_PREFIX}/include"
+        INTERFACE_LINK_LIBRARIES "${LDC_PREFIX}/lib/libjuice.a;${LDC_PREFIX}/lib/libsrtp2.a;${LDC_PREFIX}/lib/libusrsctp.a;OpenSSL::SSL;OpenSSL::Crypto")
+    add_library(Opus::opus STATIC IMPORTED)
+    set_target_properties(Opus::opus PROPERTIES
+        IMPORTED_LOCATION "${LDC_PREFIX}/lib/libopus.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${LDC_PREFIX}/include")
     set(XC_OPUS Opus::opus)
 else ()
     # libdatachannel (static, built by tools/build-deps.sh into third_party/install-*)
@@ -155,7 +188,7 @@ target_link_libraries(xc_shared PUBLIC
     xc_core ${XC_CURL_LIB} LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
 target_compile_options(xc_shared PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
-if (NOT XC_TARGET_WEBOS AND NOT XC_TARGET_TIZEN)
+if (NOT XC_TARGET_WEBOS AND NOT XC_TARGET_TIZEN AND NOT XC_TARGET_ANDROID)
     add_executable(xcloud-native-host app/host/main_host.cpp)
     target_include_directories(xcloud-native-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(xcloud-native-host PRIVATE xc_shared xc_core Threads::Threads)
@@ -167,6 +200,12 @@ endif ()
 if (XC_TARGET_TIZEN)
     # SDL2 comes from the Emscripten port selected by -s USE_SDL=2.
     add_library(SDL2 INTERFACE IMPORTED)
+elseif (XC_TARGET_ANDROID)
+    # SDL2 shared library built into third_party/install-android/<abi>.
+    add_library(SDL2 SHARED IMPORTED)
+    set_target_properties(SDL2 PROPERTIES
+        IMPORTED_LOCATION "${LDC_PREFIX}/lib/libSDL2.so"
+        INTERFACE_INCLUDE_DIRECTORIES "${LDC_PREFIX}/include;${LDC_PREFIX}/include/SDL2")
 else ()
     # SDL2 with the webOS Wayland driver (webosbrew/SDL-webOS release, fetched into third_party/).
     set(SDL2_WEBOS_DIR ${TP}/sdl2-webos)
@@ -254,6 +293,8 @@ if (XC_TARGET_TIZEN)
     target_compile_options(xc_ui_sdl PRIVATE -include "${XC_TIZEN_SDL2_COMPAT}")
     target_compile_options(xc_tv_shell PRIVATE -include "${XC_TIZEN_SDL2_COMPAT}")
     add_subdirectory(tizen)
+elseif (XC_TARGET_ANDROID)
+    add_subdirectory(android)
 elseif (XC_TARGET_WEBOS)
     add_subdirectory(webos)
 endif ()

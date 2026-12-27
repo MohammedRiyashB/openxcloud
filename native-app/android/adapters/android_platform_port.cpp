@@ -1,0 +1,52 @@
+#include "android/adapters/android_platform_port.hpp"
+
+#include "android/adapters/android_input_map.hpp"
+#include "android/adapters/android_jni_bridge.hpp"
+
+namespace xs::android {
+
+AndroidPlatformPort::AndroidPlatformPort() {
+    device_info_.api_level = jni::get_api_level();
+    device_info_.is_tv = jni::is_tv();
+    device_info_.has_touchscreen = jni::has_touchscreen();
+    capabilities_ = android_capabilities(device_info_);
+    release_ = format_android_release(device_info_);
+}
+
+ports::PlatformCapabilities AndroidPlatformPort::capabilities() const { return capabilities_; }
+
+bool AndroidPlatformPort::is_wifi() const { return jni::is_wifi(); }
+
+bool AndroidPlatformPort::open_url(const std::string &url) { return jni::open_url(url); }
+
+UiAction AndroidPlatformPort::map_key(int scancode, int keycode) const {
+    return android::map_key(scancode, keycode);
+}
+
+uint16_t AndroidPlatformPort::map_stream_pad_key(int scancode, int keycode) const {
+    return android::map_stream_pad_key(scancode, keycode);
+}
+
+bool AndroidPlatformPort::is_stream_menu_key(int scancode, int keycode) const {
+    return android::is_stream_menu_key(scancode, keycode);
+}
+
+std::string AndroidPlatformPort::system_locale() const {
+    const std::string loc = jni::get_locale();
+    return loc.empty() ? "en-US" : loc;
+}
+
+int AndroidPlatformPort::tz_offset_minutes() const { return jni::get_tz_offset_minutes(); }
+
+LinkHint AndroidPlatformPort::link_hint() const {
+    switch (jni::get_link_hint()) {
+        case 1:
+            return LinkHint::Ethernet;
+        case 2:
+            return LinkHint::Wifi;
+        default:
+            return LinkHint::Unknown;
+    }
+}
+
+}  // namespace xs::android

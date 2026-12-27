@@ -3,7 +3,7 @@
 #   third_party/install-host   libdatachannel for the desktop test client
 #   third_party/install-webos  libdatachannel + libopus (static) for the TV
 # Desktop also needs: libssl-dev libcurl4-openssl-dev libopus-dev (apt).
-# Usage: tools/build-deps.sh [all|webos|host|tizen]   (default: all; CI uses webos)
+# Usage: tools/build-deps.sh [all|webos|host|tizen|android] [android_abis]   (default: all; CI uses webos)
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo/third_party"
@@ -23,7 +23,7 @@ ldc_flags=(-DBUILD_SHARED_LIBS=OFF -DNO_WEBSOCKET=ON -DNO_EXAMPLES=ON -DNO_TESTS
 
 only=${1:-all}
 
-if [[ $only != webos && $only != tizen ]]; then
+if [[ $only != webos && $only != tizen && $only != android ]]; then
 echo "== libdatachannel (host)"
 cmake -S libdatachannel -B libdatachannel/build-host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     "${ldc_flags[@]}" -DCMAKE_INSTALL_PREFIX="$tp/install-host" >/dev/null
@@ -31,7 +31,7 @@ cmake --build libdatachannel/build-host >/dev/null
 cmake --install libdatachannel/build-host >/dev/null
 fi
 
-if [[ $only != host && $only != tizen ]]; then
+if [[ $only != host && $only != tizen && $only != android ]]; then
 sysroot="$tc_root/arm-webos-linux-gnueabi/sysroot"
 export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
@@ -98,6 +98,149 @@ emcmake cmake -S opus -B opus/build-tizen -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX="$tp/install-tizen"
 cmake --build opus/build-tizen -j"$(nproc)"
 cmake --install opus/build-tizen
+fi
+
+if [[ $only == android ]]; then
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+if [[ -z $ndk || ! -f "$ndk/build/cmake/android.toolchain.cmake" ]]; then
+    echo "ANDROID_NDK_HOME missing or invalid; run inside xc-android-build:latest" >&2
+    exit 1
+fi
+android_toolchain="$ndk/build/cmake/android.toolchain.cmake"
+android_abis_str=${2:-${XC_ANDROID_ABIS:-"armeabi-v7a arm64-v8a x86_64"}}
+android_abis_str=${android_abis_str//,/ }
+read -r -a android_abis <<< "$android_abis_str"
+jobs=$(nproc 2>/dev/null || echo 4)
+
+for abi in "${android_abis[@]}"; do
+    case "$abi" in
+        armeabi-v7a) ssl_target=android-arm ;;
+        arm64-v8a)   ssl_target=android-arm64 ;;
+        x86_64)      ssl_target=android-x86_64 ;;
+        *)
+            echo "Unsupported Android ABI: $abi (expected armeabi-v7a, arm64-v8a, x86_64)" >&2
+            exit 1
+            ;;
+    esac
+    prefix="$tp/install-android/$abi"
+    mkdir -p "$prefix"
+
+    android_cmake_common=(
+        -G Ninja
+        -DCMAKE_TOOLCHAIN_FILE="$android_toolchain"
+        -DANDROID_ABI="$abi"
+        -DANDROID_PLATFORM=android-21
+        -DANDROID_STL=c++_shared
+        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG"
+        -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"
+        -DCMAKE_INSTALL_PREFIX="$prefix"
+    )
+
+    if [[ ! -f "$prefix/lib/libssl.a" || ! -f "$prefix/lib/libcrypto.a" ]]; then
+        echo "== OpenSSL 3.5.0 (android/$abi)"
+        ssl_build="$tp/openssl/build-android-$abi"
+        rm -rf "$ssl_build"
+        mkdir -p "$ssl_build"
+        (
+            cd "$ssl_build"
+            export ANDROID_NDK_ROOT="$ndk"
+            export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+            "$tp/openssl/Configure" "$ssl_target" -D__ANDROID_API__=21 \
+                no-shared no-tests no-ui-console no-docs \
+                --prefix="$prefix" --libdir=lib >/dev/null
+            make -j"$jobs" build_libs >/dev/null
+            make install_dev >/dev/null
+        )
+    fi
+
+    if [[ ! -f "$prefix/lib/libcurl.a" ]]; then
+        echo "== curl 8.12.1 (android/$abi)"
+        cmake -S "$tp/curl" -B "$tp/curl/build-android-$abi" "${android_cmake_common[@]}" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_CURL_EXE=OFF \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_LIBCURL_DOCS=OFF \
+            -DBUILD_MISC_DOCS=OFF \
+            -DENABLE_CURL_MANUAL=OFF \
+            -DCURL_USE_OPENSSL=ON \
+            -DOPENSSL_ROOT_DIR="$prefix" \
+            -DOPENSSL_INCLUDE_DIR="$prefix/include" \
+            -DOPENSSL_SSL_LIBRARY="$prefix/lib/libssl.a" \
+            -DOPENSSL_CRYPTO_LIBRARY="$prefix/lib/libcrypto.a" \
+            -DCURL_ZLIB=ON \
+            -DCURL_USE_LIBPSL=OFF \
+            -DCURL_USE_LIBSSH2=OFF \
+            -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF \
+            -DUSE_LIBIDN2=OFF \
+            -DUSE_NGHTTP2=OFF \
+            -DCURL_DISABLE_LDAP=ON \
+            -DCURL_DISABLE_LDAPS=ON \
+            -DCURL_DISABLE_FTP=ON \
+            -DCURL_DISABLE_TFTP=ON \
+            -DCURL_DISABLE_TELNET=ON \
+            -DCURL_DISABLE_DICT=ON \
+            -DCURL_DISABLE_FILE=ON \
+            -DCURL_DISABLE_GOPHER=ON \
+            -DCURL_DISABLE_IMAP=ON \
+            -DCURL_DISABLE_POP3=ON \
+            -DCURL_DISABLE_SMTP=ON \
+            -DCURL_DISABLE_RTSP=ON \
+            -DCURL_DISABLE_MQTT=ON \
+            -DCURL_DISABLE_SMB=ON \
+            -DCMAKE_FIND_ROOT_PATH="$prefix" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH >/dev/null
+        cmake --build "$tp/curl/build-android-$abi" -j"$jobs" >/dev/null
+        cmake --install "$tp/curl/build-android-$abi" >/dev/null
+    fi
+
+    if [[ ! -f "$prefix/lib/libSDL2.so" ]]; then
+        echo "== SDL2 2.30.12 (android/$abi)"
+        cmake -S "$tp/sdl2" -B "$tp/sdl2/build-android-$abi" "${android_cmake_common[@]}" \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TEST=OFF \
+            -DSDL_HIDAPI=ON \
+            -DSDL_OPENGLES=ON \
+            -DSDL_VULKAN=OFF >/dev/null
+        cmake --build "$tp/sdl2/build-android-$abi" -j"$jobs" >/dev/null
+        cmake --install "$tp/sdl2/build-android-$abi" >/dev/null
+    fi
+
+    if [[ ! -f "$prefix/lib/libdatachannel.a" ]]; then
+        echo "== libdatachannel (android/$abi)"
+        cmake -S "$tp/libdatachannel" -B "$tp/libdatachannel/build-android-$abi" "${android_cmake_common[@]}" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DNO_WEBSOCKET=ON \
+            -DNO_EXAMPLES=ON \
+            -DNO_TESTS=ON \
+            -DOPENSSL_ROOT_DIR="$prefix" \
+            -DOPENSSL_INCLUDE_DIR="$prefix/include" \
+            -DOPENSSL_SSL_LIBRARY="$prefix/lib/libssl.a" \
+            -DOPENSSL_CRYPTO_LIBRARY="$prefix/lib/libcrypto.a" \
+            -DCMAKE_FIND_ROOT_PATH="$prefix" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH >/dev/null
+        cmake --build "$tp/libdatachannel/build-android-$abi" -j"$jobs" >/dev/null
+        cmake --install "$tp/libdatachannel/build-android-$abi" >/dev/null
+    fi
+
+    if [[ ! -f "$prefix/lib/libopus.a" ]]; then
+        echo "== libopus (android/$abi)"
+        cmake -S "$tp/opus" -B "$tp/opus/build-android-$abi" "${android_cmake_common[@]}" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOPUS_BUILD_TESTING=OFF \
+            -DOPUS_BUILD_PROGRAMS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
+        cmake --build "$tp/opus/build-android-$abi" -j"$jobs" >/dev/null
+        cmake --install "$tp/opus/build-android-$abi" >/dev/null
+    fi
+done
 fi
 
 echo "Done."

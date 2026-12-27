@@ -110,6 +110,17 @@ compile tizen -I . -I core \
     tests/test_tizen.cpp \
     tizen/adapters/tizen_input_map.cpp \
     tizen/adapters/tizen_platform_info.cpp
+compile android -I . -I core -pthread \
+    tests/test_android_platform.cpp \
+    android/adapters/android_platform_info.cpp \
+    android/adapters/android_input_map.cpp \
+    android/adapters/mediacodec_media_sink_policy.cpp \
+    android/adapters/android_debug_bridge.cpp \
+    core/application/diagnostics_redaction.cpp \
+    core/application/ui_automation.cpp \
+    adapters/diagnostics/local/diagnostics_protocol.cpp \
+    adapters/diagnostics/local/diagnostics_ring.cpp \
+    adapters/diagnostics/local/diagnostics_local.cpp
 have_rtp=0
 if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
     have_rtp=1
@@ -171,6 +182,7 @@ run_test webos-luna
 run_test catalog
 run_test webos-ca-bundle
 run_test tizen
+run_test android
 run_test input
 run_test auth
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
@@ -182,5 +194,6 @@ if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_e2e_tizen.py
     python3 tests/test_preview_packaging.py
     python3 tests/test_tizen_packaging.py
+    python3 tests/test_android_packaging.py
     python3 tests/test_release_tools.py
 fi

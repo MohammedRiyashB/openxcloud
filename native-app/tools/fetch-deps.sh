@@ -40,4 +40,23 @@ if [[ ! -d sdl2-webos ]]; then
         | tar xz -C sdl2-webos
 fi
 
+# Android cross-build dependencies (OpenSSL 3.5.0 LTS, curl 8.12.1, SDL2 2.30.12)
+if [[ ${XC_FETCH_ANDROID:-0} == 1 || ${1:-} == android || ${1:-} == all ]]; then
+    if [[ ! -d openssl ]]; then
+        mkdir openssl
+        curl -sSLf https://github.com/openssl/openssl/releases/download/openssl-3.5.0/openssl-3.5.0.tar.gz \
+            | tar xz --strip-components=1 -C openssl
+    fi
+    if [[ ! -d curl ]]; then
+        mkdir curl
+        curl -sSLf https://github.com/curl/curl/releases/download/curl-8_12_1/curl-8.12.1.tar.gz \
+            | tar xz --strip-components=1 -C curl
+    fi
+    if [[ ! -d sdl2 ]]; then
+        mkdir sdl2
+        curl -sSLf https://github.com/libsdl-org/SDL/releases/download/release-2.30.12/SDL2-2.30.12.tar.gz \
+            | tar xz --strip-components=1 -C sdl2
+    fi
+fi
+
 echo "Dependencies ready in $(pwd)"

@@ -1,0 +1,108 @@
+// Android NDK AMediaCodec hardware H.264 decoder (API 21+) and SDL2 AAudio/OpenSL ES PCM sink.
+#pragma once
+
+#if defined(__ANDROID__)
+
+#include <SDL2/SDL.h>
+#include <media/NdkMediaCodec.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+
+#include "adapters/media/timing/feed_timing.hpp"
+#include "android/adapters/mediacodec_media_sink_policy.hpp"
+#include "core/ports/media_ports.hpp"
+
+namespace xs::android {
+
+class MediaCodecMediaSink : public ports::MediaSinkPort {
+public:
+    MediaCodecMediaSink(ports::AudioDecoderPort &audio, int api_level);
+    ~MediaCodecMediaSink() override;
+
+    MediaCodecMediaSink(const MediaCodecMediaSink &) = delete;
+    MediaCodecMediaSink &operator=(const MediaCodecMediaSink &) = delete;
+
+    void set_video_info(int width, int height, int fps) override;
+    bool supports_video_resolution(int width, int height) const override;
+    void set_audio_target_ms(int ms) override;
+    void set_feed_epoch(uint64_t epoch) override;
+    void set_background(bool bg) override;
+    void set_display_area(int x, int y, int w, int h) override;
+    bool take_pip_failure() override;
+    bool take_keyframe_request() override;
+    bool failed() const override;
+    uint64_t fed() const override;
+    uint64_t errors() const override;
+    uint64_t audio_feed_errors() const override;
+    uint64_t audio_dropped() const override;
+    uint64_t audio_decoded() const override;
+    uint64_t audio_concealed() const override;
+    uint64_t audio_decode_errors() const override;
+    double audio_feed_rate() const override;
+    std::pair<unsigned, unsigned> take_buffer_range() override;
+    std::string video_backend() const override;
+    void close() override;
+    void set_wake_callback(std::function<void()> cb) override;
+    bool video_flowing() const override;
+    bool video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts,
+                     uint64_t feed_epoch) override;
+    bool audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts, uint64_t feed_epoch) override;
+    FeedTimingStats video_feed_timing() const override;
+    FeedTimingStats audio_feed_timing() const override;
+    FeedTimingStats audio_buffer_query_timing() const override;
+
+private:
+    void on_surface_changed(bool ready);
+    bool configure_decoder_locked(const H264Csd &csd);
+    void stop_decoder_locked();
+    void output_loop(AMediaCodec *codec);
+    void handle_decoder_error_locked(const char *where);
+    bool ensure_audio_open_locked();
+    void close_audio_locked();
+    void notify_wake();
+
+    ports::AudioDecoderPort &audio_;
+    int api_level_ = 21;
+
+    mutable std::mutex policy_mutex_;
+    MediaCodecSinkPolicy policy_;
+
+    std::mutex codec_mutex_;
+    AMediaCodec *codec_ = nullptr;
+    std::thread output_thread_;
+    std::atomic<bool> stop_output_{false};
+    int video_width_ = 1920;
+    int video_height_ = 1080;
+    int video_fps_ = 60;
+
+    std::mutex audio_mutex_;
+    SDL_AudioDeviceID audio_dev_ = 0;
+    bool audio_subsystem_init_ = false;
+    std::atomic<int> audio_target_ms_{40};
+    std::atomic<uint64_t> audio_feed_errors_{0};
+    std::atomic<uint64_t> audio_dropped_{0};
+    std::atomic<uint64_t> audio_fed_samples_{0};
+    std::atomic<int64_t> audio_start_us_{0};
+
+    std::atomic<bool> failed_{false};
+    std::atomic<bool> pip_failed_{false};
+    std::atomic<bool> video_flowing_{false};
+
+    std::mutex wake_mutex_;
+    std::function<void()> wake_;
+
+    FeedTimingCounter video_feed_timing_;
+    FeedTimingCounter audio_feed_timing_;
+    FeedTimingCounter audio_buffer_query_timing_;
+};
+
+}  // namespace xs::android
+
+#endif  // defined(__ANDROID__)

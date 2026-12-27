@@ -619,36 +619,42 @@ std::vector<Game> parse_titles(const json &body) {
 
 std::string format_wait_time(const json &body) {
     if (!body.is_object()) return "";
-    double total = 0;
+    const json *nested_wait = child_object(body, "waitTime");
+    const json *nested_waiting = child_object(body, "waitingTimes");
+    auto find_any = [&](std::initializer_list<const char *> keys, bool &ok) {
+        double v = field_any(body, keys, ok);
+        if (!ok && nested_wait) v = field_any(*nested_wait, keys, ok);
+        if (!ok && nested_waiting) v = field_any(*nested_waiting, keys, ok);
+        return v;
+    };
     bool found = false;
-    total = field_any(body, {"estimatedTotalWaitTimeInSeconds", "estimatedTotalWaitTime", "waitTimeInSeconds"}, found);
-    if (!found) {
-        if (const json *w = child_object(body, "waitTime"))
-            total = field_any(*w, {"estimatedTotalWaitTimeInSeconds", "estimatedTotalWaitTime", "totalWaitTimeInSeconds"},
-                              found);
-    }
+    double total = find_any(
+        {"estimatedTotalWaitTimeInSeconds", "estimatedTotalWaitTime", "totalWaitTimeInSeconds", "waitTimeInSeconds"},
+        found);
     if (!found || total <= 0) {
         bool fa = false, fp = false;
-        double alloc = field_any(body, {"estimatedAllocationTimeInSeconds"}, fa);
-        double prov = field_any(body, {"estimatedProvisioningTimeInSeconds"}, fp);
+        double alloc = find_any({"estimatedAllocationTimeInSeconds"}, fa);
+        double prov = find_any({"estimatedProvisioningTimeInSeconds"}, fp);
         if (alloc + prov > 0) {
             total = alloc + prov;
             found = true;
         }
     }
-    if (found && total >= 5) {
+    if (found && total > 0) {
         char buf[64];
         if (total >= 60) {
             int mins = static_cast<int>(std::ceil(total / 60.0));
             snprintf(buf, sizeof buf, "Estimated wait: ~%d min", mins);
-        } else {
+        } else if (total >= 5) {
             snprintf(buf, sizeof buf, "Estimated wait: ~%d s", static_cast<int>(std::ceil(total)));
+        } else {
+            snprintf(buf, sizeof buf, "Estimated wait: < 1 min");
         }
         return buf;
     }
     double pos = 0;
     bool fp = false;
-    pos = field_any(body, {"queuePosition", "position"}, fp);
+    pos = find_any({"queuePosition", "position"}, fp);
     if (fp && pos > 0) return "Queue position " + std::to_string(static_cast<int>(pos));
     return "";
 }
@@ -656,15 +662,19 @@ std::string format_wait_time(const json &body) {
 std::string queue_detail(const json &state) {
     if (!state.is_object()) return "";
     const json *nested = child_object(state, "waitTime");
+    const json *waiting = child_object(state, "waitingTimes");
     const json *queue = child_object(state, "queue");
     auto find = [&](std::initializer_list<const char *> keys, bool &ok) {
         double v = field_any(state, keys, ok);
         if (!ok && nested) v = field_any(*nested, keys, ok);
+        if (!ok && waiting) v = field_any(*waiting, keys, ok);
         if (!ok && queue) v = field_any(*queue, keys, ok);
         return v;
     };
     bool ok = false;
-    double total = find({"estimatedTotalWaitTimeInSeconds", "estimatedTotalWaitTime", "totalWaitTimeInSeconds"}, ok);
+    double total = find(
+        {"estimatedTotalWaitTimeInSeconds", "estimatedTotalWaitTime", "totalWaitTimeInSeconds", "waitTimeInSeconds"},
+        ok);
     if (!ok) {
         bool a = false, b = false;
         double alloc = find({"estimatedAllocationTimeInSeconds"}, a);
@@ -686,11 +696,6 @@ std::string queue_detail(const json &state) {
         }
     }
     if (ok_pos && pos > 0) parts.push_back("queue position " + std::to_string(static_cast<int>(pos)));
-    bool ok_rem = false;
-    double rem = find({"remainingPlaytimeInSeconds"}, ok_rem);
-    if (ok_rem && rem > 0) {
-        parts.push_back("playtime remaining " + std::to_string(static_cast<int>(std::ceil(rem / 60.0))) + " min");
-    }
     std::string out;
     for (const auto &p : parts) {
         if (!out.empty()) out += " \xC2\xB7 ";

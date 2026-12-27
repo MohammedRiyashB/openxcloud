@@ -11,6 +11,7 @@
 #include "adapters/ui/sdl/tokens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
 #include "core/application/library_grid_layout.hpp"
+#include "core/application/stream_hud.hpp"
 #include "core/domain/catalog.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/game.hpp"
@@ -333,8 +334,9 @@ void stream_menu(ui::Ui &ui, int focus, bool local_coop_on,
                  bool local_coop_pending, const std::string &title = "", bool cloud = true,
                  int confirm_dialog = 0, int confirm_focus = 1, int remaining_playtime_seconds = 0,
                  int active_tab = guide_tab::kPrimary, const SocialListView *social = nullptr,
-                 const AchievementSummary *game_achievement = nullptr);
+                 const AchievementSummary *game_achievement = nullptr, int hud_mode = 0);
 void stream_hint(ui::Ui &ui, const std::string &text);
+void stream_hud(ui::Ui &ui, const application::StreamHudView &hud);
 
 // Floating bottom-right video window while browsing with a live session (PiP).
 struct PipRect {

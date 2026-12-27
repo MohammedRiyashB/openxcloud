@@ -433,10 +433,13 @@ SessionStatus parse_session_status(const json &state, const std::string &raw) {
     SessionStatus out;
     if (!state.is_object()) return out;
     std::string wire_state = state.value("state", "");
-    if (wire_state == "Provisioning") out.phase = SessionPhase::Starting;
-    else if (wire_state == "WaitingForResources") {
+    if (wire_state == "Provisioning") {
+        out.phase = SessionPhase::Starting;
+        out.queue_detail = queue_detail(state);
+    } else if (wire_state == "WaitingForResources") {
         out.phase = SessionPhase::Queued;
         out.queue_detail = queue_detail(state);
+        if (out.queue_detail.empty()) out.queue_detail = format_wait_time(state);
     } else if (wire_state == "ReadyToConnect") out.phase = SessionPhase::Connecting;
     else if (wire_state == "Provisioned") out.phase = SessionPhase::Ready;
     else if (wire_state == "Failed") {

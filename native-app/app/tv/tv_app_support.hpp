@@ -89,6 +89,7 @@ struct Settings : SettingsState {
         std::string region_value = i18n::tr("Auto");
         if (!region.empty()) region_value = region;
         else if (!current_region.empty()) region_value += " (" + current_region + ")";
+        const int clamped_hud = std::clamp(hud, 0, kHudModeCount - 1);
         std::vector<screens::SettingRow> out = {
             {"Video quality", resolution_label(modern),
              "Auto picks 1080p on modern TVs and 720p on legacy TVs. 1080p HQ requests the high-quality 1080p profile; 1440p uses the modern web profile on modern TVs. Some titles may deliver lower.", false, ui::Icon::Display, screens::kGroupAudioVideo, effective_resolution(modern), modern ? kResolutionCount : kResolutionCount - 1},
@@ -101,6 +102,9 @@ struct Settings : SettingsState {
             {"Audio buffer", std::to_string(kAudio[audio]) + " ms",
              "Raise it if you hear crackles; lower means less audio delay.", false, ui::Icon::Audio, screens::kGroupAudioVideo, audio, kAudioCount},
             {"Stream language", kLocales[std::clamp(locale, 0, kLocaleCount - 1)], "Language hint sent to the game stream.", false, ui::Icon::Globe, screens::kGroupStreaming, locale, kLocaleCount},
+            {"Performance overlay", kHudModes[clamped_hud],
+             "Shows live frame rate, ping, bitrate and packet loss during gameplay. Compact shows a single strip; Detailed adds decode latency, jitter, codec and region.",
+             false, ui::Icon::Gauge, screens::kGroupStreaming, clamped_hud, kHudModeCount},
             {"Cloud region", region_value,
              regions.empty() ? "Auto uses the closest Xbox region. Available regions load after sign-in."
                              : "Choose a cloud server region; Auto uses the closest region. Applies after refresh or next launch.",

@@ -17,6 +17,7 @@ void App::draw(App::Screen screen, double t) {
             [this] { end_background_join(); });
         stop_stream();
         std::lock_guard<std::mutex> lock(m_);
+        busy_meta_.clear();
         if (shell_.gamertag.empty()) {
             quit_ = true;  // cancelled before the start screen ever loaded
             return;
@@ -28,6 +29,7 @@ void App::draw(App::Screen screen, double t) {
     if (screen == Screen::Streaming && menu_open_) {
         const bool coop = settings_.local_coop != 0;
         const bool coop_pending = stream_live_.load(std::memory_order_acquire) && (coop != stream_local_coop_);
+        const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
         int menu_tab = 0;
         int remaining_s = 0;
         screens::SocialListView social_copy;
@@ -46,6 +48,7 @@ void App::draw(App::Screen screen, double t) {
         const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
                              drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
+                             drawn_menu_hud_mode_ != hud_mode ||
                              drawn_menu_title_ != stream_desc_ || drawn_menu_cloud_ != stream_kind_cloud_ ||
                              drawn_menu_confirm_ != stream_confirm_ ||
                              drawn_menu_confirm_focus_ != stream_dialog_focus_ ||
@@ -64,7 +67,7 @@ void App::draw(App::Screen screen, double t) {
             ui_.begin_frame();
             screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
                                  stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
-                                 has_running_ach ? &running_ach : nullptr);
+                                 has_running_ach ? &running_ach : nullptr, hud_mode);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
@@ -72,6 +75,7 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_focus_ = menu_focus_;
             drawn_menu_coop_ = coop;
             drawn_menu_coop_pending_ = coop_pending;
+            drawn_menu_hud_mode_ = hud_mode;
             drawn_menu_title_ = stream_desc_;
             drawn_menu_cloud_ = stream_kind_cloud_;
             drawn_menu_confirm_ = stream_confirm_;
@@ -90,6 +94,8 @@ void App::draw(App::Screen screen, double t) {
             drew_transparent_ = false;
             drew_stream_hint_ = false;
             drew_idle_ = 0;
+            drawn_hud_mode_ = 0;
+            last_hud_draw_ms_ = 0;
             drawn_toast_lines_.clear();
         }
         return;
@@ -112,6 +118,8 @@ void App::draw(App::Screen screen, double t) {
                 SDL_RenderPresent(ui_.renderer());
                 drew_idle_ = idle;
                 drew_transparent_ = false;
+                drawn_hud_mode_ = 0;
+                last_hud_draw_ms_ = 0;
                 drawn_toast_lines_ = toast_messages;
             }
             return;
@@ -134,6 +142,8 @@ void App::draw(App::Screen screen, double t) {
                 drawn_pad_lost_pointer_revision_ = pointer_revision_;
                 drew_transparent_ = pad_draw.next_drew_transparent;
                 drew_stream_hint_ = pad_draw.next_drew_stream_hint;
+                drawn_hud_mode_ = 0;
+                last_hud_draw_ms_ = 0;
                 drawn_toast_lines_ = toast_messages;
             }
             return;
@@ -143,63 +153,55 @@ void App::draw(App::Screen screen, double t) {
             drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
             drew_stream_hint_ = pad_draw.next_drew_stream_hint;
         }
-        if (!have_toasts) {
-            auto now = std::chrono::steady_clock::now();
-            bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
-                               now - stream_started_ < std::chrono::seconds(6);
-            if (active_hint) {
-                if (!drew_stream_hint_ || clearing_pad_lost || pending_ui_screenshot_ ||
-                    !drawn_toast_lines_.empty()) {
-                    ui_.begin_frame();
-                    ui_.clear({0, 0, 0, 0});
-                    screens::stream_hint(ui_, stream_kind_cloud_ ? "Cloud Gaming" : "Remote Play");
-                    screens::preview_watermark(ui_);
-                    capture_pending_ui_screenshot(screen);
-                    SDL_RenderPresent(ui_.renderer());
-                    drew_transparent_ = true;
-                    drew_stream_hint_ = true;
-                    drawn_toast_lines_.clear();
-                }
-                return;
-            }
-            if (drew_stream_hint_ || clearing_pad_lost || !drawn_toast_lines_.empty() ||
-                pending_ui_screenshot_) {
-                ui_.begin_frame();
-                ui_.clear({0, 0, 0, 0});
-                screens::preview_watermark(ui_);
-                capture_pending_ui_screenshot(screen);
-                SDL_RenderPresent(ui_.renderer());
-                drew_transparent_ = true;
-                drew_stream_hint_ = false;
-                drawn_toast_lines_.clear();
-                return;
-            }
-            if (!drew_transparent_) {
-                ui_.begin_frame();
-                ui_.clear({0, 0, 0, 0});
-                screens::preview_watermark(ui_);
-                SDL_RenderPresent(ui_.renderer());
-                drew_transparent_ = true;
-                drawn_toast_lines_.clear();
-            }
-            return;
-        }
-        bool clearing = clearing_pad_lost || drew_stream_hint_;
-        bool first_overlay = !drew_transparent_;
-        if (toast_changed || clearing || first_overlay || pending_ui_screenshot_) {
+        const auto now = std::chrono::steady_clock::now();
+        const int64_t now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        const bool active_hint = !have_toasts && stream_started_.time_since_epoch().count() != 0 &&
+                                 now - stream_started_ < std::chrono::seconds(6);
+        const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
+        const bool hud_refresh_due =
+            hud_mode > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0;
+        const bool need_draw = !drew_transparent_ || clearing_pad_lost || toast_changed ||
+                               (active_hint != drew_stream_hint_) || (hud_mode != drawn_hud_mode_) ||
+                               hud_refresh_due || pending_ui_screenshot_;
+        if (need_draw) {
             ui_.begin_frame();
             ui_.clear({0, 0, 0, 0});
-            screens::toast_overlay(ui_, toast_messages, false);
+            if (active_hint) {
+                screens::stream_hint(ui_, stream_kind_cloud_ ? "Cloud Gaming" : "Remote Play");
+            }
+            if (hud_mode > 0) {
+                StreamStats stats = stream_adapter_.stats_snapshot();
+                if (stats.requested_width == 0)
+                    stats.requested_width = static_cast<uint32_t>(std::max(0, stream_width_.load()));
+                if (stats.requested_height == 0)
+                    stats.requested_height = static_cast<uint32_t>(std::max(0, stream_height_.load()));
+                hud_sampler_.update(now_ms, stats.video_frames, stats.video_bytes);
+                const double elapsed_s =
+                    stream_started_.time_since_epoch().count() != 0
+                        ? std::chrono::duration<double>(now - stream_started_).count()
+                        : 0.0;
+                const application::StreamHudView hud_view = application::format_stream_hud(
+                    stats, elapsed_s, hud_sampler_.recent_fps, hud_mode, hud_sampler_.recent_bitrate_kbps);
+                screens::stream_hud(ui_, hud_view);
+                last_hud_draw_ms_ = now_ms;
+            } else {
+                last_hud_draw_ms_ = 0;
+            }
+            if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
             drew_transparent_ = true;
-            drew_stream_hint_ = false;
+            drew_stream_hint_ = active_hint;
+            drawn_hud_mode_ = hud_mode;
             drawn_toast_lines_ = toast_messages;
         }
         return;
     }
     drew_transparent_ = false;
+    drawn_hud_mode_ = 0;
+    last_hud_draw_ms_ = 0;
     ui_.begin_frame();
     std::unique_lock<std::mutex> lock(m_);
     bool pip_active = session_overlay_ && stream_ != nullptr;

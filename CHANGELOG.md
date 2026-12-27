@@ -8,6 +8,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Live in-stream Performance overlay (`Off`, `Compact`, `Detailed`) in Settings -> Streaming
+  and directly inside the In-Stream Guide drawer, displaying live resolution, FPS, ping,
+  bitrate and packet loss (Compact) plus decode latency, jitter, codec, region and backend
+  (Detailed) on an OLED-safe 1 Hz top-right strip with zero background ticks when Off.
+- Non-blocking cloud queue wait-time indicator on the launch screen, querying `/v1/waittime`
+  asynchronously alongside live session state polling and displaying the estimated wait time
+  beneath the monotonic launch progress bar.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

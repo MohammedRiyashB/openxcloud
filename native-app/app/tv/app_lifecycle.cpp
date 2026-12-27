@@ -240,6 +240,8 @@ void App::handle_render_device_reset() {
     drew_transparent_ = false;
     drew_stream_hint_ = false;
     drew_idle_ = 0;
+    drawn_hud_mode_ = 0;
+    last_hud_draw_ms_ = 0;
     drawn_pad_lost_ = false;
     drawn_toast_lines_.clear();
     if (render_reset_hook_) render_reset_hook_();
@@ -480,6 +482,14 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
             const int64_t remaining = stream_toast_deadline_ms_ - steady_now_ms();
             in.toast_remaining_ms = remaining > 0 ? remaining : 0;
         }
+        const bool hud_visible = settings_.hud > 0 && !pad_lost && stream_idle_kick_ <= 0 &&
+                                 stream_confirm_ == 0;
+        if (hud_visible) {
+            in.hud_remaining_ms =
+                application::hud_next_deadline_ms(true, steady_now_ms(), last_hud_draw_ms_);
+        } else if (drawn_hud_mode_ > 0 && !pad_lost && stream_idle_kick_ <= 0) {
+            in.dirty = true;
+        }
     }
 }
 
@@ -490,7 +500,8 @@ bool App::stream_shell_active() const {
     state.shell_events_pending = shell_events_.load(std::memory_order_acquire) != 0;
     state.menu_open = menu_open_;
     state.stream_confirm = stream_confirm_ != 0;
-    state.hud = false;
+    state.hud = (settings_.hud > 0 && stream_live_.load(std::memory_order_acquire) != nullptr) ||
+                drawn_hud_mode_ > 0;
     state.logs = false;
     state.idle_warning = stream_idle_kick_ > 0;
     state.hint_active = drew_stream_hint_;
@@ -542,9 +553,15 @@ bool App::process_streaming_frame(double t) {
     const bool pad_lost = stream_pad_lost_overlay_.load(std::memory_order_acquire);
     const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
         menu_open_ || pad_lost, stream_idle_kick_ > 0, drew_transparent_);
+    const int target_hud = (!pad_lost && stream_idle_kick_ <= 0)
+                               ? std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1)
+                               : 0;
+    const bool hud_due =
+        (target_hud != drawn_hud_mode_) ||
+        (target_hud > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0);
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
                needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
-               stream_idle_kick_ != drew_idle_ || (pad_lost != drawn_pad_lost_);
+               stream_idle_kick_ != drew_idle_ || (pad_lost != drawn_pad_lost_) || hud_due;
     if (!due && !pad_lost) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
@@ -697,7 +714,10 @@ bool App::process_shell_frame(double t, bool toast_due) {
     if (housekeeping_due) {
         last_shell_housekeeping_ms_ = now_ms;
         if (pip_active) service_stream_events();
-        if ((screen == Screen::Home || screen == Screen::Consoles) && bg_allowed) maybe_refresh();
+        if ((screen == Screen::Home || screen == Screen::Consoles ||
+             (screen == Screen::Settings && region_refresh_pending_)) &&
+            bg_allowed)
+            maybe_refresh();
         if (bg_allowed) update_art();
         if (screen == Screen::Home && bg_allowed) maybe_auto_update_check();
     } else if ((art_pending || dirty) && bg_allowed) {
@@ -1249,6 +1269,7 @@ App::Screen App::current() {
 void App::set_screen(App::Screen s) {
     {
         std::lock_guard<std::mutex> lock(m_);
+        if (s != Screen::Busy) busy_meta_.clear();
         screen_ = s;
         streaming_screen_.store(s == Screen::Streaming, std::memory_order_release);
         normalize_shell_focus_locked();
@@ -1385,11 +1406,13 @@ void App::on_key(UiAction k) {
                 }
                 break;
             }
-            const int menu_count = stream_kind_cloud_ ? 5 : 6;
+            const int menu_count = stream_kind_cloud_ ? 6 : 7;
             const int dock_base = menu_count;
             const int dock_last = dock_base + 3;
-            const int quit_index = stream_kind_cloud_ ? 4 : 5;
-            const int restart_index = stream_kind_cloud_ ? -1 : 4;
+            const int hud_index = 3;
+            const int coop_index = 4;
+            const int restart_index = stream_kind_cloud_ ? -1 : 5;
+            const int quit_index = stream_kind_cloud_ ? 5 : 6;
             if (k == UiAction::PageUp || k == UiAction::PageDown) {
                 std::lock_guard<std::mutex> lock(m_);
                 const int dir = k == UiAction::PageDown ? 1 : -1;
@@ -1509,7 +1532,13 @@ void App::on_key(UiAction k) {
                     stream_dialog_focus_ = 1;
                 } else if (menu_focus_ == 2) {
                     enter_pip_browse();
-                } else if (menu_focus_ == 3) {
+                } else if (menu_focus_ == hud_index) {
+                    settings_.hud = (settings_.hud + 1) % Settings::kHudModeCount;
+                    settings_.save(storage_);
+                    LOGI("main", "Performance overlay set to %s from stream menu",
+                         Settings::kHudModes[std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1)]);
+                    mark_stream_dirty();
+                } else if (menu_focus_ == coop_index) {
                     settings_.local_coop = (settings_.local_coop + 1) % 2;
                     settings_.save(storage_);
                     LOGI("input",
@@ -1620,12 +1649,18 @@ void App::maybe_refresh() {
     int64_t now = clock_.monotonic_ms();
     if (!job_finished_ || now - last_refresh_ms_ < 60000) return;
     last_refresh_ms_ = now;
+    const bool region_refresh = region_refresh_pending_;
+    region_refresh_pending_ = false;
     finish_worker();
     job_finished_ = false;
-    worker_ = std::thread([this, epoch] {
+    worker_ = std::thread([this, epoch, region_refresh] {
         http::CancelScope cancel_scope([this, epoch] {
             return startup_background_cancelled(epoch);
         });
+        if (sign_in_.has_session() &&
+            (region_refresh || (!sign_in_.cloud_available() && !sign_in_.cloud_region_unavailable()))) {
+            (void)sign_in_.restore_session();
+        }
         std::vector<Console> consoles;
         bool consoles_ok = false;
         std::thread con([this, &consoles, &consoles_ok, epoch] {
@@ -1651,7 +1686,7 @@ void App::maybe_refresh() {
         const bool cloud_available = sign_in_.cloud_available();
         if (cloud_available) {
             try {
-                auto loaded = catalog_.load_with_recent(CatalogOffering::GamePass, 25);
+                auto loaded = catalog_.load_home(25);
                 if (loaded) titles = *loaded;
                 else catalog_error = loaded.error().message_key;
             } catch (const std::exception &e) {
@@ -1665,16 +1700,22 @@ void App::maybe_refresh() {
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
         application::apply_preview_identity(consoles);
 #endif
-        if (!cancelled && (catalog_error.empty() || consoles_ok)) {
+        if (!cancelled && (catalog_error.empty() || consoles_ok || region_refresh)) {
             if (!catalog_error.empty())
                 LOGW("main", "Cloud catalog refresh failed; keeping Remote Play consoles: %s", catalog_error.c_str());
             std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
             std::lock_guard<std::mutex> lock(m_);
             if (!startup_background_cancelled(epoch) &&
                 !application::session_is_active(session_activity_locked())) {
-                if (screen_ == Screen::Home || screen_ == Screen::Consoles) {
-                    if (screen_ == Screen::Home && cloud_available && catalog_error.empty()) set_titles(titles);
+                if (screen_ == Screen::Home || screen_ == Screen::Consoles || screen_ == Screen::Settings) {
+                    if (cloud_available && catalog_error.empty()) {
+                        set_titles(titles);
+                        toasts_.dismiss("cloud_unavailable");
+                    } else if (region_refresh && sign_in_.cloud_region_unavailable()) {
+                        set_titles({});
+                    }
                     if (consoles_ok) set_consoles(consoles);
+                    refresh_settings_rows();
                 }
             }
         } else if (!cancelled) {
@@ -1695,6 +1736,7 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
                      const char *alt_label) {
     {
         std::lock_guard<std::mutex> lock(m_);
+        busy_meta_.clear();
         err_title_ = title;
         err_msg_ = msg;
         err_ok_label_ = ok_label ? ok_label : "Try again";

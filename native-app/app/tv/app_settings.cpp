@@ -40,7 +40,10 @@ void App::cycle_setting(int dir) {
     else if (label == "Audio buffer") settings_.audio = (settings_.audio + dir + 5) % 5;
     else if (label == "Stream language")
         settings_.locale = (settings_.locale + dir + Settings::kLocaleCount) % Settings::kLocaleCount;
-    else if (label == "Cloud region") {
+    else if (label == "Performance overlay") {
+        settings_.hud = (settings_.hud + dir + Settings::kHudModeCount) % Settings::kHudModeCount;
+        mark_stream_dirty();
+    } else if (label == "Cloud region") {
         std::vector<std::string> opts = {""};
         auto regions = auth_.cloud_regions();
         opts.insert(opts.end(), regions.begin(), regions.end());
@@ -51,6 +54,7 @@ void App::cycle_setting(int dir) {
         cur = (cur + dir + static_cast<int>(opts.size())) % static_cast<int>(opts.size());
         settings_.region = opts[static_cast<size_t>(cur)];
         auth_.set_preferred_region(settings_.region);
+        region_refresh_pending_ = true;
         request_refresh();  // let Home's background refresh re-fetch tokens/catalog for the region
         LOGI("main", "Cloud region preference: %s", settings_.region.empty() ? "Auto" : settings_.region.c_str());
     } else if (label == "Prefer IPv6") settings_.prefer_ipv6 = (settings_.prefer_ipv6 + dir + 2) % 2;
@@ -154,6 +158,7 @@ void App::restore_defaults() {
     const bool coop_before = settings_.local_coop != 0;
     settings_.defaults();
     auth_.set_preferred_region("");
+    region_refresh_pending_ = true;
     request_refresh();
     settings_.save(storage_);
     sync_controller_settings();

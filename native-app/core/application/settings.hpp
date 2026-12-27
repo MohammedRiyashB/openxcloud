@@ -23,6 +23,9 @@ struct SettingsState {
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
     static constexpr const char *kTextScales[] = {"Normal", "Large"};
+    static constexpr const char *kHudModes[] = {"Off", "Compact", "Detailed"};
+    static constexpr const char *kHudModeCodes[] = {"off", "compact", "detailed"};
+    static constexpr int kHudModeCount = 3;
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
@@ -34,7 +37,7 @@ struct SettingsState {
     int resolution = 0;  // 0 Auto, 1 720p, 2 1080p, 3 1080p HQ (Tizen), 4 1440p (modern TV only)
     int fps_mode = 0;    // 0 Auto, 1 60 fps, 2 30 fps
     int locale = 0;      // index into kLocales
-    int hud = 0;         // 0 off, 1 on (in-stream performance overlay)
+    int hud = 0;         // 0 off, 1 compact, 2 detailed (in-stream performance overlay)
     int layout = 0;      // index into kLayouts
     int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)
     int rumble = 1;      // 0 off, 1 on (controller haptic/rumble output)

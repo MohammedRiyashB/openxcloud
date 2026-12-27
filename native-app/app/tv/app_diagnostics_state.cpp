@@ -190,21 +190,53 @@ ports::DiagnosticState App::build_diagnostics_state() {
         }
         if (shell_.overlay == screens::Overlay::Profile) {
             st.modal = "profile";
-            static const char *const ids[screens::profile_focus::kCount] = {
-                "profile:consoles", "profile:controllers", "profile:settings", "profile:search",
-                "profile:sign_out"};
-            static const char *const labels[screens::profile_focus::kCount] = {"My consoles", "Controllers", "Settings",
-                                                                       "Search", "Sign out"};
-            for (int i = 0; i < screens::profile_focus::kCount; i++) {
-                const bool f = shell_.overlay_focus == i;
-                add_action(ids[i], i18n::tr(labels[i]), i == screens::profile_focus::kSignOut ? "action" : "nav", false, f);
+            const auto rows =
+                application::build_profile_rows(shell_.other_accounts.size(), shell_.can_add_account);
+            const bool has_others = !shell_.other_accounts.empty();
+            const int f = rows.empty() ? 0 : std::clamp(shell_.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
+            auto row_id = [](const application::ProfileRowItem &item) -> std::string {
+                switch (item.kind) {
+                    case application::ProfileRowKind::SwitchAccount:
+                        return "profile:switch:" + std::to_string(item.account_index);
+                    case application::ProfileRowKind::AddAccount: return "profile:add_account";
+                    case application::ProfileRowKind::Consoles: return "profile:consoles";
+                    case application::ProfileRowKind::Controllers: return "profile:controllers";
+                    case application::ProfileRowKind::Settings: return "profile:settings";
+                    case application::ProfileRowKind::Search: return "profile:search";
+                    case application::ProfileRowKind::SignOut: return "profile:sign_out";
+                }
+                return "profile:unknown";
+            };
+            auto row_label = [&](const application::ProfileRowItem &item) -> std::string {
+                switch (item.kind) {
+                    case application::ProfileRowKind::SwitchAccount:
+                        return std::string(i18n::tr("Switch account")) + " " +
+                               std::to_string(item.account_index + 1);
+                    case application::ProfileRowKind::AddAccount: return i18n::tr("Add account");
+                    case application::ProfileRowKind::Consoles: return i18n::tr("My consoles");
+                    case application::ProfileRowKind::Controllers: return i18n::tr("Controllers");
+                    case application::ProfileRowKind::Settings: return i18n::tr("Settings");
+                    case application::ProfileRowKind::Search: return i18n::tr("Search");
+                    case application::ProfileRowKind::SignOut:
+                        return i18n::tr(has_others ? "Remove account" : "Sign out");
+                }
+                return "";
+            };
+            for (int i = 0; i < static_cast<int>(rows.size()); i++) {
+                const auto &item = rows[static_cast<size_t>(i)];
+                const bool is_action = item.kind == application::ProfileRowKind::SwitchAccount ||
+                                       item.kind == application::ProfileRowKind::AddAccount ||
+                                       item.kind == application::ProfileRowKind::SignOut;
+                add_action(row_id(item), row_label(item), is_action ? "action" : "nav", false, f == i);
             }
             add_action("profile:close", i18n::tr("Close"), "action", false, false);
-            const int f = std::clamp(shell_.overlay_focus, 0, screens::profile_focus::kCount - 1);
-            st.focus.kind = "profile";
-            st.focus.id = ids[f];
-            st.focus.label = i18n::tr(labels[f]);
-            st.focus.path = prefix + "/profile/" + st.focus.id;
+            if (!rows.empty()) {
+                const auto &focused = rows[static_cast<size_t>(f)];
+                st.focus.kind = "profile";
+                st.focus.id = row_id(focused);
+                st.focus.label = row_label(focused);
+                st.focus.path = prefix + "/profile/" + st.focus.id;
+            }
             return true;
         }
         return false;

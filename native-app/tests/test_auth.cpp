@@ -9,6 +9,7 @@
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/protocol/xbox/auth.hpp"
+#include "adapters/storage/file/scoped_storage.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 
@@ -337,11 +338,43 @@ static void test_remote_play_only_login_with_numeric_string_duration() {
     CHECK(!malformed.has_refresh_token());
 }
 
+static void test_auth_reload_switches_scoped_accounts() {
+    fake::StoragePort root;
+    storage::ScopedStoragePort scoped(root, "alice");
+    root.save("accounts/alice/tokens.json",
+              R"({"msa":{"refresh_token":"alice-refresh"},"cloud":{"tokens":[{"offering":"xgpuweb","gsToken":"alice-gs","baseUri":"https://weu.example","region":"weu","expires":9999999999}]},"regions":["weu"]})");
+    root.save("accounts/bob/tokens.json",
+              R"({"msa":{"refresh_token":"bob-refresh"},"cloud":{"tokens":[{"offering":"xgpuweb","gsToken":"bob-gs","baseUri":"https://eus.example","region":"eus","expires":9999999999}]},"regions":["eus"]})");
+
+    Auth auth(scoped, "tokens.json");
+    CHECK(auth.has_refresh_token());
+    CHECK_EQ(auth.selected_cloud_region(), std::string("weu"));
+
+    // Switch scope to Bob and reload: in-memory tokens and regions must switch with zero leakage.
+    scoped.set_account_id("bob");
+    auth.reload();
+    CHECK(auth.has_refresh_token());
+    CHECK_EQ(auth.selected_cloud_region(), std::string("eus"));
+
+    // Switch to an empty slot: has_refresh_token() becomes false cleanly without touching Alice or Bob.
+    scoped.set_account_id("empty-slot");
+    auth.reload();
+    CHECK(!auth.has_refresh_token());
+    CHECK(auth.cloud_regions().empty());
+
+    // Switch back to Alice: Alice's tokens are still intact.
+    scoped.set_account_id("alice");
+    auth.reload();
+    CHECK(auth.has_refresh_token());
+    CHECK_EQ(auth.selected_cloud_region(), std::string("weu"));
+}
+
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
+    test_auth_reload_switches_scoped_accounts();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

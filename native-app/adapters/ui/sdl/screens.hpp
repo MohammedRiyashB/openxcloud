@@ -10,6 +10,7 @@
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/tokens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
+#include "core/application/account_roster_policy.hpp"
 #include "core/application/library_grid_layout.hpp"
 #include "core/application/stream_hud.hpp"
 #include "core/domain/catalog.hpp"
@@ -24,6 +25,7 @@ struct SignIn {
     std::string code;         // user code; empty while it is being requested
     double seconds_left = 0;  // until the code expires
     std::string error;        // shown instead of the waiting line, if set
+    bool can_cancel = false;  // true when adding an account from an active signed-in session
 };
 
 std::string signin_qr_url(const std::string &uri, const std::string &code);
@@ -181,10 +183,19 @@ constexpr int kSignOut = 4;
 constexpr int kCount = 5;
 }  // namespace profile_focus
 
+struct SwitchableAccount {
+    std::string id;
+    std::string gamertag;
+    std::string display_name;
+};
+
 // Global shell state: header/profile, Guide/Profile overlays and modal confirmations.
 struct Shell {
     std::string gamertag, display_name, real_name;
     SDL_Texture *avatar = nullptr;
+    std::vector<SwitchableAccount> other_accounts;
+    bool can_add_account = true;
+    int profile_account_scroll = 0;
     bool header_focused = false;
     int header_cursor = shell_focus::kHome;
     bool pad_present = false;
@@ -378,7 +389,8 @@ constexpr int kHeaderLibrary = 323;
 constexpr int kHeaderControllers = 324;
 constexpr int kHeaderProfile = 325;
 constexpr int kHeaderSearch = 326;
-constexpr int kProfileRowBase = 330;      // + profile row (330..334)
+constexpr int kProfileRowBase = 330;      // + fixed profile row (330..334)
+constexpr int kProfileAddAccount = 335;   // Profile overlay "Add account" row
 constexpr int kGuideProfile = 340;
 constexpr int kGuidePlay = 341;
 constexpr int kGuideRowBase = 350;        // + Guide nav row (350..354)
@@ -410,6 +422,15 @@ constexpr int kConsolesRefresh = 440;        // Consoles empty onboarding / Conn
 constexpr int kHomeRecentlyPlayed = 441;     // Home 6th "Recently played" collage tile
 constexpr int kBusyGuide = 442;              // Provisioning top-left frosted Guide button
 constexpr int kStreamDockBase = 444;         // + In-Stream Guide bottom quick-action dock (444..447)
+constexpr int kProfileSwitchAccountBase = 460;  // + other saved household account index (460..467)
+constexpr int kSignInCancel = 470;              // Sign-In screen Back/Cancel pill during Add account
+
+static_assert(kProfileAddAccount < kGuideProfile,
+              "profile add account hit must not alias guide profile");
+static_assert(kProfileSwitchAccountBase > kStreamDockBase + 4,
+              "profile switch account range must stay above stream dock");
+static_assert(kProfileSwitchAccountBase + static_cast<int>(kMaxSavedAccounts) <= kSignInCancel,
+              "profile switch account range must not alias sign-in cancel");
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -428,7 +449,7 @@ static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose
                   kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
                   kGuideClose != kProfileClose,
               "overlay dismiss/close hit ids must be unique");
-static_assert(kTitleBase > kStreamDockBase + 4, "title hit range must stay above fixed controls");
+static_assert(kTitleBase > kSignInCancel, "title hit range must stay above fixed controls");
 static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
               "console hit range must not alias title hit range");
 static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");
@@ -450,6 +471,47 @@ static_assert(kLibrarySort < kDialogConfirm,
 static_assert(kDetailFavorite < kPreflightConnect,
               "game detail hit range must stay below preflight targets");
 }  // namespace hit
+
+// Single-source mapping between Profile overlay rows and pointer hit IDs.
+inline int profile_hit_for_item(const application::ProfileRowItem &item) {
+    switch (item.kind) {
+        case application::ProfileRowKind::SwitchAccount:
+            return item.account_index >= 0 &&
+                           item.account_index < static_cast<int>(kMaxSavedAccounts)
+                       ? hit::kProfileSwitchAccountBase + item.account_index
+                       : hit::kNone;
+        case application::ProfileRowKind::AddAccount: return hit::kProfileAddAccount;
+        case application::ProfileRowKind::Consoles: return hit::kProfileRowBase + profile_focus::kConsoles;
+        case application::ProfileRowKind::Controllers: return hit::kProfileRowBase + profile_focus::kControllers;
+        case application::ProfileRowKind::Settings: return hit::kProfileRowBase + profile_focus::kSettings;
+        case application::ProfileRowKind::Search: return hit::kProfileRowBase + profile_focus::kSearch;
+        case application::ProfileRowKind::SignOut: return hit::kProfileRowBase + profile_focus::kSignOut;
+    }
+    return hit::kNone;
+}
+
+inline std::optional<application::ProfileRowItem> profile_item_for_hit(int hit_id, size_t other_count,
+                                                                       bool can_add_account) {
+    if (hit_id >= hit::kProfileSwitchAccountBase &&
+        hit_id < hit::kProfileSwitchAccountBase + static_cast<int>(other_count)) {
+        return application::ProfileRowItem{application::ProfileRowKind::SwitchAccount,
+                                           hit_id - hit::kProfileSwitchAccountBase};
+    }
+    if (hit_id == hit::kProfileAddAccount && can_add_account) {
+        return application::ProfileRowItem{application::ProfileRowKind::AddAccount, -1};
+    }
+    if (hit_id == hit::kProfileRowBase + profile_focus::kConsoles)
+        return application::ProfileRowItem{application::ProfileRowKind::Consoles, -1};
+    if (hit_id == hit::kProfileRowBase + profile_focus::kControllers)
+        return application::ProfileRowItem{application::ProfileRowKind::Controllers, -1};
+    if (hit_id == hit::kProfileRowBase + profile_focus::kSettings)
+        return application::ProfileRowItem{application::ProfileRowKind::Settings, -1};
+    if (hit_id == hit::kProfileRowBase + profile_focus::kSearch)
+        return application::ProfileRowItem{application::ProfileRowKind::Search, -1};
+    if (hit_id == hit::kProfileRowBase + profile_focus::kSignOut)
+        return application::ProfileRowItem{application::ProfileRowKind::SignOut, -1};
+    return std::nullopt;
+}
 
 struct BusyContext {
     SDL_Texture *hero_art = nullptr;   // borrowed hero/cover texture for dimmed OLED backdrop

@@ -86,6 +86,13 @@ public:
         profile_ = {};
     }
 
+    void reload_session() {
+        auth_.reload_session();
+        signed_in_ = false;
+        session_ = {};
+        profile_ = {};
+    }
+
     bool signed_in() const { return signed_in_; }
     const AuthSession &session() const { return session_; }
     const PlayerProfile &profile() const { return profile_; }

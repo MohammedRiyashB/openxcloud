@@ -313,6 +313,33 @@ void Auth::sign_out() {
     if (!storage_.remove(token_key_)) LOGW("auth", "Could not delete %s", token_key_.c_str());
 }
 
+void Auth::reload() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    ++session_epoch_;
+    refresh_token_.clear();
+    msa_access_.clear();
+    msa_access_expires_ = 0;
+    xbl_user_token_.clear();
+    xbl_user_token_expires_ = 0;
+    gssv_xsts_.clear();
+    gssv_xsts_expires_ = 0;
+    xbl_xuid_.clear();
+    xbl_uhs_.clear();
+    xbl_xsts_.clear();
+    xbl_xsts_expires_ = 0;
+    id_claims_ = json();
+    cloud_.clear();
+    regions_.clear();
+    xhome_ = {};
+    cloud_unavailable_ = false;
+    last_cloud_denied_ = false;
+    last_cloud_error_.clear();
+    const std::string saved_preferred_region = preferred_region_;
+    load();
+    if (!saved_preferred_region.empty()) preferred_region_ = saved_preferred_region;
+    applied_region_ = preferred_region_;
+}
+
 std::string Auth::refresh_msa() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (refresh_token_.empty()) throw std::runtime_error("Not signed in");

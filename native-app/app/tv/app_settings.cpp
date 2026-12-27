@@ -213,6 +213,12 @@ void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
         return;
     }
     if (label == "Sign out") {
+        if (application::session_is_active(session_activity_locked())) {
+            toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                         clock_.monotonic_ms(), 5000);
+            mark_ui_dirty();
+            return;
+        }
         settings_confirm_action_ = 1;
         settings_dialog_focus_ = 1;
         return;

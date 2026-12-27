@@ -37,8 +37,7 @@ void App::activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock)
 void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
     switch (f) {
         case screens::guide_focus::kProfile:
-            shell_.overlay = screens::Overlay::Profile;
-            shell_.overlay_focus = screens::profile_focus::kConsoles;
+            open_profile_overlay_locked();
             break;
         case screens::guide_focus::kLastPlayed:
             if (!recent_titles_.empty()) {
@@ -85,6 +84,14 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
             open_settings_locked();
             break;
         case screens::guide_focus::kSignOut:
+            if (application::session_is_active(session_activity_locked())) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                break;
+            }
             shell_.confirm = screens::kConfirmSignOut;
             shell_.confirm_session = false;
             shell_.dialog_focus = 1;
@@ -99,31 +106,80 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
     }
 }
 
-void App::activate_profile_locked(int row, std::unique_lock<std::mutex> &lock) {
-    switch (row) {
-        case screens::profile_focus::kConsoles:
+void App::activate_profile_item_locked(const application::ProfileRowItem &item,
+                                         std::unique_lock<std::mutex> &lock) {
+    using application::ProfileRowKind;
+    switch (item.kind) {
+        case ProfileRowKind::SwitchAccount: {
+            if (item.account_index < 0 ||
+                item.account_index >= static_cast<int>(shell_.other_accounts.size())) {
+                return;
+            }
+            if (application::session_is_active(session_activity_locked())) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                return;
+            }
+            std::string target_id = shell_.other_accounts[static_cast<size_t>(item.account_index)].id;
+            shell_.overlay = screens::Overlay::None;
+            normalize_shell_focus_locked();
+            lock.unlock();
+            switch_account(std::move(target_id));
+            break;
+        }
+        case ProfileRowKind::AddAccount: {
+            if (application::session_is_active(session_activity_locked())) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                return;
+            }
+            if (roster_.accounts.size() >= kMaxSavedAccounts) {
+                toasts_.push("account_cap", i18n::tr("Maximum number of accounts reached"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                return;
+            }
+            shell_.overlay = screens::Overlay::None;
+            normalize_shell_focus_locked();
+            lock.unlock();
+            start_add_account();
+            break;
+        }
+        case ProfileRowKind::Consoles:
             shell_.overlay = screens::Overlay::None;
             open_consoles_locked();
             break;
-        case screens::profile_focus::kControllers:
+        case ProfileRowKind::Controllers:
             shell_.overlay = screens::Overlay::None;
             lock.unlock();
             open_controllers();
             break;
-        case screens::profile_focus::kSettings:
+        case ProfileRowKind::Settings:
             shell_.overlay = screens::Overlay::None;
             open_settings_locked();
             break;
-        case screens::profile_focus::kSearch:
+        case ProfileRowKind::Search:
             shell_.overlay = screens::Overlay::None;
             open_library_search_locked();
             break;
-        case screens::profile_focus::kSignOut:
+        case ProfileRowKind::SignOut:
+            if (application::session_is_active(session_activity_locked())) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                return;
+            }
             shell_.confirm = screens::kConfirmSignOut;
             shell_.confirm_session = false;
             shell_.dialog_focus = 1;
-            break;
-        default:
             break;
     }
 }
@@ -216,21 +272,20 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
         return true;
     }
     if (shell_.overlay == screens::Overlay::Profile) {
-        if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Left) {
+        const auto outcome = application::step_profile_navigation(
+            shell_.overlay_focus, shell_.profile_account_scroll, shell_.other_accounts.size(),
+            shell_.can_add_account, k);
+        if (outcome == application::ProfileNavOutcome::CloseProfile) {
             shell_.overlay = screens::Overlay::None;
             normalize_shell_focus_locked();
             return true;
         }
-        if (k == UiAction::Up) {
-            if (shell_.overlay_focus > 0) shell_.overlay_focus--;
-            return true;
-        }
-        if (k == UiAction::Down) {
-            if (shell_.overlay_focus + 1 < screens::profile_focus::kCount) shell_.overlay_focus++;
-            return true;
-        }
-        if (k == UiAction::Confirm) {
-            activate_profile_locked(shell_.overlay_focus, lock);
+        if (outcome == application::ProfileNavOutcome::Activate) {
+            const auto rows =
+                application::build_profile_rows(shell_.other_accounts.size(), shell_.can_add_account);
+            if (shell_.overlay_focus >= 0 && shell_.overlay_focus < static_cast<int>(rows.size())) {
+                activate_profile_item_locked(rows[static_cast<size_t>(shell_.overlay_focus)], lock);
+            }
             return true;
         }
         return true;

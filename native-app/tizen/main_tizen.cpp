@@ -26,7 +26,9 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/social_client.hpp"
+#include "adapters/storage/file/account_roster_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
+#include "adapters/storage/file/scoped_storage.hpp"
 #include "adapters/transport/webrtc/audio_decoder.hpp"
 #include "adapters/transport/webrtc/stream_session_adapter.hpp"
 #include "adapters/ui/sdl/screens.hpp"
@@ -62,6 +64,7 @@ constexpr const char *kCaBundlePath = "/etc/ssl/certs/ca-certificates.crt";
 
 struct Runtime {
     std::unique_ptr<storage::FileStorage> storage;
+    std::unique_ptr<storage::ScopedStoragePort> account_storage;
     std::unique_ptr<Auth> auth;
     std::unique_ptr<XboxAuthClient> auth_client;
     std::unique_ptr<CurlHttpClient> http_client;
@@ -388,6 +391,7 @@ void destroy_runtime(Runtime *rt) {
     rt->update_client.reset();
     rt->auth_client.reset();
     rt->auth.reset();
+    rt->account_storage.reset();
     rt->http_client.reset();
     rt->storage.reset();
     rt->decoder.reset();
@@ -446,7 +450,15 @@ void initialize_runtime(Runtime *rt) {
     }
 
     rt->storage = std::make_unique<storage::FileStorage>(kConfDir);
-    rt->auth = std::make_unique<Auth>(*rt->storage, "tokens.json");
+    storage::AccountRosterStore roster_store(*rt->storage);
+    const AccountRoster initial_roster =
+        roster_store.load_or_migrate(static_cast<int64_t>(rt->clock.unix_seconds()));
+    std::string initial_account_id = initial_roster.active_id;
+    if (!application::is_valid_account_id(initial_account_id))
+        initial_account_id = storage::kLegacyDefaultAccountId;
+    rt->account_storage =
+        std::make_unique<storage::ScopedStoragePort>(*rt->storage, initial_account_id);
+    rt->auth = std::make_unique<Auth>(*rt->account_storage, "tokens.json");
     rt->auth_client = std::make_unique<XboxAuthClient>(*rt->auth);
     rt->http_client = std::make_unique<CurlHttpClient>();
     rt->catalog_client = std::make_unique<XboxCatalogClient>(*rt->http_client, *rt->auth_client);
@@ -487,9 +499,10 @@ void initialize_runtime(Runtime *rt) {
     try {
         rt->app = std::make_unique<App>(
             *rt->platform, *rt->gamepads, *rt->auth_client, *rt->auth_client, *rt->sign_in_use_case,
-            *rt->catalog_use_case, *rt->session_use_case, *rt->stream_adapter, *rt->storage, rt->clock, *rt->window,
-            *rt->http_client, *rt->artwork_client, *rt->sink, *rt->update_client, *rt->ui, nullptr, nullptr,
-            rt->platform->release(), std::string(XC_APP_VERSION), rt->social_client.get());
+            *rt->catalog_use_case, *rt->session_use_case, *rt->stream_adapter, *rt->storage,
+            *rt->account_storage, rt->clock, *rt->window, *rt->http_client, *rt->artwork_client, *rt->sink,
+            *rt->update_client, *rt->ui, nullptr, nullptr, rt->platform->release(),
+            std::string(XC_APP_VERSION), rt->social_client.get());
     } catch (const std::exception &e) {
         LOGE("main", "App init failed: %s", e.what());
         destroy_runtime(rt);

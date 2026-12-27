@@ -151,6 +151,7 @@ else ()
 endif ()
 
 add_library(xc_shared STATIC
+    adapters/storage/file/account_roster_store.cpp
     adapters/storage/file/atomic_file.cpp
     adapters/storage/file/favorites_store.cpp
     adapters/storage/file/file_storage.cpp

@@ -104,6 +104,21 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     }
     fit_text(ui, T("Or scan QR code"), qr_x + qr_size / 2, qr_y + qr_size + 18, kTypeCaption, 14,
              qr_size + 40, muted_color(ui), Weight::Regular, Align::Center);
+
+    if (s.can_cancel) {
+        const char *back_hint = T("Press Back to return");
+        const int bh = 48;
+        const int tw = ui.measure_raw(back_hint, kTypeMeta, Weight::Regular);
+        const int bw = std::clamp(tw + 76, 260, pw);
+        const int bx = (W - bw) / 2;
+        const int by = py + ph + 32;
+        const bool hov = ui.hover(hit::kSignInCancel, bx, by, bw, bh);
+        ui.rounded(bx, by, bw, bh, kRadiusPill, hov ? kGlassButtonHover : kGlassButton);
+        ui.rounded_outline(bx, by, bw, bh, kRadiusPill, 1, kHairline);
+        ui.icon(Icon::ChevronLeft, bx + 28, by + bh / 2, 20, kTextSoft);
+        fit_text_raw(ui, back_hint, bx + 48, vcenter(ui, by, bh, kTypeMeta, Weight::Regular), kTypeMeta,
+                     15, bw - 68, kTextSoft, Weight::Regular);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

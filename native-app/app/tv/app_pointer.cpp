@@ -266,8 +266,7 @@ void App::dispatch_pointer(int hit_id) {
                 shell_.social.tab_bar_focused = false;
                 normalize_shell_focus_locked();
             } else if (hit_id == kGuideProfile || hit_id == kGuideTabProfile) {
-                shell_.overlay = screens::Overlay::Profile;
-                shell_.overlay_focus = screens::profile_focus::kConsoles;
+                open_profile_overlay_locked();
             } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuidePlay) {
                 activate_guide_locked(screens::guide_focus::kLastPlayed, lock);
             } else if (shell_.guide_tab == screens::guide_tab::kPrimary &&
@@ -288,8 +287,13 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         if (shell_.overlay == screens::Overlay::Profile) {
-            if (hit_id >= kProfileRowBase && hit_id < kProfileRowBase + screens::profile_focus::kCount) {
-                activate_profile_locked(hit_id - kProfileRowBase, lock);
+            if (const auto item = screens::profile_item_for_hit(hit_id, shell_.other_accounts.size(),
+                                                                shell_.can_add_account)) {
+                const auto rows =
+                    application::build_profile_rows(shell_.other_accounts.size(), shell_.can_add_account);
+                const int idx = application::find_profile_row_index(rows, item->kind, item->account_index);
+                if (idx >= 0) shell_.overlay_focus = idx;
+                activate_profile_item_locked(*item, lock);
             } else if (hit_id == kProfileDismiss || hit_id == kProfileClose) {
                 shell_.overlay = screens::Overlay::None;
                 normalize_shell_focus_locked();
@@ -421,6 +425,12 @@ void App::dispatch_pointer(int hit_id) {
     }
 
     switch (cur) {
+        case Screen::SignIn: {
+            if (hit_id == kSignInCancel && add_account_active_.load(std::memory_order_acquire)) {
+                cancel_add_account();
+            }
+            return;
+        }
         case Screen::Settings: {
             std::unique_lock<std::mutex> lock(m_);
             if (update_dialog_ != screens::update_dialog::kNone) {

@@ -186,11 +186,30 @@ bool looks_playstation(std::string_view name) {
     for (const unsigned char c : name) {
         lower.push_back(static_cast<char>(std::tolower(c)));
     }
-    static const char *const kHints[] = {"dualshock", "dualsense", "playstation", "sony", "054c", "ps4", "ps5"};
+    static const char *const kNonPlayStation[] = {"xbox", "x360", "8bitdo", "nintendo", "switch"};
+    for (const char *hint : kNonPlayStation) {
+        if (lower.find(hint) != std::string::npos) return false;
+    }
+    static const char *const kHints[] = {"dualshock", "dualsense", "playstation", "sony", "054c", "ps4", "ps5",
+                                         "wireless controller"};
     for (const char *hint : kHints) {
         if (lower.find(hint) != std::string::npos) return true;
     }
     return false;
+}
+
+std::vector<const char *> android_controller_mapping_overrides() {
+    // SDL2 2.30.12 SDL_gamecontrollerdb.h maps DualSense Android <= 11 Generic.kl (fffe3f80) with
+    // scrambled face buttons (a:b0,b:b1,x:b2,y:b17) instead of Sony HID order (a:b1,b:b17,x:b0,y:b2),
+    // and omits DualSense Edge (0x0df2) legacy Generic.kl layout. Keep Android 12+ ffff3f00 untouched.
+    return {
+        "050000004c050000e60c0000fffe3f80,PS5 Controller,a:b1,b:b17,back:b15,dpdown:b12,dpleft:b13,dpright:b14,"
+        "dpup:b11,guide:b5,leftshoulder:b3,leftstick:b4,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b18,"
+        "rightstick:b6,righttrigger:a3,rightx:a4,righty:a5,start:b16,x:b0,y:b2,",
+        "050000004c050000f20d0000fffe3f80,DualSense Edge Wireless Controller,a:b1,b:b17,back:b15,dpdown:b12,"
+        "dpleft:b13,dpright:b14,dpup:b11,guide:b5,leftshoulder:b3,leftstick:b4,lefttrigger:a2,leftx:a0,lefty:a1,"
+        "rightshoulder:b18,rightstick:b6,righttrigger:a3,rightx:a4,righty:a5,start:b16,x:b0,y:b2,",
+    };
 }
 
 }  // namespace xs::android

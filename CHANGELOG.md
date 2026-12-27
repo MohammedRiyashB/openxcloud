@@ -8,6 +8,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed scrambled PS5 DualSense and DualSense Edge face buttons on Android 11 and earlier
+  (SDL2 `050000004c050000e60c0000fffe3f80` and `050000004c050000f20d0000fffe3f80` legacy
+  `Generic.kl` mappings) without altering Android 12+ `ffff3f00` mappings, and enabled
+  PlayStation button prompts when Android reports a controller as `Wireless Controller`.
+
 ## [1.4.1] - 2026-12-27
 
 ### Fixed

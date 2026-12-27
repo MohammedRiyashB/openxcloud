@@ -156,11 +156,62 @@ static void test_input_map() {
     CHECK(is_android_stream_menu_keycode(kAndroidKeyInfo));
     CHECK(!is_android_stream_menu_keycode(kAndroidKeyBack));
 
+    CHECK(looks_playstation("Wireless Controller"));
+    CHECK(looks_playstation("wireless controller"));
     CHECK(looks_playstation("Sony Interactive Entertainment Wireless Controller"));
     CHECK(looks_playstation("DualSense Wireless Controller"));
+    CHECK(looks_playstation("DualSense Edge Wireless Controller"));
     CHECK(looks_playstation("DualShock 4"));
+    CHECK(looks_playstation("PS5 Controller"));
     CHECK(!looks_playstation("Xbox Wireless Controller"));
+    CHECK(!looks_playstation("Xbox One Wireless Controller"));
+    CHECK(!looks_playstation("X360 Wireless Controller"));
+    CHECK(!looks_playstation("8BitDo Pro 2"));
+    CHECK(!looks_playstation("8BitDo Ultimate Wireless Controller"));
     CHECK(!looks_playstation("NVIDIA Controller v01.04"));
+
+    // Android <= 11 DualSense & DualSense Edge SDL GameController mapping overrides.
+    const auto overrides = android_controller_mapping_overrides();
+    CHECK(overrides.size() >= 2);
+    std::string ds5_map;
+    std::string ds5_edge_map;
+    for (const char *raw : overrides) {
+        CHECK(raw != nullptr);
+        const std::string entry(raw);
+        // Must never override Android 12+ standard ffff3f00 mappings.
+        CHECK(entry.find("ffff3f00") == std::string::npos);
+        if (entry.rfind("050000004c050000e60c0000fffe3f80,", 0) == 0) {
+            ds5_map = entry;
+        } else if (entry.rfind("050000004c050000f20d0000fffe3f80,", 0) == 0) {
+            ds5_edge_map = entry;
+        }
+    }
+    for (const std::string &entry : {ds5_map, ds5_edge_map}) {
+        CHECK(!entry.empty());
+        CHECK(entry.find(",a:b1,") != std::string::npos);
+        CHECK(entry.find(",b:b17,") != std::string::npos);
+        CHECK(entry.find(",x:b0,") != std::string::npos);
+        CHECK(entry.find(",y:b2,") != std::string::npos);
+        CHECK(entry.find(",a:b0,") == std::string::npos);
+        CHECK(entry.find(",y:b17,") == std::string::npos);
+        CHECK(entry.find(",back:b15,") != std::string::npos);
+        CHECK(entry.find(",start:b16,") != std::string::npos);
+        CHECK(entry.find(",guide:b5,") != std::string::npos);
+        CHECK(entry.find(",leftshoulder:b3,") != std::string::npos);
+        CHECK(entry.find(",rightshoulder:b18,") != std::string::npos);
+        CHECK(entry.find(",leftstick:b4,") != std::string::npos);
+        CHECK(entry.find(",rightstick:b6,") != std::string::npos);
+        CHECK(entry.find(",lefttrigger:a2,") != std::string::npos);
+        CHECK(entry.find(",righttrigger:a3,") != std::string::npos);
+        CHECK(entry.find(",leftx:a0,") != std::string::npos);
+        CHECK(entry.find(",lefty:a1,") != std::string::npos);
+        CHECK(entry.find(",rightx:a4,") != std::string::npos);
+        CHECK(entry.find(",righty:a5,") != std::string::npos);
+        CHECK(entry.find(",dpup:b11,") != std::string::npos);
+        CHECK(entry.find(",dpdown:b12,") != std::string::npos);
+        CHECK(entry.find(",dpleft:b13,") != std::string::npos);
+        CHECK(entry.find(",dpright:b14,") != std::string::npos);
+    }
 }
 
 static void test_mediacodec_policy() {

@@ -34,6 +34,22 @@ void AndroidGamepadPort::start(EventCallback cb) {
     if (!subsystem_init_) {
         if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) == 0) {
             subsystem_init_ = true;
+            int added = 0;
+            int updated = 0;
+            int failed = 0;
+            for (const char *mapping : android_controller_mapping_overrides()) {
+                const int rc = SDL_GameControllerAddMapping(mapping);
+                if (rc > 0) {
+                    ++added;
+                } else if (rc == 0) {
+                    ++updated;
+                } else {
+                    ++failed;
+                    LOGW("input", "SDL_GameControllerAddMapping failed: %s", SDL_GetError());
+                }
+            }
+            LOGI("input", "Android SDL controller overrides registered: added=%d updated=%d failed=%d", added, updated,
+                 failed);
             SDL_GameControllerEventState(SDL_ENABLE);
         } else {
             LOGW("input", "SDL_INIT_GAMECONTROLLER failed: %s", SDL_GetError());
@@ -291,6 +307,9 @@ bool AndroidGamepadPort::is_playstation_controller(SDL_GameController *ctrl, con
         const SDL_GameControllerType type = SDL_GameControllerGetType(ctrl);
         if (type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5) {
             return true;
+        }
+        if (type != SDL_CONTROLLER_TYPE_UNKNOWN && type != SDL_CONTROLLER_TYPE_VIRTUAL) {
+            return false;
         }
     }
     return looks_playstation(name);

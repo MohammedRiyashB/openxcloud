@@ -267,6 +267,19 @@ int main(int argc, char *argv[]) {
             app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
                                      [&boot_chime] { return boot_chime.try_play(); },
                                      [&boot_chime] { boot_chime.stop(); });
+            app.set_render_reset_hook([&ui, &logo, &logo_bytes] {
+                screens::set_logo_mask(nullptr);
+                screens::set_logo(nullptr);
+                if (logo) {
+                    SDL_DestroyTexture(logo);
+                    logo = nullptr;
+                }
+                if (!logo_bytes.empty()) {
+                    logo = ui->load_image_white(logo_bytes, false);
+                }
+                screens::set_logo(logo);
+                screens::set_logo_mask(logo);
+            });
 
             if (diagnostics) {
                 std::string diag_error;

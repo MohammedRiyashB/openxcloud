@@ -36,6 +36,26 @@ struct VideoDisplayRect {
 VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w, int logical_h,
                                     int surface_w, int surface_h);
 
+struct MediaCodecConfigureAttempt {
+    const char *label = "";
+    bool set_max_input_size = true;
+    bool set_low_latency = false;
+};
+
+// Ordered AMediaCodec_configure() fallback tiers for the given Android API level:
+//  - API 30+: full + low-latency -> full (no low-latency) -> minimal (no MAX_INPUT_SIZE)
+//  - API 21-29: full -> minimal
+std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(int api_level);
+
+enum class DequeueInputResult : uint8_t {
+    BufferReady,
+    TryAgainLater,
+    Error,
+};
+
+// Classifies AMediaCodec_dequeueInputBuffer() returns (only TRY_AGAIN_LATER is transient).
+DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_again_later_code = -1);
+
 enum class MediaCodecVideoDecision : uint8_t {
     Accept,
     NeedConfigure,

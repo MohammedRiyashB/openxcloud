@@ -291,6 +291,34 @@ static void test_mediacodec_policy() {
     CHECK(!p.note_decoder_error());
     CHECK(p.fatal());
     CHECK(!p.take_keyframe_request());
+
+    // Staged AMediaCodec_configure() fallback tiers by API level.
+    const auto tiers36 = mediacodec_configure_attempts(36);
+    CHECK_EQ(tiers36.size(), size_t{3});
+    CHECK(tiers36[0].set_max_input_size && tiers36[0].set_low_latency);
+    CHECK(tiers36[1].set_max_input_size && !tiers36[1].set_low_latency);
+    CHECK(!tiers36[2].set_max_input_size && !tiers36[2].set_low_latency);
+
+    const auto tiers30 = mediacodec_configure_attempts(30);
+    CHECK_EQ(tiers30.size(), size_t{3});
+    CHECK(tiers30[0].set_low_latency);
+
+    const auto tiers29 = mediacodec_configure_attempts(29);
+    CHECK_EQ(tiers29.size(), size_t{2});
+    CHECK(tiers29[0].set_max_input_size && !tiers29[0].set_low_latency);
+    CHECK(!tiers29[1].set_max_input_size && !tiers29[1].set_low_latency);
+
+    const auto tiers21 = mediacodec_configure_attempts(21);
+    CHECK_EQ(tiers21.size(), size_t{2});
+    CHECK(!tiers21[0].set_low_latency && !tiers21[1].set_low_latency);
+
+    // AMediaCodec_dequeueInputBuffer() error classification: only TRY_AGAIN_LATER is transient.
+    CHECK(classify_dequeue_input_result(0) == DequeueInputResult::BufferReady);
+    CHECK(classify_dequeue_input_result(7) == DequeueInputResult::BufferReady);
+    CHECK(classify_dequeue_input_result(-1) == DequeueInputResult::TryAgainLater);
+    CHECK(classify_dequeue_input_result(-2) == DequeueInputResult::Error);
+    CHECK(classify_dequeue_input_result(-10000) == DequeueInputResult::Error);
+    CHECK(classify_dequeue_input_result(-10003) == DequeueInputResult::Error);
 }
 
 static std::string tcp_exchange(uint16_t port, const std::string &payload) {

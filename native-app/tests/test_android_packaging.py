@@ -70,6 +70,9 @@ def check_manifest():
     assert act.attrib.get(f"{ANDROID_NS}name") == ".OpenXCloudActivity"
     assert act.attrib.get(f"{ANDROID_NS}exported") == "true"
     assert act.attrib.get(f"{ANDROID_NS}screenOrientation") == "sensorLandscape"
+    config_changes = set((act.attrib.get(f"{ANDROID_NS}configChanges") or "").split("|"))
+    for change in ("density", "fontScale", "touchscreen", "orientation", "screenSize", "uiMode"):
+        assert change in config_changes, f"missing configChanges entry {change}"
 
     categories = set()
     actions = set()
@@ -123,6 +126,9 @@ def check_resources_and_activity():
     assert "fonts/DejaVuSans.ttf" in java
     assert "logo.png" in java
     assert '"c++_shared"' in java and '"SDL2"' in java and '"main"' in java
+    assert "Api30InsetsHelper" in java, "API 30 WindowInsetsController must be isolated"
+    assert "SYSTEM_UI_FLAG_IMMERSIVE_STICKY" in java
+    assert "onWindowFocusChanged" in java
 
 
 def check_built_apks():

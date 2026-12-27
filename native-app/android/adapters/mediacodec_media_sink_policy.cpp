@@ -120,6 +120,23 @@ VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w,
     return out;
 }
 
+std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(int api_level) {
+    std::vector<MediaCodecConfigureAttempt> attempts;
+    attempts.reserve(api_level >= 30 ? 3u : 2u);
+    if (api_level >= 30) {
+        attempts.push_back({"full+low-latency", true, true});
+    }
+    attempts.push_back({"full", true, false});
+    attempts.push_back({"minimal", false, false});
+    return attempts;
+}
+
+DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_again_later_code) {
+    if (index >= 0) return DequeueInputResult::BufferReady;
+    if (index == try_again_later_code) return DequeueInputResult::TryAgainLater;
+    return DequeueInputResult::Error;
+}
+
 MediaCodecSinkPolicy::MediaCodecSinkPolicy() { reset(); }
 
 void MediaCodecSinkPolicy::reset() {

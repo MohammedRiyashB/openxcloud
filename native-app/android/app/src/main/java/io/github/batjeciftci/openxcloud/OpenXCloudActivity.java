@@ -19,7 +19,11 @@ import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.RelativeLayout;
 import android.window.OnBackInvokedCallback;
@@ -78,6 +82,7 @@ public class OpenXCloudActivity extends SDLActivity {
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 33) {
             Api33BackHelper.register(this);
         }
@@ -113,6 +118,37 @@ public class OpenXCloudActivity extends SDLActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         updateDebugFlagFromIntent(intent);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveMode();
+        }
+    }
+
+    private void applyImmersiveMode() {
+        Window window = getWindow();
+        if (window == null) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Api30InsetsHelper.apply(window);
+        } else {
+            applyLegacyImmersiveMode(window);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyImmersiveMode(Window window) {
+        View decor = window.getDecorView();
+        if (decor == null) return;
+        decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
 
     @Override
@@ -375,6 +411,18 @@ public class OpenXCloudActivity extends SDLActivity {
 
     private static int clamp(int value, int lo, int hi) {
         return Math.max(lo, Math.min(hi, value));
+    }
+
+    // Isolated class so API 21-29 ART/Dalvik never loads API 30 WindowInsetsController symbols.
+    private static final class Api30InsetsHelper {
+        static void apply(Window window) {
+            window.getDecorView();
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller == null) return;
+            controller.setSystemBarsBehavior(
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+        }
     }
 
     // Isolated class so API 21-32 ART/Dalvik never loads API 33 OnBackInvokedDispatcher symbols.

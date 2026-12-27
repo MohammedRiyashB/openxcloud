@@ -844,6 +844,16 @@ def _navigate_header_and_open(adb, diag, target_nav_id, target_screen, deadline)
     return diag.get_state(timeout=5.0)
 
 
+GUIDE_LIST_ORDER = (
+    "guide:profile",
+    "guide:play",
+    "guide:home",
+    "guide:library",
+    "guide:consoles",
+    "guide:recent",
+    "guide:search",
+)
+
 GUIDE_DOCK_ORDER = (
     "guide:controllers",
     "guide:settings",
@@ -896,6 +906,9 @@ def _open_screen_via_guide(adb, diag, target_focus_id, target_screen, deadline):
             adb.keyevent(key, settle=0.35)
         elif fid in GUIDE_DOCK_ORDER:
             adb.keyevent(KEY_DPAD_UP, settle=0.35)
+        elif fid in GUIDE_LIST_ORDER and target_focus_id in GUIDE_LIST_ORDER:
+            key = KEY_DPAD_DOWN if GUIDE_LIST_ORDER.index(target_focus_id) > GUIDE_LIST_ORDER.index(fid) else KEY_DPAD_UP
+            adb.keyevent(key, settle=0.35)
         else:
             adb.keyevent(KEY_DPAD_DOWN, settle=0.35)
         if time.monotonic() >= deadline:

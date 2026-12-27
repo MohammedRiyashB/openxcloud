@@ -712,16 +712,36 @@ void Stream::stop() {
     stop_video_pipeline();
     if (audio_) audio_->setMediaHandler(nullptr);
     if (video_) video_->setMediaHandler(nullptr);
-    if (active) {
-        if (background_.joinable()) background_.join();
-        if (input_thread_.joinable()) input_thread_.join();
-        if (keepalive_thread_.joinable()) keepalive_thread_.join();
-        if (pc_) {
-            try {
-                pc_->close();
-            } catch (...) {
-            }
+    if (background_.joinable()) background_.join();
+    if (input_thread_.joinable()) input_thread_.join();
+    if (keepalive_thread_.joinable()) keepalive_thread_.join();
+    // Detach and destroy libdatachannel handles while Stream's mutexes are still alive so
+    // PeerConnection teardown cannot invoke onStateChange/data-channel lambdas during ~Stream().
+    auto detach_channel = [](auto &ch) {
+        if (!ch) return;
+        try {
+            ch->resetCallbacks();
+        } catch (...) {
         }
+        ch.reset();
+    };
+    if (pc_) {
+        try {
+            pc_->resetCallbacks();
+            pc_->close();
+        } catch (...) {
+        }
+    }
+    detach_channel(chat_);
+    detach_channel(control_);
+    detach_channel(input_);
+    detach_channel(message_);
+    detach_channel(unreliable_input_);
+    detach_channel(reliable_input_);
+    detach_channel(audio_);
+    detach_channel(video_);
+    pc_.reset();
+    if (active) {
         if (!session_path_.empty()) {
             SessionDeleteRequest request;
             request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");

@@ -227,49 +227,69 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
         return false;
     }
 
-    AMediaCodec *codec = AMediaCodec_createDecoderByType("video/avc");
-    if (!codec) {
-        ANativeWindow_release(window);
-        LOGE("video", "AMediaCodec_createDecoderByType(video/avc) failed");
-        return false;
+    const auto attempts = mediacodec_configure_attempts(api_level_);
+    AMediaCodec *started_codec = nullptr;
+    const char *started_tier = nullptr;
+
+    for (const auto &attempt : attempts) {
+        // Recreate a fresh AMediaCodec per tier: a failed configure can leave a codec in Error state.
+        AMediaCodec *codec = AMediaCodec_createDecoderByType("video/avc");
+        if (!codec) {
+            LOGE("video", "AMediaCodec_createDecoderByType(video/avc) failed on tier %s", attempt.label);
+            break;
+        }
+
+        AMediaFormat *fmt = AMediaFormat_new();
+        AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, video_width_);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, video_height_);
+        if (attempt.set_max_input_size) {
+            AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE,
+                                  std::max(video_width_ * video_height_, 1024 * 1024));
+        }
+        if (csd.valid()) {
+            AMediaFormat_setBuffer(fmt, "csd-0", csd.sps.data(), csd.sps.size());
+            AMediaFormat_setBuffer(fmt, "csd-1", csd.pps.data(), csd.pps.size());
+        }
+        if (attempt.set_low_latency) {
+            AMediaFormat_setInt32(fmt, "low-latency", 1);
+        }
+
+        const media_status_t cfg_status = AMediaCodec_configure(codec, fmt, window, nullptr, 0);
+        AMediaFormat_delete(fmt);
+        if (cfg_status != AMEDIA_OK) {
+            LOGW("video", "AMediaCodec_configure tier=%s failed (%d) for %dx%d", attempt.label,
+                 static_cast<int>(cfg_status), video_width_, video_height_);
+            AMediaCodec_delete(codec);
+            continue;
+        }
+
+        const media_status_t start_status = AMediaCodec_start(codec);
+        if (start_status != AMEDIA_OK) {
+            LOGW("video", "AMediaCodec_start tier=%s failed (%d)", attempt.label,
+                 static_cast<int>(start_status));
+            AMediaCodec_delete(codec);
+            continue;
+        }
+
+        started_codec = codec;
+        started_tier = attempt.label;
+        break;
     }
 
-    AMediaFormat *fmt = AMediaFormat_new();
-    AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, video_width_);
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, video_height_);
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, std::max(video_width_ * video_height_, 1024 * 1024));
-    if (csd.valid()) {
-        AMediaFormat_setBuffer(fmt, "csd-0", csd.sps.data(), csd.sps.size());
-        AMediaFormat_setBuffer(fmt, "csd-1", csd.pps.data(), csd.pps.size());
-    }
-    if (api_level_ >= 30) {
-        AMediaFormat_setInt32(fmt, "low-latency", 1);
-    }
-
-    const media_status_t cfg_status = AMediaCodec_configure(codec, fmt, window, nullptr, 0);
-    AMediaFormat_delete(fmt);
     ANativeWindow_release(window);
-    if (cfg_status != AMEDIA_OK) {
-        LOGE("video", "AMediaCodec_configure failed (%d) for %dx%d", static_cast<int>(cfg_status), video_width_,
-             video_height_);
-        AMediaCodec_delete(codec);
+    if (!started_codec) {
+        LOGE("video", "All AMediaCodec configure tiers failed for %dx%d", video_width_, video_height_);
         return false;
     }
 
-    const media_status_t start_status = AMediaCodec_start(codec);
-    if (start_status != AMEDIA_OK) {
-        LOGE("video", "AMediaCodec_start failed (%d)", static_cast<int>(start_status));
-        AMediaCodec_delete(codec);
-        return false;
-    }
-
-    codec_ = codec;
+    codec_ = started_codec;
     configured_surface_gen_ = surface_gen;
     output_error_.store(false, std::memory_order_release);
     stop_output_.store(false, std::memory_order_release);
-    output_thread_ = std::thread([this, codec] { output_loop(codec); });
-    LOGI("video", "AMediaCodec H.264 decoder started (%dx%d@%d)", video_width_, video_height_, video_fps_);
+    output_thread_ = std::thread([this, started_codec] { output_loop(started_codec); });
+    LOGI("video", "AMediaCodec H.264 decoder started (%dx%d@%d, tier=%s)", video_width_, video_height_,
+         video_fps_, started_tier ? started_tier : "unknown");
     return true;
 }
 
@@ -362,8 +382,15 @@ bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool k
         }
 
         const ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec_, kDequeueInputTimeoutUs);
-        if (in_idx < 0) {
+        const DequeueInputResult dequeue =
+            classify_dequeue_input_result(in_idx, AMEDIACODEC_INFO_TRY_AGAIN_LATER);
+        if (dequeue == DequeueInputResult::TryAgainLater) {
             return true;  // Decoder input temporarily full; frame skipped without tearing down codec.
+        }
+        if (dequeue == DequeueInputResult::Error) {
+            LOGW("video", "AMediaCodec_dequeueInputBuffer error %zd", in_idx);
+            handle_decoder_error_locked("dequeueInputBuffer");
+            return false;
         }
 
         size_t buf_size = 0;

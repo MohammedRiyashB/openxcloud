@@ -34,6 +34,7 @@ public:
     virtual std::string selected_cloud_region() const { return {}; }
     virtual std::string selected_console_region() const { return {}; }
     virtual void set_preferred_region(const std::string &) {}
+    virtual void set_region_bypass(const std::string &) {}
 };
 
 }  // namespace xs::ports

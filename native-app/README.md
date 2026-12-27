@@ -176,9 +176,13 @@ time), then `$HOME` and system stores.
   tokens atomically in `conf/tokens.json` (0600, temp+fsync+rename).
 - Authenticate to XBL/XSTS for `http://gssv.xboxlive.com/`. Keep and merge both `xgpuweb` and
   `xgpuwebf2p` offerings; Remote Play uses the `xhome` token. Region changes drop cached cloud
-  tokens on next login unless a live session pins them. Missing, null or mistyped XSTS/profile/
-  offering fields are treated as non-fatal; Remote Play-only accounts sign in without cloud
-  access.
+  tokens on next login unless a live session pins them. Optional `Bypass region lock` sends
+  a fixed country IP in `X-Forwarded-For` only on the two cloud offering login requests (never
+  xHome, XSTS, profile, token, catalog, artwork or update requests); the applied code persists
+  in `conf/tokens.json` and the default `Off` sends no header. In already-supported regions
+  Xbox may ignore the spoofed IP for server-region selection. Missing, null or mistyped XSTS/
+  profile/offering fields are treated as non-fatal; Remote Play-only accounts sign in without
+  cloud access and can unlock cloud with the bypass after refresh.
 - Long Play Token on `ReadyToConnect`: scope
   `service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN`, then
   `POST {session}/connect {"userToken":"<lpt>"}`.
@@ -261,7 +265,8 @@ time), then `$HOME` and system stores.
 - Localization: all visible strings use `xs::i18n::tr("English source")`; languages `en`,
   `nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`, with English fallback.
 - Settings (`conf/settings.json`, atomic JSON): video quality/frame rate/bitrate/codec/audio
-  buffer, cloud region, IPv6, stream language, HUD/logs, controller layout/deadzone (default
+  buffer, cloud region, region-lock bypass (`Off`, `Brazil`, `Japan`, `Korea`, `Poland`,
+  `United States`), IPv6, stream language, HUD/logs, controller layout/deadzone (default
   Off matches the official raw axes; 4/8/15% optional) and
   update checks. Automatic update checks run at most once per session after Home is idle in
   both channels, never open dialogs and toast once per version. Release builds read the fixed

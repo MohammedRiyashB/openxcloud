@@ -57,6 +57,16 @@ void App::cycle_setting(int dir) {
         region_refresh_pending_ = true;
         request_refresh();  // let Home's background refresh re-fetch tokens/catalog for the region
         LOGI("main", "Cloud region preference: %s", settings_.region.empty() ? "Auto" : settings_.region.c_str());
+    } else if (label == "Bypass region lock") {
+        int cur = 0;
+        for (int i = 0; i < Settings::kRegionBypassCount; i++)
+            if (settings_.region_bypass == Settings::kRegionBypassCodes[i]) cur = i;
+        cur = (cur + dir + Settings::kRegionBypassCount) % Settings::kRegionBypassCount;
+        settings_.region_bypass = Settings::kRegionBypassCodes[cur];
+        auth_.set_region_bypass(settings_.region_bypass);
+        region_refresh_pending_ = true;
+        request_refresh();  // let Home's background refresh re-login with the selected bypass IP
+        LOGI("main", "Region lock bypass: %s", settings_.region_bypass.c_str());
     } else if (label == "Prefer IPv6") settings_.prefer_ipv6 = (settings_.prefer_ipv6 + dir + 2) % 2;
     else if (label == "UI animations") {
         settings_.ui_animations =
@@ -161,6 +171,7 @@ void App::restore_defaults() {
     apply_filter_locked();
     auth_.set_preferred_region("");
     region_refresh_pending_ = true;
+    auth_.set_region_bypass("off");
     request_refresh();
     settings_.save(storage_);
     sync_controller_settings();

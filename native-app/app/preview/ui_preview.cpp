@@ -202,6 +202,9 @@ int main(int argc, char *argv[]) {
             {"Cloud region", "Auto (weu)",
              "Choose a cloud server region; Auto uses the closest region. Applies after refresh or next launch.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
+            {"Bypass region lock", "Off",
+             "Spoofs the Xbox Cloud Gaming login location with a supported country's IP address. Use at your own risk, like a VPN. Applies after refresh or next launch.",
+             false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
             {"Prefer IPv6", "Off", "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"UI animations", "Auto (Full)",
@@ -759,7 +762,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-toggle", [&] {
             screens::SettingsState v;
-            v.focus = 8;
+            v.focus = 9;
             v.category = screens::kGroupStreaming;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
@@ -778,36 +781,36 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-input", [&] {
             screens::SettingsState v;
-            v.focus = 11;
+            v.focus = 12;
             v.category = screens::kGroupInput;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-deadzone-4pct", [&] {
             auto rows = settings_rows;
-            rows[15].value = "4%";
-            rows[15].value_index = 1;
+            rows[16].value = "4%";
+            rows[16].value_index = 1;
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupInput;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-account", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-update-auto", [&] {
             auto rows = settings_rows;
-            rows[17].value = "On";
+            rows[18].value = "On";
             screens::SettingsState v;
-            v.focus = 17;
+            v.focus = 18;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-confirm", [&] {
             screens::SettingsState v;
-            v.focus = 19;
+            v.focus = 20;
             v.category = screens::kGroupAccount;
             v.confirm_action = 2;
             v.dialog_focus = 1;
@@ -815,7 +818,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-checking", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kChecking;
             v.update_dialog_focus = 0;
@@ -824,7 +827,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-up-to-date", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kUpToDate;
             v.update_dialog_focus = 0;
@@ -833,7 +836,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-available", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -842,7 +845,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-error", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kNetworkError;
             v.update_dialog_focus = 1;
@@ -850,7 +853,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-browser-error", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kBrowserError;
             v.update_dialog_focus = 0;
@@ -858,7 +861,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-server-error", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kServerError;
             v.update_dialog_focus = 0;
@@ -867,7 +870,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.toast_height = screens::toast_overlay_height(ui, toasts, false);
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
@@ -884,7 +887,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-pip-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.pip = true;
             v.toast_height = screens::toast_overlay_height(ui, toasts, true);
@@ -897,7 +900,7 @@ int main(int argc, char *argv[]) {
         {
             static const char *const locales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
             static const char *const cat_ids[] = {"audio", "streaming", "input", "account"};
-            static const int cat_focus[] = {2, 6, 11, 16};
+            static const int cat_focus[] = {2, 6, 12, 17};
             for (const char *locale : locales) {
                 for (int cat = 0; cat < screens::kSettingCategories; cat++) {
                     const std::string lang = locale;
@@ -920,9 +923,9 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-auto-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      auto rows = settings_rows;
-                                     rows[17].value = i18n::tr("On");
+                                     rows[18].value = i18n::tr("On");
                                      screens::SettingsState v;
-                                     v.focus = 17;
+                                     v.focus = 18;
                                      v.category = screens::kGroupAccount;
                                      screens::settings(ui, rows, v, &base_home, &base_shell);
                                      i18n::set_language("en");
@@ -930,7 +933,7 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-available-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      screens::SettingsState v;
-                                     v.focus = 15;
+                                     v.focus = 17;
                                      v.category = screens::kGroupAccount;
                                      v.update_dialog = screens::update_dialog::kAvailable;
                                      v.update_dialog_focus = 0;
@@ -1211,7 +1214,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"update-available-qr", [&] {
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -1323,10 +1326,10 @@ int main(int argc, char *argv[]) {
             i18n::set_language("ru");
             ui.set_accessibility(false, 2);
             auto rows = settings_rows;
-            rows[18].value = "Extra large";
-            rows[18].value_index = 2;
+            rows[19].value = "Extra large";
+            rows[19].value_index = 2;
             screens::SettingsState v;
-            v.focus = 18;
+            v.focus = 19;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
             ui.set_accessibility(false, 0);

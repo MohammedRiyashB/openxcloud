@@ -688,6 +688,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
     sv.layout_label = Settings::kLayouts[std::clamp(settings_.layout, 0, 3)];
     sv.deadzone_label = Settings::kDeadzones[std::clamp(settings_.deadzone, 0, 3)];
     sv.region = settings_.region;
+    sv.region_bypass = settings_.region_bypass;
 
     auto &upv = st.update;
     upv.current_version = current_version_;

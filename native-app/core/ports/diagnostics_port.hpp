@@ -49,6 +49,7 @@ struct DiagnosticSettingsView {
     std::string layout_label;
     std::string deadzone_label;
     std::string region;
+    std::string region_bypass;
 };
 
 struct DiagnosticUpdateView {

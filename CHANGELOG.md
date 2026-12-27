@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Settings -> Streaming `Bypass region lock` option (`Off`, `Brazil`, `Japan`, `Korea`,
+  `Poland`, `United States`) that sends a fixed country IP in `X-Forwarded-For` only on
+  Xbox Cloud Gaming offering login requests, so accounts in unsupported regions can unlock
+  cloud gaming without a VPN. Default is Off and it does not affect Remote Play, sign-in,
+  profile, catalog, artwork, or update requests. Use at your own risk, like a VPN.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

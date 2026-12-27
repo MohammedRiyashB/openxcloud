@@ -91,6 +91,9 @@ struct Settings : SettingsState {
         if (!region.empty()) region_value = region;
         else if (!current_region.empty()) region_value += " (" + current_region + ")";
         const int clamped_hud = std::clamp(hud, 0, kHudModeCount - 1);
+        std::string bypass_value = i18n::tr("Off");
+        for (int i = 0; i < kRegionBypassCount; i++)
+            if (region_bypass == kRegionBypassCodes[i]) bypass_value = i18n::tr(kRegionBypassLabels[i]);
         std::vector<screens::SettingRow> out = {
             {"Video quality", resolution_label(modern),
              "Auto picks 1080p on modern TVs and 720p on legacy TVs. 1080p HQ requests the high-quality 1080p profile; 1440p uses the modern web profile on modern TVs. Some titles may deliver lower.", false, ui::Icon::Display, screens::kGroupAudioVideo, effective_resolution(modern), modern ? kResolutionCount : kResolutionCount - 1},
@@ -109,6 +112,9 @@ struct Settings : SettingsState {
             {"Cloud region", region_value,
              regions.empty() ? "Auto uses the closest Xbox region. Available regions load after sign-in."
                              : "Choose a cloud server region; Auto uses the closest region. Applies after refresh or next launch.",
+             false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
+            {"Bypass region lock", bypass_value,
+             "Spoofs the Xbox Cloud Gaming login location with a supported country's IP address. Use at your own risk, like a VPN. Applies after refresh or next launch.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
             {"Prefer IPv6", prefer_ipv6 ? "On" : "Off",
              "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},

@@ -34,6 +34,28 @@ const char *kLptScope = "service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOU
 // Order of preference per PROTOCOL.md §1.3: Game Pass Ultimate cloud streaming, then F2P/owned cloud titles.
 const char *kOfferings[] = {"xgpuweb", "xgpuwebf2p"};
 
+// Fixed region-lock bypass exit IPs for the cloud offering login only.
+struct RegionBypassIp {
+    const char *code;
+    const char *ip;
+};
+constexpr RegionBypassIp kRegionBypassIps[] = {
+    {"br", "169.150.198.66"}, {"jp", "138.199.21.239"}, {"kr", "121.125.60.151"},
+    {"pl", "45.134.212.66"},  {"us", "143.244.47.65"},
+};
+
+std::string normalize_region_bypass(const std::string &code) {
+    for (const auto &entry : kRegionBypassIps)
+        if (code == entry.code) return entry.code;
+    return "off";
+}
+
+const char *region_bypass_ip(const std::string &code) {
+    for (const auto &entry : kRegionBypassIps)
+        if (code == entry.code) return entry.ip;
+    return nullptr;
+}
+
 const Headers kXblHeaders = {{"x-xbl-contract-version", "1"},
                              {"Origin", "https://www.xbox.com"},
                              {"Referer", "https://www.xbox.com/"}};
@@ -176,6 +198,8 @@ void Auth::load() {
         for (const auto &c : cloud_)
             if (!c.region.empty()) regions_.push_back(c.region);
     preferred_region_ = json_string(j, "preferred_region");
+    region_bypass_ = normalize_region_bypass(json_string(j, "region_bypass"));
+    applied_region_bypass_ = region_bypass_;
     cloud_unavailable_ = false;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
@@ -195,6 +219,7 @@ void Auth::save() {
     }
     j["regions"] = regions_;
     j["preferred_region"] = preferred_region_;
+    j["region_bypass"] = applied_region_bypass_;
     auto saved = storage_.save(token_key_, j.dump(2));
     if (!saved) throw std::runtime_error("Can't write " + token_key_ + ": " + saved.error().message_key);
 }
@@ -544,8 +569,9 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
                           std::string &err, bool &denied) {
     denied = false;
     const std::string url = "https://" + offering + ".gssv-play-prod.xboxlive.com/v2/login/user";
-    auto h = http::post_json(url, {{"token", xsts_token}, {"offeringId", offering}},
-                             {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}});
+    Headers headers = {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}};
+    if (const char *ip = region_bypass_ip(applied_region_bypass_)) headers["X-Forwarded-For"] = ip;
+    auto h = http::post_json(url, {{"token", xsts_token}, {"offeringId", offering}}, headers);
     if (!h.ok()) {
         denied = is_cloud_offering_denied(h.status, h.body);
         err = offering + " login failed (" + std::to_string(h.status) + "): " +
@@ -842,18 +868,39 @@ std::string Auth::selected_cloud_region() const {
 
 void Auth::set_preferred_region(const std::string &region) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (active_sessions_ > 0) {
+        if (preferred_region_ == region) return;
+        preferred_region_ = region;
+        LOGI("auth", "Cloud region preference deferred until the active session ends");
+        return;
+    }
     cloud_unavailable_ = false;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
     if (preferred_region_ == region) return;
     preferred_region_ = region;
-    if (active_sessions_ > 0) {
-        LOGI("auth", "Cloud region preference deferred until the active session ends");
-        return;
-    }
     // Re-login on the next fetch so both Auto and a named region take effect immediately.
     cloud_.clear();
     applied_region_ = region;
+}
+
+void Auth::set_region_bypass(const std::string &code) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const std::string normalized = normalize_region_bypass(code);
+    if (active_sessions_ > 0) {
+        if (region_bypass_ == normalized) return;
+        region_bypass_ = normalized;
+        LOGI("auth", "Region lock bypass deferred until the active session ends");
+        return;
+    }
+    cloud_unavailable_ = false;
+    last_cloud_denied_ = false;
+    last_cloud_error_.clear();
+    if (region_bypass_ == normalized) return;
+    region_bypass_ = normalized;
+    // Re-login on the next fetch so the new bypass header takes effect immediately.
+    cloud_.clear();
+    applied_region_bypass_ = normalized;
 }
 
 void Auth::begin_session() {
@@ -864,11 +911,25 @@ void Auth::begin_session() {
 void Auth::end_session() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (active_sessions_ > 0) active_sessions_--;
-    if (active_sessions_ == 0 && preferred_region_ != applied_region_) {
+    if (active_sessions_ != 0) return;
+    bool changed = false;
+    if (preferred_region_ != applied_region_) {
         cloud_.clear();
         applied_region_ = preferred_region_;
+        changed = true;
         LOGI("auth", "Applied deferred cloud region preference: %s",
              preferred_region_.empty() ? "Auto" : preferred_region_.c_str());
+    }
+    if (region_bypass_ != applied_region_bypass_) {
+        cloud_.clear();
+        applied_region_bypass_ = region_bypass_;
+        changed = true;
+        LOGI("auth", "Applied deferred region lock bypass: %s", applied_region_bypass_.c_str());
+    }
+    if (changed) {
+        cloud_unavailable_ = false;
+        last_cloud_denied_ = false;
+        last_cloud_error_.clear();
     }
 }
 

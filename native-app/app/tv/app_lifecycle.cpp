@@ -83,6 +83,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     }
     load_favorites_locked();
     auth_.set_preferred_region(settings_.region);
+    auth_.set_region_bypass(settings_.region_bypass);
     last_refresh_ms_ = clock_.monotonic_ms();
     sync_controller_settings();
     sync_motion_tier_locked();
@@ -1772,6 +1773,7 @@ void App::maybe_refresh() {
         std::vector<Game> titles;
         std::string catalog_error;
         const bool cloud_available = sign_in_.cloud_available();
+        const bool cloud_region_unavailable = sign_in_.cloud_region_unavailable();
         if (cloud_available) {
             try {
                 auto loaded = catalog_.load_home(25);
@@ -1791,6 +1793,8 @@ void App::maybe_refresh() {
         if (!cancelled && (catalog_error.empty() || consoles_ok || region_refresh)) {
             if (!catalog_error.empty())
                 LOGW("main", "Cloud catalog refresh failed; keeping Remote Play consoles: %s", catalog_error.c_str());
+            const char *cloud_notice =
+                application::remote_play_only_notice(cloud_available, cloud_region_unavailable, !titles.empty());
             std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
             std::lock_guard<std::mutex> lock(m_);
             if (!startup_background_cancelled(epoch) &&
@@ -1799,6 +1803,12 @@ void App::maybe_refresh() {
                     if (cloud_available && catalog_error.empty()) {
                         set_titles(titles);
                         toasts_.dismiss("cloud_unavailable");
+                    } else if (screen_ == Screen::Home && !cloud_available) {
+                        const bool had_cloud_titles = !all_titles_.empty();
+                        set_titles(titles);  // titles is empty: drop stale cloud rows
+                        if (had_cloud_titles && cloud_notice)
+                            toasts_.push("cloud_unavailable", i18n::tr(cloud_notice),
+                                         clock_.monotonic_ms(), 10000);
                     } else if (region_refresh && sign_in_.cloud_region_unavailable()) {
                         set_titles({});
                     }

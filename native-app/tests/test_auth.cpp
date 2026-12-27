@@ -12,6 +12,7 @@
 #include "adapters/storage/file/scoped_storage.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "core/application/settings.hpp"
 
 using namespace xs;
 
@@ -39,6 +40,13 @@ static int g_fail = 0, g_checks = 0;
 
 namespace {
 
+struct RecordedRequest {
+    std::string method;
+    std::string url;
+    std::string body;
+    Headers headers;
+};
+
 struct FakeHttp {
     std::string profile_body =
         R"({"profileUsers":[{"settings":[
@@ -61,10 +69,11 @@ struct FakeHttp {
     std::string xhome_duration = "14400";
     std::string xhome_regions =
         R"([{"name":"weu","baseUri":"https://weu.core.gssv-play-prodxhome.xboxlive.com","isDefault":true}])";
-    std::vector<std::string> requested_urls;
+    std::vector<RecordedRequest> requests;
 
-    Response handle(const std::string &, const std::string &url, const std::string &body) {
-        requested_urls.push_back(url);
+    Response handle(const std::string &method, const std::string &url, const Headers &headers,
+                    const std::string &body) {
+        requests.push_back({method, url, body, headers});
         const auto ok = [](const std::string &payload) {
             Response r;
             r.status = 200;
@@ -123,6 +132,22 @@ struct FakeHttp {
 
 FakeHttp g_http;
 
+const std::string *header_value(const Headers &headers, const char *name) {
+    auto it = headers.find(name);
+    return it == headers.end() ? nullptr : &it->second;
+}
+
+bool cloud_login_url(const std::string &url) {
+    return url == "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user" ||
+           url == "https://xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user";
+}
+
+bool has_forwarded_header() {
+    for (const auto &req : g_http.requests)
+        if (header_value(req.headers, "X-Forwarded-For")) return true;
+    return false;
+}
+
 bool login_auth(Auth &auth, std::string &error, int *expires_out = nullptr) {
     bool code_shown = false;
     try {
@@ -147,18 +172,18 @@ json Response::json_body() const {
     return json::parse(body, nullptr, false);
 }
 namespace http {
-Response request(const std::string &method, const std::string &url, const Headers &,
+Response request(const std::string &method, const std::string &url, const Headers &headers,
                  const std::string &body, const RequestOptions &) {
-    return g_http.handle(method, url, body);
+    return g_http.handle(method, url, headers, body);
 }
 Response post_form(const std::string &url, const std::map<std::string, std::string> &fields,
-                   Headers, const RequestOptions &) {
+                   Headers headers, const RequestOptions &) {
     std::string body;
     for (const auto &[k, v] : fields) {
         if (!body.empty()) body += '&';
         body += k + "=" + v;
     }
-    return g_http.handle("POST", url, body);
+    return g_http.handle("POST", url, headers, body);
 }
 Response post_json(const std::string &url, const json &body, Headers headers, const RequestOptions &options) {
     headers.emplace("Content-Type", "application/json");
@@ -369,12 +394,466 @@ static void test_auth_reload_switches_scoped_accounts() {
     CHECK_EQ(auth.selected_cloud_region(), std::string("weu"));
 }
 
+static void test_region_bypass_default_off_has_no_header() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(auth.cloud_available());
+    bool saw_cloud = false, saw_xhome = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) saw_cloud = true;
+        if (req.url == "https://xhome.gssv-play-prod.xboxlive.com/v2/login/user") saw_xhome = true;
+    }
+    CHECK(saw_cloud);
+    CHECK(saw_xhome);
+    CHECK(!has_forwarded_header());
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"off\"") != std::string::npos);
+}
+
+static void test_region_bypass_unlocks_cloud_after_region_denial() {
+    g_http = FakeHttp{};
+    g_http.cloud_denied = true;
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(!auth.cloud_available());
+    CHECK(auth.cloud_region_unavailable());
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"off\"") != std::string::npos);
+
+    g_http.cloud_denied = false;
+    g_http.requests.clear();
+    auth.set_region_bypass("us");
+    CHECK(!auth.cloud_available());
+    auth.ensure_session();
+    CHECK(auth.cloud_available());
+    CHECK(!auth.cloud_region_unavailable());
+    CHECK_EQ(auth.cloud().offering, std::string("xgpuweb"));
+    bool saw_cloud = false, saw_xhome = false;
+    for (const auto &req : g_http.requests) {
+        if (req.url == "https://xhome.gssv-play-prod.xboxlive.com/v2/login/user") saw_xhome = true;
+        if (cloud_login_url(req.url)) {
+            saw_cloud = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr);
+            if (ff) CHECK_EQ(*ff, std::string("143.244.47.65"));
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(saw_cloud);
+    CHECK(!saw_xhome);
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"us\"") != std::string::npos);
+}
+
+static void test_region_bypass_header_scope_and_country_switch() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    auth.set_region_bypass("us");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(auth.cloud_available());
+    PlayerProfile p = auth.profile();
+    CHECK_EQ(p.gamertag, std::string("Modern#1234"));
+
+    bool saw_cloud = false, saw_xhome = false, saw_token = false, saw_xsts = false, saw_profile = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            saw_cloud = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr);
+            if (ff) CHECK_EQ(*ff, std::string("143.244.47.65"));
+            continue;
+        }
+        CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        if (req.url == "https://xhome.gssv-play-prod.xboxlive.com/v2/login/user") saw_xhome = true;
+        if (req.url.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos)
+            saw_token = true;
+        if (req.url == "https://xsts.auth.xboxlive.com/xsts/authorize") saw_xsts = true;
+        if (req.url.find("profile.xboxlive.com") != std::string::npos) saw_profile = true;
+    }
+    CHECK(saw_cloud);
+    CHECK(saw_xhome);
+    CHECK(saw_token);
+    CHECK(saw_xsts);
+    CHECK(saw_profile);
+
+    g_http.requests.clear();
+    auth.set_region_bypass("jp");
+    CHECK_EQ(auth.cloud().offering, std::string("xgpuweb"));
+    bool saw_jp = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            saw_jp = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr);
+            if (ff) CHECK_EQ(*ff, std::string("138.199.21.239"));
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(saw_jp);
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"jp\"") != std::string::npos);
+}
+
+static void test_region_bypass_defers_until_last_session_ends() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK(auth.cloud_available());
+    auth.begin_session();
+    auth.begin_session();
+    g_http.requests.clear();
+    auth.set_region_bypass("jp");
+    CHECK(auth.cloud_available());
+    CHECK_EQ(auth.cloud().gs_token, std::string("cloud-gs"));
+    CHECK(g_http.requests.empty());
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"off\"") != std::string::npos);
+
+    auth.end_session();
+    CHECK(auth.cloud_available());
+    CHECK_EQ(auth.cloud().gs_token, std::string("cloud-gs"));
+    CHECK(g_http.requests.empty());
+
+    auth.end_session();
+    CHECK(!auth.cloud_available());
+    CHECK(g_http.requests.empty());
+    auth.ensure_session();
+    CHECK(auth.cloud_available());
+    bool saw_jp = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            saw_jp = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == "138.199.21.239");
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(saw_jp);
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"jp\"") != std::string::npos);
+}
+
+static void test_region_bypass_deferred_header_survives_active_session() {
+    g_http = FakeHttp{};
+    g_http.cloud_duration = "0";  // force a fresh cloud offering login on each cloud() call
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    auth.set_region_bypass("us");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(auth.cloud_available());
+    auth.begin_session();
+    auth.begin_session();
+    auth.set_region_bypass("jp");
+
+    auto expect_chain = [&](const char *expected_ip) {
+        g_http.requests.clear();
+        CHECK_EQ(auth.cloud().offering, std::string("xgpuweb"));
+        bool saw_cloud = false;
+        for (const auto &req : g_http.requests) {
+            if (cloud_login_url(req.url)) {
+                saw_cloud = true;
+                const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+                CHECK(ff != nullptr && *ff == expected_ip);
+            } else {
+                CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+            }
+        }
+        CHECK(saw_cloud);
+    };
+    expect_chain("143.244.47.65");
+    auth.end_session();
+    expect_chain("143.244.47.65");
+    auth.end_session();
+    expect_chain("138.199.21.239");
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"jp\"") != std::string::npos);
+}
+
+static void test_region_bypass_unknown_and_off_send_no_header() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    auth.set_region_bypass("us");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    bool saw_us = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            saw_us = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == "143.244.47.65");
+        }
+    }
+    CHECK(saw_us);
+
+    g_http.requests.clear();
+    auth.set_region_bypass("not-a-country");
+    CHECK(!auth.cloud_available());
+    auth.cloud();
+    bool saw_unknown_cloud = false;
+    for (const auto &req : g_http.requests) {
+        CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        if (cloud_login_url(req.url)) saw_unknown_cloud = true;
+    }
+    CHECK(saw_unknown_cloud);
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"off\"") != std::string::npos);
+
+    g_http.requests.clear();
+    auth.set_region_bypass("us");
+    auth.cloud();
+    CHECK(has_forwarded_header());
+    g_http.requests.clear();
+    auth.set_region_bypass("");
+    auth.cloud();
+    CHECK(!has_forwarded_header());
+    g_http.requests.clear();
+    auth.set_region_bypass("us");
+    auth.cloud();
+    CHECK(has_forwarded_header());
+    g_http.requests.clear();
+    auth.set_region_bypass("off");
+    auth.cloud();
+    CHECK(!has_forwarded_header());
+}
+
+static void test_region_bypass_deferred_after_cloud_denial() {
+    g_http = FakeHttp{};
+    g_http.cloud_denied = true;
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(!auth.cloud_available());
+    CHECK(auth.cloud_region_unavailable());
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"off\"") != std::string::npos);
+
+    auth.begin_session();
+    g_http.requests.clear();
+    auth.set_region_bypass("us");
+    CHECK(!auth.cloud_available());
+    CHECK(auth.cloud_region_unavailable());
+    CHECK(g_http.requests.empty());
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"off\"") != std::string::npos);
+
+    // The stale denial short-circuits without retrying the off-bypass cloud login.
+    auth.ensure_session();
+    CHECK(!auth.cloud_available());
+    CHECK(auth.cloud_region_unavailable());
+    bool saw_off_cloud_login = false;
+    for (const auto &req : g_http.requests)
+        if (cloud_login_url(req.url)) saw_off_cloud_login = true;
+    CHECK(!saw_off_cloud_login);
+
+    g_http.cloud_denied = false;
+    g_http.requests.clear();
+    auth.end_session();
+    CHECK(!auth.cloud_available());
+    CHECK(g_http.requests.empty());
+    auth.ensure_session();
+    CHECK(auth.cloud_available());
+    CHECK(!auth.cloud_region_unavailable());
+    CHECK_EQ(auth.cloud().offering, std::string("xgpuweb"));
+    bool saw_cloud = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            saw_cloud = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr);
+            if (ff) CHECK_EQ(*ff, std::string("143.244.47.65"));
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(saw_cloud);
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"us\"") != std::string::npos);
+}
+
+static void test_region_bypass_all_settings_codes_send_ip() {
+    const std::pair<const char *, const char *> expected[] = {
+        {"br", "169.150.198.66"}, {"jp", "138.199.21.239"}, {"kr", "121.125.60.151"},
+        {"pl", "45.134.212.66"},  {"us", "143.244.47.65"},
+    };
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    int covered = 0;
+    for (int i = 0; i < SettingsState::kRegionBypassCount; i++) {
+        const std::string code = SettingsState::kRegionBypassCodes[i];
+        if (code == "off") continue;
+        const char *want = nullptr;
+        for (const auto &entry : expected)
+            if (code == entry.first) want = entry.second;
+        CHECK(want != nullptr);
+        g_http.requests.clear();
+        auth.set_region_bypass(code);
+        CHECK(!auth.cloud_available());
+        CHECK_EQ(auth.cloud().offering, std::string("xgpuweb"));
+        bool saw_cloud = false;
+        for (const auto &req : g_http.requests) {
+            if (cloud_login_url(req.url)) {
+                saw_cloud = true;
+                const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+                CHECK(ff != nullptr && !ff->empty());
+                if (ff && want) CHECK_EQ(*ff, std::string(want));
+            } else {
+                CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+            }
+        }
+        CHECK(saw_cloud);
+        covered++;
+    }
+    CHECK_EQ(covered, 5);
+}
+
+static void test_region_bypass_persistence_across_restart() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    auth.set_region_bypass("us");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    const std::string saved = storage.files["tokens.json"];
+    CHECK(saved.find("\"region_bypass\": \"us\"") != std::string::npos);
+    CHECK(saved.find("\"gsToken\": \"cloud-gs\"") != std::string::npos);
+
+    g_http.requests.clear();
+    Auth same(storage, "tokens.json");
+    same.set_region_bypass("us");
+    CHECK(same.cloud_available());
+    CHECK_EQ(same.cloud().gs_token, std::string("cloud-gs"));
+    CHECK(g_http.requests.empty());
+
+    Auth changed(storage, "tokens.json");
+    changed.set_region_bypass("jp");
+    CHECK(!changed.cloud_available());
+    changed.ensure_session();
+    CHECK(changed.cloud_available());
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"jp\"") != std::string::npos);
+
+    json legacy = json::parse(saved);
+    legacy.erase("region_bypass");
+    storage.files["tokens.json"] = legacy.dump(2);
+    g_http.requests.clear();
+    Auth legacy_auth(storage, "tokens.json");
+    legacy_auth.set_region_bypass("us");
+    CHECK(!legacy_auth.cloud_available());
+    legacy_auth.ensure_session();
+    CHECK(legacy_auth.cloud_available());
+    bool saw_cloud = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            saw_cloud = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == "143.244.47.65");
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(saw_cloud);
+    CHECK(storage.files["tokens.json"].find("\"region_bypass\": \"us\"") != std::string::npos);
+
+    // Legacy tokens.json without region_bypass loaded with requested off keeps cached cloud tokens.
+    json legacy_off = json::parse(saved);
+    legacy_off.erase("region_bypass");
+    storage.files["tokens.json"] = legacy_off.dump(2);
+    g_http.requests.clear();
+    Auth off_auth(storage, "tokens.json");
+    off_auth.set_region_bypass("off");
+    CHECK(off_auth.cloud_available());
+    CHECK_EQ(off_auth.cloud().gs_token, std::string("cloud-gs"));
+    CHECK(g_http.requests.empty());
+}
+
+static void test_region_bypass_scoped_accounts_stay_isolated() {
+    g_http = FakeHttp{};
+    fake::StoragePort root;
+    storage::ScopedStoragePort scoped(root, "alice");
+    Auth auth(scoped, "tokens.json");
+    auth.set_region_bypass("us");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(auth.cloud_available());
+    const std::string alice_saved = root.files["accounts/alice/tokens.json"];
+    CHECK(alice_saved.find("\"region_bypass\": \"us\"") != std::string::npos);
+
+    // Switching to an empty account slot applies the device-wide setting before sign-in.
+    scoped.set_account_id("bob");
+    auth.reload();
+    auth.set_region_bypass("jp");
+    g_http.requests.clear();
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    bool bob_saw_jp = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            bob_saw_jp = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == "138.199.21.239");
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(bob_saw_jp);
+    const std::string bob_saved = root.files["accounts/bob/tokens.json"];
+    CHECK(bob_saved.find("\"region_bypass\": \"jp\"") != std::string::npos);
+    CHECK(root.files["accounts/alice/tokens.json"] == alice_saved);
+
+    // Returning to Alice drops her cached us cloud tokens when the device-wide setting is jp.
+    scoped.set_account_id("alice");
+    auth.reload();
+    CHECK(auth.cloud_available());
+    CHECK_EQ(auth.cloud().gs_token, std::string("cloud-gs"));
+    auth.set_region_bypass("jp");
+    CHECK(!auth.cloud_available());
+    g_http.requests.clear();
+    auth.ensure_session();
+    CHECK(auth.cloud_available());
+    bool alice_saw_jp = false;
+    for (const auto &req : g_http.requests) {
+        if (cloud_login_url(req.url)) {
+            alice_saw_jp = true;
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == "138.199.21.239");
+        } else {
+            CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+        }
+    }
+    CHECK(alice_saw_jp);
+    CHECK(root.files["accounts/alice/tokens.json"].find("\"region_bypass\": \"jp\"") != std::string::npos);
+    CHECK(root.files["accounts/bob/tokens.json"] == bob_saved);
+}
+
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     test_auth_reload_switches_scoped_accounts();
+    test_region_bypass_default_off_has_no_header();
+    test_region_bypass_unlocks_cloud_after_region_denial();
+    test_region_bypass_header_scope_and_country_switch();
+    test_region_bypass_defers_until_last_session_ends();
+    test_region_bypass_deferred_after_cloud_denial();
+    test_region_bypass_all_settings_codes_send_ip();
+    test_region_bypass_deferred_header_survives_active_session();
+    test_region_bypass_unknown_and_off_send_no_header();
+    test_region_bypass_persistence_across_restart();
+    test_region_bypass_scoped_accounts_stay_isolated();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -81,6 +81,12 @@ int read_text_scale(const json &j) {
     return 0;
 }
 
+std::string normalize_region_bypass(const std::string &code) {
+    for (int i = 0; i < SettingsState::kRegionBypassCount; i++)
+        if (code == SettingsState::kRegionBypassCodes[i]) return code;
+    return "off";
+}
+
 }  // namespace
 
 void load_settings_text(const std::string &text, SettingsState &state) {
@@ -129,6 +135,10 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
     state.library_sort = read_library_sort(j);
     state.region = j.value("cloud_region", "");
+    std::string bypass = "off";
+    if (auto it = j.find("region_bypass"); it != j.end() && it->is_string())
+        bypass = it->get<std::string>();
+    state.region_bypass = normalize_region_bypass(bypass);
 }
 
 std::string save_settings_text(const SettingsState &state) {
@@ -150,7 +160,8 @@ std::string save_settings_text(const SettingsState &state) {
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
                 {"library_sort", SettingsState::kLibrarySortCodes[std::clamp(state.library_sort, 0, SettingsState::kLibrarySortCount - 1)]},
-                {"cloud_region", state.region}}
+                {"cloud_region", state.region},
+                {"region_bypass", normalize_region_bypass(state.region_bypass)}}
         .dump(2);
 }
 

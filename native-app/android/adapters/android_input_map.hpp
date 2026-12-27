@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 #include "core/domain/input.hpp"
 
@@ -78,5 +79,10 @@ bool is_android_stream_menu_keycode(int android_keycode);
 
 // PlayStation controller prompt glyph heuristic from controller name.
 bool looks_playstation(std::string_view name);
+
+// SDL2 GameController mapping overrides registered at AndroidGamepadPort::start().
+// Fixes SDL2 2.30.12 Android <= 11 Generic.kl DualSense (and DualSense Edge) face-button
+// scrambling without altering Android 12+ ffff3f00 mappings.
+std::vector<const char *> android_controller_mapping_overrides();
 
 }  // namespace xs::android

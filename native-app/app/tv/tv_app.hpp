@@ -46,9 +46,12 @@
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/protocol/update/update_client.hpp"
 #include "adapters/input/controller/controller_input_router.hpp"
+#include "adapters/storage/file/account_roster_store.hpp"
 #include "adapters/storage/file/favorites_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
+#include "adapters/storage/file/scoped_storage.hpp"
 #include "adapters/storage/file/settings_store.hpp"
+#include "core/application/account_roster_policy.hpp"
 #include "core/application/art_lookahead.hpp"
 #include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
@@ -105,7 +108,8 @@ public:
         ports::ConsoleControlPort &console_control, application::SignInUseCase &sign_in,
         application::CatalogUseCase &catalog,
         application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter,
-        ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http,
+        ports::StoragePort &storage, storage::ScopedStoragePort &account_storage, ports::ClockPort &clock,
+        ports::WindowPort &window, ports::HttpPort &http,
         ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui,
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
         std::string platform_release, std::string current_version, ports::SocialPort *social = nullptr);
@@ -230,7 +234,15 @@ private:
     void clear_library_query_locked();
     void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
     void activate_guide_locked(int f, std::unique_lock<std::mutex> &lock);
-    void activate_profile_locked(int row, std::unique_lock<std::mutex> &lock);
+    void activate_profile_item_locked(const application::ProfileRowItem &item, std::unique_lock<std::mutex> &lock);
+    void sync_shell_accounts_locked();
+    void record_active_account_profile(const PlayerProfile &p);
+    void switch_account(std::string target_id);
+    void start_add_account();
+    void cancel_add_account();
+    void finish_add_account_cancel();
+    void job_add_account();
+    void reset_account_views_and_art();
     bool shell_animating_locked(Screen s, double t) const;
     void sync_motion_tier_locked();
     int64_t toast_remaining_ms_locked() const;
@@ -311,6 +323,9 @@ private:
     std::string effective_locale() const;
     StreamOptions make_stream_options(bool console);
     void job_home();
+    void load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
+                                     std::chrono::steady_clock::time_point startup_started,
+                                     long long cache_read_ms, uint32_t job_epoch);
     void job_startup_refresh(std::chrono::steady_clock::time_point startup_started, std::string cached_picture_url,
                              uint32_t background_epoch);
     void job_fetch_avatar(std::string picture_url, uint32_t background_epoch);
@@ -365,6 +380,7 @@ private:
     application::SessionUseCase &session_use_case_;
     StreamSessionAdapter &stream_adapter_;
     ports::StoragePort &storage_;
+    storage::ScopedStoragePort &account_storage_;
     ports::ClockPort &clock_;
     ports::WindowPort &window_;
     ports::HttpPort &http_;
@@ -445,6 +461,11 @@ private:
     std::vector<GameId> favorite_order_;
     std::unordered_set<GameId> favorites_;
     uint64_t favorites_version_ = 0;
+    AccountRoster roster_;
+    std::atomic<bool> add_account_active_{false};
+    std::string add_account_prev_id_;
+    std::string add_account_staging_id_;
+    std::atomic<bool> clear_art_textures_pending_{false};
     std::vector<Console> consoles_;
     screens::PairState pair_state_;
     Screen settings_return_screen_ = Screen::Home;

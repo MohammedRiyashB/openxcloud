@@ -22,7 +22,9 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/social_client.hpp"
+#include "adapters/storage/file/account_roster_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
+#include "adapters/storage/file/scoped_storage.hpp"
 #include "adapters/transport/webrtc/audio_decoder.hpp"
 #include "adapters/transport/webrtc/stream_session_adapter.hpp"
 #include "adapters/ui/sdl/screens.hpp"
@@ -258,8 +260,16 @@ int main(int argc, char *argv[]) {
     SS4S_PlayerSetWaitAudioVideoReady(player, true);
     int ret = 0;
     {
+        PosixClock clock;
         storage::FileStorage storage(home + "/conf");
-        Auth auth(storage, "tokens.json");
+        storage::AccountRosterStore roster_store(storage);
+        const AccountRoster initial_roster =
+            roster_store.load_or_migrate(static_cast<int64_t>(clock.unix_seconds()));
+        std::string initial_account_id = initial_roster.active_id;
+        if (!application::is_valid_account_id(initial_account_id))
+            initial_account_id = storage::kLegacyDefaultAccountId;
+        storage::ScopedStoragePort account_storage(storage, initial_account_id);
+        Auth auth(account_storage, "tokens.json");
         XboxAuthClient auth_client(auth);
         CurlHttpClient http_client;
         XboxCatalogClient catalog_client(http_client, auth_client);
@@ -274,7 +284,6 @@ int main(int argc, char *argv[]) {
         StreamSessionAdapter stream_adapter(auth_client, sink);
         application::SessionUseCase session_use_case(stream_adapter, stream_adapter, stream_adapter);
         update::HomebrewUpdateClient update_client(ca_bundle, update_channel());
-        PosixClock clock;
 
         ui::Ui ui(window.renderer(), {"/usr/share/fonts", home + "/fonts"});
         SDL_Texture *logo = nullptr;
@@ -304,9 +313,9 @@ int main(int argc, char *argv[]) {
         audio::BootChimePlayer boot_chime;
         EvdevGamepadPort gamepads;
         App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
-                session_use_case, stream_adapter, storage, clock, window, http_client, artwork_client, sink,
-                update_client, ui, diagnostics.get(), virtual_input.get(), release, std::string(XC_APP_VERSION),
-                &social_client);
+                session_use_case, stream_adapter, storage, account_storage, clock, window, http_client,
+                artwork_client, sink, update_client, ui, diagnostics.get(), virtual_input.get(), release,
+                std::string(XC_APP_VERSION), &social_client);
         app_ptr = &app;
         app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
                                  [&boot_chime] { return boot_chime.try_play(); },

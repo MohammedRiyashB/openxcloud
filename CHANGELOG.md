@@ -10,6 +10,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Multi-account household profile switcher in the Profile overlay supporting up to 8 saved
+  accounts with 2-click switching from Home, `Add account` device-code sign-in with Back
+  cancellation and gamertag deduplication, isolated per-account tokens, startup cache and
+  favorites under `conf/accounts/<id>/`, crash-safe legacy single-account migration with zero
+  sign-out on upgrade, active-stream switch guard, and shared device-wide `settings.json`.
 - Favorites / pinned games and Library sorting (`Default`, `A-Z`, `Recently added`,
   `Favorites first`) with atomic `favorites.json` persistence, a `Favorite` / `Favorited`
   toggle with toast confirmation on Game Detail, a `Favorites` filter pill and `Sort`

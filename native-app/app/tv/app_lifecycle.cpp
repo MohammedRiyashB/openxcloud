@@ -34,7 +34,8 @@ int64_t remaining_ms(std::chrono::steady_clock::time_point due,
 App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, ports::AuthPort &auth,
          ports::ConsoleControlPort &console_control, application::SignInUseCase &sign_in,
          application::CatalogUseCase &catalog, application::SessionUseCase &session_use_case,
-         StreamSessionAdapter &stream_adapter, ports::StoragePort &storage, ports::ClockPort &clock,
+         StreamSessionAdapter &stream_adapter, ports::StoragePort &storage,
+         storage::ScopedStoragePort &account_storage, ports::ClockPort &clock,
          ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink,
          ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics,
          VirtualInputSource *virtual_input, std::string platform_release, std::string current_version,
@@ -42,7 +43,8 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
         : platform_(platform), gamepads_(gamepads), auth_(auth), console_control_(console_control),
           sign_in_(sign_in), catalog_(catalog),
           session_use_case_(session_use_case),
-          stream_adapter_(stream_adapter), storage_(storage), clock_(clock), window_(window), http_(http),
+          stream_adapter_(stream_adapter), storage_(storage), account_storage_(account_storage),
+          clock_(clock), window_(window), http_(http),
           sink_(sink), update_port_(update_port), social_(social), ui_(ui), diagnostics_(diagnostics),
           virtual_input_(virtual_input), platform_release_(std::move(platform_release)),
           current_version_(std::move(current_version)),
@@ -61,6 +63,24 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     guide_thread_ = std::thread([this] { guide_timer_loop(); });
     settings_.load(storage_);
     library_.sort = clamp_library_sort(settings_.library_sort);
+    {
+        storage::AccountRosterStore roster_store(storage_);
+        roster_ = roster_store.load();
+        if (!roster_.active_id.empty()) {
+            account_storage_.set_account_id(roster_.active_id);
+        }
+        sync_shell_accounts_locked();
+#if !defined(XC_PREVIEW_BUILD) || !XC_PREVIEW_BUILD
+        if (diagnostics_) {
+            std::vector<std::string> terms;
+            for (const auto &acct : roster_.accounts) {
+                if (!acct.gamertag.empty()) terms.push_back(acct.gamertag);
+                if (!acct.display_name.empty()) terms.push_back(acct.display_name);
+            }
+            if (!terms.empty()) diagnostics_->add_private_terms(terms);
+        }
+#endif
+    }
     load_favorites_locked();
     auth_.set_preferred_region(settings_.region);
     last_refresh_ms_ = clock_.monotonic_ms();
@@ -1136,6 +1156,15 @@ void App::shutdown() {
             stop_startup_background();
         },
         [] {});
+    if (add_account_active_.exchange(false, std::memory_order_acq_rel)) {
+        std::string staging_id;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            staging_id = std::move(add_account_staging_id_);
+            add_account_prev_id_.clear();
+        }
+        if (!staging_id.empty()) storage::AccountRosterStore::purge_account_files(storage_, staging_id);
+    }
     update_port_.cancel();
     if (update_thread_.joinable()) update_thread_.join();
     if (browser_thread_.joinable()) browser_thread_.join();
@@ -1351,7 +1380,13 @@ void App::on_key(UiAction k) {
             break;
         }
         case Screen::SignIn:
-            if (k == UiAction::Back || k == UiAction::Exit) quit_ = true;
+            if (k == UiAction::Back || k == UiAction::Exit) {
+                if (add_account_active_.load(std::memory_order_acquire)) {
+                    cancel_add_account();
+                } else {
+                    quit_ = true;
+                }
+            }
             break;
         case Screen::Busy:
             if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {

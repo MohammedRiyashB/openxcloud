@@ -23,6 +23,8 @@ public:
     virtual Result<AuthSession> restore_session() = 0;
     virtual Result<PlayerProfile> profile() = 0;
     virtual void sign_out() = 0;
+    // Clears in-memory credentials and reloads the persisted session for the current storage scope.
+    virtual void reload_session() {}
     // False when the account/region can only use Remote Play (xHome) without Cloud Gaming.
     virtual bool cloud_available() const { return true; }
     // True only when Cloud Gaming is confirmed unavailable for this account's region.

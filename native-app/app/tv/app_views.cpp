@@ -329,9 +329,25 @@ void App::open_guide_overlay_locked() {
 }
 
 void App::open_profile_overlay_locked() {
+    sync_shell_accounts_locked();
     shell_.overlay = screens::Overlay::Profile;
-    shell_.overlay_focus = screens::profile_focus::kConsoles;
+    shell_.profile_account_scroll = 0;
+    shell_.overlay_focus = 0;
     shell_.header_focused = false;
+}
+
+void App::sync_shell_accounts_locked() {
+    shell_.other_accounts.clear();
+    const auto others = application::other_accounts_sorted(roster_);
+    shell_.other_accounts.reserve(others.size());
+    for (const auto &acct : others) {
+        shell_.other_accounts.push_back({acct.id, acct.gamertag, acct.display_name});
+    }
+    shell_.can_add_account = roster_.accounts.size() < kMaxSavedAccounts;
+    const auto win = application::profile_switch_account_window(
+        shell_.overlay_focus, shell_.profile_account_scroll,
+        static_cast<int>(shell_.other_accounts.size()));
+    shell_.profile_account_scroll = win.start;
 }
 
 void App::open_home_locked() {
@@ -424,7 +440,7 @@ void App::close_settings_locked() {
 }
 
 void App::load_favorites_locked() {
-    storage::FavoritesStore store(storage_);
+    storage::FavoritesStore store(account_storage_);
     favorite_order_ = store.load();
     favorites_.clear();
     favorites_.insert(favorite_order_.begin(), favorite_order_.end());
@@ -437,7 +453,7 @@ bool App::toggle_favorite_locked(const GameId &id) {
     favorites_.clear();
     favorites_.insert(favorite_order_.begin(), favorite_order_.end());
     favorites_version_++;
-    storage::FavoritesStore store(storage_);
+    storage::FavoritesStore store(account_storage_);
     store.save(favorite_order_);
     if (detail_game_.id == id) detail_.tile.favorite = added;
     rebuild_home_tiles_locked();

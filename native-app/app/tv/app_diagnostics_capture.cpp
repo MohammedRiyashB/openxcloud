@@ -125,8 +125,8 @@ void App::capture_pending_ui_screenshot(App::Screen screen) {
         }
         if (shell_screen && shell_.overlay == screens::Overlay::Profile) {
             const int px = ui_.width() - ui::tok::kProfileRight - ui::tok::kProfileW;
-            mask_pixel_rect(pixels, w, h, px, ui::tok::kProfileTop, ui::tok::kProfileW,
-                            ui::tok::kProfileMaskH);
+            const int ph = std::max(ui::tok::kProfileMaskH, ui_.height() - 2 * ui::tok::kProfileTop);
+            mask_pixel_rect(pixels, w, h, px, ui::tok::kProfileTop, ui::tok::kProfileW, ph);
         }
         note += "; account chip masked";
 #endif

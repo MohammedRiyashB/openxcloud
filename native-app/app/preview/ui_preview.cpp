@@ -334,21 +334,67 @@ int main(int argc, char *argv[]) {
         shots.push_back({"home-profile", [&] {
             screens::Shell sh = base_shell;
             sh.overlay = screens::Overlay::Profile;
-            sh.overlay_focus = screens::profile_focus::kSettings;
+            sh.overlay_focus = 3;  // Settings when single account + Add account
             screens::home(ui, base_home, sh);
+        }});
+        shots.push_back({"home-profile-multi", [&] {
+            screens::Shell sh = base_shell;
+            sh.other_accounts = {
+                {"player-two", "AlexRiver", "Alex River"},
+                {"player-three", "SamK#4821", "Sam K"},
+                {"player-four", "GuestPlayer", "Guest Player"},
+            };
+            sh.overlay = screens::Overlay::Profile;
+            sh.overlay_focus = 0;  // First switchable household account
+            screens::home(ui, base_home, sh);
+        }});
+        shots.push_back({"home-profile-multi-scroll-de", [&] {
+            i18n::set_language("de");
+            screens::Shell sh = base_shell;
+            sh.other_accounts = {
+                {"acct-1", "HouseholdMemberOne#1001", "Household Member One"},
+                {"acct-2", "PlayerTwoLongGamertag#2002", "Player Two"},
+                {"acct-3", "LivingRoomGuest#3003", "Living Room Guest"},
+                {"acct-4", "FamilyProfileFour", "Family Profile Four"},
+                {"acct-5", "KidsAccountFive", "Kids Account Five"},
+            };
+            sh.overlay = screens::Overlay::Profile;
+            sh.overlay_focus = 0;
+            screens::home(ui, base_home, sh);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"home-profile-multi-ru", [&] {
+            i18n::set_language("ru");
+            screens::Shell sh = base_shell;
+            sh.other_accounts = {
+                {"acct-1", "PlayerTwo", "Player Two"},
+                {"acct-2", "PlayerThree", "Player Three"},
+            };
+            sh.overlay = screens::Overlay::Profile;
+            sh.overlay_focus = 2;  // Add account
+            screens::home(ui, base_home, sh);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"signin-add-account", [&] {
+            screens::SignIn s;
+            s.uri = "https://www.microsoft.com/link";
+            s.code = "ABCD-EFGH";
+            s.seconds_left = 742;
+            s.can_cancel = true;
+            screens::sign_in(ui, s, 0.25);
         }});
         shots.push_back({"home-profile-long", [&] {
             screens::Shell sh = base_shell;
             sh.gamertag = "VeryLongGamertagThatNeedsEllipsis#123456";
             sh.display_name = "A Very Long Display Name That Must Fit Without Overflow";
             sh.overlay = screens::Overlay::Profile;
-            sh.overlay_focus = screens::profile_focus::kSearch;
+            sh.overlay_focus = 4;  // Search
             screens::home(ui, base_home, sh);
         }});
         shots.push_back({"home-profile-signout", [&] {
             screens::Shell sh = base_shell;
             sh.overlay = screens::Overlay::Profile;
-            sh.overlay_focus = screens::profile_focus::kSignOut;
+            sh.overlay_focus = 5;  // Sign out
             sh.confirm = screens::kConfirmSignOut;
             sh.dialog_focus = 1;
             screens::home(ui, base_home, sh);

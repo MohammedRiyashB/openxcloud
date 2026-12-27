@@ -42,6 +42,14 @@ compile favorites -I . -I core \
     tests/test_favorites.cpp \
     adapters/storage/file/favorites_store.cpp \
     adapters/storage/file/settings_store.cpp
+compile account-roster -I . -I core \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_account_roster.cpp \
+    adapters/storage/file/account_roster_store.cpp \
+    adapters/storage/file/atomic_file.cpp \
+    adapters/storage/file/favorites_store.cpp \
+    adapters/storage/file/file_storage.cpp \
+    adapters/storage/file/startup_cache_store.cpp
 compile media-sink -I . -I core -I third_party/ss4s/include -pthread \
     tests/test_media_sink.cpp
 compile network -I . -I core \
@@ -173,6 +181,7 @@ run_test model
 run_test application
 run_test startup-cache
 run_test favorites
+run_test account-roster
 run_test media-sink
 run_test network
 run_test media-queue

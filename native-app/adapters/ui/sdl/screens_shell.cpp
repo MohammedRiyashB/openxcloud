@@ -508,71 +508,145 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     if (hov_close) ui.rounded(close_x, close_y, cs, cs, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + cs / 2, close_y + cs / 2, 24, hov_close ? kText : muted_color(ui));
 
-    // Centered 96x96 circular avatar + online dot
-    const int av = 96;
+    // Centered 84x84 circular avatar + online dot
+    const int av = 84;
     const int ax = cx - av / 2;
-    const int ay = py + 68;
+    const int ay = py + 44;
     if (sh.avatar) {
         ui.image_cover(sh.avatar, ax, ay, av, av);
     } else {
         ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
-        ui.icon(Icon::User, cx, ay + av / 2, 56, kText);
+        ui.icon(Icon::User, cx, ay + av / 2, 48, kText);
     }
-    ui.rounded(ax + av - 22, ay + av - 22, 22, 22, 11, kElevation2);
-    ui.rounded(ax + av - 18, ay + av - 18, 14, 14, 7, kAccentBright);
+    ui.rounded(ax + av - 20, ay + av - 20, 20, 20, 10, kElevation2);
+    ui.rounded(ax + av - 16, ay + av - 16, 12, 12, 6, kAccentBright);
 
     // Centered Gamertag
-    fit_optional(ui, sh.gamertag, "Player", cx, py + 184, kTypeSection, 20, pw - 56, kText, Weight::Bold,
+    fit_optional(ui, sh.gamertag, "Player", cx, py + 142, kTypeSection, 20, pw - 56, kText, Weight::Bold,
                  Align::Center);
 
     // Centered tier / status pill
-    const int pill_w = 220, pill_h = 38;
-    const int pill_x = cx - pill_w / 2, pill_y = py + 234;
+    const int pill_w = 200, pill_h = 34;
+    const int pill_x = cx - pill_w / 2, pill_y = py + 188;
     ui.rounded(pill_x, pill_y, pill_w, pill_h, kRadiusPill, alpha(kAccentCta, 52));
     ui.rounded_outline(pill_x, pill_y, pill_w, pill_h, kRadiusPill, 1, kAccentCta);
     const std::string tier_text = T("Online");
     ui.text_raw(tier_text, cx, vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold), kTypeCaption,
                 kAccentHighlight, Weight::Bold, Align::Center);
 
-    // Optional gamerscore sum from loaded achievements (or cloud/console summary)
+    // Optional gamerscore sum from loaded achievements (or display_name)
     int total_gs = 0;
     for (const auto &a : sh.social.achievements) total_gs += std::max(0, a.current_score);
     if (total_gs > 0) {
-        ui.text_raw(std::to_string(total_gs) + " G", cx, py + 288, kTypeMeta, muted_color(ui),
+        ui.text_raw(std::to_string(total_gs) + " G", cx, py + 232, kTypeMeta, muted_color(ui),
                     Weight::Bold, Align::Center);
     } else if (!sh.display_name.empty() && sh.display_name != sh.gamertag) {
-        fit_text_raw(ui, sh.display_name, cx, py + 288, kTypeMeta, 15, pw - 56, muted_color(ui),
+        fit_text_raw(ui, sh.display_name, cx, py + 232, kTypeMeta, 15, pw - 56, muted_color(ui),
                      Weight::Regular, Align::Center);
     }
 
-    ui.fill(px + 28, py + 334, pw - 56, 1, kHairline);
+    ui.fill(px + 28, py + 270, pw - 56, 1, kHairline);
 
-    struct Row {
+    const auto rows = application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account);
+    const int other_n = static_cast<int>(sh.other_accounts.size());
+    const bool has_others = other_n > 0;
+    const int rx = px + kProfileRowInset;       // 1452
+    const int rw = pw - 2 * kProfileRowInset;   // 424
+    const int row_h = has_others ? 56 : 64;
+    const int row_gap = has_others ? 8 : 10;
+    const int focus = rows.empty() ? 0 : std::clamp(sh.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
+    int ry = py + 286;
+
+    // Household Account Switcher section (2-click switching from Home -> Profile -> account).
+    if (has_others) {
+        fit_text(ui, T("Switch account"), rx + 4, ry, kTypeCaption, 13, rw - 8, muted_color(ui),
+                 Weight::Bold);
+        ry += 34;
+        const auto win = application::profile_switch_account_window(
+            focus, sh.profile_account_scroll, other_n, application::kProfileMaxVisibleSwitchAccounts);
+        const bool show_scroll = other_n > application::kProfileMaxVisibleSwitchAccounts;
+        const int acct_w = show_scroll ? rw - 16 : rw;
+        const int list_top = ry;
+        for (int idx = win.start; idx < win.end; ++idx) {
+            const auto &acct = sh.other_accounts[static_cast<size_t>(idx)];
+            const application::ProfileRowItem item{application::ProfileRowKind::SwitchAccount, idx};
+            const bool f = focus == idx;
+            const bool hov = interactive && ui.hover(profile_hit_for_item(item), rx, ry, acct_w, row_h);
+            if (interactive) ds::action_row(ui, rx, ry, acct_w, row_h, kRadiusTile, f, hov);
+            else ui.rounded(rx, ry, acct_w, row_h, kRadiusTile, kCard);
+
+            const int av_sm = 36;
+            const int av_x = rx + 14;
+            const int av_y = ry + (row_h - av_sm) / 2;
+            ui.rounded(av_x, av_y, av_sm, av_sm, av_sm / 2, kAvatarBackdrop);
+            ui.icon(Icon::User, av_x + av_sm / 2, av_y + av_sm / 2, 22, kText);
+
+            const std::string &label = !acct.gamertag.empty()
+                                           ? acct.gamertag
+                                           : (!acct.display_name.empty() ? acct.display_name
+                                                                         : std::string(T("Player")));
+            fit_text_raw(ui, label, rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold), kTypeMeta,
+                         15, acct_w - 102, kText, Weight::Bold);
+            ui.icon(Icon::ChevronRight, rx + acct_w - 24, ry + row_h / 2, 20, muted_color(ui));
+            ry += row_h + row_gap;
+        }
+        if (show_scroll && win.end > win.start) {
+            const int sw = 4;
+            const int sx = rx + rw - sw;
+            const int vis = win.end - win.start;
+            const int track_h = std::max(40, vis * (row_h + row_gap) - row_gap);
+            const int max_scroll = std::max(1, other_n - vis);
+            const int thumb_h = std::max(28, track_h * vis / other_n);
+            const int thumb_y = list_top + (track_h - thumb_h) * win.start / max_scroll;
+            ui.rounded(sx, list_top, sw, track_h, sw / 2, alpha(kSurfaceHigh, 180));
+            ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+        }
+    }
+
+    if (sh.can_add_account) {
+        const application::ProfileRowItem add_item{application::ProfileRowKind::AddAccount, -1};
+        const int add_idx = application::find_profile_row_index(rows, application::ProfileRowKind::AddAccount);
+        const bool f = focus == add_idx;
+        const bool hov = interactive && ui.hover(profile_hit_for_item(add_item), rx, ry, rw, row_h);
+        if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
+        else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
+        ui.icon(Icon::Plus, rx + 32, ry + row_h / 2, 24, kAccentHighlight);
+        fit_text(ui, T("Add account"), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
+                 kTypeMeta, 15, rw - 102, kText, Weight::Bold);
+        ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
+        ry += row_h + row_gap;
+    }
+
+    if (has_others || sh.can_add_account) {
+        ui.fill(px + 28, ry + 3, pw - 56, 1, kHairline);
+        ry += 14;
+    }
+
+    struct ActionSpec {
+        application::ProfileRowKind kind;
         Icon icon;
         const char *label;
+        bool danger;
     };
-    const Row rows[profile_focus::kCount] = {
-        {Icon::Console, "My consoles"},
-        {Icon::Controller, "Controllers"},
-        {Icon::Settings, "Settings"},
-        {Icon::Search, "Search"},
-        {Icon::SignOut, "Sign out"},
+    const ActionSpec actions[5] = {
+        {application::ProfileRowKind::Consoles, Icon::Console, "My consoles", false},
+        {application::ProfileRowKind::Controllers, Icon::Controller, "Controllers", false},
+        {application::ProfileRowKind::Settings, Icon::Settings, "Settings", false},
+        {application::ProfileRowKind::Search, Icon::Search, "Search", false},
+        {application::ProfileRowKind::SignOut, Icon::SignOut, has_others ? "Remove account" : "Sign out", true},
     };
-    const int rx = px + kProfileRowInset;  // 1452
-    const int rw = pw - 2 * kProfileRowInset;  // 424
-    const int rows_y = py + kProfileHeaderH;   // 372
-    const int focus = std::clamp(sh.overlay_focus, 0, profile_focus::kCount - 1);
-    for (int i = 0; i < profile_focus::kCount; i++) {
-        const int ry = rows_y + i * (kProfileRowH + kProfileRowGap);
-        const bool f = focus == i;
-        const bool hov = interactive && ui.hover(hit::kProfileRowBase + i, rx, ry, rw, kProfileRowH);
-        if (interactive) ds::action_row(ui, rx, ry, rw, kProfileRowH, kRadiusTile, f, hov);
-        else ui.rounded(rx, ry, rw, kProfileRowH, kRadiusTile, kCard);
-        const bool danger = i == profile_focus::kSignOut;
-        ui.icon(rows[i].icon, rx + 33, ry + kProfileRowH / 2, 26, danger ? kDanger : kText);
-        fit_text(ui, T(rows[i].label), rx + 62, vcenter(ui, ry, kProfileRowH, kTypeMeta, Weight::Bold),
-                 kTypeMeta, 16, rw - 104, kText, Weight::Bold);
-        ui.icon(Icon::ChevronRight, rx + rw - 27, ry + kProfileRowH / 2, 22, muted_color(ui));
+    for (const auto &act : actions) {
+        const application::ProfileRowItem item{act.kind, -1};
+        const int row_idx = application::find_profile_row_index(rows, act.kind);
+        const bool f = focus == row_idx;
+        const bool hov = interactive && ui.hover(profile_hit_for_item(item), rx, ry, rw, row_h);
+        if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
+        else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
+        ui.icon(act.icon, rx + 32, ry + row_h / 2, 24, act.danger ? kDanger : kText);
+        fit_text(ui, T(act.label), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
+                 kTypeMeta, 15, rw - 102, kText, Weight::Bold);
+        ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
+        ry += row_h + row_gap;
     }
 }
 
@@ -592,6 +666,10 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
             const char *body = sh.confirm_session ? "This ends your stream and closes the app."
                                                   : "Close OpenXCloud and return to your TV.";
             draw_confirm_modal(ui, "Quit app?", body, "Quit", sh.dialog_focus, Icon::Power, true);
+        } else if (!sh.other_accounts.empty()) {
+            draw_confirm_modal(ui, "Remove account?",
+                               "This TV will remove this account and switch to another saved account.",
+                               "Remove", sh.dialog_focus, Icon::SignOut, true);
         } else {
             draw_confirm_modal(ui, "Sign out?", "This TV will forget your account.", "Sign out", sh.dialog_focus,
                                Icon::SignOut, true);

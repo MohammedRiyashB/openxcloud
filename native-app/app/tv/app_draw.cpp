@@ -11,6 +11,10 @@ void App::draw(App::Screen screen, double t) {
     }
     if (after_cancel_ && job_finished_) {
         after_cancel_ = false;
+        if (add_account_active_.load(std::memory_order_acquire)) {
+            finish_add_account_cancel();
+            return;
+        }
         application::cancel_background_and_join(
             [this] { begin_background_join(); },
             [this] { finish_worker(); },
@@ -221,6 +225,21 @@ void App::draw(App::Screen screen, double t) {
     }
     const int toast_height = screens::toast_overlay_height(ui_, toast_messages, pip_active);
     std::string pip_title = stream_desc_;
+    if (clear_art_textures_pending_.exchange(false, std::memory_order_acq_rel)) {
+        prev_hero_tex_ = nullptr;
+        cur_hero_tex_ = nullptr;
+        home_.prev_hero_art = nullptr;
+        home_.hero_blend = 1.0f;
+        motion_.reset_for_streaming();
+        for (auto &[k, tex] : art_tex_) {
+            if (tex) SDL_DestroyTexture(tex);
+        }
+        art_tex_.clear();
+        art_order_.clear();
+        refresh_art_pointers_locked();
+        art_hash_valid_ = false;
+        art_req_dirty_.store(true, std::memory_order_release);
+    }
     if (avatar_dirty_) {
         std::string bytes = avatar_bytes_;
         avatar_dirty_ = false;

@@ -79,6 +79,9 @@ public:
     // Forget the account: deletes the token file.
     void sign_out();
 
+    // Clears all in-memory tokens/claims and reloads tokens.json from the current storage scope.
+    void reload();
+
     // Returns a valid xCloud token (prefers xgpuweb, falls back to xgpuwebf2p). Throws on failure.
     const CloudToken &cloud();
 
@@ -165,6 +168,7 @@ public:
     Result<AuthSession> restore_session() override;
     Result<PlayerProfile> profile() override;
     void sign_out() override { auth_.sign_out(); }
+    void reload_session() override { auth_.reload(); }
     std::vector<std::string> cloud_regions() const override { return auth_.cloud_regions(); }
     std::string selected_cloud_region() const override { return auth_.selected_cloud_region(); }
     std::string selected_console_region() const override { return auth_.console_region(); }

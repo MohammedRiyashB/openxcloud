@@ -370,6 +370,10 @@ static void test_wait_time_and_queue() {
     CHECK_EQ(format_wait_time(json{{"estimatedAllocationTimeInSeconds", 20},
                                    {"estimatedProvisioningTimeInSeconds", 10}}),
              std::string("Estimated wait: ~30 s"));
+    CHECK_EQ(format_wait_time(json{{"estimatedTotalWaitTimeInSeconds", 3}}),
+             std::string("Estimated wait: < 1 min"));
+    CHECK_EQ(format_wait_time(json{{"waitingTimes", {{"estimatedTotalWaitTimeInSeconds", 125}}}}),
+             std::string("Estimated wait: ~3 min"));
     CHECK_EQ(format_wait_time(json{{"queuePosition", 7}}), std::string("Queue position 7"));
     CHECK_EQ(format_wait_time(json{{"estimatedTotalWaitTimeInSeconds", 0}}), std::string(""));
     CHECK_EQ(format_wait_time(nullptr), std::string(""));
@@ -382,6 +386,21 @@ static void test_wait_time_and_queue() {
     CHECK(d.find("queue position 3") != std::string::npos);
     CHECK(d.find("playtime remaining 60 min") != std::string::npos);
     CHECK_EQ(queue_detail(json{{"state", "WaitingForResources"}}), std::string(""));
+
+    // Session state polling captures waitTime / waitingTimes during both Queued and Provisioning phases.
+    {
+        const json queued_state = {{"state", "WaitingForResources"},
+                                   {"waitingTimes", {{"estimatedTotalWaitTimeInSeconds", 120}}}};
+        const SessionStatus qs = parse_session_status(queued_state, queued_state.dump());
+        CHECK(qs.phase == SessionPhase::Queued);
+        CHECK(qs.queue_detail.find("about 2 min") != std::string::npos);
+
+        const json prov_state = {{"state", "Provisioning"},
+                                 {"waitTime", {{"estimatedTotalWaitTimeInSeconds", 45}}}};
+        const SessionStatus ps = parse_session_status(prov_state, prov_state.dump());
+        CHECK(ps.phase == SessionPhase::Starting);
+        CHECK(ps.queue_detail.find("about 45 s") != std::string::npos);
+    }
 
     // Remaining playtime bounds: finite values clamp to INT_MAX; invalid/negative/NaN yield 0.
     CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", 1e20}}),

@@ -72,6 +72,9 @@ void App::resume_session() {
             stream_idle_kick_ = 0;
             drew_transparent_ = false;
             drew_stream_hint_ = false;
+            hud_sampler_.reset();
+            last_hud_draw_ms_ = 0;
+            drawn_hud_mode_ = 0;
             stream_started_ = {};
             drawn_toast_lines_.clear();
             stream_toast_lines_.clear();
@@ -822,19 +825,29 @@ StreamOptions App::make_stream_options(bool console) {
     opts.backend = sink_.video_backend();
     opts.receive_buffer_kib = static_cast<uint32_t>(std::max(0, platform_.receive_buffer_kib()));
     opts.on_status = [this](const std::string &text) {
-        std::lock_guard<std::mutex> lock(m_);
-        busy_detail_.clear();
-        busy_meta_.queue_detail.clear();
-        const std::string queue_prefix = "Waiting for a cloud server";
-        if (text.rfind(queue_prefix, 0) == 0) {
-            busy_title_ = "Waiting in queue\xE2\x80\xA6";
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            busy_detail_.clear();
             const std::string separator = " \xC2\xB7 ";
-            const size_t pos = text.find(separator);
-            if (pos != std::string::npos && pos + separator.size() < text.size())
-                busy_meta_.queue_detail = text.substr(pos + separator.size());
-        } else {
-            busy_title_ = text.empty() ? "Connecting stream" : text;
+            const std::string queue_prefix = "Waiting for a cloud server";
+            const std::string prov_prefix = "Provisioning your cloud session";
+            if (text.rfind(queue_prefix, 0) == 0) {
+                busy_title_ = "Waiting in queue\xE2\x80\xA6";
+                const size_t pos = text.find(separator);
+                if (pos != std::string::npos && pos + separator.size() < text.size())
+                    busy_meta_.queue_detail = text.substr(pos + separator.size());
+            } else if (text.rfind(prov_prefix, 0) == 0) {
+                busy_title_ = prov_prefix;
+                const size_t pos = text.find(separator);
+                if (pos != std::string::npos && pos + separator.size() < text.size())
+                    busy_meta_.queue_detail = text.substr(pos + separator.size());
+            } else {
+                busy_meta_.queue_detail.clear();
+                busy_title_ = text.empty() ? "Connecting stream" : text;
+            }
+            mark_ui_dirty();
         }
+        wake_ui();
     };
     opts.on_wake = [this] { on_session_wake(); };
     return opts;
@@ -1120,6 +1133,9 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     stream_toast_deadline_ms_ = -1;
     drew_stream_hint_ = false;
     drawn_toast_lines_.clear();
+    hud_sampler_.reset();
+    last_hud_draw_ms_ = 0;
+    drawn_hud_mode_ = 0;
     // Starting a stream suspends non-game shell background refresh.
     suspend_background_work();
     bool cancelled = false;
@@ -1194,23 +1210,37 @@ void App::job_connect_cloud(const Game &t) {
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     {
         std::lock_guard<std::mutex> lock(m_);
-        busy_title_ = "Finding a cloud console";
+        busy_title_ = "Starting cloud session";
         busy_detail_.clear();
         busy_meta_.queue_detail.clear();
         if (cancel_) throw Stream::Cancelled();
     }
-    auto wait = catalog_.wait_text(t.id);
-    if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
-    if (wait && !wait->empty()) {
-        std::lock_guard<std::mutex> lock(m_);
-        busy_title_ = "Waiting in queue\xE2\x80\xA6";
-        busy_meta_.queue_detail = *wait;
-        busy_detail_ = *wait;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        if (busy_meta_.queue_detail.empty()) busy_title_ = "Starting cloud session";
-    }
+    // Query /v1/waittime asynchronously so a slow or failing wait-time endpoint never stalls launch.
+    std::atomic<bool> wait_done{false};
+    std::thread wait_thread;
+    JoinGuard wait_join(wait_thread);
+    struct WaitCancelGuard {
+        std::atomic<bool> &done;
+        ~WaitCancelGuard() { done.store(true, std::memory_order_release); }
+    } wait_cancel{wait_done};
+    wait_thread = std::thread([this, game_id = t.id, &wait_done] {
+        http::CancelScope wait_cancel_scope([this, &wait_done] {
+            return wait_done.load(std::memory_order_acquire) ||
+                   cancel_.load(std::memory_order_acquire);
+        });
+        auto wait = catalog_.wait_text(game_id);
+        if (!wait || wait->empty() || wait_done.load(std::memory_order_acquire) ||
+            cancel_.load(std::memory_order_acquire))
+            return;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (screen_ == Screen::Busy && busy_meta_.queue_detail.empty()) {
+                busy_meta_.queue_detail = *wait;
+                mark_ui_dirty();
+            }
+        }
+        wake_ui();
+    });
     stream_adapter_.set_options(opts);
     stream_adapter_.set_rumble_callback([this](int index, const RumbleState &rumble) {
         if (rumble_atomic_.load(std::memory_order_acquire) == 0) return;
@@ -1221,6 +1251,7 @@ void App::job_connect_cloud(const Game &t) {
     config.prefer_ipv6 = opts.prefer_ipv6;
     config.max_kbps = opts.max_kbps;
     auto started = session_use_case_.start_cloud(t.id, config);
+    wait_done.store(true, std::memory_order_release);
     if (!started) {
         abort_started_session();
         if (started.error().code == "cancelled") throw Stream::Cancelled();
@@ -1457,6 +1488,9 @@ void App::stop_stream() {
     drew_transparent_ = false;
     drew_stream_hint_ = false;
     drew_idle_ = 0;
+    hud_sampler_.reset();
+    last_hud_draw_ms_ = 0;
+    drawn_hud_mode_ = 0;
     session_overlay_ = false;
     pip_live_ = false;
     pip_paused_ = false;

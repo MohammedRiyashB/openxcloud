@@ -9,6 +9,7 @@ namespace xs::application {
 
 constexpr int kFrameWaitDormantMs = 3600000;  // event-driven backstop (gameplay or static overlays)
 constexpr int kFrameWaitStreamMs = 250;       // visible idle-warning countdown refresh over a stream
+constexpr int kFrameWaitHudMs = 1000;         // periodic live performance HUD refresh (1 Hz)
 constexpr int kFrameWaitAnimatedMs = 16;      // spinner/countdown cadence
 constexpr int kFrameWaitIdleMs = 100;         // static shell screen housekeeping
 
@@ -69,6 +70,15 @@ inline bool service_frame_turn(const QuitFn &quit, DrainFn &&drain, FrameFn &&fr
     if (quit()) return false;
     const bool keep_running = frame();
     return keep_running && !quit();
+}
+
+// Remaining ms until the next 1 Hz HUD refresh; <0 when HUD is off or suppressed.
+inline int64_t hud_next_deadline_ms(bool hud_visible, int64_t now_ms, int64_t last_draw_ms) {
+    if (!hud_visible) return -1;
+    if (last_draw_ms <= 0 || now_ms < last_draw_ms) return 0;
+    const int64_t elapsed = now_ms - last_draw_ms;
+    if (elapsed >= kFrameWaitHudMs) return 0;
+    return kFrameWaitHudMs - elapsed;
 }
 
 inline int frame_wait_ms(const FrameWaitInputs &in) {

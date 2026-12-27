@@ -60,6 +60,7 @@
 #include "core/application/session_use_case.hpp"
 #include "core/application/shell_focus.hpp"
 #include "core/application/social_enrichment.hpp"
+#include "core/application/stream_hud.hpp"
 #include "core/application/stream_profile.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
@@ -503,6 +504,10 @@ private:
     std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
     bool drew_transparent_ = false;
     int drew_idle_ = 0;
+    application::StreamHudSampler hud_sampler_;
+    int64_t last_hud_draw_ms_ = 0;
+    int drawn_hud_mode_ = 0;
+    bool region_refresh_pending_ = false;
     std::chrono::steady_clock::time_point last_stats_{};
     int64_t last_refresh_ms_ = 0;
     Settings settings_;
@@ -531,6 +536,7 @@ private:
     bool drew_stream_menu_ = false;
     int drawn_menu_focus_ = -1;
     bool drawn_menu_coop_ = false, drawn_menu_coop_pending_ = false;
+    int drawn_menu_hud_mode_ = -1;
     std::string drawn_menu_title_;
     bool drawn_menu_cloud_ = true;
     int drawn_menu_confirm_ = 0, drawn_menu_confirm_focus_ = 0;

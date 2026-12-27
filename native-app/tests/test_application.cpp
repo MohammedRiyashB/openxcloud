@@ -18,6 +18,7 @@
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/controller_input.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/stream_hud.hpp"
 #include "core/application/library_grid_layout.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/runtime_events.hpp"
@@ -2091,7 +2092,149 @@ static void test_spatial_navigation() {
     }
 }
 
+static void test_stream_hud_formatting_and_frame_deadline() {
+    using application::FrameWaitInputs;
+    using application::HudSeverity;
+    using application::StreamHudSampler;
+    using application::StreamHudView;
+    using application::format_stream_hud;
+    using application::frame_wait_ms;
+    using application::hud_next_deadline_ms;
+
+    // Off mode produces an empty hidden view.
+    StreamStats stats;
+    stats.delivered_resolution_valid = true;
+    stats.delivered_width = 1920;
+    stats.delivered_height = 1080;
+    stats.rtt_valid = true;
+    stats.rtt_ms = 24;
+    stats.video_bytes = 15000000;  // 15 MB over 10 s -> 12.0 Mbps
+    stats.video_frames = 600;
+    stats.window.packets = 500;
+    stats.window.arrival_packets = 500;
+    stats.window.loss_permille = 2;  // 0.2%
+    stats.window.jitter_ms = 3;
+    stats.video_feed.last_us = 3400;
+    stats.video_codec = "H.264 Main L4.2";
+    stats.region = "weu";
+    stats.backend = "ndl-webos5";
+
+    const StreamHudView off = format_stream_hud(stats, 10.0, 60.0, 0);
+    CHECK(!off.visible());
+    CHECK(off.primary.empty());
+    CHECK(off.secondary.empty());
+
+    // Compact mode: single row (Res+FPS, PING, BR, LOSS) with Signal Lime healthy severities.
+    const StreamHudView compact = format_stream_hud(stats, 10.0, 60.0, 1);
+    CHECK(compact.visible());
+    CHECK_EQ(compact.mode, 1);
+    CHECK_EQ(compact.primary.size(), 4u);
+    CHECK(compact.secondary.empty());
+    CHECK_EQ(compact.primary[0].value, std::string("1080p 60 fps"));
+    CHECK(compact.primary[0].severity == HudSeverity::Healthy);
+    CHECK_EQ(compact.primary[1].label, std::string("PING"));
+    CHECK_EQ(compact.primary[1].value, std::string("24 ms"));
+    CHECK(compact.primary[1].severity == HudSeverity::Healthy);
+    CHECK_EQ(compact.primary[2].label, std::string("BR"));
+    CHECK_EQ(compact.primary[2].value, std::string("12.0 Mbps"));
+    CHECK(compact.primary[2].severity == HudSeverity::Healthy);
+    CHECK_EQ(compact.primary[3].label, std::string("LOSS"));
+    CHECK_EQ(compact.primary[3].value, std::string("0.2%"));
+    CHECK(compact.primary[3].severity == HudSeverity::Healthy);
+
+    // Missing RTT, cap fallback bitrate, and >1% / >3% packet loss warning/critical severities.
+    StreamStats degraded;
+    degraded.requested_height = 720;
+    degraded.rtt_valid = false;
+    degraded.effective_cap_kbps = 8500;
+    degraded.window.packets = 100;
+    degraded.window.loss_permille = 15;  // 1.5% -> Warning
+    const StreamHudView warn_view = format_stream_hud(degraded, 0.0, 30.0, 1);
+    CHECK_EQ(warn_view.primary[0].value, std::string("720p 30 fps"));
+    CHECK_EQ(warn_view.primary[1].value, std::string("--"));
+    CHECK(warn_view.primary[1].severity == HudSeverity::Neutral);
+    CHECK_EQ(warn_view.primary[2].value, std::string("8.5 Mbps"));
+    CHECK(warn_view.primary[2].severity == HudSeverity::Neutral);
+    CHECK_EQ(warn_view.primary[3].value, std::string("1.5%"));
+    CHECK(warn_view.primary[3].severity == HudSeverity::Warning);
+
+    degraded.window.loss_permille = 45;  // 4.5% -> Critical
+    const StreamHudView crit_view = format_stream_hud(degraded, 0.0, 30.0, 1);
+    CHECK_EQ(crit_view.primary[3].value, std::string("4.5%"));
+    CHECK(crit_view.primary[3].severity == HudSeverity::Critical);
+
+    // Detailed mode: two rows adding DT, JITTER, CODEC, REGION, BACKEND.
+    const StreamHudView detailed = format_stream_hud(stats, 10.0, 60.0, 2, 14800.0);
+    CHECK(detailed.visible());
+    CHECK_EQ(detailed.mode, 2);
+    CHECK_EQ(detailed.primary[2].value, std::string("14.8 Mbps"));
+    CHECK_EQ(detailed.secondary.size(), 5u);
+    CHECK_EQ(detailed.secondary[0].label, std::string("DT"));
+    CHECK_EQ(detailed.secondary[0].value, std::string("3.4 ms"));
+    CHECK(detailed.secondary[0].severity == HudSeverity::Healthy);
+    CHECK_EQ(detailed.secondary[1].label, std::string("JITTER"));
+    CHECK_EQ(detailed.secondary[1].value, std::string("3 ms"));
+    CHECK_EQ(detailed.secondary[2].label, std::string("CODEC"));
+    CHECK_EQ(detailed.secondary[2].value, std::string("H.264 Main L4.2"));
+    CHECK_EQ(detailed.secondary[3].label, std::string("REGION"));
+    CHECK_EQ(detailed.secondary[3].value, std::string("weu"));
+    CHECK_EQ(detailed.secondary[4].label, std::string("BACKEND"));
+    CHECK_EQ(detailed.secondary[4].value, std::string("ndl-webos5"));
+
+    // Security/redaction: hostnames, URLs, IPv4/IPv6, emails and tokens must NEVER leak.
+    StreamStats hostile = stats;
+    hostile.region = "weu.core.gssv-play-prod.xboxlive.com";
+    hostile.backend = "192.168.1.42";
+    hostile.video_codec = "https://evil.example.com/codec?token=secret";
+    const StreamHudView redacted = format_stream_hud(hostile, 10.0, 60.0, 2);
+    for (const auto &m : redacted.secondary) {
+        CHECK(m.value.find("xboxlive") == std::string::npos);
+        CHECK(m.value.find("192.168") == std::string::npos);
+        CHECK(m.value.find("evil") == std::string::npos);
+        CHECK(m.value.find("secret") == std::string::npos);
+    }
+    StreamStats hostile2 = stats;
+    hostile2.video_codec = "server.internal.local";
+    hostile2.region = "fe80::1";
+    hostile2.backend = "user@example.org";
+    const StreamHudView redacted2 = format_stream_hud(hostile2, 10.0, 60.0, 2);
+    for (const auto &m : redacted2.secondary) {
+        CHECK(m.value.find("internal") == std::string::npos);
+        CHECK(m.value.find("fe80") == std::string::npos);
+        CHECK(m.value.find("example") == std::string::npos);
+    }
+
+    // Rolling 1-second sampler computes recent_fps and recent_bitrate_kbps from deltas cleanly.
+    StreamHudSampler sampler;
+    sampler.update(1000, 100, 1000000);
+    CHECK_EQ(sampler.recent_fps, 0.0);
+    sampler.update(1100, 106, 1100000);  // < 250ms: ignored
+    CHECK_EQ(sampler.recent_fps, 0.0);
+    sampler.update(2000, 160, 2500000);  // +60 frames, +1.5 MB over 1.0 s -> 60 fps, 12000 kbps
+    CHECK(std::fabs(sampler.recent_fps - 60.0) < 0.01);
+    CHECK(std::fabs(sampler.recent_bitrate_kbps - 12000.0) < 1.0);
+
+    // Frame policy HUD deadline: dormant when HUD off, 1000 ms periodic when HUD on.
+    CHECK_EQ(hud_next_deadline_ms(false, 5000, 4500), int64_t(-1));
+    CHECK_EQ(hud_next_deadline_ms(true, 5000, 0), int64_t(0));
+    CHECK_EQ(hud_next_deadline_ms(true, 5000, 5000), int64_t(application::kFrameWaitHudMs));
+    CHECK_EQ(hud_next_deadline_ms(true, 5400, 5000), int64_t(600));
+    CHECK_EQ(hud_next_deadline_ms(true, 6000, 5000), int64_t(0));
+
+    FrameWaitInputs wait_off;
+    wait_off.streaming = true;
+    wait_off.hud_remaining_ms = hud_next_deadline_ms(false, 5000, 5000);
+    CHECK_EQ(frame_wait_ms(wait_off), application::kFrameWaitDormantMs);
+
+    FrameWaitInputs wait_on;
+    wait_on.streaming = true;
+    wait_on.shell_active = true;
+    wait_on.hud_remaining_ms = hud_next_deadline_ms(true, 5000, 5000);
+    CHECK_EQ(frame_wait_ms(wait_on), application::kFrameWaitHudMs);
+}
+
 int main() {
+    test_stream_hud_formatting_and_frame_deadline();
     test_library_grid_layout();
     test_spatial_navigation();
     test_social_enrichment();

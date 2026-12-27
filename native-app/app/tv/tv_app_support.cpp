@@ -44,6 +44,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Video codec") return "video_codec";
     if (label == "Audio buffer") return "audio_buffer";
     if (label == "Stream language") return "stream_language";
+    if (label == "Performance overlay") return "performance_overlay";
     if (label == "Cloud region") return "cloud_region";
     if (label == "Prefer IPv6") return "prefer_ipv6";
     if (label == "Performance HUD") return "performance_hud";

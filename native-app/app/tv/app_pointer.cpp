@@ -552,7 +552,7 @@ void App::dispatch_pointer(int hit_id) {
                 return;
             }
             if (hit_id >= kStreamDockBase && hit_id < kStreamDockBase + 4) {
-                const int menu_count = stream_kind_cloud_ ? 5 : 6;
+                const int menu_count = stream_kind_cloud_ ? 6 : 7;
                 stream_menu_tab_ = screens::guide_tab::kPrimary;
                 menu_focus_ = menu_count + (hit_id - kStreamDockBase);
                 stream_social_view_.tab_bar_focused = false;
@@ -561,7 +561,7 @@ void App::dispatch_pointer(int hit_id) {
                 return;
             }
             if (stream_menu_tab_ != screens::guide_tab::kPrimary) return;
-            const int menu_count = stream_kind_cloud_ ? 5 : 6;
+            const int menu_count = stream_kind_cloud_ ? 6 : 7;
             if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + menu_count) {
                 menu_focus_ = hit_id - kStreamItemBase;
                 stream_social_view_.tab_bar_focused = false;

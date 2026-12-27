@@ -372,7 +372,8 @@ void Stream::wait_provisioned() {
             this->status(status.queue_detail.empty() ? "Waiting for a cloud server"
                                                      : "Waiting for a cloud server \xC2\xB7 " + status.queue_detail);
         } else if (status.phase == SessionPhase::Starting) {
-            this->status("Provisioning your cloud session");
+            this->status(status.queue_detail.empty() ? "Provisioning your cloud session"
+                                                     : "Provisioning your cloud session \xC2\xB7 " + status.queue_detail);
         }
         wait_cancelable(i < 20 ? 250ms : 1s);
     }

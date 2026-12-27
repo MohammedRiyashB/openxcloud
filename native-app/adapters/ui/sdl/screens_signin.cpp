@@ -179,16 +179,13 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         ds::focus_ring(ui, bx, by, bs, bs, kRadiusIcon, 1.0f, kFocusRing);
     }
 
-    // 4. Bottom-anchored loader container [80, 872] primary, [80, 920] secondary, [80, 984, 1760, 16] bar.
-    const std::string queue_detail =
-        !ctx->queue_detail.empty() ? std::string(T(ctx->queue_detail.c_str())) : std::string{};
+    // 4. Bottom-anchored loader container: primary [80, 856], secondary [80, 902], bar [80, 952, 1760, 16],
+    //    and optional live cloud queue wait-time indicator cleanly below the bar at [80, 984].
+    const std::string raw_queue = ctx->queue_detail;
+    const std::string queue_detail = !raw_queue.empty() ? std::string(T(raw_queue.c_str())) : std::string{};
     std::string primary_status;
     std::string secondary_status;
-    if (!queue_detail.empty()) {
-        primary_status = T("Finding an available gaming device nearby...");
-        secondary_status =
-            std::string(T("As a Game Pass subscriber, you get priority in the queue. ")) + queue_detail;
-    } else if (remote) {
+    if (remote) {
         const std::string target =
             ctx->display_name.empty() ? std::string(T("Xbox console")) : ctx->display_name;
         const bool waking = title.find("Waking") != std::string::npos ||
@@ -200,12 +197,16 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
                                : std::string(T(waking ? "Connecting to your console in Connected Standby..."
                                                       : "Establishing direct stream..."));
     } else {
-        const std::string target = ctx->display_name.empty() ? std::string(head) : ctx->display_name;
-        primary_status = ctx->display_name.empty() ? std::string(head)
-                                                   : (std::string(T("Launching ")) + target + "...");
-        secondary_status = !translated_detail.empty() && translated_detail != primary_status
-                               ? translated_detail
-                               : std::string(T("Preparing your cloud gaming session..."));
+        primary_status = ctx->display_name.empty()
+                             ? (!queue_detail.empty() ? std::string(T("Waiting in cloud queue...")) : std::string(head))
+                             : (std::string(T("Launching ")) + ctx->display_name + "...");
+        if (!queue_detail.empty()) {
+            secondary_status = T("Finding an available cloud server...");
+        } else {
+            secondary_status = !translated_detail.empty() && translated_detail != primary_status
+                                   ? translated_detail
+                                   : std::string(T("Preparing your cloud gaming session..."));
+        }
     }
 
     int secondary_max_w = 1760;
@@ -213,21 +214,34 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         const std::string playtime = format_remaining_ui(ctx->remaining_playtime_seconds);
         if (!playtime.empty()) {
             const int pw = ui.measure_raw(playtime, kTypeTitle, Weight::Bold);
-            ui.text_raw(playtime, W - 80, 920, kTypeTitle, kText, Weight::Bold, Align::Right);
+            ui.text_raw(playtime, W - 80, 902, kTypeTitle, kText, Weight::Bold, Align::Right);
             secondary_max_w = std::max(600, 1760 - pw - 48);
         }
     }
 
-    fit_text_raw(ui, primary_status, 80, 872, kTypeSection, 22, 1760, kText, Weight::Bold);
-    fit_text_raw(ui, secondary_status, 80, 920, kTypeTitle, 18, secondary_max_w, muted_color(ui),
+    fit_text_raw(ui, primary_status, 80, 856, kTypeSection, 22, 1760, kText, Weight::Bold);
+    fit_text_raw(ui, secondary_status, 80, 902, kTypeTitle, 18, secondary_max_w, muted_color(ui),
                  Weight::Regular);
 
-    // 5. Full-width [80, 984, 1760, 16] pure-white pill progress bar with soft leading comet glow.
+    // 5. Full-width [80, 952, 1760, 16] pure-white pill progress bar with soft leading comet glow.
     ui::LaunchProgress progress =
         ui::evaluate_launch_progress(ctx->is_remote_play, title, detail, ctx->queue_detail);
     float bar_p = (ctx->progress >= 0.0f) ? ctx->progress : progress.progress;
     bar_p = std::clamp(bar_p, 0.06f, 1.0f);
-    ui.comet_progress_bar(80, 984, W - 160, 16, bar_p);
+    ui.comet_progress_bar(80, 952, W - 160, 16, bar_p);
+
+    // 6. Live cloud queue wait-time indicator cleanly below the monotonic progress bar.
+    if (!remote && !queue_detail.empty()) {
+        std::string wait_line;
+        if (raw_queue.rfind("Estimated wait", 0) == 0 || raw_queue.rfind("Queue position", 0) == 0 ||
+            raw_queue.rfind("Waiting in cloud queue", 0) == 0) {
+            wait_line = queue_detail;
+        } else {
+            wait_line = std::string(T("Waiting in cloud queue")) + " (" + queue_detail + ")";
+        }
+        ui.icon(Icon::Clock, 92, 996, 20, kAccentHighlight);
+        fit_text_raw(ui, wait_line, 112, 984, kTypeMeta, 15, W - 192, kTextSoft, Weight::Bold);
+    }
 }
 
 void error(Ui &ui, const std::string &title, const std::string &message,

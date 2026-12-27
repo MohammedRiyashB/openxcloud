@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include "core/application/settings.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/application/toast.hpp"
 
@@ -148,7 +149,7 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
 void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                  const std::string &title, bool cloud, int confirm_dialog, int confirm_focus,
                  int remaining_playtime_seconds, int active_tab, const SocialListView *social,
-                 const AchievementSummary *game_achievement) {
+                 const AchievementSummary *game_achievement, int hud_mode) {
     const int W = ui.width(), H = ui.height();
     ui.clear({0, 0, 0, 0});
     const bool modal = confirm_dialog != 0;
@@ -198,34 +199,38 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
         fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, py + 166, kTypeBody,
                      16, sub_max, muted_color(ui), Weight::Regular);
 
-        // Zero telemetry rows: clean Cloud (5) and Remote Play (6) session controls.
+        // Clean Cloud (6) and Remote Play (7) session controls, including live HUD quick cycle.
+        enum class RowControl { Action, Toggle, HudCycle };
         struct RowSpec {
             const char *label;
             Icon icon;
             bool danger;
-            bool is_toggle;
+            RowControl control;
         };
         static const RowSpec kCloudRows[] = {
-            {"Resume game", Icon::Play, false, false},
-            {"Quit game", Icon::Power, true, false},
-            {"Browse while playing", Icon::PictureInPicture, false, false},
-            {"Local co-op", Icon::Controller, false, true},
-            {"Quit app", Icon::SignOut, true, false},
+            {"Resume game", Icon::Play, false, RowControl::Action},
+            {"Quit game", Icon::Power, true, RowControl::Action},
+            {"Browse while playing", Icon::PictureInPicture, false, RowControl::Action},
+            {"Performance overlay", Icon::Gauge, false, RowControl::HudCycle},
+            {"Local co-op", Icon::Controller, false, RowControl::Toggle},
+            {"Quit app", Icon::SignOut, true, RowControl::Action},
         };
         static const RowSpec kRemoteRows[] = {
-            {"Xbox Home button", Icon::Home, false, false},
-            {"Disconnect console", Icon::Power, true, false},
-            {"Browse while playing", Icon::PictureInPicture, false, false},
-            {"Local co-op", Icon::Controller, false, true},
-            {"Restart Xbox", Icon::Reset, false, false},
-            {"Quit app", Icon::SignOut, true, false},
+            {"Xbox Home button", Icon::Home, false, RowControl::Action},
+            {"Disconnect console", Icon::Power, true, RowControl::Action},
+            {"Browse while playing", Icon::PictureInPicture, false, RowControl::Action},
+            {"Performance overlay", Icon::Gauge, false, RowControl::HudCycle},
+            {"Local co-op", Icon::Controller, false, RowControl::Toggle},
+            {"Restart Xbox", Icon::Reset, false, RowControl::Action},
+            {"Quit app", Icon::SignOut, true, RowControl::Action},
         };
         const RowSpec *rows = cloud ? kCloudRows : kRemoteRows;
-        const int row_count = cloud ? 5 : 6;
+        const int row_count = cloud ? 6 : 7;
+        const int clamped_hud = std::clamp(hud_mode, 0, xs::SettingsState::kHudModeCount - 1);
 
-        const int iy0 = py + 218;  // y=234, generous clearance below subtitle at y=182..208
-        const int ih = 74;
-        const int igap = 12;
+        const int iy0 = py + 214;  // y=230, generous clearance below subtitle
+        const int ih = 72;
+        const int igap = 10;
         for (int i = 0; i < row_count; ++i) {
             const int iy = iy0 + i * (ih + igap);
             const bool f = !tab_bar_focused && focus == i;
@@ -233,12 +238,25 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
             ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
             const Color ico_col = rows[i].danger ? kDanger : kText;
             ui.icon(rows[i].icon, card_x + 34, iy + ih / 2, 26, ico_col);
-            const int text_max = card_w - (rows[i].is_toggle ? 160 : 108);
+            const int right_reserve = rows[i].control == RowControl::HudCycle
+                                          ? 172
+                                          : (rows[i].control == RowControl::Toggle ? 160 : 108);
+            const int text_max = card_w - right_reserve;
             fit_text(ui, T(rows[i].label), card_x + 64,
                      vcenter(ui, iy, ih, kTypeBody, Weight::Bold), kTypeBody, 16, text_max, kText,
                      Weight::Bold);
-            if (rows[i].is_toggle) {
+            if (rows[i].control == RowControl::Toggle) {
                 draw_toggle(ui, card_x + card_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
+            } else if (rows[i].control == RowControl::HudCycle) {
+                const std::string mode_label = T(xs::SettingsState::kHudModes[clamped_hud]);
+                const int pw = std::clamp(ui.measure_raw(mode_label, kTypeCaption, Weight::Bold) + 28, 86, 132);
+                const int px_chip = card_x + card_w - 16 - pw;
+                const int py_chip = iy + (ih - 36) / 2;
+                const Color chip_bg = clamped_hud > 0 ? kAccentCta : kGlassButton;
+                ui.rounded(px_chip, py_chip, pw, 36, kRadiusPill, chip_bg);
+                fit_text_raw(ui, mode_label, px_chip + pw / 2,
+                             vcenter(ui, py_chip, 36, kTypeCaption, Weight::Bold), kTypeCaption, 13, pw - 16,
+                             kText, Weight::Bold, Align::Center);
             } else {
                 ui.icon(Icon::ChevronRight, card_x + card_w - 28, iy + ih / 2, 20, muted_color(ui));
             }
@@ -281,7 +299,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     // Bottom quick-action icon dock inside Guide (all 4 buttons focusable & pointer-interactive).
     ui.fill(px + 24, footer_top, pw - 48, 1, kHairline);
     const Icon footer_icons[4] = {Icon::Bell, Icon::Controller, Icon::Settings, Icon::Power};
-    const int dock_base_focus = cloud ? 5 : 6;
+    const int dock_base_focus = cloud ? 6 : 7;
     const int fw = (card_w - 3 * 16) / 4;
     const int fy = footer_top + 16;
     for (int i = 0; i < 4; ++i) {
@@ -327,6 +345,90 @@ void stream_hint(Ui &ui, const std::string &text) {
     ui.rounded_outline(x, y, w, h, kRadiusPill, 1, kGlassBorderBright);
     ui.icon(Icon::Brand, x + 30, y + h / 2, 34, kText);
     fit_text(ui, label, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 16, w - 76, kText, Weight::Bold);
+}
+
+void stream_hud(Ui &ui, const application::StreamHudView &hud) {
+    if (!hud.visible()) return;
+
+    auto severity_color = [](application::HudSeverity s) -> Color {
+        switch (s) {
+            case application::HudSeverity::Healthy: return kBrandLime;
+            case application::HudSeverity::Warning: return kWarning;
+            case application::HudSeverity::Critical: return Color{255, 107, 107, 255};
+            case application::HudSeverity::Neutral: return kTextSoft;
+        }
+        return kTextSoft;
+    };
+
+    const Color label_col{255, 255, 255, 152};
+    const Color sep_col{255, 255, 255, 30};
+    const int pad_x = 18;
+    const int cell_gap = 18;
+    const int lv_gap = 7;
+
+    auto measure_row = [&](const std::vector<application::HudMetric> &row, int label_fs, int value_fs) -> int {
+        int total = 0;
+        for (size_t i = 0; i < row.size(); ++i) {
+            if (i > 0) total += cell_gap;
+            if (!row[i].label.empty()) {
+                total += ui.measure_raw(row[i].label, label_fs, Weight::Bold) + lv_gap;
+            }
+            total += ui.measure_raw(row[i].value, value_fs, Weight::Bold);
+        }
+        return total;
+    };
+
+    const int row1_label_fs = 14;
+    const int row1_val_fs = 17;
+    const int row2_label_fs = 13;
+    const int row2_val_fs = 15;
+    const bool detailed = hud.mode >= 2 && !hud.secondary.empty();
+
+    const int w1 = measure_row(hud.primary, row1_label_fs, row1_val_fs);
+    const int w2 = detailed ? measure_row(hud.secondary, row2_label_fs, row2_val_fs) : 0;
+    const int max_pill_w = std::max(320, ui.width() - 64);
+    const int pill_w = std::min(max_pill_w, std::max(w1, w2) + 2 * pad_x);
+    const int row1_h = 40;
+    const int row2_h = 34;
+    const int pill_h = detailed ? (row1_h + row2_h + 1) : row1_h;
+    const int px = ui.width() - 32 - pill_w;
+    const int py = 28;
+
+    ui.rounded(px, py, pill_w, pill_h, kRadiusMd, Color{10, 12, 16, 200});
+    ui.rounded_outline(px, py, pill_w, pill_h, kRadiusMd, 1, Color{255, 255, 255, 36});
+
+    auto draw_row = [&](const std::vector<application::HudMetric> &row, int ry, int rh, int label_fs,
+                        int value_fs) {
+        int cx = px + pad_x;
+        const int max_x = px + pill_w - pad_x;
+        for (size_t i = 0; i < row.size(); ++i) {
+            if (i > 0) {
+                const int sx = cx + cell_gap / 2;
+                if (sx < max_x) ui.fill(sx, ry + 10, 1, rh - 20, sep_col);
+                cx += cell_gap;
+            }
+            if (cx >= max_x) break;
+            const auto &m = row[i];
+            if (!m.label.empty()) {
+                const int lw = ui.measure_raw(m.label, label_fs, Weight::Bold);
+                if (cx + lw > max_x) break;
+                ui.text_raw(m.label, cx, vcenter(ui, ry, rh, label_fs, Weight::Bold), label_fs, label_col,
+                            Weight::Bold);
+                cx += lw + lv_gap;
+            }
+            const int avail = max_x - cx;
+            if (avail <= 0) break;
+            const int vw = fit_text_raw(ui, m.value, cx, vcenter(ui, ry, rh, value_fs, Weight::Bold),
+                                        value_fs, 12, avail, severity_color(m.severity), Weight::Bold);
+            cx += vw;
+        }
+    };
+
+    draw_row(hud.primary, py, row1_h, row1_label_fs, row1_val_fs);
+    if (detailed) {
+        ui.fill(px + 12, py + row1_h, pill_w - 24, 1, sep_col);
+        draw_row(hud.secondary, py + row1_h + 1, row2_h, row2_label_fs, row2_val_fs);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -536,6 +536,33 @@ static void test_settings_backward_compat() {
     storage::load_settings_text(R"({"high_contrast":true,"text_scale":true})", acc_loaded);
     CHECK_EQ(acc_loaded.high_contrast, 1);
     CHECK_EQ(acc_loaded.text_scale, 1);
+
+    // Performance overlay (hud) 3-mode round-trip + legacy bool/int/string compatibility.
+    for (int mode = 0; mode < SettingsState::kHudModeCount; mode++) {
+        SettingsState s;
+        s.hud = mode;
+        const std::string text = storage::save_settings_text(s);
+        SettingsState back;
+        storage::load_settings_text(text, back);
+        CHECK_EQ(back.hud, mode);
+    }
+    {
+        SettingsState back;
+        storage::load_settings_text(R"({"hud": true})", back);
+        CHECK_EQ(back.hud, 1);
+        storage::load_settings_text(R"({"hud": false})", back);
+        CHECK_EQ(back.hud, 0);
+        storage::load_settings_text(R"({"hud": 2})", back);
+        CHECK_EQ(back.hud, 2);
+        storage::load_settings_text(R"({"hud": 99})", back);
+        CHECK_EQ(back.hud, 2);
+        storage::load_settings_text(R"({"hud": "detailed"})", back);
+        CHECK_EQ(back.hud, 2);
+        storage::load_settings_text(R"({"hud": "compact"})", back);
+        CHECK_EQ(back.hud, 1);
+        storage::load_settings_text(R"({"hud": "off"})", back);
+        CHECK_EQ(back.hud, 0);
+    }
 }
 
 static void test_update_translations() {

@@ -1,6 +1,7 @@
 #include "adapters/storage/file/settings_store.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -10,6 +11,26 @@ namespace xs::storage {
 namespace {
 
 using json = nlohmann::json;
+
+std::string lower_ascii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+int read_hud_mode(const json &j) {
+    auto it = j.find("hud");
+    if (it == j.end()) return 0;
+    if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
+    if (it->is_number_integer()) return std::clamp(it->get<int>(), 0, SettingsState::kHudModeCount - 1);
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        if (v == "detailed" || v == "2") return 2;
+        if (v == "compact" || v == "1" || v == "on" || v == "true") return 1;
+        return 0;
+    }
+    return 0;
+}
 
 }  // namespace
 
@@ -32,7 +53,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.locale = 0;
     for (int i = 0; i < SettingsState::kLocaleCount; i++)
         if (loc == SettingsState::kLocaleCodes[i]) state.locale = i;
-    state.hud = j.value("hud", false) ? 1 : 0;
+    state.hud = read_hud_mode(j);
     state.layout = std::clamp(j.value("controller_layout", 0), 0, 3);
     state.deadzone = std::clamp(j.value("controller_deadzone", 0), 0, 3);
     state.rumble = j.value("controller_rumble", true) ? 1 : 0;
@@ -66,7 +87,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, SettingsState::kResolutionCount - 1)]},
                 {"fps", state.fps_mode == 1 ? "60" : state.fps_mode == 2 ? "30" : "auto"},
                 {"locale", SettingsState::kLocaleCodes[std::clamp(state.locale, 0, SettingsState::kLocaleCount - 1)]},
-                {"hud", state.hud != 0},
+                {"hud", SettingsState::kHudModeCodes[std::clamp(state.hud, 0, SettingsState::kHudModeCount - 1)]},
                 {"controller_layout", state.layout},
                 {"controller_deadzone", state.deadzone},
                 {"controller_rumble", state.rumble != 0},

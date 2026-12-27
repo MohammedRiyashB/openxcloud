@@ -554,19 +554,20 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 st.focus.path = "streaming/menu/" + st.focus.id;
             } else {
                 static const char *const cloud_ids[] = {"menu:resume", "menu:end_session", "menu:pip",
-                                                        "menu:local_coop", "menu:quit_app"};
+                                                        "menu:performance_overlay", "menu:local_coop",
+                                                        "menu:quit_app"};
                 static const char *const cloud_labels[] = {"Resume game", "Quit game", "Browse while playing",
-                                                           "Local co-op", "Quit app"};
+                                                           "Performance overlay", "Local co-op", "Quit app"};
                 static const char *const remote_ids[] = {"menu:xbox_home", "menu:end_session", "menu:pip",
-                                                         "menu:local_coop", "menu:restart_console",
-                                                         "menu:quit_app"};
+                                                         "menu:performance_overlay", "menu:local_coop",
+                                                         "menu:restart_console", "menu:quit_app"};
                 static const char *const remote_labels[] = {"Xbox Home button", "Disconnect console",
-                                                            "Browse while playing", "Local co-op",
-                                                            "Restart Xbox", "Quit app"};
+                                                            "Browse while playing", "Performance overlay",
+                                                            "Local co-op", "Restart Xbox", "Quit app"};
                 static const char *const dock_ids[4] = {"menu:dock:notifications", "menu:dock:controllers",
                                                         "menu:dock:settings", "menu:dock:power"};
                 static const char *const dock_labels[4] = {"Notifications", "Controllers", "Settings", "Power"};
-                const int menu_count = stream_kind_cloud_ ? 5 : 6;
+                const int menu_count = stream_kind_cloud_ ? 6 : 7;
                 const char *const *ids = stream_kind_cloud_ ? cloud_ids : remote_ids;
                 const char *const *labels = stream_kind_cloud_ ? cloud_labels : remote_labels;
                 for (int i = 0; i < menu_count; i++) {

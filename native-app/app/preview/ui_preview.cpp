@@ -193,6 +193,9 @@ int main(int argc, char *argv[]) {
              ui::Icon::Audio, screens::kGroupAudioVideo, 1, 5},
             {"Stream language", "System", "Language hint sent to the game stream.", false, ui::Icon::Globe,
              screens::kGroupStreaming, 0, 11},
+            {"Performance overlay", "Compact",
+             "Shows live frame rate, ping, bitrate and packet loss during gameplay. Compact shows a single strip; Detailed adds decode latency, jitter, codec and region.",
+             false, ui::Icon::Gauge, screens::kGroupStreaming, 1, 3},
             {"Cloud region", "Auto (weu)",
              "Choose a cloud server region; Auto uses the closest region. Applies after refresh or next launch.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
@@ -658,7 +661,13 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-toggle", [&] {
             screens::SettingsState v;
-            v.focus = 7;
+            v.focus = 8;
+            v.category = screens::kGroupStreaming;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-streaming-hud", [&] {
+            screens::SettingsState v;
+            v.focus = 6;
             v.category = screens::kGroupStreaming;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
@@ -671,36 +680,36 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-input", [&] {
             screens::SettingsState v;
-            v.focus = 10;
+            v.focus = 11;
             v.category = screens::kGroupInput;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-deadzone-4pct", [&] {
             auto rows = settings_rows;
-            rows[14].value = "4%";
-            rows[14].value_index = 1;
+            rows[15].value = "4%";
+            rows[15].value_index = 1;
             screens::SettingsState v;
-            v.focus = 14;
+            v.focus = 15;
             v.category = screens::kGroupInput;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-account", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-update-auto", [&] {
             auto rows = settings_rows;
-            rows[16].value = "On";
+            rows[17].value = "On";
             screens::SettingsState v;
-            v.focus = 16;
+            v.focus = 17;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-confirm", [&] {
             screens::SettingsState v;
-            v.focus = 18;
+            v.focus = 19;
             v.category = screens::kGroupAccount;
             v.confirm_action = 2;
             v.dialog_focus = 1;
@@ -708,7 +717,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-checking", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kChecking;
             v.update_dialog_focus = 0;
@@ -717,7 +726,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-up-to-date", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kUpToDate;
             v.update_dialog_focus = 0;
@@ -726,7 +735,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-available", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -735,7 +744,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-error", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kNetworkError;
             v.update_dialog_focus = 1;
@@ -743,7 +752,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-browser-error", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kBrowserError;
             v.update_dialog_focus = 0;
@@ -751,7 +760,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-server-error", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kServerError;
             v.update_dialog_focus = 0;
@@ -760,7 +769,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.toast_height = screens::toast_overlay_height(ui, toasts, false);
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
@@ -777,7 +786,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-pip-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.pip = true;
             v.toast_height = screens::toast_overlay_height(ui, toasts, true);
@@ -790,7 +799,7 @@ int main(int argc, char *argv[]) {
         {
             static const char *const locales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
             static const char *const cat_ids[] = {"audio", "streaming", "input", "account"};
-            static const int cat_focus[] = {2, 8, 10, 15};
+            static const int cat_focus[] = {2, 6, 11, 16};
             for (const char *locale : locales) {
                 for (int cat = 0; cat < screens::kSettingCategories; cat++) {
                     const std::string lang = locale;
@@ -802,7 +811,7 @@ int main(int argc, char *argv[]) {
                                          rows[0].value = auto_label + " (1080p)";
                                          rows[1].value = auto_label + " (60 fps)";
                                          rows[2].value = auto_label;
-                                         rows[6].value = auto_label + " (weu)";
+                                         rows[7].value = auto_label + " (weu)";
                                          screens::SettingsState v;
                                          v.focus = cat_focus[cat];
                                          v.category = cat;
@@ -813,9 +822,9 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-auto-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      auto rows = settings_rows;
-                                     rows[16].value = i18n::tr("On");
+                                     rows[17].value = i18n::tr("On");
                                      screens::SettingsState v;
-                                     v.focus = 16;
+                                     v.focus = 17;
                                      v.category = screens::kGroupAccount;
                                      screens::settings(ui, rows, v, &base_home, &base_shell);
                                      i18n::set_language("en");
@@ -1067,7 +1076,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"update-available-qr", [&] {
             screens::SettingsState v;
-            v.focus = 15;
+            v.focus = 16;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -1114,29 +1123,66 @@ int main(int argc, char *argv[]) {
         }});
 
         shots.push_back({"stream-menu", [&] {
-            screens::stream_menu(ui, 2, false, false, "Sea of Thieves", true);
+            screens::stream_menu(ui, 3, false, false, "Sea of Thieves", true, 0, 1, 0,
+                                 screens::guide_tab::kPrimary, nullptr, nullptr, 2);
         }});
         shots.push_back({"stream-menu-coop-pending", [&] {
-            screens::stream_menu(ui, 3, true, true, "Sea of Thieves", true);
+            screens::stream_menu(ui, 4, true, true, "Sea of Thieves", true, 0, 1, 0,
+                                 screens::guide_tab::kPrimary, nullptr, nullptr, 1);
         }});
         shots.push_back({"stream-menu-confirm", [&] {
             screens::stream_menu(ui, 1, false, false, "Sea of Thieves", true, 1, 1);
         }});
         shots.push_back({"stream-menu-quit-confirm", [&] {
-            screens::stream_menu(ui, 4, false, false, "Sea of Thieves", true, 2, 1);
+            screens::stream_menu(ui, 5, false, false, "Sea of Thieves", true, 2, 1);
         }});
         shots.push_back({"stream-menu-remote", [&] {
-            screens::stream_menu(ui, 0, false, false, "Living Room", false);
+            screens::stream_menu(ui, 0, false, false, "Living Room", false, 0, 1, 0,
+                                 screens::guide_tab::kPrimary, nullptr, nullptr, 1);
         }});
         shots.push_back({"stream-menu-remote-disconnect-confirm", [&] {
             screens::stream_menu(ui, 1, false, false, "Living Room", false, 1, 1);
         }});
         shots.push_back({"stream-menu-restart-confirm", [&] {
-            screens::stream_menu(ui, 4, false, false, "Living Room", false, 3, 1);
+            screens::stream_menu(ui, 5, false, false, "Living Room", false, 3, 1);
         }});
         shots.push_back({"stream-hint", [&] {
             clear_transparent(ui);
             screens::stream_hint(ui, "Cloud Gaming");
+        }});
+        shots.push_back({"stream-hud-compact", [&] {
+            ui.image_cover(all_tiles[0].hero_art, 0, 0, ui.width(), ui.height());
+            StreamStats st;
+            st.delivered_resolution_valid = true;
+            st.delivered_width = 1920;
+            st.delivered_height = 1080;
+            st.rtt_valid = true;
+            st.rtt_ms = 22;
+            st.window.packets = 600;
+            st.window.arrival_packets = 600;
+            st.window.loss_permille = 2;
+            st.window.jitter_ms = 3;
+            const auto hud = application::format_stream_hud(st, 10.0, 60.0, 1, 14800.0);
+            screens::stream_hud(ui, hud);
+        }});
+        shots.push_back({"stream-hud-detailed", [&] {
+            ui.image_cover(all_tiles[0].hero_art, 0, 0, ui.width(), ui.height());
+            StreamStats st;
+            st.delivered_resolution_valid = true;
+            st.delivered_width = 1920;
+            st.delivered_height = 1080;
+            st.rtt_valid = true;
+            st.rtt_ms = 24;
+            st.window.packets = 600;
+            st.window.arrival_packets = 600;
+            st.window.loss_permille = 15;  // 1.5% warning highlight
+            st.window.jitter_ms = 4;
+            st.video_feed.last_us = 3400;
+            st.video_codec = "H.264 Main";
+            st.region = "weu";
+            st.backend = "ndl-webos5";
+            const auto hud = application::format_stream_hud(st, 10.0, 59.8, 2, 15200.0);
+            screens::stream_hud(ui, hud);
         }});
 
         for (auto &[name, draw] : shots) {

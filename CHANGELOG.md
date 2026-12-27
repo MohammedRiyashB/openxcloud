@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-27
+
 ### Fixed
 
 - Fixed scrambled PS5 DualSense and DualSense Edge face buttons on Android 11 and earlier
@@ -1024,7 +1026,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/batjeciftci/openxcloud/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/batjeciftci/openxcloud/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/batjeciftci/openxcloud/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/batjeciftci/openxcloud/compare/v1.2.0...v1.3.0

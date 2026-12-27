@@ -81,10 +81,12 @@ device test unless you actually ran it.
 4. Truthful state and account isolation: never hardcode live presence, session, or device
    status when real state is unknown or unavailable; show neutral fallbacks and clear
    per-account/session state immediately on sign-out or account switch.
-5. Falsifying tests and honest hardware scope: every behavioral fix must include a
-   deterministic host test on real production code that fails if reverted, UI changes must
-   be checked with long translations and scaled text, and any untested physical hardware
-   behavior must be stated explicitly.
+5. Falsifying tests and honest hardware scope: for logic fixes where a silent regression is
+   costly (such as navigation/session/input policy, parsers, persistence, concurrency, or
+   security boundaries), include a deterministic host test on real production code that
+   fails if reverted (keeping tests off wiring, copy, constants, and UI behavior); check UI
+   changes with long translations and scaled text, and state untested physical hardware
+   behavior explicitly.
 
 ## Feedback loop and expensive checks
 

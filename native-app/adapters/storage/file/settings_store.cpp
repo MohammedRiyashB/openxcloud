@@ -87,6 +87,25 @@ std::string normalize_region_bypass(const std::string &code) {
     return "off";
 }
 
+int read_aspect_ratio(const json &j) {
+    auto it = j.find("aspect_ratio");
+    if (it == j.end()) return 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kAspectRatioCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kAspectRatioCount - 1));
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        if (v == "stretch" || v == "1") return 1;
+        if (v == "fit" || v == "0") return 0;
+    }
+    return 0;
+}
+
 }  // namespace
 
 void load_settings_text(const std::string &text, SettingsState &state) {
@@ -117,6 +136,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.codec_profile = 0;
     for (int i = 0; i < 3; i++)
         if (codec == SettingsState::kCodecCodes[i]) state.codec_profile = i;
+    state.aspect_ratio = read_aspect_ratio(j);
     std::string anim = j.value("ui_animations", "auto");
     state.ui_animations = 0;
     for (int i = 0; i < SettingsState::kUiAnimationCount; i++)
@@ -153,6 +173,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"controller_rumble", state.rumble != 0},
                 {"logs", state.logs != 0},
                 {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
+                {"aspect_ratio", SettingsState::kAspectRatioCodes[std::clamp(state.aspect_ratio, 0, SettingsState::kAspectRatioCount - 1)]},
                 {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
                 {"startup_sound", state.startup_sound != 0},
                 {"high_contrast", std::clamp(state.high_contrast, 0, 1)},

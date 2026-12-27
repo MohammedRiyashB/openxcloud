@@ -54,6 +54,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Frame rate") return "frame_rate";
     if (label == "Maximum bitrate") return "maximum_bitrate";
     if (label == "Video codec") return "video_codec";
+    if (label == "Aspect ratio") return "aspect_ratio";
     if (label == "Audio buffer") return "audio_buffer";
     if (label == "Stream language") return "stream_language";
     if (label == "Performance overlay") return "performance_overlay";

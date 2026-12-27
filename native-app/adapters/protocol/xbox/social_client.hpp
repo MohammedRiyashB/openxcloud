@@ -20,6 +20,7 @@ namespace xs {
 std::vector<AchievementSummary> parse_achievements_response(const nlohmann::json &body, int max_items = 25);
 std::vector<FriendPresence> parse_friends_response(const nlohmann::json &body, int max_items = 40);
 std::vector<PlaytimeSummary> parse_playtimes_response(const nlohmann::json &body);
+OwnPresenceStatus parse_own_presence_response(const nlohmann::json &body);
 
 class XboxSocialClient : public ports::SocialPort {
 public:
@@ -31,6 +32,7 @@ public:
     Result<std::vector<AchievementSummary>> fetch_recent_achievements(int max_items = 25) override;
     Result<std::vector<FriendPresence>> fetch_friends(int max_items = 40) override;
     Result<std::vector<PlaytimeSummary>> fetch_playtimes(const std::vector<std::string> &title_ids) override;
+    Result<OwnPresenceStatus> fetch_own_presence() override;
 
 private:
     Result<XblCredential> resolve_credential();

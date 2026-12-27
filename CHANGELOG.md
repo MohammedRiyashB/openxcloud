@@ -8,6 +8,26 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Persisted `Aspect ratio` setting (`Fit (16:9)` default, `Stretch`) in Settings -> Audio &
+  video, applied live without restarting the stream. On Android phones and tablets with
+  ultrawide (19.5:9 / 20:9 / 21:9) or 4:3 displays, `Fit (16:9)` centers the video surface
+  with pure black bars while `Stretch` fills the display edge-to-edge; Picture-in-Picture
+  always preserves exact 16:9 logical coordinates.
+
+### Fixed
+
+- Android fullscreen video no longer stretches 16:9 streams across ultrawide phones or 4:3
+  tablets by default, re-applies surface layout automatically on orientation, foldable and
+  split-screen resizes, and clears the full physical GLES2 overlay surface to transparent
+  outside the 1920x1080 logical viewport during fullscreen streaming.
+- Top-bar account chip, Guide drawer profile row and Profile overlay now query real Xbox Live
+  own presence (`userpresence.xboxlive.com`) asynchronously on Home load, account switch and
+  overlay open instead of hardcoding a green `Online` state, accurately rendering `Online`,
+  `Away`, `Appear offline`, `Offline`, or neutral `Signed in` (no status dot) when presence
+  is unknown or unavailable.
+
 ## [1.3.0] - 2026-12-27
 
 ### Added

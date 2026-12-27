@@ -1987,6 +1987,71 @@ static void test_social_client_and_fake() {
     CHECK_EQ(capped->size(), 1u);
     fake_social.friends_error = DomainError{"offline", "social.offline"};
     CHECK(!fake_social.fetch_friends().ok());
+
+    // Own presence parser: cloaked overrides Online, all states, case-insensitivity, malformed JSON.
+    CHECK(parse_own_presence_response(json{{"state", "Online"}, {"cloaked", true}}) ==
+          OwnPresenceStatus::AppearOffline);
+    CHECK(parse_own_presence_response(json{{"state", "Online"}, {"Cloaked", true}}) ==
+          OwnPresenceStatus::AppearOffline);
+    CHECK(parse_own_presence_response(json{{"state", "Online"}, {"cloaked", false}}) ==
+          OwnPresenceStatus::Online);
+    CHECK(parse_own_presence_response(json{{"state", "ONLINE"}}) == OwnPresenceStatus::Online);
+    CHECK(parse_own_presence_response(json{{"state", "Active"}}) == OwnPresenceStatus::Online);
+    CHECK(parse_own_presence_response(json{{"state", "Away"}}) == OwnPresenceStatus::Away);
+    CHECK(parse_own_presence_response(json{{"state", "away"}}) == OwnPresenceStatus::Away);
+    CHECK(parse_own_presence_response(json{{"state", "Offline"}}) == OwnPresenceStatus::Offline);
+    CHECK(parse_own_presence_response(json{{"state", "Inactive"}}) == OwnPresenceStatus::Offline);
+    CHECK(parse_own_presence_response(json{{"state", "Cloaked"}}) == OwnPresenceStatus::AppearOffline);
+    CHECK(parse_own_presence_response(json{{"state", "AppearOffline"}}) == OwnPresenceStatus::AppearOffline);
+    CHECK(parse_own_presence_response(json{{"state", "appear_offline"}}) == OwnPresenceStatus::AppearOffline);
+    CHECK(parse_own_presence_response(json{{"state", "invisible"}}) == OwnPresenceStatus::AppearOffline);
+    CHECK(parse_own_presence_response(json{{"state", "SomethingElse"}}) == OwnPresenceStatus::Unknown);
+    CHECK(parse_own_presence_response(json::object()) == OwnPresenceStatus::Unknown);
+    CHECK(parse_own_presence_response(json::array()) == OwnPresenceStatus::Unknown);
+    CHECK(parse_own_presence_response(json(nullptr)) == OwnPresenceStatus::Unknown);
+    CHECK(parse_own_presence_response(json{{"cloaked", "true"}, {"state", 123}}) == OwnPresenceStatus::Unknown);
+
+    // XboxSocialClient::fetch_own_presence HTTP contract (v3, xuid vs me, error handling).
+    fake::HttpPort op_http;
+    fake::AuthPort op_auth;
+    op_auth.signed_in = true;
+    XboxSocialClient op_client(op_http, op_auth, []() -> Result<XblCredential> {
+        return XblCredential{"2535", "uhs-1", "tok-1"};
+    });
+    op_http.response = {200, R"json({"xuid":"2535","state":"Online","cloaked":true})json", ""};
+    auto op_res = op_client.fetch_own_presence();
+    CHECK(op_res.ok());
+    CHECK(*op_res == OwnPresenceStatus::AppearOffline);
+    CHECK_EQ(op_http.requests.size(), 1u);
+    CHECK_EQ(op_http.requests[0].method, std::string("GET"));
+    CHECK_EQ(op_http.requests[0].url,
+             std::string("https://userpresence.xboxlive.com/users/xuid(2535)?level=user"));
+    CHECK_EQ(op_http.requests[0].headers.at("Authorization"), std::string("XBL3.0 x=uhs-1;tok-1"));
+    CHECK_EQ(op_http.requests[0].headers.at("x-xbl-contract-version"), std::string("3"));
+
+    XboxSocialClient op_me_client(op_http, op_auth, []() -> Result<XblCredential> {
+        return XblCredential{"", "uhs-2", "tok-2"};
+    });
+    op_http.response = {200, R"json({"state":"Away"})json", ""};
+    auto op_me_res = op_me_client.fetch_own_presence();
+    CHECK(op_me_res.ok());
+    CHECK(*op_me_res == OwnPresenceStatus::Away);
+    CHECK_EQ(op_http.requests.size(), 2u);
+    CHECK_EQ(op_http.requests[1].url,
+             std::string("https://userpresence.xboxlive.com/users/me?level=user"));
+
+    op_http.response = {503, "unavailable", ""};
+    CHECK(!op_client.fetch_own_presence().ok());
+    op_http.response = {200, "{broken", ""};
+    CHECK(!op_client.fetch_own_presence().ok());
+
+    // FakeSocialPort own presence + error injection.
+    fake_social.own_presence = OwnPresenceStatus::AppearOffline;
+    auto fake_op = fake_social.fetch_own_presence();
+    CHECK(fake_op.ok());
+    CHECK(*fake_op == OwnPresenceStatus::AppearOffline);
+    fake_social.own_presence_error = DomainError{"offline", "social.offline"};
+    CHECK(!fake_social.fetch_own_presence().ok());
 }
 
 int main() {

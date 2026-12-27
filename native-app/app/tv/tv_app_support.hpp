@@ -103,6 +103,8 @@ struct Settings : SettingsState {
              "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal, screens::kGroupAudioVideo, bitrate, kBitrateCount},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],
              "Auto and Higher quality negotiate H.264 High or Main on modern hardware with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display, screens::kGroupAudioVideo, codec_profile, 3},
+            {"Aspect ratio", kAspectRatios[std::clamp(aspect_ratio, 0, kAspectRatioCount - 1)],
+             "Fit (16:9) preserves the original aspect ratio with black bars on ultrawide phones and tablets. Stretch fills the entire display.", false, ui::Icon::Display, screens::kGroupAudioVideo, -1, 0},
             {"Audio buffer", std::to_string(kAudio[audio]) + " ms",
              "Raise it if you hear crackles; lower means less audio delay.", false, ui::Icon::Audio, screens::kGroupAudioVideo, audio, kAudioCount},
             {"Stream language", kLocales[std::clamp(locale, 0, kLocaleCount - 1)], "Language hint sent to the game stream.", false, ui::Icon::Globe, screens::kGroupStreaming, locale, kLocaleCount},

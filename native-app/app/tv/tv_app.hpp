@@ -198,6 +198,7 @@ private:
     void maybe_fetch_achievements_locked();
     void maybe_fetch_friends_locked();
     void maybe_fetch_playtime_locked(const Game &game);
+    void maybe_fetch_own_presence_locked();
     void refresh_social_recency_locked();
     void switch_guide_tab_locked(int tab);
     void switch_stream_menu_tab_locked(int tab);
@@ -590,7 +591,7 @@ private:
     screens::SocialListView stream_social_view_;
     int stream_remaining_playtime_s_ = 0;
     std::string stream_game_id_;
-    enum class SocialJobKind { Achievements, Friends, Playtime };
+    enum class SocialJobKind { Achievements, Friends, Playtime, OwnPresence };
     struct SocialJob {
         SocialJobKind kind = SocialJobKind::Achievements;
         uint32_t epoch = 0;
@@ -606,6 +607,8 @@ private:
     std::atomic<uint32_t> social_epoch_{0};
     int64_t achievements_fetched_ms_ = 0;
     int64_t friends_fetched_ms_ = 0;
+    bool own_presence_loading_ = false;
+    int64_t own_presence_fetched_ms_ = 0;
     std::unordered_map<std::string, int> playtime_minutes_cache_;
     std::set<std::string> playtime_attempted_;
     uint32_t pointer_revision_ = 0;

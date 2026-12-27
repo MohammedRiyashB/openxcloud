@@ -142,6 +142,37 @@ constexpr int kGuideAchGap = 12;
 constexpr int kGuideFriendRowH = 76;
 constexpr int kGuideFriendGap = 12;
 constexpr int kGuideListTopY = 200;
+
+struct OwnPresenceStyle {
+    const char *label = "Signed in";
+    bool show_dot = false;
+    Color dot_color{0, 0, 0, 0};
+    Color text_color = kTextSoft;
+    Color pill_bg = kGlassButton;
+    Color pill_border = kGlassBorderBright;
+};
+
+OwnPresenceStyle own_presence_style(const Ui &ui, OwnPresenceStatus status) {
+    const Color slate = muted_color(ui);
+    switch (status) {
+        case OwnPresenceStatus::Online:
+            return {"Online", true, kAccentBright, kAccentHighlight,
+                    alpha(kAccentCta, 52), kAccentCta};
+        case OwnPresenceStatus::Away:
+            return {"Away", true, kWarning, kWarning,
+                    alpha(kWarning, 42), kWarning};
+        case OwnPresenceStatus::AppearOffline:
+            return {"Appear offline", true, kDividerSubtle, slate,
+                    alpha(kDividerSubtle, 56), kDividerSubtle};
+        case OwnPresenceStatus::Offline:
+            return {"Offline", true, kDividerSubtle, slate,
+                    alpha(kDividerSubtle, 56), kDividerSubtle};
+        case OwnPresenceStatus::Unknown:
+        default:
+            return {"Signed in", false, Color{0, 0, 0, 0}, slate,
+                    alpha(kDividerSubtle, 44), kGlassBorderBright};
+    }
+}
 }  // namespace
 
 int guide_social_visible_rows(int tab, int screen_h, bool in_stream) {
@@ -394,11 +425,16 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
                 ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
                 ui.icon(Icon::User, ax + av / 2, ay + av / 2, 26, kText);
             }
-            ui.rounded(ax + av - 11, ay + av - 11, 12, 12, 6, f ? kGlassButtonHover : kCard);
-            ui.rounded(ax + av - 9, ay + av - 9, 8, 8, 4, kAccentBright);
+            const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
+            if (presence.show_dot) {
+                ui.rounded(ax + av - 11, ay + av - 11, 12, 12, 6, f ? kGlassButtonHover : kCard);
+                ui.rounded(ax + av - 9, ay + av - 9, 8, 8, 4, presence.dot_color);
+            }
+            const int text_max_w = inner_w - av - 88;
             fit_optional(ui, sh.gamertag, "Player", ax + av + 16, ry + 12, kTypeMeta, 15,
-                         inner_w - av - 88, kText, Weight::Bold);
-            ui.text(T("Online"), ax + av + 16, ry + 40, kTypeCaption, kAccentHighlight, Weight::Regular);
+                         text_max_w, kText, Weight::Bold);
+            fit_text(ui, T(presence.label), ax + av + 16, ry + 40, kTypeCaption, 13,
+                     text_max_w, presence.text_color, Weight::Regular);
             ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + rh / 2, 22, muted_color(ui));
             ry += rh + 12;
         }
@@ -508,7 +544,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     if (hov_close) ui.rounded(close_x, close_y, cs, cs, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + cs / 2, close_y + cs / 2, 24, hov_close ? kText : muted_color(ui));
 
-    // Centered 84x84 circular avatar + online dot
+    // Centered 84x84 circular avatar + real presence dot (hidden when Unknown)
     const int av = 84;
     const int ax = cx - av / 2;
     const int ay = py + 44;
@@ -518,21 +554,26 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
         ui.icon(Icon::User, cx, ay + av / 2, 48, kText);
     }
-    ui.rounded(ax + av - 20, ay + av - 20, 20, 20, 10, kElevation2);
-    ui.rounded(ax + av - 16, ay + av - 16, 12, 12, 6, kAccentBright);
+    const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
+    if (presence.show_dot) {
+        ui.rounded(ax + av - 20, ay + av - 20, 20, 20, 10, kElevation2);
+        ui.rounded(ax + av - 16, ay + av - 16, 12, 12, 6, presence.dot_color);
+    }
 
     // Centered Gamertag
     fit_optional(ui, sh.gamertag, "Player", cx, py + 142, kTypeSection, 20, pw - 56, kText, Weight::Bold,
                  Align::Center);
 
-    // Centered tier / status pill
-    const int pill_w = 200, pill_h = 34;
+    // Centered status pill (expands up to sheet inner width for long translations)
+    const std::string status_text = T(presence.label);
+    const int max_pill_w = pw - 56;
+    const int pill_w = std::clamp(ui.measure_raw(status_text, kTypeCaption, Weight::Bold) + 40, 200, max_pill_w);
+    const int pill_h = 34;
     const int pill_x = cx - pill_w / 2, pill_y = py + 188;
-    ui.rounded(pill_x, pill_y, pill_w, pill_h, kRadiusPill, alpha(kAccentCta, 52));
-    ui.rounded_outline(pill_x, pill_y, pill_w, pill_h, kRadiusPill, 1, kAccentCta);
-    const std::string tier_text = T("Online");
-    ui.text_raw(tier_text, cx, vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold), kTypeCaption,
-                kAccentHighlight, Weight::Bold, Align::Center);
+    ui.rounded(pill_x, pill_y, pill_w, pill_h, kRadiusPill, presence.pill_bg);
+    ui.rounded_outline(pill_x, pill_y, pill_w, pill_h, kRadiusPill, 1, presence.pill_border);
+    fit_text_raw(ui, status_text, cx, vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 13, pill_w - 28, presence.text_color, Weight::Bold, Align::Center);
 
     // Optional gamerscore sum from loaded achievements (or display_name)
     int total_gs = 0;
@@ -786,10 +827,11 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     } else {
         ui.icon(Icon::User, av_x + av_sz / 2, av_y + av_sz / 2, 24, muted_color(ui));
     }
-    // Green online presence dot at bottom-right of 32x32 circular avatar
-    if (!sh.gamertag.empty()) {
+    // Presence dot at bottom-right of 32x32 circular avatar (hidden when Unknown)
+    const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
+    if (!sh.gamertag.empty() && presence.show_dot) {
         ui.rounded(av_x + av_sz - 9, av_y + av_sz - 9, 10, 10, 5, kStage);
-        ui.rounded(av_x + av_sz - 7, av_y + av_sz - 7, 7, 7, 4, kAccentBright);
+        ui.rounded(av_x + av_sz - 7, av_y + av_sz - 7, 7, 7, 4, presence.dot_color);
     }
     if (f_profile) {
         ds::focus_ring(ui, ax, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);

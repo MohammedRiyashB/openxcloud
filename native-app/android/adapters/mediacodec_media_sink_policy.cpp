@@ -80,18 +80,32 @@ bool annex_b_has_idr(const uint8_t *data, size_t size) {
 }
 
 VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w, int logical_h,
-                                    int surface_w, int surface_h) {
+                                    int surface_w, int surface_h, VideoAspectMode aspect_mode) {
     VideoDisplayRect out;
     if (surface_w <= 0 || surface_h <= 0) {
         out.fullscreen = true;
         return out;
     }
-    if (logical_w <= 0 || logical_h <= 0 ||
-        (logical_x <= 0 && logical_y <= 0 && logical_w >= 1920 && logical_h >= 1080)) {
-        out.x = 0;
-        out.y = 0;
-        out.w = surface_w;
-        out.h = surface_h;
+    const bool is_fullscreen =
+        (logical_w <= 0 || logical_h <= 0 ||
+         (logical_x <= 0 && logical_y <= 0 && logical_w >= 1920 && logical_h >= 1080));
+    if (is_fullscreen) {
+        if (aspect_mode == VideoAspectMode::Stretch) {
+            out.x = 0;
+            out.y = 0;
+            out.w = surface_w;
+            out.h = surface_h;
+            out.fullscreen = true;
+            return out;
+        }
+        const double scale =
+            std::min(static_cast<double>(surface_w) / 1920.0, static_cast<double>(surface_h) / 1080.0);
+        const int w = std::clamp(static_cast<int>(std::lround(1920.0 * scale)), 1, surface_w);
+        const int h = std::clamp(static_cast<int>(std::lround(1080.0 * scale)), 1, surface_h);
+        out.x = (surface_w - w) / 2;
+        out.y = (surface_h - h) / 2;
+        out.w = w;
+        out.h = h;
         out.fullscreen = true;
         return out;
     }

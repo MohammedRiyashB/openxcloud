@@ -6,6 +6,14 @@
 
 namespace xs {
 
+enum class OwnPresenceStatus {
+    Unknown,
+    Online,
+    Away,
+    Offline,
+    AppearOffline,
+};
+
 struct AchievementSummary {
     std::string title_id;
     std::string title_name;

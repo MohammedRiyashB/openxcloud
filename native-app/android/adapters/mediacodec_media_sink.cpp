@@ -113,6 +113,11 @@ void MediaCodecMediaSink::set_background(bool bg) {
 
 void MediaCodecMediaSink::set_display_area(int x, int y, int w, int h) { jni::set_video_rect(x, y, w, h); }
 
+void MediaCodecMediaSink::set_aspect_ratio(int mode) {
+    const int clamped = (mode == static_cast<int>(VideoAspectMode::Stretch)) ? 1 : 0;
+    jni::set_video_aspect_mode(clamped);
+}
+
 bool MediaCodecMediaSink::take_pip_failure() { return pip_failed_.exchange(false, std::memory_order_acq_rel); }
 
 bool MediaCodecMediaSink::take_keyframe_request() {

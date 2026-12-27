@@ -193,6 +193,7 @@ struct SwitchableAccount {
 struct Shell {
     std::string gamertag, display_name, real_name;
     SDL_Texture *avatar = nullptr;
+    OwnPresenceStatus own_presence = OwnPresenceStatus::Unknown;
     std::vector<SwitchableAccount> other_accounts;
     bool can_add_account = true;
     int profile_account_scroll = 0;

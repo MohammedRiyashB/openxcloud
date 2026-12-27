@@ -181,11 +181,63 @@ static void test_mediacodec_policy() {
     CHECK(!annex_b_has_idr(delta_au.data(), delta_au.size()));
     CHECK(!extract_h264_csd(nullptr, 0).valid());
 
-    // PiP display-area clamping (16:9 TV, 4K TV, 20:9 phone, out-of-bounds clamping).
-    const auto full_1080 = clamp_display_rect(0, 0, 1920, 1080, 1920, 1080);
+    // Fullscreen Fit vs Stretch rect computation across 16:9, ultrawide phones and 4:3 tablets,
+    // plus PiP invariance regardless of aspect mode.
+    const auto full_1080 = clamp_display_rect(0, 0, 1920, 1080, 1920, 1080, VideoAspectMode::Fit);
     CHECK(full_1080.fullscreen);
+    CHECK_EQ(full_1080.x, 0);
+    CHECK_EQ(full_1080.y, 0);
     CHECK_EQ(full_1080.w, 1920);
     CHECK_EQ(full_1080.h, 1080);
+
+    const auto full_1080_stretch = clamp_display_rect(0, 0, 1920, 1080, 1920, 1080, VideoAspectMode::Stretch);
+    CHECK(full_1080_stretch.fullscreen);
+    CHECK_EQ(full_1080_stretch.x, 0);
+    CHECK_EQ(full_1080_stretch.y, 0);
+    CHECK_EQ(full_1080_stretch.w, 1920);
+    CHECK_EQ(full_1080_stretch.h, 1080);
+
+    // 20:9 phone (2400x1080): Fit pillarboxes to centered 1920x1080; Stretch fills full 2400x1080.
+    const auto fit_2400 = clamp_display_rect(0, 0, 1920, 1080, 2400, 1080, VideoAspectMode::Fit);
+    CHECK(fit_2400.fullscreen);
+    CHECK_EQ(fit_2400.x, 240);
+    CHECK_EQ(fit_2400.y, 0);
+    CHECK_EQ(fit_2400.w, 1920);
+    CHECK_EQ(fit_2400.h, 1080);
+    const auto stretch_2400 = clamp_display_rect(0, 0, 1920, 1080, 2400, 1080, VideoAspectMode::Stretch);
+    CHECK(stretch_2400.fullscreen);
+    CHECK_EQ(stretch_2400.x, 0);
+    CHECK_EQ(stretch_2400.y, 0);
+    CHECK_EQ(stretch_2400.w, 2400);
+    CHECK_EQ(stretch_2400.h, 1080);
+
+    // 19.5:9 phone (2340x1080): Fit pillarboxes to centered 1920x1080; Stretch fills full 2340x1080.
+    const auto fit_2340 = clamp_display_rect(0, 0, 1920, 1080, 2340, 1080, VideoAspectMode::Fit);
+    CHECK(fit_2340.fullscreen);
+    CHECK_EQ(fit_2340.x, 210);
+    CHECK_EQ(fit_2340.y, 0);
+    CHECK_EQ(fit_2340.w, 1920);
+    CHECK_EQ(fit_2340.h, 1080);
+    const auto stretch_2340 = clamp_display_rect(0, 0, 1920, 1080, 2340, 1080, VideoAspectMode::Stretch);
+    CHECK(stretch_2340.fullscreen);
+    CHECK_EQ(stretch_2340.x, 0);
+    CHECK_EQ(stretch_2340.y, 0);
+    CHECK_EQ(stretch_2340.w, 2340);
+    CHECK_EQ(stretch_2340.h, 1080);
+
+    // 4:3 tablet (2048x1536): Fit letterboxes to centered 2048x1152; Stretch fills full 2048x1536.
+    const auto fit_tablet = clamp_display_rect(0, 0, 1920, 1080, 2048, 1536, VideoAspectMode::Fit);
+    CHECK(fit_tablet.fullscreen);
+    CHECK_EQ(fit_tablet.x, 0);
+    CHECK_EQ(fit_tablet.y, 192);
+    CHECK_EQ(fit_tablet.w, 2048);
+    CHECK_EQ(fit_tablet.h, 1152);
+    const auto stretch_tablet = clamp_display_rect(0, 0, 1920, 1080, 2048, 1536, VideoAspectMode::Stretch);
+    CHECK(stretch_tablet.fullscreen);
+    CHECK_EQ(stretch_tablet.x, 0);
+    CHECK_EQ(stretch_tablet.y, 0);
+    CHECK_EQ(stretch_tablet.w, 2048);
+    CHECK_EQ(stretch_tablet.h, 1536);
 
     const auto pip_4k = clamp_display_rect(1440, 810, 440, 248, 3840, 2160);
     CHECK(!pip_4k.fullscreen);
@@ -194,13 +246,28 @@ static void test_mediacodec_policy() {
     CHECK_EQ(pip_4k.w, 880);
     CHECK_EQ(pip_4k.h, 496);
 
-    // 2400x1080 phone: 16:9 logical viewport is 1920x1080 centered with 240 px horizontal offset.
-    const auto pip_phone = clamp_display_rect(100, 50, 480, 270, 2400, 1080);
-    CHECK(!pip_phone.fullscreen);
-    CHECK_EQ(pip_phone.x, 340);
-    CHECK_EQ(pip_phone.y, 50);
-    CHECK_EQ(pip_phone.w, 480);
-    CHECK_EQ(pip_phone.h, 270);
+    // 2400x1080 phone PiP: exact 16:9 logical viewport mapping regardless of Fit vs Stretch mode.
+    const auto pip_phone_fit = clamp_display_rect(100, 50, 480, 270, 2400, 1080, VideoAspectMode::Fit);
+    const auto pip_phone_stretch = clamp_display_rect(100, 50, 480, 270, 2400, 1080, VideoAspectMode::Stretch);
+    CHECK(!pip_phone_fit.fullscreen);
+    CHECK_EQ(pip_phone_fit.x, 340);
+    CHECK_EQ(pip_phone_fit.y, 50);
+    CHECK_EQ(pip_phone_fit.w, 480);
+    CHECK_EQ(pip_phone_fit.h, 270);
+    CHECK(!pip_phone_stretch.fullscreen);
+    CHECK_EQ(pip_phone_stretch.x, pip_phone_fit.x);
+    CHECK_EQ(pip_phone_stretch.y, pip_phone_fit.y);
+    CHECK_EQ(pip_phone_stretch.w, pip_phone_fit.w);
+    CHECK_EQ(pip_phone_stretch.h, pip_phone_fit.h);
+
+    // 4:3 tablet PiP: invariant across Fit vs Stretch mode.
+    const auto pip_tablet_fit = clamp_display_rect(1440, 810, 440, 248, 2048, 1536, VideoAspectMode::Fit);
+    const auto pip_tablet_stretch = clamp_display_rect(1440, 810, 440, 248, 2048, 1536, VideoAspectMode::Stretch);
+    CHECK(!pip_tablet_fit.fullscreen);
+    CHECK_EQ(pip_tablet_stretch.x, pip_tablet_fit.x);
+    CHECK_EQ(pip_tablet_stretch.y, pip_tablet_fit.y);
+    CHECK_EQ(pip_tablet_stretch.w, pip_tablet_fit.w);
+    CHECK_EQ(pip_tablet_stretch.h, pip_tablet_fit.h);
 
     const auto clamped = clamp_display_rect(-50, 1000, 500, 300, 1920, 1080);
     CHECK(clamped.x >= 0 && clamped.y >= 0);

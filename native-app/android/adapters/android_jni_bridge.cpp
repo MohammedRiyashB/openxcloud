@@ -201,6 +201,20 @@ void set_video_rect(int x, int y, int w, int h) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+void set_video_aspect_mode(int mode) {
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = env->GetStaticMethodID(cls, "setVideoAspectMode", "(I)V");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    env->CallStaticVoidMethod(cls, mid, static_cast<jint>(mode));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
 std::string get_files_dir() { return call_static_string("getFilesDirPath", "."); }
 
 bool is_wifi() { return call_static_bool("isWifi", false); }

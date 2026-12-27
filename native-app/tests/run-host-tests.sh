@@ -26,9 +26,11 @@ compile model -I . -I core \
     webos/adapters/evdev/gamepad_discovery.cpp \
     -I third_party/libdatachannel/deps/json/include
 compile application -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
     tests/test_application.cpp \
     core/application/background_policy.cpp \
     core/application/catalog_use_case.cpp \
+    adapters/storage/file/settings_store.cpp \
     adapters/ui/sdl/i18n.cpp
 compile startup-cache -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \

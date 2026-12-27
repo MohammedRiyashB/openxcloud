@@ -35,6 +35,7 @@ public:
     void set_feed_epoch(uint64_t epoch) override;
     void set_background(bool bg) override;
     void set_display_area(int x, int y, int w, int h) override;
+    void set_aspect_ratio(int mode) override;
     bool take_pip_failure() override;
     bool take_keyframe_request() override;
     bool failed() const override;

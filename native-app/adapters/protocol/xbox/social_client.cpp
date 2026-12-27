@@ -341,6 +341,31 @@ std::vector<PlaytimeSummary> parse_playtimes_response(const json &body) {
     return out;
 }
 
+OwnPresenceStatus parse_own_presence_response(const json &body) {
+    if (!body.is_object()) return OwnPresenceStatus::Unknown;
+    auto is_cloaked = [&](const char *key) -> bool {
+        auto it = body.find(key);
+        return it != body.end() && it->is_boolean() && it->get<bool>();
+    };
+    if (is_cloaked("cloaked") || is_cloaked("Cloaked")) {
+        return OwnPresenceStatus::AppearOffline;
+    }
+    const std::string state = ascii_lower(trim_ascii(first_string_field(body, {"state", "State"})));
+    if (state == "cloaked" || state == "appearoffline" || state == "appear_offline" || state == "invisible") {
+        return OwnPresenceStatus::AppearOffline;
+    }
+    if (state == "online" || state == "active") {
+        return OwnPresenceStatus::Online;
+    }
+    if (state == "away") {
+        return OwnPresenceStatus::Away;
+    }
+    if (state == "offline" || state == "inactive") {
+        return OwnPresenceStatus::Offline;
+    }
+    return OwnPresenceStatus::Unknown;
+}
+
 XboxSocialClient::XboxSocialClient(ports::HttpPort &http, ports::AuthPort &auth,
                                    CredentialProvider credential_provider)
     : http_(http), auth_(auth), credential_provider_(std::move(credential_provider)) {}
@@ -459,6 +484,28 @@ Result<std::vector<PlaytimeSummary>> XboxSocialClient::fetch_playtimes(
             {"social.playtime", "social.playtime_parse_failed"});
     }
     return parse_playtimes_response(body);
+}
+
+Result<OwnPresenceStatus> XboxSocialClient::fetch_own_presence() {
+    auto cred = resolve_credential();
+    if (!cred) return Result<OwnPresenceStatus>::failure(cred.error());
+
+    ports::HttpRequest request;
+    request.method = "GET";
+    request.url = "https://userpresence.xboxlive.com/users/" + user_segment(*cred) + "?level=user";
+    request.headers = xbl_headers(*cred, "3");
+
+    auto r = http_.send(request);
+    if (!r || !r->ok()) {
+        LOGW("social", "Own presence request failed (%ld)", r ? r->status : 0);
+        return Result<OwnPresenceStatus>::failure({"social.presence", "social.presence_failed"});
+    }
+    json body = json::parse(r->body, nullptr, false);
+    if (body.is_discarded()) {
+        LOGW("social", "Own presence response JSON invalid");
+        return Result<OwnPresenceStatus>::failure({"social.presence", "social.presence_parse_failed"});
+    }
+    return parse_own_presence_response(body);
 }
 
 }  // namespace xs

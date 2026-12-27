@@ -84,6 +84,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     load_favorites_locked();
     auth_.set_preferred_region(settings_.region);
     auth_.set_region_bypass(settings_.region_bypass);
+    sink_.set_aspect_ratio(settings_.aspect_ratio);
     last_refresh_ms_ = clock_.monotonic_ms();
     sync_controller_settings();
     sync_motion_tier_locked();
@@ -897,7 +898,10 @@ void App::set_app_background(bool background) {
         session_use_case_.set_background(false);
     }
     refresh_background_gate();
+    drew_transparent_ = false;
+    drew_stream_menu_ = false;
     mark_ui_dirty();
+    mark_stream_dirty();
     LOGI("main", "App entered foreground");
 }
 
@@ -1240,6 +1244,16 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_HIDDEN ||
                                       e.window.event == SDL_WINDOWEVENT_SHOWN)) {
         set_app_background(e.window.event == SDL_WINDOWEVENT_HIDDEN);
+        return true;
+    }
+    if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                                      e.window.event == SDL_WINDOWEVENT_RESIZED ||
+                                      e.window.event == SDL_WINDOWEVENT_EXPOSED)) {
+        ui_.refresh_render_state();
+        drew_transparent_ = false;
+        drew_stream_menu_ = false;
+        mark_ui_dirty();
+        mark_stream_dirty();
         return true;
     }
     if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_LEAVE) {

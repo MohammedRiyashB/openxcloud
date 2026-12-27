@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
 ### Added
 
 - H.264 High Profile Level 4.2 (`profile-level-id=64002a`, with RFC 4588 RTX recovery) offered
@@ -940,7 +942,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/batjeciftci/openxcloud/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/batjeciftci/openxcloud/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/batjeciftci/openxcloud/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/batjeciftci/openxcloud/compare/v1.0.1...v1.0.2

@@ -1,0 +1,112 @@
+# Android 14+ (API 33+/34+) and Android TV defensive fixes for SDL2 2.30.12 Java glue:
+# 1. HIDDeviceManager: pass Context.RECEIVER_EXPORTED / RECEIVER_NOT_EXPORTED on API >= 33
+#    to prevent SecurityException under targetSdk 36.
+# 2. SDLControllerManager: null-guard InputDevice, getName(), getJoystickDescriptor() and copy
+#    getMotionRanges() before Collections.sort() so TV remote/virtual devices never NPE or pass
+#    NULL across JNI to nativeAddJoystick().
+# 3. SDLAudioManager: guard getMinBufferSize() <= 0 and catch RuntimeException on AudioTrack
+#    creation/play so audio HAL failures return null instead of leaving a pending JNI exception.
+# Applied to staged SDL2 Java copies by tools/build-android.sh (third_party/sdl2 stays clean).
+diff --git a/org/libsdl/app/HIDDeviceManager.java b/org/libsdl/app/HIDDeviceManager.java
+--- a/org/libsdl/app/HIDDeviceManager.java
++++ b/org/libsdl/app/HIDDeviceManager.java
+@@ -193,7 +193,11 @@
+         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+         filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
+-        mContext.registerReceiver(mUsbBroadcast, filter);
++        if (Build.VERSION.SDK_INT >= 33 /* Android 13.0 (T) */) {
++            mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_EXPORTED);
++        } else {
++            mContext.registerReceiver(mUsbBroadcast, filter);
++        }
+
+         for (UsbDevice usbDevice : mUsbManager.getDeviceList().values()) {
+             handleUsbDeviceAttached(usbDevice);
+@@ -404,7 +408,11 @@
+         IntentFilter filter = new IntentFilter();
+         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+         filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+-        mContext.registerReceiver(mBluetoothBroadcast, filter);
++        if (Build.VERSION.SDK_INT >= 33 /* Android 13.0 (T) */) {
++            mContext.registerReceiver(mBluetoothBroadcast, filter, Context.RECEIVER_NOT_EXPORTED);
++        } else {
++            mContext.registerReceiver(mBluetoothBroadcast, filter);
++        }
+
+         if (mIsChromebook) {
+             mHandler = new Handler(Looper.getMainLooper());
+diff --git a/org/libsdl/app/SDLControllerManager.java b/org/libsdl/app/SDLControllerManager.java
+--- a/org/libsdl/app/SDLControllerManager.java
++++ b/org/libsdl/app/SDLControllerManager.java
+@@ -214,14 +214,22 @@
+                 SDLJoystick joystick = getJoystick(device_id);
+                 if (joystick == null) {
+                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
++                    if (joystickDevice == null) {
++                        continue;
++                    }
+                     joystick = new SDLJoystick();
+                     joystick.device_id = device_id;
+-                    joystick.name = joystickDevice.getName();
+-                    joystick.desc = getJoystickDescriptor(joystickDevice);
++                    String name = joystickDevice.getName();
++                    joystick.name = (name != null) ? name : "";
++                    String desc = getJoystickDescriptor(joystickDevice);
++                    joystick.desc = (desc != null) ? desc : "";
+                     joystick.axes = new ArrayList<InputDevice.MotionRange>();
+                     joystick.hats = new ArrayList<InputDevice.MotionRange>();
+
+-                    List<InputDevice.MotionRange> ranges = joystickDevice.getMotionRanges();
++                    List<InputDevice.MotionRange> rawRanges = joystickDevice.getMotionRanges();
++                    List<InputDevice.MotionRange> ranges = (rawRanges != null)
++                            ? new ArrayList<InputDevice.MotionRange>(rawRanges)
++                            : new ArrayList<InputDevice.MotionRange>();
+                     Collections.sort(ranges, new RangeComparator());
+                     for (InputDevice.MotionRange range : ranges) {
+                         if ((range.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
+diff --git a/org/libsdl/app/SDLAudioManager.java b/org/libsdl/app/SDLAudioManager.java
+--- a/org/libsdl/app/SDLAudioManager.java
++++ b/org/libsdl/app/SDLAudioManager.java
+@@ -220,6 +220,10 @@
+         } else {
+             minBufferSize = AudioTrack.getMinBufferSize(sampleRate, channelConfig, audioFormat);
+         }
++        if (minBufferSize <= 0) {
++            Log.e(TAG, "Audio getMinBufferSize failed: " + minBufferSize);
++            return null;
++        }
+         desiredFrames = Math.max(desiredFrames, (minBufferSize + frameSize - 1) / frameSize);
+
+         int[] results = new int[4];
+@@ -250,7 +254,13 @@
+
+         } else {
+             if (mAudioTrack == null) {
+-                mAudioTrack = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate, channelConfig, audioFormat, desiredFrames * frameSize, AudioTrack.MODE_STREAM);
++                try {
++                    mAudioTrack = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate, channelConfig, audioFormat, desiredFrames * frameSize, AudioTrack.MODE_STREAM);
++                } catch (RuntimeException e) {
++                    Log.e(TAG, "AudioTrack init failed: " + e.getMessage());
++                    mAudioTrack = null;
++                    return null;
++                }
+
+                 // Instantiating AudioTrack can "succeed" without an exception and the track may still be invalid
+                 // Ref: https://android.googlesource.com/platform/frameworks/base/+/refs/heads/master/media/java/android/media/AudioTrack.java
+@@ -268,7 +278,14 @@
+                     mAudioTrack.setPreferredDevice(getInputAudioDeviceInfo(deviceId));
+                 }
+
+-                mAudioTrack.play();
++                try {
++                    mAudioTrack.play();
++                } catch (RuntimeException e) {
++                    Log.e(TAG, "AudioTrack play failed: " + e.getMessage());
++                    mAudioTrack.release();
++                    mAudioTrack = null;
++                    return null;
++                }
+             }
+
+             results[0] = mAudioTrack.getSampleRate();

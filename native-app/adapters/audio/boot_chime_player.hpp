@@ -57,12 +57,14 @@ public:
         pcm_.shrink_to_fit();
         if (pcm.empty()) return true;
 
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-            LOGW("audio", "Boot chime disabled (SDL_INIT_AUDIO failed): %s", SDL_GetError());
-            failed_ = true;
-            return true;
+        if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0) {
+            if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+                LOGW("audio", "Boot chime disabled (SDL_INIT_AUDIO failed): %s", SDL_GetError());
+                failed_ = true;
+                return true;
+            }
+            audio_init_ = true;
         }
-        audio_init_ = true;
 
         SDL_AudioSpec want{};
         want.freq = application::kBootChimeSampleRate;
@@ -70,7 +72,7 @@ public:
         want.channels = application::kBootChimeChannels;
         want.samples = 1024;
         SDL_AudioSpec have{};
-        dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+        dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
         if (dev_ == 0) {
             LOGW("audio", "Boot chime disabled (SDL_OpenAudioDevice failed): %s", SDL_GetError());
             failed_ = true;

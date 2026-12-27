@@ -73,7 +73,7 @@ compile diagnostics -I . -I core -pthread \
     adapters/diagnostics/local/diagnostics_protocol.cpp \
     adapters/diagnostics/local/diagnostics_ring.cpp \
     adapters/diagnostics/local/diagnostics_local.cpp
-compile ui-shape -I . \
+compile ui-shape -I . -isystem third_party/stb \
     tests/test_ui_shape.cpp
 compile ui-cache -I . \
     tests/test_ui_cache.cpp

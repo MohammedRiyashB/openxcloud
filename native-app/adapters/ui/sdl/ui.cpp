@@ -17,6 +17,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #include "stb_truetype.h"
+#include "adapters/ui/sdl/font_loader.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -72,12 +73,10 @@ uint32_t next_cp(const std::string &s, size_t &i) {
 class Font {
 public:
     explicit Font(const std::string &path) {
-        std::ifstream f(path, std::ios::binary);
-        if (!f) throw std::runtime_error("cannot open font " + path);
-        data_.assign(std::istreambuf_iterator<char>(f), {});
-        if (!stbtt_InitFont(&info_, reinterpret_cast<const unsigned char *>(data_.data()),
-                            stbtt_GetFontOffsetForIndex(reinterpret_cast<const unsigned char *>(data_.data()), 0)))
-            throw std::runtime_error("bad font " + path);
+        std::string err;
+        if (!load_truetype_file(path, data_, info_, &err)) {
+            throw std::runtime_error(err.empty() ? ("bad font " + path) : err);
+        }
     }
 
     struct Bitmap {
@@ -148,15 +147,20 @@ private:
 Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_(renderer) {
     refresh_render_state();
     SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
-    // LG's UI font where available (the TV), with fallbacks.
+    // LG's UI font where available (the TV), with fallbacks. Skip unreadable OEM fonts cleanly.
     auto load = [&](std::initializer_list<const char *> names) -> std::unique_ptr<Font> {
         for (const auto &dir : font_dirs)
             for (const char *n : names) {
                 std::string path = dir + "/" + n;
                 if (FILE *f = fopen(path.c_str(), "rb")) {
                     fclose(f);
-                    LOGI("ui", "Font %s", path.c_str());
-                    return std::make_unique<Font>(path);
+                    try {
+                        auto font = std::make_unique<Font>(path);
+                        LOGI("ui", "Font %s", path.c_str());
+                        return font;
+                    } catch (const std::exception &e) {
+                        LOGW("ui", "Skipping unreadable font %s: %s", path.c_str(), e.what());
+                    }
                 }
             }
         return nullptr;

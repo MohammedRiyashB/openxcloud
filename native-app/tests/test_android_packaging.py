@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Android & Android TV packaging checks: manifest, minSdk 21, Leanback banner, brand neutrality and APK layout."""
+import shutil
 import struct
+import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -9,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 NATIVE_APP = HERE.parent
 REPO = NATIVE_APP.parent
 ANDROID_APP = NATIVE_APP / "android" / "app" / "src" / "main"
+ANDROID_PATCH = NATIVE_APP / "android" / "patches" / "sdl2-android-java.patch"
 MANIFEST = ANDROID_APP / "AndroidManifest.xml"
 ACTIVITY = ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "OpenXCloudActivity.java"
 STRINGS = ANDROID_APP / "res" / "values" / "strings.xml"
@@ -71,7 +75,17 @@ def check_manifest():
     assert act.attrib.get(f"{ANDROID_NS}exported") == "true"
     assert act.attrib.get(f"{ANDROID_NS}screenOrientation") == "sensorLandscape"
     config_changes = set((act.attrib.get(f"{ANDROID_NS}configChanges") or "").split("|"))
-    for change in ("density", "fontScale", "touchscreen", "orientation", "screenSize", "uiMode"):
+    for change in (
+        "density",
+        "fontScale",
+        "touchscreen",
+        "orientation",
+        "screenSize",
+        "uiMode",
+        "colorMode",
+        "layoutDirection",
+        "locale",
+    ):
         assert change in config_changes, f"missing configChanges entry {change}"
 
     categories = set()
@@ -124,11 +138,50 @@ def check_resources_and_activity():
     assert "xc_debug" in java
     assert "ca-certificates.crt" in java
     assert "fonts/DejaVuSans.ttf" in java
+    assert "fonts/DejaVuSans-Bold.ttf" in java
     assert "logo.png" in java
     assert '"c++_shared"' in java and '"SDL2"' in java and '"main"' in java
     assert "Api30InsetsHelper" in java, "API 30 WindowInsetsController must be isolated"
     assert "SYSTEM_UI_FLAG_IMMERSIVE_STICKY" in java
     assert "onWindowFocusChanged" in java
+    assert "setOrientationBis(" in java, "TV orientation no-op override required"
+    assert "setVideoVisible(" in java, "deferred video surface visibility helper required"
+    assert "View.GONE" in java, "video SurfaceView must start GONE during boot"
+    assert "reportStartupFailure(" in java, "startup failure diagnostic dialog required"
+
+
+def check_sdl2_java_patch():
+    assert ANDROID_PATCH.is_file(), f"missing SDL2 Java patch {ANDROID_PATCH}"
+    patch_text = ANDROID_PATCH.read_text(encoding="utf-8")
+    assert "\u2014" not in patch_text, "em dash forbidden in SDL2 patch"
+    assert "HIDDeviceManager.java" in patch_text
+    assert "Build.VERSION.SDK_INT >= 33" in patch_text
+    assert "RECEIVER_EXPORTED" in patch_text
+    assert "RECEIVER_NOT_EXPORTED" in patch_text
+    assert "SDLControllerManager.java" in patch_text
+    assert "joystickDevice == null" in patch_text
+    assert "new ArrayList<InputDevice.MotionRange>(rawRanges)" in patch_text
+    assert "SDLAudioManager.java" in patch_text
+
+    sdl_java_src = NATIVE_APP / "third_party" / "sdl2" / "android-project" / "app" / "src" / "main" / "java" / "org" / "libsdl" / "app"
+    if sdl_java_src.is_dir() and shutil.which("patch"):
+        with tempfile.TemporaryDirectory(prefix="xc-sdl-patch-") as td:
+            dst = Path(td) / "org" / "libsdl" / "app"
+            shutil.copytree(sdl_java_src, dst)
+            res = subprocess.run(
+                ["patch", "-p1", "--batch", "--forward", "--fuzz=0", "-d", td],
+                input=ANDROID_PATCH.read_bytes(),
+                capture_output=True,
+                check=False,
+            )
+            assert res.returncode == 0, (
+                f"sdl2-android-java.patch did not apply cleanly: {res.stderr.decode('utf-8', 'replace')}"
+            )
+            hid_java = (dst / "HIDDeviceManager.java").read_text(encoding="utf-8")
+            assert "RECEIVER_EXPORTED" in hid_java and "RECEIVER_NOT_EXPORTED" in hid_java
+            ctrl_java = (dst / "SDLControllerManager.java").read_text(encoding="utf-8")
+            assert "if (joystickDevice == null)" in ctrl_java
+            assert "new ArrayList<InputDevice.MotionRange>(rawRanges)" in ctrl_java
 
 
 def check_built_apks():
@@ -143,7 +196,11 @@ def check_built_apks():
             assert "AndroidManifest.xml" in entries, f"{name}: missing AndroidManifest.xml"
             assert "assets/ca-certificates.crt" in entries, f"{name}: missing bundled CA store"
             assert "assets/fonts/DejaVuSans.ttf" in entries, f"{name}: missing bundled DejaVuSans.ttf"
+            assert "assets/fonts/DejaVuSans-Bold.ttf" in entries, f"{name}: missing bundled DejaVuSans-Bold.ttf"
             assert "assets/logo.png" in entries, f"{name}: missing bundled logo.png"
+            dex_bytes = zf.read("classes.dex")
+            for marker in (b"setVideoVisible", b"reportStartupFailure", b"AudioTrack init failed: "):
+                assert marker in dex_bytes, f"{name}: classes.dex missing patched symbol {marker!r}"
             assert any(k.endswith("tv_banner.png") for k in entries), f"{name}: missing tv_banner.png"
             assert any(k.startswith("META-INF/") and k.endswith(".SF") for k in entries), (
                 f"{name}: missing v1 signature for Android 5/6 compatibility"
@@ -160,6 +217,7 @@ def check_built_apks():
 def main():
     check_manifest()
     check_resources_and_activity()
+    check_sdl2_java_patch()
     check_built_apks()
     print("android packaging checks passed")
 

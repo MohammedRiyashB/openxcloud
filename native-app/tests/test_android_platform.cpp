@@ -805,8 +805,74 @@ static void test_touch_event_queue() {
     CHECK_EQ(drained[drained.size() - 1].finger_id, TouchFingerId{1000});
 }
 
+static void test_egl_attempts_and_startup_hints() {
+    const auto attempts = android_egl_attempts();
+    CHECK_EQ(attempts.size(), size_t{4});
+
+    // Attempt 0: RGBA8888, depth=0, stencil=0, GLES 2.0, allow transparency.
+    CHECK_EQ(attempts[0].red_size, 8);
+    CHECK_EQ(attempts[0].green_size, 8);
+    CHECK_EQ(attempts[0].blue_size, 8);
+    CHECK_EQ(attempts[0].alpha_size, 8);
+    CHECK_EQ(attempts[0].depth_size, 0);
+    CHECK_EQ(attempts[0].stencil_size, 0);
+    CHECK_EQ(attempts[0].gles_major, 2);
+    CHECK_EQ(attempts[0].gles_minor, 0);
+    CHECK(attempts[0].allow_transparency);
+    CHECK(!attempts[0].reset_attributes);
+
+    // Attempt 1: RGBA8888, depth=0, stencil=0, GLES 2.0, opaque EGL hint.
+    CHECK_EQ(attempts[1].red_size, 8);
+    CHECK_EQ(attempts[1].green_size, 8);
+    CHECK_EQ(attempts[1].blue_size, 8);
+    CHECK_EQ(attempts[1].alpha_size, 8);
+    CHECK_EQ(attempts[1].depth_size, 0);
+    CHECK_EQ(attempts[1].stencil_size, 0);
+    CHECK_EQ(attempts[1].gles_major, 2);
+    CHECK_EQ(attempts[1].gles_minor, 0);
+    CHECK(!attempts[1].allow_transparency);
+    CHECK(!attempts[1].reset_attributes);
+
+    // Attempt 2: RGB888 (alpha=0), depth=0, stencil=0, GLES 2.0.
+    CHECK_EQ(attempts[2].red_size, 8);
+    CHECK_EQ(attempts[2].green_size, 8);
+    CHECK_EQ(attempts[2].blue_size, 8);
+    CHECK_EQ(attempts[2].alpha_size, 0);
+    CHECK_EQ(attempts[2].depth_size, 0);
+    CHECK_EQ(attempts[2].stencil_size, 0);
+    CHECK_EQ(attempts[2].gles_major, 2);
+    CHECK_EQ(attempts[2].gles_minor, 0);
+    CHECK(!attempts[2].allow_transparency);
+    CHECK(!attempts[2].reset_attributes);
+
+    // Attempt 3: SDL_GL_ResetAttributes(), depth=0, stencil=0, GLES 2.0.
+    CHECK(attempts[3].reset_attributes);
+    CHECK_EQ(attempts[3].depth_size, 0);
+    CHECK_EQ(attempts[3].stencil_size, 0);
+    CHECK_EQ(attempts[3].gles_major, 2);
+    CHECK_EQ(attempts[3].gles_minor, 0);
+
+    // Startup hints policy: TV remote, accelerometer and HIDAPI disabled on all API levels;
+    // API >= 30 selects non-openslES first-choice ("android" AudioTrack).
+    for (int api : {21, 29, 30, 34, 36}) {
+        const auto h = android_startup_hints(api);
+        CHECK_EQ(std::string(h.tv_remote_as_joystick), std::string("0"));
+        CHECK_EQ(std::string(h.accelerometer_as_joystick), std::string("0"));
+        CHECK_EQ(std::string(h.joystick_hidapi), std::string("0"));
+        const std::string drv(h.audio_driver);
+        if (api >= 30) {
+            CHECK(!drv.empty());
+            CHECK(drv.rfind("android", 0) == 0);
+            CHECK(drv.rfind("openslES", 0) != 0);
+        } else {
+            CHECK(drv.empty());
+        }
+    }
+}
+
 int main() {
     test_platform_info();
+    test_egl_attempts_and_startup_hints();
     test_input_map();
     test_mediacodec_policy();
     test_debug_bridge();

@@ -41,6 +41,20 @@ inline HomeHeroTarget home_hero_target(int focus, int saved_jump_focus, int titl
     return {};
 }
 
+// Single source of truth for Home lower-shelf horizontal scroll offset (left-aligns focused
+// card up to max_scroll) shared by draw, backdrop cache key, and artwork visibility gating.
+inline int home_lower_shelf_scroll_x(int focus, int lower_focus, int lower_count, int screen_w,
+                                     int margin, int card_w, int gap) {
+    if (focus != -4 || lower_count <= 0 || card_w <= 0) return 0;
+    const int w = screen_w > 0 ? screen_w : 1920;
+    const int pitch = card_w + gap;
+    const int viewport_w = std::max(card_w, w - 2 * margin);
+    const int total_w = lower_count * card_w + (lower_count - 1) * gap;
+    const int max_scroll = std::max(0, total_w - viewport_w);
+    const int fi = std::clamp(lower_focus, 0, lower_count - 1);
+    return std::clamp(fi * pitch, 0, max_scroll);
+}
+
 // Computes the [start, end) featured indices intersecting [0, screen_w) in the combined
 // consoles + featured Home lower shelf, matching screens_home.cpp scroll geometry.
 inline HomeFeaturedRange home_visible_featured_range(int focus, int lower_focus, int console_count,
@@ -52,15 +66,7 @@ inline HomeFeaturedRange home_visible_featured_range(int focus, int lower_focus,
     const int w = screen_w > 0 ? screen_w : 1920;
     const int lower_n = cn + fn;
     const int pitch = card_w + gap;
-    const int viewport_w = std::max(card_w, w - 2 * margin);
-    const int total_w = lower_n * card_w + (lower_n - 1) * gap;
-    const int max_scroll = std::max(0, total_w - viewport_w);
-    int scroll_x = 0;
-    if (focus == -4) {
-        const int fi = std::clamp(lower_focus, 0, lower_n - 1);
-        const int card_right = fi * pitch + card_w;
-        if (card_right > viewport_w) scroll_x = std::clamp(card_right - viewport_w, 0, max_scroll);
-    }
+    const int scroll_x = home_lower_shelf_scroll_x(focus, lower_focus, lower_n, w, margin, card_w, gap);
     int start = fn;
     int end = 0;
     for (int i = cn; i < lower_n; i++) {

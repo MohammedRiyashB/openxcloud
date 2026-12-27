@@ -342,11 +342,27 @@ static void test_art_visibility() {
 
         const auto r3_scroll = home_visible_featured_range(-4, 3, 3, 6, 1920, 80, 724, 16);
         CHECK_EQ(r3_scroll.start, 0);
-        CHECK_EQ(r3_scroll.end, 2);
+        CHECK_EQ(r3_scroll.end, 3);
 
         const auto r_mid = home_visible_featured_range(-4, 4, 2, 6, 1920, 80, 724, 16);
-        CHECK_EQ(r_mid.start, 0);
-        CHECK_EQ(r_mid.end, 4);
+        CHECK_EQ(r_mid.start, 1);
+        CHECK_EQ(r_mid.end, 5);
+
+        // 6 featured tiles, 0 consoles: left-aligned scroll matches drawn indices at focus 0, 1, 2.
+        CHECK_EQ(home_lower_shelf_scroll_x(-4, 0, 6, 1920, 80, 724, 16), 0);
+        const auto f6_0 = home_visible_featured_range(-4, 0, 0, 6, 1920, 80, 724, 16);
+        CHECK_EQ(f6_0.start, 0);
+        CHECK_EQ(f6_0.end, 3);
+
+        CHECK_EQ(home_lower_shelf_scroll_x(-4, 1, 6, 1920, 80, 724, 16), 740);
+        const auto f6_1 = home_visible_featured_range(-4, 1, 0, 6, 1920, 80, 724, 16);
+        CHECK_EQ(f6_1.start, 0);
+        CHECK_EQ(f6_1.end, 4);
+
+        CHECK_EQ(home_lower_shelf_scroll_x(-4, 2, 6, 1920, 80, 724, 16), 1480);
+        const auto f6_2 = home_visible_featured_range(-4, 2, 0, 6, 1920, 80, 724, 16);
+        CHECK_EQ(f6_2.start, 1);
+        CHECK_EQ(f6_2.end, 5);
     }
 }
 

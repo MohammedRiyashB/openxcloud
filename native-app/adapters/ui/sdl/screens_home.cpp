@@ -2,6 +2,7 @@
 // "Jump back in" 5x 280x280 square tiles + 6th 2x2 "Recently played" collage tile, focused
 // bottom-scrim reveal (title + "Played X ago"), scrolled lower 724x407 wide spotlight shelf,
 // and dark shimmer loading skeletons.
+#include "adapters/ui/sdl/art_visibility.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
@@ -355,14 +356,8 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     if (lower_n > 0 && (lower_focused || titles_n == 0)) {
         const int tile_y = kLowerTilesY - scroll_y;
         const int pitch = kLowerCardW + kLowerGap;
-        const int viewport_w = W - 2 * M;
-        const int total_w = lower_n * kLowerCardW + (lower_n - 1) * kLowerGap;
-        const int max_scroll = std::max(0, total_w - viewport_w);
-        int scroll_x = 0;
-        if (h.focus == -4) {
-            const int fi = std::clamp(h.lower_focus, 0, lower_n - 1);
-            scroll_x = std::clamp(fi * pitch, 0, max_scroll);
-        }
+        const int scroll_x = tv::art::home_lower_shelf_scroll_x(
+            h.focus, h.lower_focus, lower_n, W, M, kLowerCardW, kLowerGap);
         auto hover_clipped = [&](int id, int x) {
             const int x0 = std::max(0, x);
             const int x1 = std::min(W, x + kLowerCardW);
@@ -381,7 +376,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         int focus_idx_draw = -1;
         for (int i = 0; i < lower_n; i++) {
             const int x = M + i * pitch - scroll_x;
-            if (x + kLowerCardW <= -20 || x >= W + 20) continue;
+            if (x + kLowerCardW <= 0 || x >= W) continue;
             const bool focused = h.focus == -4 && h.lower_focus == i;
             if (focused) {
                 focus_idx_draw = i;
@@ -430,14 +425,8 @@ uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
     for (int i = 0; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
 
     const int pitch = kLowerCardW + kLowerGap;
-    const int viewport_w = ui.width() - 2 * kHomeMargin;
-    const int total_w = lower_n > 0 ? lower_n * kLowerCardW + (lower_n - 1) * kLowerGap : 0;
-    const int max_scroll = std::max(0, total_w - viewport_w);
-    int scroll_x = 0;
-    if (h.focus == -4 && lower_n > 0) {
-        const int fi = std::clamp(h.lower_focus, 0, lower_n - 1);
-        scroll_x = std::clamp(fi * pitch, 0, max_scroll);
-    }
+    const int scroll_x = tv::art::home_lower_shelf_scroll_x(
+        h.focus, h.lower_focus, lower_n, ui.width(), kHomeMargin, kLowerCardW, kLowerGap);
     hash_mix(k, static_cast<uint64_t>(scroll_x));
     for (int i = 0; i < lower_n; i++) {
         const int x = kHomeMargin + i * pitch - scroll_x;

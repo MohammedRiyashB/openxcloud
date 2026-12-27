@@ -90,7 +90,7 @@ bool cloud_availability_field(const json &j, bool &out) {
 
 // Account-level cloud play paths from details.userPrograms (psbox codenames):
 // CALLISTO (Game Pass cloud), F2P, BYOG (owned cloud title) and FERDINAND (free ad tier).
-bool is_cloud_access_user_program(const std::string &program) {
+std::string normalize_user_program(const std::string &program) {
     size_t begin = 0, end = program.size();
     while (begin < end && std::isspace(static_cast<unsigned char>(program[begin]))) begin++;
     while (end > begin && std::isspace(static_cast<unsigned char>(program[end - 1]))) end--;
@@ -99,17 +99,26 @@ bool is_cloud_access_user_program(const std::string &program) {
     for (size_t i = begin; i < end; i++)
         normalized.push_back(static_cast<char>(
             std::toupper(static_cast<unsigned char>(program[i]))));
-    return normalized == "CALLISTO" || normalized == "F2P" || normalized == "BYOG" ||
-           normalized == "FERDINAND";
+    return normalized;
 }
 
-bool user_programs_grant_cloud_access(const json &obj) {
-    if (!obj.is_object()) return false;
+void apply_user_program_entitlements(const json &obj, bool &cloud_access, Entitlement &entitlement) {
+    if (!obj.is_object()) return;
     auto it = obj.find("userPrograms");
-    if (it == obj.end() || !it->is_array()) return false;
-    for (const auto &value : *it)
-        if (value.is_string() && is_cloud_access_user_program(value.get<std::string>())) return true;
-    return false;
+    if (it == obj.end() || !it->is_array()) return;
+    for (const auto &value : *it) {
+        if (!value.is_string()) continue;
+        const std::string normalized = normalize_user_program(value.get<std::string>());
+        if (normalized == "CALLISTO") {
+            cloud_access = true;
+        } else if (normalized == "F2P" || normalized == "FERDINAND") {
+            cloud_access = true;
+            entitlement.free_to_play = true;
+        } else if (normalized == "BYOG") {
+            cloud_access = true;
+            entitlement.owned = true;
+        }
+    }
 }
 
 bool has_user_programs_array(const json &obj) {
@@ -535,7 +544,7 @@ std::vector<Game> parse_titles(const json &body) {
         };
         apply_cloud_availability(item);
         if (has_user_programs_array(item)) user_programs_present = true;
-        if (user_programs_grant_cloud_access(item)) account_cloud_program = true;
+        apply_user_program_entitlements(item, account_cloud_program, t.entitlement);
         t.last_played_epoch = parse_timestamp_field(item);
         append_strings(item, "programs", t.programs);
         append_strings(item, "userSubscriptions", t.programs);
@@ -555,14 +564,14 @@ std::vector<Game> parse_titles(const json &body) {
             if (t.last_played_epoch == 0) t.last_played_epoch = parse_timestamp_field(*details);
             apply_cloud_availability(*details);
             if (has_user_programs_array(*details)) user_programs_present = true;
-            if (user_programs_grant_cloud_access(*details)) account_cloud_program = true;
+            apply_user_program_entitlements(*details, account_cloud_program, t.entitlement);
             if (bool_field(*details, "hasEntitlement", has_entitlement)) {
                 entitlement_known = true;
-                t.entitlement.owned = has_entitlement;
+                t.entitlement.owned = t.entitlement.owned || has_entitlement;
             }
             if (bool_field(*details, "isFreeInStore", free_store)) {
                 free_known = true;
-                t.entitlement.free_to_play = free_store;
+                t.entitlement.free_to_play = t.entitlement.free_to_play || free_store;
             }
             append_strings(*details, "programs", t.programs);
             append_strings(*details, "userSubscriptions", t.programs);
@@ -575,11 +584,11 @@ std::vector<Game> parse_titles(const json &body) {
         if (t.name.empty()) t.name = t.id;
         if (!entitlement_known && bool_field(item, "hasEntitlement", has_entitlement)) {
             entitlement_known = true;
-            t.entitlement.owned = has_entitlement;
+            t.entitlement.owned = t.entitlement.owned || has_entitlement;
         }
         if (!free_known && bool_field(item, "isFreeInStore", free_store)) {
             free_known = true;
-            t.entitlement.free_to_play = free_store;
+            t.entitlement.free_to_play = t.entitlement.free_to_play || free_store;
         }
         for (const auto &p : t.programs) {
             if (is_game_pass_program(p)) t.entitlement.game_pass = true;

@@ -554,15 +554,34 @@ void App::library_key(UiAction k) {
         return;
     }
     if (l.focus == screens::kLibraryFocusFilters) {
+        // Visual rows: top tabs {0: Recently played, 1: My games, 5: Owned};
+        // secondary filter pills {2: Game Pass, 3: Cloud gaming, 4: Free to play}.
+        static constexpr int kTopTabs[3] = {0, 1, 5};
+        static constexpr int kFilterPills[3] = {2, 3, 4};
+        int row = 0, col = 0;
+        for (int i = 0; i < 3; i++) {
+            if (l.filter_cursor == kTopTabs[i]) {
+                row = 0;
+                col = i;
+                break;
+            }
+            if (l.filter_cursor == kFilterPills[i]) {
+                row = 1;
+                col = i;
+                break;
+            }
+        }
         if (k == UiAction::PageUp || k == UiAction::PageDown) {
             focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1,
                                              screens::shell_focus::kLibrary);
         } else if (k == UiAction::Left) {
-            if (l.filter_cursor > 0) l.filter_cursor--;
+            if (col > 0) l.filter_cursor = (row == 0 ? kTopTabs : kFilterPills)[col - 1];
         } else if (k == UiAction::Right) {
-            if (l.filter_cursor < 5) l.filter_cursor++;
+            if (col < 2) l.filter_cursor = (row == 0 ? kTopTabs : kFilterPills)[col + 1];
         } else if (k == UiAction::Up) {
-            if (l.search_mode) {
+            if (row == 1) {
+                l.filter_cursor = kTopTabs[col];
+            } else if (l.search_mode) {
                 l.focus = screens::kLibraryFocusSearch;
             } else {
                 shell_.header_focused = true;
@@ -571,7 +590,9 @@ void App::library_key(UiAction k) {
         } else if (k == UiAction::Confirm) {
             toggle_library_facet_locked(l.filter_cursor);
         } else if (k == UiAction::Down) {
-            if (n > 0) {
+            if (row == 0) {
+                l.filter_cursor = kFilterPills[col];
+            } else if (n > 0) {
                 l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
                 l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
                 l.saved_focus = l.focus;

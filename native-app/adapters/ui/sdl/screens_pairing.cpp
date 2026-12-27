@@ -85,7 +85,7 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
     }
 }
 
-void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h) {
+void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h, const std::string &note) {
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 120, kHairline);
     const int pad = scaled(32);
     ui.text(T("Pair in TV Settings"), x + pad, y + scaled(26), kTypeSection, kText, Weight::Bold);
@@ -118,6 +118,12 @@ void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h) {
         fit_text(ui, T(steps[i].sub), tx, ry + scaled(34), scaled(18), scaled(14), tw, muted_color(ui),
                  Weight::Regular, Align::Left);
     }
+    if (!note.empty()) {
+        const int div_y = y + scaled(372);
+        ui.fill(x + pad, div_y, w - 2 * pad, 1, kHairline);
+        draw_wrapped(ui, T(note.c_str()), x + pad, div_y + scaled(16), kTypeCaption, w - 2 * pad, scaled(4),
+                     muted_color(ui), Weight::Regular, Align::Left, 2);
+    }
 }
 
 }  // namespace
@@ -148,15 +154,15 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const int gap = kGridGap;
 
     if (!s.can_pair) {
+        const int panel_h = s.status.empty() ? scaled(392) : scaled(456);
         if (s.connected.empty()) {
-            draw_onboarding_steps(ui, M, body_y, cw, scaled(392));
+            draw_onboarding_steps(ui, M, body_y, cw, panel_h, s.status);
             return;
         }
         const int left_w = (cw - gap) * 56 / 100;
         const int right_x = M + left_w + gap;
         const int right_w = right - right_x;
-        const int panel_h = scaled(392);
-        draw_onboarding_steps(ui, M, body_y, left_w, panel_h);
+        draw_onboarding_steps(ui, M, body_y, left_w, panel_h, s.status);
         ds::sheet_panel(ui, right_x, body_y, right_w, panel_h, kRadiusDialog, kOverlay, 120, kHairline);
         const int pad = scaled(24);
         ui.text(T("Active controllers"), right_x + pad, body_y + scaled(24), kTypeCard, kTextSoft,

@@ -194,14 +194,22 @@ void App::rebuild_home_tiles_locked() {
     home_.titles.clear();
     for (const auto &t : recent_titles_) home_.titles.push_back(make_tile(t));
     home_.featured.clear();
+    constexpr size_t kMaxHomeFeatured = 6;
     for (const auto &t : all_titles_) {
-        if (t.cloud_playable && !t.recent &&
-            home_.featured.size() < static_cast<size_t>(screens::kLowerPerPage))
+        if (t.cloud_playable && !t.recent && has_display_name(t) &&
+            home_.featured.size() < kMaxHomeFeatured)
             home_.featured.push_back(make_tile(t));
+    }
+    if (home_.featured.size() < kMaxHomeFeatured) {
+        for (const auto &t : all_titles_) {
+            if (t.cloud_playable && !t.recent && !has_display_name(t) &&
+                home_.featured.size() < kMaxHomeFeatured)
+                home_.featured.push_back(make_tile(t));
+        }
     }
     if (home_.featured.empty()) {
         for (const auto &t : all_titles_)
-            if (t.cloud_playable && home_.featured.size() < static_cast<size_t>(screens::kLowerPerPage))
+            if (t.cloud_playable && home_.featured.size() < kMaxHomeFeatured)
                 home_.featured.push_back(make_tile(t));
     }
     const int lower_n = static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size());
@@ -436,8 +444,19 @@ void App::close_settings_locked() {
 void App::toggle_library_facet_locked(int facet) {
     facet = std::clamp(facet, 0, 5);
     library_.search_mode = false;
-    if (facet == 1) {
+    if (facet == 0) {
+        // Top-level tabs (Recently played, My games, Owned) are mutually exclusive.
+        library_.filters = (library_.filters & ~catalog_filter::kOwned) | catalog_filter::kRecent;
+        library_.scroll_row = 0;
+        library_.saved_focus = 1;
+    } else if (facet == 1) {
         library_.filters = catalog_filter::kAll;
+        library_.scroll_row = 0;
+        library_.saved_focus = 1;
+    } else if (facet == 5) {
+        library_.filters = (library_.filters & ~catalog_filter::kRecent) | catalog_filter::kOwned;
+        library_.scroll_row = 0;
+        library_.saved_focus = 1;
     } else {
         library_.filters ^= library_facet_bit(facet);
     }

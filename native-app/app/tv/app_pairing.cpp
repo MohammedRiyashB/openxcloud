@@ -14,19 +14,29 @@ std::vector<std::string> App::connected_pad_names() {
 
 void App::job_refresh_bt() {
     std::vector<screens::PairDevice> paired;
-    const ports::PlatformCapabilities caps = platform_.capabilities();
-    // Modern platforms list paired controllers read-only; legacy 4.x also supports in-app pairing.
-    if (caps.list_paired_bluetooth)
+    const ports::PlatformCapabilities caps_before = platform_.capabilities();
+    // Modern platforms list paired controllers read-only; legacy 4.x probes bluetooth2 first.
+    if (caps_before.list_paired_bluetooth)
         paired = to_pair_devices(platform_.list_paired_bluetooth(connected_pad_names()));
+    const ports::PlatformCapabilities caps = platform_.capabilities();
     std::lock_guard<std::mutex> lock(m_);
     pair_state_.paired = paired;
     if (!caps.in_app_bluetooth_pairing) {
-        pair_state_.status.clear();
+        pair_state_.can_pair = false;
+        if (caps_before.in_app_bluetooth_pairing) {
+            pair_state_.status =
+                "In-app Bluetooth pairing needs Homebrew Channel (root) on webOS 4. Pair in TV Settings or "
+                "connect over USB.";
+            LOGI("pair", "Falling back to TV Settings pairing (bluetooth2 unavailable)");
+        } else {
+            pair_state_.status.clear();
+            LOGI("pair", "Loaded %zu paired controllers (read-only)", paired.size());
+        }
         pair_state_.scanning = false;
-        LOGI("pair", "Loaded %zu paired controllers (read-only)", paired.size());
         return;
     }
     int total = 1 + static_cast<int>(paired.size()) + static_cast<int>(pair_state_.devices.size());
+    pair_state_.can_pair = true;
     pair_state_.focus = std::clamp(pair_state_.focus, 0, std::max(0, total - 1));
     pair_state_.status = paired.empty() ? "No paired controllers found. Scan to add one."
                                         : "LEFT / RIGHT chooses Connect, Disconnect or Unpair.";
@@ -58,9 +68,19 @@ void App::job_scan_bt() {
     const bool ok = platform_.scan_bluetooth(connected_pad_names(), [this] { return cancel_.load(); }, found_raw,
                                             paired_raw, err);
     if (!ok) {
+        const bool pairing_available = platform_.capabilities().in_app_bluetooth_pairing;
         std::lock_guard<std::mutex> lock(m_);
         pair_state_.scanning = false;
-        pair_state_.status = std::string(i18n::tr("Bluetooth discovery failed")) + ": " + err;
+        if (!pairing_available) {
+            pair_state_.can_pair = false;
+            pair_state_.status =
+                "In-app Bluetooth pairing needs Homebrew Channel (root) on webOS 4. Pair in TV Settings or "
+                "connect over USB.";
+        } else if (err == "Turn on Bluetooth in TV Settings, then scan again.") {
+            pair_state_.status = err;
+        } else {
+            pair_state_.status = std::string(i18n::tr("Bluetooth discovery failed")) + ": " + err;
+        }
         screen_ = Screen::Pair;
         return;
     }

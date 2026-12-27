@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -47,6 +48,12 @@ public class OpenXCloudActivity extends SDLActivity {
     private static volatile OpenXCloudActivity sInstance = null;
 
     private SurfaceView mVideoSurface = null;
+    private View.OnLayoutChangeListener mLayoutChangeListener = null;
+    private int mVideoLogicalX = 0;
+    private int mVideoLogicalY = 0;
+    private int mVideoLogicalW = 1920;
+    private int mVideoLogicalH = 1080;
+    private int mVideoAspectMode = 0; // 0 = Fit (16:9), 1 = Stretch
     private volatile boolean mDebugDiagnosticsRequested = false;
 
     private static native void nativeSetVideoSurface(Surface surface);
@@ -87,6 +94,8 @@ public class OpenXCloudActivity extends SDLActivity {
             Api33BackHelper.register(this);
         }
 
+        mLayout.setBackgroundColor(Color.BLACK);
+
         mVideoSurface = new SurfaceView(this);
         mVideoSurface.setFocusable(false);
         mVideoSurface.setFocusableInTouchMode(false);
@@ -111,6 +120,21 @@ public class OpenXCloudActivity extends SDLActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
         mLayout.addView(mVideoSurface, 0, params);
+        mLayoutChangeListener = new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                int newW = right - left;
+                int newH = bottom - top;
+                int oldW = oldRight - oldLeft;
+                int oldH = oldBottom - oldTop;
+                if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
+                    applyVideoSurfaceLayout();
+                }
+            }
+        };
+        mLayout.addOnLayoutChangeListener(mLayoutChangeListener);
+        applyVideoSurfaceLayout();
     }
 
     @Override
@@ -153,6 +177,10 @@ public class OpenXCloudActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (mLayout != null && mLayoutChangeListener != null) {
+            mLayout.removeOnLayoutChangeListener(mLayoutChangeListener);
+            mLayoutChangeListener = null;
+        }
         if (!mBrokenLibraries) {
             try {
                 nativeSetVideoSurface(null);
@@ -367,6 +395,19 @@ public class OpenXCloudActivity extends SDLActivity {
         return act != null && act.mDebugDiagnosticsRequested;
     }
 
+    public static void setVideoAspectMode(final int mode) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        final int clamped = (mode == 1) ? 1 : 0;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.mVideoAspectMode = clamped;
+                act.applyVideoSurfaceLayout();
+            }
+        });
+    }
+
     public static void setVideoRect(final int logicalX, final int logicalY,
                                     final int logicalW, final int logicalH) {
         final OpenXCloudActivity act = sInstance;
@@ -374,39 +415,75 @@ public class OpenXCloudActivity extends SDLActivity {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (act.mVideoSurface == null || act.mLayout == null) return;
-                int containerW = act.mLayout.getWidth();
-                int containerH = act.mLayout.getHeight();
-                if (containerW <= 0 || containerH <= 0 || logicalW <= 0 || logicalH <= 0 ||
-                        (logicalX <= 0 && logicalY <= 0 && logicalW >= 1920 && logicalH >= 1080)) {
-                    RelativeLayout.LayoutParams full = new RelativeLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT);
-                    act.mVideoSurface.setLayoutParams(full);
-                    return;
-                }
-
-                double scaleX = (double) containerW / 1920.0;
-                double scaleY = (double) containerH / 1080.0;
-                double scale = Math.min(scaleX, scaleY);
-                double offX = ((double) containerW - 1920.0 * scale) * 0.5;
-                double offY = ((double) containerH - 1080.0 * scale) * 0.5;
-
-                int x0 = clamp((int) Math.round(offX + logicalX * scale), 0, containerW);
-                int y0 = clamp((int) Math.round(offY + logicalY * scale), 0, containerH);
-                int x1 = clamp((int) Math.round(offX + (logicalX + logicalW) * scale), x0, containerW);
-                int y1 = clamp((int) Math.round(offY + (logicalY + logicalH) * scale), y0, containerH);
-                int w = Math.max(1, x1 - x0);
-                int h = Math.max(1, y1 - y0);
-                if (x0 + w > containerW) x0 = Math.max(0, containerW - w);
-                if (y0 + h > containerH) y0 = Math.max(0, containerH - h);
-
-                RelativeLayout.LayoutParams pip = new RelativeLayout.LayoutParams(w, h);
-                pip.leftMargin = x0;
-                pip.topMargin = y0;
-                act.mVideoSurface.setLayoutParams(pip);
+                act.mVideoLogicalX = logicalX;
+                act.mVideoLogicalY = logicalY;
+                act.mVideoLogicalW = logicalW;
+                act.mVideoLogicalH = logicalH;
+                act.applyVideoSurfaceLayout();
             }
         });
+    }
+
+    private void applyVideoSurfaceLayout() {
+        if (mVideoSurface == null || mLayout == null) return;
+        int containerW = mLayout.getWidth();
+        int containerH = mLayout.getHeight();
+        if (containerW <= 0 || containerH <= 0) return;
+
+        boolean isFullscreen = (mVideoLogicalW <= 0 || mVideoLogicalH <= 0 ||
+                (mVideoLogicalX <= 0 && mVideoLogicalY <= 0 &&
+                        mVideoLogicalW >= 1920 && mVideoLogicalH >= 1080));
+
+        int targetW;
+        int targetH;
+        int targetLeft;
+        int targetTop;
+
+        if (isFullscreen) {
+            if (mVideoAspectMode == 1) {
+                targetW = ViewGroup.LayoutParams.MATCH_PARENT;
+                targetH = ViewGroup.LayoutParams.MATCH_PARENT;
+                targetLeft = 0;
+                targetTop = 0;
+            } else {
+                double scale = Math.min((double) containerW / 1920.0, (double) containerH / 1080.0);
+                targetW = clamp((int) Math.round(1920.0 * scale), 1, containerW);
+                targetH = clamp((int) Math.round(1080.0 * scale), 1, containerH);
+                targetLeft = (containerW - targetW) / 2;
+                targetTop = (containerH - targetH) / 2;
+            }
+        } else {
+            double scaleX = (double) containerW / 1920.0;
+            double scaleY = (double) containerH / 1080.0;
+            double scale = Math.min(scaleX, scaleY);
+            double offX = ((double) containerW - 1920.0 * scale) * 0.5;
+            double offY = ((double) containerH - 1080.0 * scale) * 0.5;
+
+            int x0 = clamp((int) Math.round(offX + mVideoLogicalX * scale), 0, containerW);
+            int y0 = clamp((int) Math.round(offY + mVideoLogicalY * scale), 0, containerH);
+            int x1 = clamp((int) Math.round(offX + (mVideoLogicalX + mVideoLogicalW) * scale), x0, containerW);
+            int y1 = clamp((int) Math.round(offY + (mVideoLogicalY + mVideoLogicalH) * scale), y0, containerH);
+            targetW = Math.max(1, x1 - x0);
+            targetH = Math.max(1, y1 - y0);
+            if (x0 + targetW > containerW) x0 = Math.max(0, containerW - targetW);
+            if (y0 + targetH > containerH) y0 = Math.max(0, containerH - targetH);
+            targetLeft = x0;
+            targetTop = y0;
+        }
+
+        ViewGroup.LayoutParams existing = mVideoSurface.getLayoutParams();
+        if (existing instanceof RelativeLayout.LayoutParams) {
+            RelativeLayout.LayoutParams cur = (RelativeLayout.LayoutParams) existing;
+            if (cur.width == targetW && cur.height == targetH &&
+                    cur.leftMargin == targetLeft && cur.topMargin == targetTop) {
+                return;
+            }
+        }
+
+        RelativeLayout.LayoutParams next = new RelativeLayout.LayoutParams(targetW, targetH);
+        next.leftMargin = targetLeft;
+        next.topMargin = targetTop;
+        mVideoSurface.setLayoutParams(next);
     }
 
     private static int clamp(int value, int lo, int hi) {

@@ -23,6 +23,11 @@ struct H264Csd {
 H264Csd extract_h264_csd(const uint8_t *data, size_t size);
 bool annex_b_has_idr(const uint8_t *data, size_t size);
 
+enum class VideoAspectMode : int {
+    Fit = 0,
+    Stretch = 1,
+};
+
 struct VideoDisplayRect {
     int x = 0;
     int y = 0;
@@ -31,10 +36,12 @@ struct VideoDisplayRect {
     bool fullscreen = true;
 };
 
-// Maps a logical 1920x1080 display area into physical Android container coordinates, preserving
-// the 16:9 UI logical viewport letterbox/pillarbox and clamping strictly inside surface bounds.
+// Maps a logical 1920x1080 display area into physical Android container coordinates. Fullscreen
+// honors Fit (centered 16:9 with pure black bars) vs Stretch (full container); PiP always maps
+// into the exact 16:9 UI logical viewport regardless of aspect_mode.
 VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w, int logical_h,
-                                    int surface_w, int surface_h);
+                                    int surface_w, int surface_h,
+                                    VideoAspectMode aspect_mode = VideoAspectMode::Fit);
 
 struct MediaCodecConfigureAttempt {
     const char *label = "";

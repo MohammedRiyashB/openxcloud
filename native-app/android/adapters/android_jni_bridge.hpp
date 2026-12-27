@@ -22,6 +22,7 @@ ANativeWindow *acquire_video_window(uint64_t *generation_out = nullptr);
 
 void set_video_surface_callback(std::function<void(bool ready, uint64_t generation)> cb);
 void set_video_rect(int x, int y, int w, int h);
+void set_video_aspect_mode(int mode);
 
 std::string get_files_dir();
 bool is_wifi();

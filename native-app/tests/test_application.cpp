@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
+#include "adapters/storage/file/settings_store.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "app/tv/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
@@ -2546,7 +2547,85 @@ static void test_guide_chord_and_stream_menu() {
     i18n::set_language("en");
 }
 
+static void test_aspect_ratio_persistence_and_i18n() {
+    // Default SettingsState must preserve 16:9 (Fit = 0) out of the box.
+    SettingsState def;
+    CHECK_EQ(def.aspect_ratio, 0);
+    CHECK_EQ(std::string(SettingsState::kAspectRatios[0]), std::string("Fit (16:9)"));
+    CHECK_EQ(std::string(SettingsState::kAspectRatios[1]), std::string("Stretch"));
+    CHECK_EQ(std::string(SettingsState::kAspectRatioCodes[0]), std::string("fit"));
+    CHECK_EQ(std::string(SettingsState::kAspectRatioCodes[1]), std::string("stretch"));
+    CHECK_EQ(SettingsState::kAspectRatioCount, 2);
+
+    // Roundtrip Fit and Stretch through JSON serialization.
+    for (int mode = 0; mode < SettingsState::kAspectRatioCount; ++mode) {
+        SettingsState s;
+        s.aspect_ratio = mode;
+        const std::string saved = storage::save_settings_text(s);
+        CHECK(saved.find(std::string("\"aspect_ratio\": \"") + SettingsState::kAspectRatioCodes[mode] + "\"") !=
+              std::string::npos);
+        SettingsState loaded;
+        loaded.aspect_ratio = 1 - mode;
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.aspect_ratio, mode);
+    }
+
+    // Backward compatibility: missing, unknown, case-insensitive, numeric and out-of-range values.
+    {
+        SettingsState missing;
+        missing.aspect_ratio = 1;
+        storage::load_settings_text(R"({"max_kbps": 10000})", missing);
+        CHECK_EQ(missing.aspect_ratio, 0);
+    }
+    {
+        SettingsState unknown;
+        unknown.aspect_ratio = 1;
+        storage::load_settings_text(R"({"aspect_ratio": "zoom"})", unknown);
+        CHECK_EQ(unknown.aspect_ratio, 0);
+    }
+    {
+        SettingsState upper;
+        storage::load_settings_text(R"({"aspect_ratio": "STRETCH"})", upper);
+        CHECK_EQ(upper.aspect_ratio, 1);
+    }
+    {
+        SettingsState num_ok;
+        storage::load_settings_text(R"({"aspect_ratio": 1})", num_ok);
+        CHECK_EQ(num_ok.aspect_ratio, 1);
+    }
+    {
+        SettingsState num_hi;
+        storage::load_settings_text(R"({"aspect_ratio": 99})", num_hi);
+        CHECK_EQ(num_hi.aspect_ratio, 1);
+    }
+    {
+        SettingsState num_neg;
+        num_neg.aspect_ratio = 1;
+        storage::load_settings_text(R"({"aspect_ratio": -5})", num_neg);
+        CHECK_EQ(num_neg.aspect_ratio, 0);
+    }
+    {
+        SettingsState wrong_type;
+        wrong_type.aspect_ratio = 1;
+        storage::load_settings_text(R"({"aspect_ratio": true})", wrong_type);
+        CHECK_EQ(wrong_type.aspect_ratio, 0);
+    }
+
+    // Verify aspect ratio and presence strings are localized in German and Russian.
+    for (const char *lang : {"de", "ru"}) {
+        i18n::set_language(lang);
+        CHECK(std::string(i18n::tr("Aspect ratio")) != "Aspect ratio");
+        CHECK(std::string(i18n::tr("Fit (16:9)")) != "Fit (16:9)");
+        CHECK(std::string(i18n::tr("Stretch")) != "Stretch");
+        CHECK(std::string(i18n::tr("Appear offline")) != "Appear offline");
+        CHECK(std::string(i18n::tr("Away")) != "Away");
+        CHECK(std::string(i18n::tr("Signed in")) != "Signed in");
+    }
+    i18n::set_language("en");
+}
+
 int main() {
+    test_aspect_ratio_persistence_and_i18n();
     test_guide_chord_and_stream_menu();
     test_favorites_and_library_sort();
     test_stream_hud_formatting_and_frame_deadline();

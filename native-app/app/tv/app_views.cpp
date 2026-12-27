@@ -326,6 +326,7 @@ void App::open_guide_overlay_locked() {
     shell_.overlay_focus = shell_.has_last_played ? screens::guide_focus::kLastPlayed
                                                  : screens::guide_focus::kHome;
     shell_.header_focused = false;
+    maybe_fetch_own_presence_locked();
 }
 
 void App::open_profile_overlay_locked() {
@@ -334,6 +335,7 @@ void App::open_profile_overlay_locked() {
     shell_.profile_account_scroll = 0;
     shell_.overlay_focus = 0;
     shell_.header_focused = false;
+    maybe_fetch_own_presence_locked();
 }
 
 void App::sync_shell_accounts_locked() {

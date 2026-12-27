@@ -512,9 +512,18 @@ Font &Ui::font(Weight w) {
 }
 
 void Ui::clear(Color c) {
+    int saved_lw = 0, saved_lh = 0;
+    const bool clear_full_physical = (c.a == 0 && SDL_GetRenderTarget(ren_) == nullptr);
+    if (clear_full_physical) {
+        SDL_RenderGetLogicalSize(ren_, &saved_lw, &saved_lh);
+        if (saved_lw != 0 || saved_lh != 0) SDL_RenderSetLogicalSize(ren_, 0, 0);
+    }
     SDL_SetRenderDrawColor(ren_, c.r, c.g, c.b, c.a);
     SDL_RenderClear(ren_);
     ++draw_calls_;
+    if (clear_full_physical && (saved_lw != 0 || saved_lh != 0)) {
+        SDL_RenderSetLogicalSize(ren_, saved_lw, saved_lh);
+    }
 }
 
 void Ui::fill(int x, int y, int w, int h, Color c) {

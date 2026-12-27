@@ -67,6 +67,7 @@ public:
     virtual void set_audio_target_ms(int ms) = 0;
     virtual void set_background(bool bg) = 0;
     virtual void set_display_area(int x, int y, int w, int h) = 0;
+    virtual void set_aspect_ratio(int /*mode*/) {}
     virtual bool take_pip_failure() = 0;
     virtual bool take_keyframe_request() override = 0;
     virtual bool failed() const = 0;

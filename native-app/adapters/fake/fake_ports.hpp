@@ -242,9 +242,11 @@ public:
     std::vector<AchievementSummary> achievements;
     std::vector<FriendPresence> friends;
     std::vector<PlaytimeSummary> playtimes;
+    OwnPresenceStatus own_presence = OwnPresenceStatus::Unknown;
     std::optional<DomainError> achievements_error;
     std::optional<DomainError> friends_error;
     std::optional<DomainError> playtimes_error;
+    std::optional<DomainError> own_presence_error;
 
     Result<std::vector<AchievementSummary>> fetch_recent_achievements(int max_items = 25) override {
         if (achievements_error) return Result<std::vector<AchievementSummary>>::failure(*achievements_error);
@@ -271,6 +273,10 @@ public:
     Result<std::vector<PlaytimeSummary>> fetch_playtimes(const std::vector<std::string> &) override {
         if (playtimes_error) return Result<std::vector<PlaytimeSummary>>::failure(*playtimes_error);
         return playtimes;
+    }
+    Result<OwnPresenceStatus> fetch_own_presence() override {
+        if (own_presence_error) return Result<OwnPresenceStatus>::failure(*own_presence_error);
+        return own_presence;
     }
 };
 

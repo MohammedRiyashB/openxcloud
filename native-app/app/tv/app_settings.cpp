@@ -37,7 +37,11 @@ void App::cycle_setting(int dir) {
         settings_.bitrate =
             (settings_.bitrate + dir + Settings::kBitrateCount) % Settings::kBitrateCount;
     else if (label == "Video codec") settings_.codec_profile = (settings_.codec_profile + dir + 3) % 3;
-    else if (label == "Audio buffer") settings_.audio = (settings_.audio + dir + 5) % 5;
+    else if (label == "Aspect ratio") {
+        settings_.aspect_ratio =
+            (settings_.aspect_ratio + dir + Settings::kAspectRatioCount) % Settings::kAspectRatioCount;
+        sink_.set_aspect_ratio(settings_.aspect_ratio);
+    } else if (label == "Audio buffer") settings_.audio = (settings_.audio + dir + 5) % 5;
     else if (label == "Stream language")
         settings_.locale = (settings_.locale + dir + Settings::kLocaleCount) % Settings::kLocaleCount;
     else if (label == "Performance overlay") {
@@ -174,6 +178,7 @@ void App::restore_defaults() {
     auth_.set_region_bypass("off");
     request_refresh();
     settings_.save(storage_);
+    sink_.set_aspect_ratio(settings_.aspect_ratio);
     sync_controller_settings();
     sync_motion_tier_locked();
     sync_accessibility_locked();
@@ -294,13 +299,15 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     switch (outcome) {
         case application::SettingsNavOutcome::CloseSettings:
             settings_.save(storage_);
-            LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, coop %d, region %s",
+            LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, aspect %s, ipv6 %d, coop %d, region %s",
                  Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
                  Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
                  Settings::kResolutions[std::clamp(settings_.resolution, 0, Settings::kResolutionCount - 1)],
                  settings_.fps_label(platform_.capabilities().modern_decoder).c_str(),
                  Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
-                 Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)], settings_.prefer_ipv6,
+                 Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)],
+                 Settings::kAspectRatioCodes[std::clamp(settings_.aspect_ratio, 0, Settings::kAspectRatioCount - 1)],
+                 settings_.prefer_ipv6,
                  settings_.local_coop, settings_.region.empty() ? "auto" : settings_.region.c_str());
             if (session_overlay_ && stream_ && (k == UiAction::Back || k == UiAction::Exit)) {
                 lock.unlock();

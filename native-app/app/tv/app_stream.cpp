@@ -659,6 +659,8 @@ void App::clear_account_state_locked() {
     stream_console_ = {};
     achievements_fetched_ms_ = 0;
     friends_fetched_ms_ = 0;
+    own_presence_loading_ = false;
+    own_presence_fetched_ms_ = 0;
     playtime_minutes_cache_.clear();
     playtime_attempted_.clear();
     recent_titles_.clear();
@@ -783,6 +785,7 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
     normalize_shell_focus_locked();
     if (shell_.social.achievements_loaded) refresh_social_recency_locked();
     if (social_) {
+        maybe_fetch_own_presence_locked();
         bool missing_recency = false;
         for (const auto &tile : home_.titles)
             if (tile.last_played_epoch <= 0) {
@@ -1602,12 +1605,14 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
 
 // Worker: start a cloud session for title `t` -> Streaming.
 void App::job_connect_cloud(const Game &t) {
+    int aspect_ratio = 0;
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_game_id_ = t.id;
         stream_game_ = t;
         stream_console_ = {};
         stream_remaining_playtime_s_ = 0;
+        aspect_ratio = settings_.aspect_ratio;
     }
     StreamOptions opts = make_stream_options(false);
     LOGI("main", "Cloud session locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
@@ -1617,6 +1622,7 @@ void App::job_connect_cloud(const Game &t) {
     stream_height_.store(opts.height);
     sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
+    sink_.set_aspect_ratio(aspect_ratio);
     {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = "Starting cloud session";
@@ -1682,11 +1688,13 @@ void App::job_restart_console(const ConsoleId &console_id) {
 
 // Worker: start a Remote Play session on console `c` -> Streaming.
 void App::job_connect_console(const Console &c) {
+    int aspect_ratio = 0;
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_console_ = c;
         stream_game_ = {};
         stream_game_id_.clear();
+        aspect_ratio = settings_.aspect_ratio;
     }
     StreamOptions opts = make_stream_options(true);
     LOGI("main", "Remote Play locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
@@ -1696,6 +1704,7 @@ void App::job_connect_console(const Console &c) {
     stream_height_.store(opts.height);
     sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
+    sink_.set_aspect_ratio(aspect_ratio);
     {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = "Waking console";
@@ -2011,6 +2020,20 @@ void App::start_social_worker_locked() {
                     }
                 }
                 wake_ui();
+            } else if (job.kind == SocialJobKind::OwnPresence) {
+                auto res = social_->fetch_own_presence();
+                std::lock_guard<std::mutex> lock(m_);
+                if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+                own_presence_loading_ = false;
+                if (res) {
+                    shell_.own_presence = *res;
+                    own_presence_fetched_ms_ = clock_.monotonic_ms();
+                } else {
+                    shell_.own_presence = OwnPresenceStatus::Unknown;
+                    own_presence_fetched_ms_ = 0;
+                }
+                mark_ui_dirty();
+                wake_ui();
             }
         }
     });
@@ -2134,6 +2157,27 @@ void App::maybe_fetch_playtime_locked(const Game &game) {
         if (social_stop_) return;
         social_cancel_.store(false, std::memory_order_release);
         social_jobs_.push_back({SocialJobKind::Playtime, epoch, title_id, game.id});
+    }
+    start_social_worker_locked();
+    social_cv_.notify_one();
+}
+
+void App::maybe_fetch_own_presence_locked() {
+    if (!social_ || own_presence_loading_) return;
+    const int64_t now_ms = clock_.monotonic_ms();
+    if (shell_.own_presence != OwnPresenceStatus::Unknown && own_presence_fetched_ms_ > 0 &&
+        now_ms - own_presence_fetched_ms_ < 30000)
+        return;
+    own_presence_loading_ = true;
+    const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) {
+            own_presence_loading_ = false;
+            return;
+        }
+        social_cancel_.store(false, std::memory_order_release);
+        social_jobs_.push_back({SocialJobKind::OwnPresence, epoch, {}, {}});
     }
     start_social_worker_locked();
     social_cv_.notify_one();

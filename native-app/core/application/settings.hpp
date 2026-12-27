@@ -21,6 +21,9 @@ struct SettingsState {
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
+    static constexpr const char *kAspectRatios[] = {"Fit (16:9)", "Stretch"};
+    static constexpr const char *kAspectRatioCodes[] = {"fit", "stretch"};
+    static constexpr int kAspectRatioCount = 2;
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
     static constexpr const char *kTextScales[] = {"Normal", "Large", "Extra large"};
     static constexpr const char *kHudModes[] = {"Off", "Compact", "Detailed"};
@@ -49,6 +52,7 @@ struct SettingsState {
     int rumble = 1;      // 0 off, 1 on (controller haptic/rumble output)
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (High/Main first)
+    int aspect_ratio = 0;   // 0 Fit (16:9), 1 Stretch
     int ui_animations = 0;  // 0 Auto, 1 Full (smooth), 2 Reduced, 3 Minimal
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings

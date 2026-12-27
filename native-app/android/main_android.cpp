@@ -161,6 +161,13 @@ int SDLCALL android_touch_event_filter(void *userdata, SDL_Event *event) {
         case SDL_RENDER_TARGETS_RESET:
             bridge->render_reset_pending.store(true, std::memory_order_release);
             break;
+        case SDL_WINDOWEVENT:
+            if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                event->window.event == SDL_WINDOWEVENT_RESIZED ||
+                event->window.event == SDL_WINDOWEVENT_EXPOSED) {
+                bridge->render_reset_pending.store(true, std::memory_order_release);
+            }
+            break;
         case SDL_KEYDOWN:
             if (event->key.keysym.scancode == SDL_SCANCODE_MENU ||
                 event->key.keysym.scancode == SDL_SCANCODE_APPLICATION ||

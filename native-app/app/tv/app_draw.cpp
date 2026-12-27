@@ -20,14 +20,25 @@ void App::draw(App::Screen screen, double t) {
             [this] { finish_worker(); },
             [this] { end_background_join(); });
         stop_stream();
-        std::lock_guard<std::mutex> lock(m_);
-        busy_meta_.clear();
-        if (shell_.gamertag.empty()) {
-            quit_ = true;  // cancelled before the start screen ever loaded
-            return;
+        bool refresh_active_home = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            busy_meta_.clear();
+            if (shell_.gamertag.empty()) {
+                if (const auto *active = application::active_account(roster_);
+                    active != nullptr && sign_in_.has_session()) {
+                    shell_.gamertag = active->gamertag;
+                    shell_.display_name = active->display_name;
+                    refresh_active_home = true;
+                } else {
+                    quit_ = true;  // cancelled before any signed-in start screen existed
+                    return;
+                }
+            }
+            screen_ = screen = Screen::Home;
+            normalize_shell_focus_locked();
         }
-        screen_ = screen = Screen::Home;
-        normalize_shell_focus_locked();
+        if (refresh_active_home) request_refresh();
     }
 
     if (screen == Screen::Streaming && menu_open_) {

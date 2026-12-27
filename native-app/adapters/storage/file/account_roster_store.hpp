@@ -37,6 +37,11 @@ public:
     static bool copy_account_tokens(ports::StoragePort &root_storage, std::string_view src_id,
                                     std::string_view dst_id);
 
+    // Copies tokens.json from `src_id` to `dst_id` and purges `src_id` when `src_id != dst_id`.
+    // When `purge_src_on_failure` is true, also purges stale `src_id` files if the copy fails.
+    static bool commit_account_tokens(ports::StoragePort &root_storage, std::string_view src_id,
+                                      std::string_view dst_id, bool purge_src_on_failure = true);
+
 private:
     ports::StoragePort &storage_;
 };

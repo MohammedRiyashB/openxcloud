@@ -260,20 +260,26 @@ void App::record_active_account_profile(const PlayerProfile &p) {
     if (roster_.accounts.empty()) {
         const std::string target_id = application::make_account_id_for_gamertag(p.gamertag, roster_);
         if (target_id != cur_id &&
-            storage::AccountRosterStore::copy_account_tokens(storage_, cur_id, target_id)) {
-            storage::AccountRosterStore::purge_account_files(storage_, cur_id);
+            storage::AccountRosterStore::commit_account_tokens(storage_, cur_id, target_id, false)) {
             account_storage_.set_account_id(target_id);
             cur_id = target_id;
         }
         application::upsert_account(roster_, SavedAccount{cur_id, p.gamertag, p.display_name, now_s});
     } else {
-        const std::string canonical =
-            application::upsert_account(roster_, SavedAccount{cur_id, p.gamertag, p.display_name, now_s});
-        if (!canonical.empty() && canonical != cur_id &&
-            storage::AccountRosterStore::copy_account_tokens(storage_, cur_id, canonical)) {
-            storage::AccountRosterStore::purge_account_files(storage_, cur_id);
+        // Copy tokens BEFORE committing any gamertag-dedup merge to roster_ so a failed write
+        // never leaves accounts.json pointing at a slot whose tokens were not updated.
+        if (const auto *existing = application::find_account_by_gamertag(roster_, p.gamertag);
+            existing != nullptr && existing->id != cur_id) {
+            const std::string canonical = existing->id;
+            if (!storage::AccountRosterStore::commit_account_tokens(storage_, cur_id, canonical, false)) {
+                LOGW("main", "Failed to migrate tokens from %s to %s; keeping current slot",
+                     cur_id.c_str(), canonical.c_str());
+                return;
+            }
             account_storage_.set_account_id(canonical);
+            cur_id = canonical;
         }
+        application::upsert_account(roster_, SavedAccount{cur_id, p.gamertag, p.display_name, now_s});
     }
     storage::AccountRosterStore roster_store(storage_);
     roster_store.save(roster_);
@@ -357,12 +363,18 @@ void App::start_add_account() {
         },
         [this] { end_background_join(); });
 
+    std::string prior_staging_id;
     std::string staging_id;
     {
         std::lock_guard<std::mutex> lock(m_);
-        add_account_prev_id_ = roster_.active_id;
-        if (!application::is_valid_account_id(add_account_prev_id_)) {
-            add_account_prev_id_ = account_storage_.account_id();
+        prior_staging_id = add_account_staging_id_;
+        // Preserve add_account_prev_id_ across retries so it never points at a staging slot.
+        if (!add_account_active_.load(std::memory_order_acquire) ||
+            !application::is_valid_account_id(add_account_prev_id_)) {
+            add_account_prev_id_ = roster_.active_id;
+            if (!application::is_valid_account_id(add_account_prev_id_)) {
+                add_account_prev_id_ = account_storage_.account_id();
+            }
         }
         staging_id = application::make_account_id_for_gamertag("pending", roster_);
         add_account_staging_id_ = staging_id;
@@ -371,14 +383,20 @@ void App::start_add_account() {
         signin_.can_cancel = true;
         err_focus_ = 0;
         err_alt_label_ = "Back";
+        on_error_ok_ = [this] { start_add_account(); };
+        on_error_back_ = [this] { finish_add_account_cancel(); };
         on_error_alt_ = [this] { finish_add_account_cancel(); };
         screen_ = Screen::SignIn;
+    }
+    if (!prior_staging_id.empty()) {
+        storage::AccountRosterStore::purge_account_files(storage_, prior_staging_id);
+    }
+    if (staging_id != prior_staging_id) {
+        storage::AccountRosterStore::purge_account_files(storage_, staging_id);
     }
     account_storage_.set_account_id(staging_id);
     sign_in_.reload_session();
     run([this] { job_add_account(); }, "", false);
-    on_error_ok_ = [this] { start_add_account(); };
-    on_error_back_ = [this] { finish_add_account_cancel(); };
 }
 
 void App::cancel_add_account() {
@@ -477,25 +495,34 @@ void App::job_add_account() {
     // Finalize new or deduplicated account slot atomically before loading Home.
     std::string staging_id;
     std::string final_id;
+    bool existed_in_roster = false;
     {
         std::lock_guard<std::mutex> lock(m_);
+        if (job_cancelled() || after_cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
         staging_id = add_account_staging_id_;
         if (const auto *existing = application::find_account_by_gamertag(roster_, p.gamertag)) {
             final_id = existing->id;
+            existed_in_roster = true;
             LOGI("main", "Add account deduplicated into existing account slot %s", final_id.c_str());
         } else {
             final_id = application::make_account_id_for_gamertag(p.gamertag, roster_);
         }
     }
-    if (!storage::AccountRosterStore::copy_account_tokens(storage_, staging_id, final_id)) {
+    if (!storage::AccountRosterStore::commit_account_tokens(storage_, staging_id, final_id, true)) {
+        sign_in_.reload_session();
         throw std::runtime_error("Couldn\xE2\x80\x99t save the new account.");
     }
-    storage::AccountRosterStore::purge_account_files(storage_, staging_id);
-    account_storage_.set_account_id(final_id);
-    auth_.set_preferred_region(settings_.region);
 
     {
         std::lock_guard<std::mutex> lock(m_);
+        if (job_cancelled() || after_cancel_.load(std::memory_order_acquire)) {
+            if (!existed_in_roster && final_id != staging_id) {
+                storage::AccountRosterStore::purge_account_files(storage_, final_id);
+            }
+            throw Stream::Cancelled();
+        }
+        account_storage_.set_account_id(final_id);
+        auth_.set_preferred_region(settings_.region);
         const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
         application::upsert_account(roster_, SavedAccount{final_id, p.gamertag, p.display_name, now_s});
         storage::AccountRosterStore(storage_).save(roster_);
@@ -522,6 +549,15 @@ void App::job_add_account() {
 }
 
 void App::sign_out() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (application::session_is_active(session_activity_locked())) {
+            toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                         clock_.monotonic_ms(), 5000);
+            mark_ui_dirty();
+            return;
+        }
+    }
     LOGI("main", "Signing out");
     application::cancel_background_and_join(
         [this] { begin_background_join(); },

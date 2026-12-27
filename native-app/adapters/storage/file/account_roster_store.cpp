@@ -288,4 +288,13 @@ bool AccountRosterStore::copy_account_tokens(ports::StoragePort &root_storage, s
     return static_cast<bool>(saved);
 }
 
+bool AccountRosterStore::commit_account_tokens(ports::StoragePort &root_storage, std::string_view src_id,
+                                               std::string_view dst_id, bool purge_src_on_failure) {
+    const bool copied = copy_account_tokens(root_storage, src_id, dst_id);
+    if (src_id != dst_id && (copied || purge_src_on_failure)) {
+        purge_account_files(root_storage, src_id);
+    }
+    return copied;
+}
+
 }  // namespace xs::storage

@@ -84,6 +84,14 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
             open_settings_locked();
             break;
         case screens::guide_focus::kSignOut:
+            if (application::session_is_active(session_activity_locked())) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                break;
+            }
             shell_.confirm = screens::kConfirmSignOut;
             shell_.confirm_session = false;
             shell_.dialog_focus = 1;
@@ -161,6 +169,14 @@ void App::activate_profile_item_locked(const application::ProfileRowItem &item,
             open_library_search_locked();
             break;
         case ProfileRowKind::SignOut:
+            if (application::session_is_active(session_activity_locked())) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                toasts_.push("account_switch", i18n::tr("Quit the current game before switching accounts"),
+                             clock_.monotonic_ms(), 5000);
+                mark_ui_dirty();
+                return;
+            }
             shell_.confirm = screens::kConfirmSignOut;
             shell_.confirm_session = false;
             shell_.dialog_focus = 1;

@@ -478,6 +478,54 @@ static void test_profile_overlay_navigation_and_pointer_parity() {
     }
 }
 
+static void test_commit_account_tokens_staging_purge_and_rollback() {
+    // 1. Add-account retry path (purge_src_on_failure=true): when committing staging tokens to
+    //    target fails, stale staging tokens MUST be purged so a retry starts clean.
+    {
+        fake::StoragePort root;
+        root.save("accounts/pending/tokens.json", R"({"msa":{"refresh_token":"stale-staging-tok"}})");
+        FailKeyStorage failing(root, "accounts/alice/tokens.json");
+
+        CHECK(!storage::AccountRosterStore::commit_account_tokens(failing, "pending", "alice", true));
+
+        // Stale staging token was purged; target was never written.
+        auto staging = root.load("accounts/pending/tokens.json");
+        CHECK(staging && !staging->has_value());
+        auto target = root.load("accounts/alice/tokens.json");
+        CHECK(target && !target->has_value());
+    }
+
+    // 2. Copy-before-commit rollback path (purge_src_on_failure=false): when migrating an active
+    //    account's tokens to a canonical slot fails, source tokens MUST remain intact and the
+    //    caller must not mutate roster_.
+    {
+        fake::StoragePort root;
+        root.save("accounts/default/tokens.json", R"({"msa":{"refresh_token":"active-tok"}})");
+        root.save("accounts/alice/tokens.json", R"({"msa":{"refresh_token":"old-alice-tok"}})");
+        FailKeyStorage failing(root, "accounts/alice/tokens.json");
+
+        CHECK(!storage::AccountRosterStore::commit_account_tokens(failing, "default", "alice", false));
+
+        // Active source tokens remain intact; existing canonical tokens untouched.
+        auto src = root.load("accounts/default/tokens.json");
+        CHECK(src && src->has_value() && (*src)->find("active-tok") != std::string::npos);
+        auto dst = root.load("accounts/alice/tokens.json");
+        CHECK(dst && dst->has_value() && (*dst)->find("old-alice-tok") != std::string::npos);
+    }
+
+    // 3. Success path: copies tokens to destination and purges staging source.
+    {
+        fake::StoragePort root;
+        root.save("accounts/pending/tokens.json", R"({"msa":{"refresh_token":"fresh-tok"}})");
+        CHECK(storage::AccountRosterStore::commit_account_tokens(root, "pending", "bob", true));
+
+        auto src = root.load("accounts/pending/tokens.json");
+        CHECK(src && !src->has_value());
+        auto dst = root.load("accounts/bob/tokens.json");
+        CHECK(dst && dst->has_value() && (*dst)->find("fresh-tok") != std::string::npos);
+    }
+}
+
 int main() {
     test_account_id_validation_and_storage_keys();
     test_slug_generation_and_roster_policy();
@@ -486,6 +534,7 @@ int main() {
     test_corrupt_roster_and_traversal_rejection();
     test_real_file_storage_nested_and_permissions();
     test_profile_overlay_navigation_and_pointer_parity();
+    test_commit_account_tokens_staging_purge_and_rollback();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

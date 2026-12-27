@@ -8,17 +8,17 @@
       "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png",
       "manifest": {
         "id": "io.github.batjeciftci.openxcloud",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "type": "native",
         "title": "OpenXCloud",
         "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
         "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png",
         "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.0.1/io.github.batjeciftci.openxcloud_1.0.1_arm.ipk",
+        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.0.2/io.github.batjeciftci.openxcloud_1.0.2_arm.ipk",
         "ipkHash": {
-          "sha256": "cb04c527764e04989ba08f75e615c7d89f8586f1e16b2856a38ff558631b7019"
+          "sha256": "b3348afb3b39aef3e2f6b899dbb0e38861e90904ca97e6a31cbfdcef2e2f5a43"
         },
-        "ipkSize": 4732642,
+        "ipkSize": 4740474,
         "installedSize": 10829629,
         "rootRequired": false
       }

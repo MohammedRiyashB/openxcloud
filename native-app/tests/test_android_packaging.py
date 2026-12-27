@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Android & Android TV packaging checks: manifest, minSdk 21, Leanback banner, brand neutrality and APK layout."""
+import struct
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NATIVE_APP = HERE.parent
+REPO = NATIVE_APP.parent
+ANDROID_APP = NATIVE_APP / "android" / "app" / "src" / "main"
+MANIFEST = ANDROID_APP / "AndroidManifest.xml"
+ACTIVITY = ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "OpenXCloudActivity.java"
+STRINGS = ANDROID_APP / "res" / "values" / "strings.xml"
+VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+FORBIDDEN_BRANDING = ("xbox", "microsoft", "samsung", "lg", "webos", "tizen", "sony", "nvidia")
+EXPECTED_ABIS = ("armeabi-v7a", "arm64-v8a", "x86_64")
+EXPECTED_SOS = ("libc++_shared.so", "libSDL2.so", "libmain.so")
+
+
+def png_size(path):
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG"
+    return struct.unpack(">II", data[16:24])
+
+
+def check_manifest():
+    root = ET.parse(MANIFEST).getroot()
+    assert root.tag == "manifest"
+    assert root.attrib.get("package") == "io.github.batjeciftci.openxcloud"
+    assert root.attrib.get(f"{ANDROID_NS}versionName") == VERSION
+
+    uses_sdk = root.find("uses-sdk")
+    assert uses_sdk is not None
+    assert uses_sdk.attrib.get(f"{ANDROID_NS}minSdkVersion") == "21"
+    target_sdk = int(uses_sdk.attrib.get(f"{ANDROID_NS}targetSdkVersion", "0"))
+    assert target_sdk >= 35, f"expected targetSdk >= 35, got {target_sdk}"
+
+    perms = {el.attrib.get(f"{ANDROID_NS}name") for el in root.findall("uses-permission")}
+    for required in (
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.VIBRATE",
+    ):
+        assert required in perms, f"missing permission {required}"
+
+    features = {
+        el.attrib.get(f"{ANDROID_NS}name"): el.attrib.get(f"{ANDROID_NS}required")
+        for el in root.findall("uses-feature")
+        if el.attrib.get(f"{ANDROID_NS}name")
+    }
+    for optional in (
+        "android.software.leanback",
+        "android.hardware.touchscreen",
+        "android.hardware.gamepad",
+    ):
+        assert features.get(optional) == "false", f"{optional} must have android:required=\"false\""
+
+    app = root.find("application")
+    assert app is not None
+    assert app.attrib.get(f"{ANDROID_NS}allowBackup") == "false", "allowBackup must be false"
+    assert app.attrib.get(f"{ANDROID_NS}debuggable") == "false", "source manifest must keep debuggable=false"
+    assert app.attrib.get(f"{ANDROID_NS}banner") == "@drawable/tv_banner"
+    assert app.attrib.get(f"{ANDROID_NS}icon") == "@mipmap/ic_launcher"
+
+    act = app.find("activity")
+    assert act is not None
+    assert act.attrib.get(f"{ANDROID_NS}name") == ".OpenXCloudActivity"
+    assert act.attrib.get(f"{ANDROID_NS}exported") == "true"
+    assert act.attrib.get(f"{ANDROID_NS}screenOrientation") == "sensorLandscape"
+    config_changes = set((act.attrib.get(f"{ANDROID_NS}configChanges") or "").split("|"))
+    for change in ("density", "fontScale", "touchscreen", "orientation", "screenSize", "uiMode"):
+        assert change in config_changes, f"missing configChanges entry {change}"
+
+    categories = set()
+    actions = set()
+    for flt in act.findall("intent-filter"):
+        for a in flt.findall("action"):
+            actions.add(a.attrib.get(f"{ANDROID_NS}name"))
+        for c in flt.findall("category"):
+            categories.add(c.attrib.get(f"{ANDROID_NS}name"))
+    assert "android.intent.action.MAIN" in actions
+    assert "android.intent.category.LAUNCHER" in categories
+    assert "android.intent.category.LEANBACK_LAUNCHER" in categories
+
+
+def check_resources_and_activity():
+    strings_root = ET.parse(STRINGS).getroot()
+    names = {el.attrib.get("name"): (el.text or "") for el in strings_root.findall("string")}
+    assert names.get("app_name") == "OpenXCloud"
+    for brand in FORBIDDEN_BRANDING:
+        assert brand not in names["app_name"].lower()
+
+    res = ANDROID_APP / "res"
+    expected_icons = {
+        "mipmap-mdpi/ic_launcher.png": (48, 48),
+        "mipmap-hdpi/ic_launcher.png": (72, 72),
+        "mipmap-xhdpi/ic_launcher.png": (96, 96),
+        "mipmap-xxhdpi/ic_launcher.png": (144, 144),
+        "mipmap-xxxhdpi/ic_launcher.png": (192, 192),
+    }
+    for rel, dims in expected_icons.items():
+        path = res / rel
+        assert path.is_file(), f"missing launcher icon {path}"
+        assert png_size(path) == dims, f"{rel} expected {dims}, got {png_size(path)}"
+
+    assert (res / "mipmap-anydpi-v26" / "ic_launcher.xml").is_file()
+    assert (res / "drawable" / "ic_launcher_background.xml").is_file()
+    assert (res / "drawable" / "ic_launcher_foreground.xml").is_file()
+
+    banner = res / "drawable-xhdpi" / "tv_banner.png"
+    assert banner.is_file(), "missing Android TV Leanback banner"
+    assert png_size(banner) == (320, 180), f"tv_banner.png must be 320x180, got {png_size(banner)}"
+
+    logo = ANDROID_APP / "assets" / "logo.png"
+    assert logo.is_file(), "missing bundled assets/logo.png"
+    assert png_size(logo) == (256, 256)
+
+    java = ACTIVITY.read_text(encoding="utf-8")
+    assert "\u2014" not in java, "em dash forbidden"
+    assert "BuildConfig.DEBUG" in java, "debug diagnostics must be gated on BuildConfig.DEBUG"
+    assert "xc_debug" in java
+    assert "ca-certificates.crt" in java
+    assert "fonts/DejaVuSans.ttf" in java
+    assert "logo.png" in java
+    assert '"c++_shared"' in java and '"SDL2"' in java and '"main"' in java
+    assert "Api30InsetsHelper" in java, "API 30 WindowInsetsController must be isolated"
+    assert "SYSTEM_UI_FLAG_IMMERSIVE_STICKY" in java
+    assert "onWindowFocusChanged" in java
+
+
+def check_built_apks():
+    dist = NATIVE_APP / "dist"
+    for name in (f"OpenXCloud_{VERSION}_android.apk", f"OpenXCloud_{VERSION}_android-debug.apk"):
+        apk = dist / name
+        if not apk.is_file():
+            continue
+        with zipfile.ZipFile(apk, "r") as zf:
+            entries = {info.filename: info for info in zf.infolist()}
+            assert "classes.dex" in entries, f"{name}: missing classes.dex"
+            assert "AndroidManifest.xml" in entries, f"{name}: missing AndroidManifest.xml"
+            assert "assets/ca-certificates.crt" in entries, f"{name}: missing bundled CA store"
+            assert "assets/fonts/DejaVuSans.ttf" in entries, f"{name}: missing bundled DejaVuSans.ttf"
+            assert "assets/logo.png" in entries, f"{name}: missing bundled logo.png"
+            assert any(k.endswith("tv_banner.png") for k in entries), f"{name}: missing tv_banner.png"
+            assert any(k.startswith("META-INF/") and k.endswith(".SF") for k in entries), (
+                f"{name}: missing v1 signature for Android 5/6 compatibility"
+            )
+            for abi in EXPECTED_ABIS:
+                for so in EXPECTED_SOS:
+                    rel = f"lib/{abi}/{so}"
+                    assert rel in entries, f"{name}: missing {rel}"
+                    assert entries[rel].compress_type == zipfile.ZIP_STORED, (
+                        f"{name}: {rel} must be stored uncompressed for page alignment"
+                    )
+
+
+def main():
+    check_manifest()
+    check_resources_and_activity()
+    check_built_apks()
+    print("android packaging checks passed")
+
+
+if __name__ == "__main__":
+    main()

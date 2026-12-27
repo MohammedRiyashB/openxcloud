@@ -14,12 +14,15 @@ Compatibility references (Xbox Cloud Gaming, Remote Play, webOS) are nominative 
 - First target: LG webOS (C++17 native client, no Chromium).
 - Additional target: Samsung Tizen 5.5+ (WASM `.wgt` via Samsung Emscripten 1.39.4.7, EMSS
   media sink; container-built and headless Chromium E2E-verified, real Samsung TV pending).
-- Planned target: Android TV/Android; share core/domain logic and brand masters, adapt
-  platform/media/input layers per target.
+- Additional target: Android & Android TV (`minSdk 21` / Android 5.0+ through Android 16,
+  universal signed `.apk` for `armeabi-v7a`, `arm64-v8a`, `x86_64`, NDK `AMediaCodec` H.264
+  sink + SDL2 GLES2/AAudio/OpenSL ES; container-built and KVM Android TV emulator
+  E2E-verified, physical Android TV / Bravia hardware pending).
 - Source tree: `native-app/` (`core/domain`, `core/ports`, `core/application`, `adapters/`,
-  `app/tv/`, `app/{host,preview}/`, `webos/`, `tizen/`, `tools/`, `tests/`, `licenses/`).
-- Brand masters: `brand/`; platform-specific app assets: `native-app/webos/app/` and
-  `native-app/tizen/app/`.
+  `app/tv/`, `app/{host,preview}/`, `webos/`, `tizen/`, `android/`, `tools/`, `tests/`,
+  `licenses/`).
+- Brand masters: `brand/`; platform-specific app assets: `native-app/webos/app/`,
+  `native-app/tizen/app/` and `native-app/android/app/`.
 - Private/local material: `.local/` (gitignored; never commit it).
 
 ## Commands
@@ -30,14 +33,16 @@ Run from `native-app/` unless noted.
 |---|---|
 | Host tests + core boundary check (pure logic; no TV/network) | `./tests/run-host-tests.sh` |
 | Render deterministic UI previews (1080p/720p; host only) | `tools/render-ui-preview.sh` |
-| Fetch third-party sources | `tools/fetch-deps.sh` |
-| Build third-party deps (host / TV / both) | `tools/build-deps.sh host` / `webos` / `all` |
+| Fetch third-party sources | `tools/fetch-deps.sh` (`android` for Android deps) |
+| Build third-party deps (host / webOS / Tizen / Android) | `tools/build-deps.sh host` / `webos` / `tizen` / `android` |
 | Cross-build IPK + Homebrew manifest | `tools/build-webos.sh "$(cat ../VERSION)"` |
 | Preview IPK with placeholder identity | `tools/build-webos.sh --preview` |
 | Install IPK over SSH (dev TV) | `tools/tv-install.sh dist/<app-id>_<version>_arm.ipk` |
 | Build signed Tizen 5.5+ WASM `.wgt` (container) | `tools/build-tizen.sh "$(cat ../VERSION)"` |
 | Run containerized Tizen WASM E2E (5.5 & 6.5) | `tools/e2e-tizen.sh --all-versions --assert-only` |
-| Unified Podman workbench (host, webos/tv, tizen-build, tizen-e2e, tizen-install) | `tools/containers.sh <service> <action>` |
+| Build signed Android & Android TV `.apk` (container) | `tools/build-android.sh "$(cat ../VERSION)" --all-variants` |
+| Run containerized KVM Android TV E2E | `tools/e2e-android.sh --assert-only` |
+| Unified Podman workbench (host, webos/tv, tizen-*, android-*) | `tools/containers.sh <service> <action>` |
 
 Cross-build requires the webOS buildroot toolchain (`arm-webos-linux-gnueabi_sdk-buildroot`,
 `WEBOS_TOOLCHAIN` override) and populated `third_party/`. Do not claim a cross-build or

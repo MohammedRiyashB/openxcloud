@@ -220,7 +220,7 @@ void App::draw(App::Screen screen, double t) {
     const int toast_height = screens::toast_overlay_height(ui_, toast_messages, pip_active);
     std::string pip_title = stream_desc_;
     if (avatar_dirty_) {
-        std::string bytes = std::move(avatar_bytes_);
+        std::string bytes = avatar_bytes_;
         avatar_dirty_ = false;
         lock.unlock();
         SDL_Texture *loaded = bytes.empty() ? nullptr : ui_.load_image(bytes, true);

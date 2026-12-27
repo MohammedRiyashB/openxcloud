@@ -169,24 +169,65 @@ Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_
                   "LiberationSans-Bold.ttf", "DroidSans-Bold.ttf", "DejaVuSans-Bold.ttf"});
 }
 
-Ui::~Ui() {
+Ui::~Ui() { clear_caches(); }
+
+void Ui::clear_caches() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
+    cache_.clear();
+    text_lru_.clear();
+    measure_cache_.clear();
+    measure_lru_.clear();
     for (auto &[key, m] : rounded_masks_) SDL_DestroyTexture(m.tex);
+    rounded_masks_.clear();
+    mask_lru_.clear();
     for (auto &[key, m] : focus_halos_) SDL_DestroyTexture(m.tex);
+    focus_halos_.clear();
+    focus_halo_lru_.clear();
     for (auto &[key, t] : radial_washes_) SDL_DestroyTexture(t);
+    radial_washes_.clear();
+    radial_wash_order_.clear();
     for (auto &[key, t] : fades_1d_) SDL_DestroyTexture(t);
+    fades_1d_.clear();
+    fade_1d_order_.clear();
     for (auto &[key, t] : vgrad_boxes_) SDL_DestroyTexture(t);
+    vgrad_boxes_.clear();
+    vgrad_order_.clear();
     for (auto &[key, e] : corners_)
         for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
+    corners_.clear();
+    corner_lru_.clear();
     for (auto &[key, e] : corner_rings_)
         for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
+    corner_rings_.clear();
+    corner_ring_lru_.clear();
     for (auto &[key, t] : glyphs_) SDL_DestroyTexture(t);
+    glyphs_.clear();
     for (auto &[key, t] : icons_) SDL_DestroyTexture(t);
+    icons_.clear();
     for (auto &[key, t] : gradients_) SDL_DestroyTexture(t);
-    for (auto *t : corner_masks_) SDL_DestroyTexture(t);
-    if (glow_tex_) SDL_DestroyTexture(glow_tex_);
-    if (spinner_tex_) SDL_DestroyTexture(spinner_tex_);
-    if (layer_tex_) SDL_DestroyTexture(layer_tex_);
+    gradients_.clear();
+    gradient_order_.clear();
+    for (auto *&t : corner_masks_) {
+        if (t) {
+            SDL_DestroyTexture(t);
+            t = nullptr;
+        }
+    }
+    if (glow_tex_) {
+        SDL_DestroyTexture(glow_tex_);
+        glow_tex_ = nullptr;
+    }
+    if (spinner_tex_) {
+        SDL_DestroyTexture(spinner_tex_);
+        spinner_tex_ = nullptr;
+    }
+    if (layer_tex_) {
+        SDL_DestroyTexture(layer_tex_);
+        layer_tex_ = nullptr;
+    }
+    layer_w_ = layer_h_ = 0;
+    layer_state_.release();
+    if (ren_) SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
 }
 
 float Ui::k() const { return scale_; }

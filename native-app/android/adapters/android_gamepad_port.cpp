@@ -1,0 +1,222 @@
+#include "android/adapters/android_gamepad_port.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "android/adapters/android_input_map.hpp"
+#include "core/ports/log_port.hpp"
+
+namespace xs::android {
+
+namespace {
+
+int16_t clamp_axis(int value) {
+    return static_cast<int16_t>(std::clamp(value, static_cast<int>(PadAxis::kMin), static_cast<int>(PadAxis::kMax)));
+}
+
+uint16_t trigger_from_sdl(Sint16 raw) {
+    if (raw <= 0) return 0;
+    const int scaled = static_cast<int>(raw) * 2 + (raw >= 32767 ? 1 : 0);
+    return static_cast<uint16_t>(std::clamp(scaled, 0, static_cast<int>(PadAxis::kTriggerMax)));
+}
+
+uint16_t motor_from_percent(uint8_t pct) {
+    const int clamped = std::clamp(static_cast<int>(pct), 0, 100);
+    return static_cast<uint16_t>(std::lround((clamped / 100.0) * 65535.0));
+}
+
+}  // namespace
+
+void AndroidGamepadPort::start(EventCallback cb) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    callback_ = std::move(cb);
+    if (!subsystem_init_) {
+        if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) == 0) {
+            subsystem_init_ = true;
+            SDL_GameControllerEventState(SDL_ENABLE);
+        } else {
+            LOGW("input", "SDL_INIT_GAMECONTROLLER failed: %s", SDL_GetError());
+        }
+    }
+    started_ = true;
+    sync_devices_locked(callback_);
+}
+
+void AndroidGamepadPort::stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    started_ = false;
+    for (auto &slot : slots_) {
+        if (slot.controller) {
+            SDL_GameControllerClose(slot.controller);
+            slot.controller = nullptr;
+        }
+        slot.instance_id = -1;
+        slot.present = false;
+        slot.name.clear();
+        slot.playstation = false;
+        slot.last_state = {};
+    }
+    callback_ = nullptr;
+    if (subsystem_init_) {
+        SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
+        subsystem_init_ = false;
+    }
+}
+
+void AndroidGamepadPort::set_deadzone(int percent) {
+    deadzone_.store(std::clamp(percent, 0, 30), std::memory_order_release);
+}
+
+void AndroidGamepadPort::set_rumble(int index, const RumbleState &rumble) {
+    if (index < 0 || index >= kMaxPads) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    SDL_GameController *ctrl = slots_[static_cast<size_t>(index)].controller;
+    if (!ctrl) return;
+    const Uint16 low = motor_from_percent(rumble.left_motor);
+    const Uint16 high = motor_from_percent(rumble.right_motor);
+    const Uint32 duration = rumble.duration_ms > 0 ? rumble.duration_ms : 250u;
+    SDL_GameControllerRumble(ctrl, low, high, (low == 0 && high == 0) ? 0u : duration);
+    const Uint16 lt = motor_from_percent(rumble.left_trigger);
+    const Uint16 rt = motor_from_percent(rumble.right_trigger);
+    if (lt > 0 || rt > 0) {
+        SDL_GameControllerRumbleTriggers(ctrl, lt, rt, duration);
+    }
+}
+
+void AndroidGamepadPort::poll() {
+    struct Update {
+        int index = 0;
+        GamepadState state{};
+        bool present = false;
+        std::string name;
+        bool playstation = false;
+    };
+    std::vector<Update> updates;
+    EventCallback cb_copy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!started_ || !subsystem_init_) return;
+        SDL_GameControllerUpdate();
+        cb_copy = callback_;
+        sync_devices_locked(cb_copy);
+
+        const int dz = deadzone_.load(std::memory_order_acquire);
+        for (int i = 0; i < kMaxPads; ++i) {
+            auto &slot = slots_[static_cast<size_t>(i)];
+            if (!slot.controller || !slot.present) continue;
+            const GamepadState next = read_controller(slot.controller, dz);
+            if (!gamepad_equal(next, slot.last_state)) {
+                slot.last_state = next;
+                updates.push_back({i, next, true, slot.name, slot.playstation});
+            }
+        }
+    }
+    if (!cb_copy) return;
+    for (const auto &u : updates) {
+        cb_copy(u.index, u.state, u.present, u.name, u.playstation);
+    }
+}
+
+void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
+    // Drop detached controllers first.
+    for (int i = 0; i < kMaxPads; ++i) {
+        auto &slot = slots_[static_cast<size_t>(i)];
+        if (slot.controller && !SDL_GameControllerGetAttached(slot.controller)) {
+            LOGI("input", "Android gamepad %d disconnected: %s", i, slot.name.c_str());
+            SDL_GameControllerClose(slot.controller);
+            slot.controller = nullptr;
+            slot.instance_id = -1;
+            slot.present = false;
+            slot.last_state = {};
+            const std::string old_name = slot.name;
+            const bool old_ps = slot.playstation;
+            slot.name.clear();
+            slot.playstation = false;
+            if (cb) cb(i, GamepadState{}, false, old_name, old_ps);
+        }
+    }
+
+    // Attach newly connected controllers into free slots.
+    const int num_joysticks = SDL_NumJoysticks();
+    for (int j = 0; j < num_joysticks; ++j) {
+        if (!SDL_IsGameController(j)) continue;
+        const SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(j);
+        bool already_open = false;
+        for (const auto &slot : slots_) {
+            if (slot.present && slot.instance_id == jid) {
+                already_open = true;
+                break;
+            }
+        }
+        if (already_open) continue;
+
+        int free_slot = -1;
+        for (int i = 0; i < kMaxPads; ++i) {
+            if (!slots_[static_cast<size_t>(i)].present) {
+                free_slot = i;
+                break;
+            }
+        }
+        if (free_slot < 0) break;
+
+        SDL_GameController *ctrl = SDL_GameControllerOpen(j);
+        if (!ctrl) continue;
+        auto &slot = slots_[static_cast<size_t>(free_slot)];
+        slot.controller = ctrl;
+        slot.instance_id = jid;
+        const char *raw_name = SDL_GameControllerName(ctrl);
+        slot.name = raw_name && raw_name[0] ? std::string(raw_name) : ("Controller " + std::to_string(free_slot + 1));
+        slot.playstation = is_playstation_controller(ctrl, slot.name);
+        slot.present = true;
+        slot.last_state = read_controller(ctrl, deadzone_.load(std::memory_order_acquire));
+        LOGI("input", "Android gamepad %d connected: %s (ps=%s)", free_slot, slot.name.c_str(),
+             slot.playstation ? "yes" : "no");
+        if (cb) cb(free_slot, slot.last_state, true, slot.name, slot.playstation);
+    }
+}
+
+GamepadState AndroidGamepadPort::read_controller(SDL_GameController *ctrl, int deadzone_percent) {
+    GamepadState st;
+    if (!ctrl) return st;
+
+    uint16_t buttons = 0;
+    auto btn = [ctrl](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(ctrl, b) != 0; };
+    if (btn(SDL_CONTROLLER_BUTTON_A)) buttons |= GamepadButton::kA;
+    if (btn(SDL_CONTROLLER_BUTTON_B)) buttons |= GamepadButton::kB;
+    if (btn(SDL_CONTROLLER_BUTTON_X)) buttons |= GamepadButton::kX;
+    if (btn(SDL_CONTROLLER_BUTTON_Y)) buttons |= GamepadButton::kY;
+    if (btn(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) buttons |= GamepadButton::kLB;
+    if (btn(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) buttons |= GamepadButton::kRB;
+    if (btn(SDL_CONTROLLER_BUTTON_BACK)) buttons |= GamepadButton::kView;
+    if (btn(SDL_CONTROLLER_BUTTON_START)) buttons |= GamepadButton::kMenu;
+    if (btn(SDL_CONTROLLER_BUTTON_GUIDE)) buttons |= GamepadButton::kGuide;
+    if (btn(SDL_CONTROLLER_BUTTON_LEFTSTICK)) buttons |= GamepadButton::kLS;
+    if (btn(SDL_CONTROLLER_BUTTON_RIGHTSTICK)) buttons |= GamepadButton::kRS;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_UP)) buttons |= GamepadButton::kUp;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) buttons |= GamepadButton::kDown;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) buttons |= GamepadButton::kLeft;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) buttons |= GamepadButton::kRight;
+    st.buttons = buttons;
+
+    // Xbox wire format uses Y up-positive; SDL uses Y down-positive.
+    st.lx = clamp_axis(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_LEFTX));
+    st.ly = clamp_axis(-static_cast<int>(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_LEFTY)));
+    st.rx = clamp_axis(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_RIGHTX));
+    st.ry = clamp_axis(-static_cast<int>(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_RIGHTY)));
+    st.lt = trigger_from_sdl(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+    st.rt = trigger_from_sdl(SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
+    return apply_deadzone(st, deadzone_percent);
+}
+
+bool AndroidGamepadPort::is_playstation_controller(SDL_GameController *ctrl, const std::string &name) {
+    if (ctrl) {
+        const SDL_GameControllerType type = SDL_GameControllerGetType(ctrl);
+        if (type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5) {
+            return true;
+        }
+    }
+    return looks_playstation(name);
+}
+
+}  // namespace xs::android

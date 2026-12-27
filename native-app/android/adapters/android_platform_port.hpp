@@ -1,0 +1,34 @@
+// Android PlatformPort implementation backed by OpenXCloudActivity JNI helpers.
+#pragma once
+
+#include <string>
+
+#include "android/adapters/android_platform_info.hpp"
+#include "core/ports/platform_port.hpp"
+
+namespace xs::android {
+
+class AndroidPlatformPort : public ports::PlatformPort {
+public:
+    AndroidPlatformPort();
+
+    ports::PlatformCapabilities capabilities() const override;
+    bool is_wifi() const override;
+    bool open_url(const std::string &url) override;
+    UiAction map_key(int scancode, int keycode) const override;
+    uint16_t map_stream_pad_key(int scancode, int keycode) const override;
+    bool is_stream_menu_key(int scancode, int keycode) const override;
+    std::string system_locale() const override;
+    int tz_offset_minutes() const override;
+    LinkHint link_hint() const override;
+
+    const AndroidDeviceInfo &device_info() const { return device_info_; }
+    const std::string &release() const { return release_; }
+
+private:
+    AndroidDeviceInfo device_info_;
+    ports::PlatformCapabilities capabilities_;
+    std::string release_;
+};
+
+}  // namespace xs::android

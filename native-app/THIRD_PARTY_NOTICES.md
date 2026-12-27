@@ -6,21 +6,21 @@ installed app).
 
 | Component | Licence | Used as | Source |
 |---|---|---|---|
-| libdatachannel (with libjuice) | MPL-2.0 | WebRTC, linked statically | https://github.com/paullouisageneau/libdatachannel |
+| libdatachannel (v0.25.0, with libjuice) | MPL-2.0 | WebRTC, linked statically | https://github.com/paullouisageneau/libdatachannel |
 | usrsctp | BSD-3-Clause | SCTP for libdatachannel | https://github.com/sctplab/usrsctp |
 | libSRTP | BSD-3-Clause | SRTP for libdatachannel | https://github.com/cisco/libsrtp |
 | plog | MIT | logging in libdatachannel | https://github.com/SergiusTheBest/plog |
 | nlohmann/json | MIT | JSON | https://github.com/nlohmann/json |
-| SS4S | LGPL-3.0 | A/V output (static core + `ss4s-ndl-webos4.so`) | https://github.com/mariotaku/ss4s |
-| SDL2 (webosbrew SDL-webOS, Tizen Emscripten port) | zlib | window and input, `libSDL2` | https://github.com/webosbrew/SDL-webOS |
-| Opus | BSD-3-Clause | audio decoding, linked statically | https://opus-codec.org |
-| curl | curl (MIT-style) | HTTPS, `libcurl` | https://curl.se |
-| OpenSSL 3 | Apache-2.0 | TLS, `libssl`/`libcrypto` | https://www.openssl.org |
+| SS4S | LGPL-3.0 | A/V output on webOS (static core + `ss4s-ndl-webos4.so`) | https://github.com/mariotaku/ss4s |
+| SDL2 (2.30.12: webosbrew SDL-webOS, Tizen Emscripten port, Android NDK) | zlib | window, input and Android audio (`libSDL2`) | https://github.com/libsdl-org/SDL |
+| Opus (v1.5.2) | BSD-3-Clause | audio decoding, linked statically | https://opus-codec.org |
+| curl (8.12.1 on Android; SDK on webOS/Tizen) | curl (MIT-style) | HTTPS, `libcurl` | https://curl.se |
+| OpenSSL 3 (3.5.0 LTS on Android; SDK on webOS/Tizen) | Apache-2.0 | TLS, `libssl`/`libcrypto` | https://www.openssl.org |
 | stb_truetype, stb_image | MIT / public domain | text and image rendering | https://github.com/nothings/stb |
-| QR Code generator | MIT | sign-in QR code | https://www.nayuki.io/page/qr-code-generator-library |
-| GCC runtime (libstdc++, libgcc, libatomic) | GPL-3.0 with the GCC Runtime Library Exception | C++ runtime | https://gcc.gnu.org |
-| DejaVu Sans (Tizen WASM bundle) | Bitstream Vera / DejaVu public domain | UI fallback font in the Tizen WGT | https://dejavu-fonts.github.io/ |
-| Mozilla CA certificate store | MPL-2.0 | Bundled `ca-certificates.crt` TLS roots for the webOS app | https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/ |
+| QR Code generator (v1.8.0) | MIT | sign-in QR code | https://www.nayuki.io/page/qr-code-generator-library |
+| GCC / LLVM runtime (`libstdc++`, `libgcc`, `libc++_shared`) | GPL-3.0 with GCC Runtime Exception / Apache-2.0 with LLVM Exception | C++ runtime | https://gcc.gnu.org / https://llvm.org |
+| DejaVu Sans (Tizen WASM and Android APK bundles) | Bitstream Vera / DejaVu public domain | UI fallback font in Tizen WGT and Android APK | https://dejavu-fonts.github.io/ |
+| Mozilla CA certificate store | MPL-2.0 | Bundled `ca-certificates.crt` TLS roots for webOS, Tizen and Android | https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/ |
 | Microsoft Fluent UI System Icons | MIT | 29 pre-rasterized 96x96 monochrome UI chrome icons (`adapters/ui/sdl/fluent_icons_data.cpp`) | https://github.com/microsoft/fluentui-system-icons |
 
 **LGPL (SS4S):** the complete source of xbStreamTV and the build scripts are in this

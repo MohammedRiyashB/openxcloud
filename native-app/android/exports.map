@@ -1,0 +1,7 @@
+{
+    global:
+        SDL_main;
+        Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface;
+    local:
+        *;
+};

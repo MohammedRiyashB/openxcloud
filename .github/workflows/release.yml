@@ -256,9 +256,129 @@ jobs:
           name: tizen-wgt
           path: native-app/dist/OpenXCloud_*_tizen.wgt
 
+  android-apk:
+    name: Android & Android TV universal APK
+    needs: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      built: ${{ steps.check-secrets.outputs.configured }}
+    env:
+      ANDROID_NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Android release signing secrets
+        id: check-secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          if [[ -z $KEYSTORE_B64 ]]; then
+            if [[ -n $KEYSTORE_PASS || -n $KEY_ALIAS || -n $KEY_PASS ]]; then
+              echo "::error::Partial Android signing secrets configured: ANDROID_KEYSTORE_BASE64 is missing"
+              exit 1
+            fi
+            echo "::warning::Android release signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASS, ANDROID_KEY_ALIAS, ANDROID_KEY_PASS) are not configured; skipping Android APK release attachment so no un-upgradeable ephemeral-key APK is published."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          missing=()
+          [[ -n $KEYSTORE_PASS ]] || missing+=("ANDROID_KEYSTORE_PASS")
+          [[ -n $KEY_ALIAS ]] || missing+=("ANDROID_KEY_ALIAS")
+          [[ -n $KEY_PASS ]] || missing+=("ANDROID_KEY_PASS")
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Incomplete Android release signing secrets: missing ${missing[*]}"
+            exit 1
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+      - name: Version
+        id: version
+        if: steps.check-secrets.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            if [[ "$file_version" != "$v" ]]; then
+              echo "::error::VERSION ($file_version) does not match tag (v$v)"
+              exit 1
+            fi
+          else
+            v="$file_version"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Install Android build tools & NDK
+        if: steps.check-secrets.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake fonts-dejavu-core
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmgr=$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [[ -z $sdkmgr ]]; then
+            echo "sdkmanager not found under $sdk" >&2
+            exit 1
+          fi
+          pkgs=()
+          [[ -d "$sdk/ndk/${ANDROID_NDK_VERSION}" ]] || pkgs+=("ndk;${ANDROID_NDK_VERSION}")
+          [[ -f "$sdk/platforms/android-36/android.jar" ]] || pkgs+=("platforms;android-36")
+          [[ -f "$sdk/build-tools/36.0.0/aapt2" ]] || pkgs+=("build-tools;36.0.0")
+          if (( ${#pkgs[@]} > 0 )); then
+            yes | "$sdkmgr" --licenses >/dev/null 2>&1 || true
+            "$sdkmgr" --install "${pkgs[@]}"
+          fi
+          echo "ANDROID_NDK_HOME=$sdk/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_PLATFORM_JAR=$sdk/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+          echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Fetch Android third-party sources
+        if: steps.check-secrets.outputs.configured == 'true'
+        working-directory: native-app
+        run: tools/fetch-deps.sh android
+      - name: Cache Android third-party dependencies
+        if: steps.check-secrets.outputs.configured == 'true'
+        id: cache-android-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party/install-android
+          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+      - name: Build & verify signed Android universal APK
+        if: steps.check-secrets.outputs.configured == 'true'
+        working-directory: native-app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          XC_ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          XC_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          XC_ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          ks="$RUNNER_TEMP/android-release.keystore"
+          trap 'rm -f "$ks"' EXIT
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$ks")
+          export XC_ANDROID_KEYSTORE="$ks"
+          v="${{ steps.version.outputs.version }}"
+          tools/build-android.sh "$v" --release
+          apk="dist/OpenXCloud_${v}_android.apk"
+          test -f "$apk"
+          apksigner verify --verbose "$apk"
+          python3 tests/test_android_packaging.py
+          python3 tools/e2e_android.py --validate --apk "$apk"
+          sha256sum "$apk"
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/android-release.keystore"
+      - uses: actions/upload-artifact@v4
+        if: steps.check-secrets.outputs.configured == 'true'
+        with:
+          name: android-apk
+          path: native-app/dist/OpenXCloud_*_android.apk
+
   draft-release:
     name: Draft release
-    needs: [ipk, tizen-wgt]
+    needs: [ipk, tizen-wgt, android-apk]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -283,9 +403,15 @@ jobs:
         with:
           name: tizen-wgt
           path: release-assets/tizen
+      - uses: actions/download-artifact@v4
+        if: needs.android-apk.outputs.built == 'true'
+        with:
+          name: android-apk
+          path: release-assets/android
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          ANDROID_BUILT: ${{ needs.android-apk.outputs.built }}
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
@@ -299,7 +425,11 @@ jobs:
           manifest="release-assets/ipk/io.github.batjeciftci.openxcloud.manifest.json"
           description="release-assets/ipk/full_description.html"
           wgt="release-assets/tizen/OpenXCloud_${v}_tizen.wgt"
-          for path in "$ipk" "$apps" "$manifest" "$description" "$wgt"; do
+          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt")
+          if [[ $ANDROID_BUILT == true ]]; then
+            assets+=("release-assets/android/OpenXCloud_${v}_android.apk")
+          fi
+          for path in "${assets[@]}"; do
             if [[ ! -f $path ]]; then
               echo "Missing release artifact $path" >&2
               exit 1
@@ -308,6 +438,6 @@ jobs:
           python3 native-app/tools/extract-release-notes.py \
             "$v" CHANGELOG.md "$ipk" "$apps" > "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" \
-            "$ipk" "$apps" "$manifest" "$description" "$wgt" \
+            "${assets[@]}" \
             --draft --title "OpenXCloud $v" \
             --notes-file "$RUNNER_TEMP/release-notes.md"

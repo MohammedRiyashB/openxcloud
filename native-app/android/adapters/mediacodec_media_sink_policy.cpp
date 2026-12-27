@@ -1,0 +1,335 @@
+#include "android/adapters/mediacodec_media_sink_policy.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace xs::android {
+
+namespace {
+
+bool find_start_code(const uint8_t *data, size_t size, size_t from, size_t &code_pos, size_t &payload_pos) {
+    for (size_t i = from; i + 2 < size; ++i) {
+        if (data[i] != 0 || data[i + 1] != 0) continue;
+        if (data[i + 2] == 1) {
+            code_pos = i;
+            payload_pos = i + 3;
+            return true;
+        }
+        if (i + 3 < size && data[i + 2] == 0 && data[i + 3] == 1) {
+            code_pos = i;
+            payload_pos = i + 4;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<uint8_t> make_annex_b_nal(const uint8_t *payload, size_t len) {
+    std::vector<uint8_t> out;
+    out.reserve(4 + len);
+    out.push_back(0x00);
+    out.push_back(0x00);
+    out.push_back(0x00);
+    out.push_back(0x01);
+    out.insert(out.end(), payload, payload + len);
+    return out;
+}
+
+}  // namespace
+
+H264Csd extract_h264_csd(const uint8_t *data, size_t size) {
+    H264Csd csd;
+    if (!data || size < 4) return csd;
+    size_t code_pos = 0;
+    size_t payload = 0;
+    if (!find_start_code(data, size, 0, code_pos, payload)) return csd;
+    while (payload < size) {
+        size_t next_code = 0;
+        size_t next_payload = 0;
+        const bool has_next = find_start_code(data, size, payload, next_code, next_payload);
+        const size_t end = has_next ? next_code : size;
+        if (end > payload) {
+            const uint8_t nal_type = data[payload] & 0x1fu;
+            if (nal_type == 7 && csd.sps.empty()) {
+                csd.sps = make_annex_b_nal(data + payload, end - payload);
+            } else if (nal_type == 8 && csd.pps.empty()) {
+                csd.pps = make_annex_b_nal(data + payload, end - payload);
+            }
+            if (csd.valid()) break;
+        }
+        if (!has_next) break;
+        payload = next_payload;
+    }
+    return csd;
+}
+
+bool annex_b_has_idr(const uint8_t *data, size_t size) {
+    if (!data || size < 4) return false;
+    size_t code_pos = 0;
+    size_t payload = 0;
+    if (!find_start_code(data, size, 0, code_pos, payload)) return false;
+    while (payload < size) {
+        const uint8_t nal_type = data[payload] & 0x1fu;
+        if (nal_type == 5) return true;
+        size_t next_code = 0;
+        size_t next_payload = 0;
+        if (!find_start_code(data, size, payload, next_code, next_payload)) break;
+        payload = next_payload;
+    }
+    return false;
+}
+
+VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w, int logical_h,
+                                    int surface_w, int surface_h) {
+    VideoDisplayRect out;
+    if (surface_w <= 0 || surface_h <= 0) {
+        out.fullscreen = true;
+        return out;
+    }
+    if (logical_w <= 0 || logical_h <= 0 ||
+        (logical_x <= 0 && logical_y <= 0 && logical_w >= 1920 && logical_h >= 1080)) {
+        out.x = 0;
+        out.y = 0;
+        out.w = surface_w;
+        out.h = surface_h;
+        out.fullscreen = true;
+        return out;
+    }
+
+    // Match SDL_RenderSetLogicalSize(1920, 1080) viewport scaling inside non-16:9 containers.
+    const double scale_x = static_cast<double>(surface_w) / 1920.0;
+    const double scale_y = static_cast<double>(surface_h) / 1080.0;
+    const double scale = std::min(scale_x, scale_y);
+    const double view_w = 1920.0 * scale;
+    const double view_h = 1080.0 * scale;
+    const double off_x = (static_cast<double>(surface_w) - view_w) * 0.5;
+    const double off_y = (static_cast<double>(surface_h) - view_h) * 0.5;
+
+    const int x0 = std::clamp(static_cast<int>(std::lround(off_x + logical_x * scale)), 0, surface_w);
+    const int y0 = std::clamp(static_cast<int>(std::lround(off_y + logical_y * scale)), 0, surface_h);
+    const int x1 = std::clamp(static_cast<int>(std::lround(off_x + (logical_x + logical_w) * scale)), x0, surface_w);
+    const int y1 = std::clamp(static_cast<int>(std::lround(off_y + (logical_y + logical_h) * scale)), y0, surface_h);
+
+    out.x = x0;
+    out.y = y0;
+    out.w = std::max(1, x1 - x0);
+    out.h = std::max(1, y1 - y0);
+    if (out.x + out.w > surface_w) out.x = std::max(0, surface_w - out.w);
+    if (out.y + out.h > surface_h) out.y = std::max(0, surface_h - out.h);
+    out.fullscreen = (out.x == 0 && out.y == 0 && out.w >= surface_w && out.h >= surface_h);
+    return out;
+}
+
+std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(int api_level) {
+    std::vector<MediaCodecConfigureAttempt> attempts;
+    attempts.reserve(api_level >= 30 ? 3u : 2u);
+    if (api_level >= 30) {
+        attempts.push_back({"full+low-latency", true, true});
+    }
+    attempts.push_back({"full", true, false});
+    attempts.push_back({"minimal", false, false});
+    return attempts;
+}
+
+DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_again_later_code) {
+    if (index >= 0) return DequeueInputResult::BufferReady;
+    if (index == try_again_later_code) return DequeueInputResult::TryAgainLater;
+    return DequeueInputResult::Error;
+}
+
+MediaCodecSinkPolicy::MediaCodecSinkPolicy() { reset(); }
+
+void MediaCodecSinkPolicy::reset() {
+    feed_epoch_ = 0;
+    background_ = false;
+    surface_ready_ = false;
+    decoder_configured_ = false;
+    await_keyframe_ = true;
+    need_keyframe_ = false;
+    fatal_ = false;
+    consecutive_errors_ = 0;
+    active_csd_ = {};
+    video_next_pts_us_ = 0;
+    video_fallback_delta_us_ = 16667;
+    video_last_delta_us_ = 16667;
+    have_video_rtp_ = false;
+    video_last_rtp_ = 0;
+    video_fed_ = 0;
+    video_errors_ = 0;
+    video_dropped_epoch_ = 0;
+    video_dropped_background_ = 0;
+    video_dropped_no_surface_ = 0;
+    video_dropped_gate_ = 0;
+    video_resync_requests_ = 0;
+}
+
+void MediaCodecSinkPolicy::set_feed_epoch(uint64_t epoch) {
+    if (epoch == feed_epoch_) return;
+    feed_epoch_ = epoch;
+    await_keyframe_ = true;
+}
+
+void MediaCodecSinkPolicy::set_background(bool background) {
+    if (background == background_) return;
+    background_ = background;
+    await_keyframe_ = true;
+    if (!background) arm_keyframe_request();
+}
+
+void MediaCodecSinkPolicy::set_video_info(int width, int height, int fps) {
+    (void)width;
+    (void)height;
+    const int64_t delta = fps > 0 ? static_cast<int64_t>(std::llround(1000000.0 / static_cast<double>(fps))) : 16667;
+    video_fallback_delta_us_ = std::clamp(delta, kMinFrameDeltaUs, kMaxFrameDeltaUs);
+    if (!have_video_rtp_) video_last_delta_us_ = video_fallback_delta_us_;
+}
+
+void MediaCodecSinkPolicy::set_surface_ready(bool ready) {
+    if (ready == surface_ready_) return;
+    surface_ready_ = ready;
+    if (!ready) {
+        decoder_configured_ = false;
+        await_keyframe_ = true;
+    } else if (!background_) {
+        await_keyframe_ = true;
+        arm_keyframe_request();
+    }
+}
+
+void MediaCodecSinkPolicy::note_surface_replaced() {
+    surface_ready_ = true;
+    decoder_configured_ = false;
+    await_keyframe_ = true;
+    arm_keyframe_request();
+}
+
+void MediaCodecSinkPolicy::note_decoder_configured(const H264Csd &csd) {
+    decoder_configured_ = true;
+    active_csd_ = csd;
+}
+
+void MediaCodecSinkPolicy::note_decoder_unconfigured() {
+    decoder_configured_ = false;
+    await_keyframe_ = true;
+}
+
+void MediaCodecSinkPolicy::note_video_success() { consecutive_errors_ = 0; }
+
+bool MediaCodecSinkPolicy::note_decoder_error() {
+    decoder_configured_ = false;
+    await_keyframe_ = true;
+    add_bounded(video_errors_, 1);
+    ++consecutive_errors_;
+    if (consecutive_errors_ >= kMaxConsecutiveErrors) {
+        fatal_ = true;
+        need_keyframe_ = false;
+        return false;
+    }
+    arm_keyframe_request();
+    return true;
+}
+
+MediaCodecVideoOffer MediaCodecSinkPolicy::offer_video(uint64_t feed_epoch, bool keyframe, uint32_t rtp_ts,
+                                                       const H264Csd &frame_csd) {
+    MediaCodecVideoOffer out;
+    if (!feed_epoch_current(feed_epoch)) {
+        add_bounded(video_dropped_epoch_, 1);
+        out.decision = MediaCodecVideoDecision::DropEpoch;
+        return out;
+    }
+    if (background_) {
+        await_keyframe_ = true;
+        add_bounded(video_dropped_background_, 1);
+        out.decision = MediaCodecVideoDecision::DropBackground;
+        return out;
+    }
+    if (!surface_ready_) {
+        add_bounded(video_dropped_no_surface_, 1);
+        out.decision = MediaCodecVideoDecision::DropNoSurface;
+        return out;
+    }
+
+    const bool csd_changed = frame_csd.valid() && frame_csd != active_csd_;
+    if (!decoder_configured_ || csd_changed) {
+        if (!keyframe || !frame_csd.valid()) {
+            await_keyframe_ = true;
+            arm_keyframe_request();
+            add_bounded(video_dropped_gate_, 1);
+            out.decision = MediaCodecVideoDecision::DropGate;
+            return out;
+        }
+        out.decision = MediaCodecVideoDecision::NeedConfigure;
+        out.csd_changed = csd_changed;
+        out.pts_us = advance_pts_us(rtp_ts);
+        await_keyframe_ = false;
+        need_keyframe_ = false;
+        add_bounded(video_fed_, 1);
+        return out;
+    }
+
+    if (await_keyframe_) {
+        if (!keyframe) {
+            arm_keyframe_request();
+            add_bounded(video_dropped_gate_, 1);
+            out.decision = MediaCodecVideoDecision::DropGate;
+            return out;
+        }
+        await_keyframe_ = false;
+        need_keyframe_ = false;
+    }
+
+    out.decision = MediaCodecVideoDecision::Accept;
+    out.pts_us = advance_pts_us(rtp_ts);
+    add_bounded(video_fed_, 1);
+    return out;
+}
+
+bool MediaCodecSinkPolicy::take_keyframe_request() {
+    if (background_ || fatal_) {
+        need_keyframe_ = false;
+        return false;
+    }
+    if (!need_keyframe_) return false;
+    need_keyframe_ = false;
+    return true;
+}
+
+void MediaCodecSinkPolicy::add_bounded(uint64_t &value, uint64_t delta, uint64_t cap) {
+    if (value >= cap) {
+        value = cap;
+        return;
+    }
+    const uint64_t room = cap - value;
+    value = delta >= room ? cap : value + delta;
+}
+
+void MediaCodecSinkPolicy::arm_keyframe_request() {
+    if (background_ || fatal_) return;
+    if (!need_keyframe_) {
+        need_keyframe_ = true;
+        add_bounded(video_resync_requests_, 1);
+    }
+}
+
+int64_t MediaCodecSinkPolicy::advance_pts_us(uint32_t rtp_ts) {
+    int64_t delta_us = video_fallback_delta_us_;
+    if (!have_video_rtp_) {
+        have_video_rtp_ = true;
+        video_last_rtp_ = rtp_ts;
+    } else {
+        const int32_t rtp_delta = static_cast<int32_t>(rtp_ts - video_last_rtp_);
+        if (rtp_delta > 0) {
+            video_last_rtp_ = rtp_ts;
+            const double us = (static_cast<double>(rtp_delta) * 1000000.0) / static_cast<double>(kVideoClockHz);
+            delta_us = std::clamp(static_cast<int64_t>(std::llround(us)), kMinFrameDeltaUs, kMaxFrameDeltaUs);
+        } else {
+            delta_us = video_last_delta_us_;
+        }
+    }
+    video_last_delta_us_ = delta_us;
+    const int64_t pts = video_next_pts_us_;
+    video_next_pts_us_ += delta_us;
+    return pts;
+}
+
+}  // namespace xs::android

@@ -100,6 +100,7 @@ except ValueError:
 version_path = repo / "VERSION"
 appinfo_path = repo / "native-app" / "webos" / "app" / "appinfo.json"
 config_xml_path = repo / "native-app" / "tizen" / "app" / "config.xml"
+android_manifest_path = repo / "native-app" / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
 changelog_path = repo / "CHANGELOG.md"
 for path in (version_path, appinfo_path, config_xml_path, changelog_path):
     if not path.is_file():
@@ -211,6 +212,25 @@ if "\u2014" in updated_changelog:
 (stage / "appinfo.json").write_text(updated_appinfo, encoding="utf-8")
 (stage / "config.xml").write_text(updated_config_xml, encoding="utf-8")
 (stage / "CHANGELOG.md").write_text(updated_changelog, encoding="utf-8")
+
+if android_manifest_path.is_file():
+    manifest_text = android_manifest_path.read_text(encoding="utf-8")
+    try:
+        ET.fromstring(manifest_text)
+    except ET.ParseError as exc:
+        fail(f"invalid XML in {android_manifest_path}: {exc}")
+    v_parts = [int(p) for p in new_version.split(".")]
+    v_code = v_parts[0] * 10000 + v_parts[1] * 100 + v_parts[2]
+    updated_manifest, n_code = re.subn(
+        r'(android:versionCode=")[^"]*(")', rf'\g<1>{v_code}\g<2>', manifest_text, count=1
+    )
+    updated_manifest, n_name = re.subn(
+        r'(android:versionName=")[^"]*(")', rf'\g<1>{new_version}\g<2>', updated_manifest, count=1
+    )
+    if n_code != 1 or n_name != 1:
+        fail(f"could not update version attributes in {android_manifest_path}")
+    ET.fromstring(updated_manifest)
+    (stage / "AndroidManifest.xml").write_text(updated_manifest, encoding="utf-8")
 PY
 
 python3 "$render" --release "$version" --changelog "$stage/CHANGELOG.md" \
@@ -221,6 +241,9 @@ mkdir -p "$repo/homebrew"
 mv "$stage/VERSION" "$repo/VERSION"
 mv "$stage/appinfo.json" "$repo/native-app/webos/app/appinfo.json"
 mv "$stage/config.xml" "$repo/native-app/tizen/app/config.xml"
+if [[ -f "$stage/AndroidManifest.xml" ]]; then
+    mv "$stage/AndroidManifest.xml" "$repo/native-app/android/app/src/main/AndroidManifest.xml"
+fi
 mv "$stage/CHANGELOG.md" "$repo/CHANGELOG.md"
 mv "$stage/full_description.html" "$repo/homebrew/full_description.html"
 mv "$stage/preview_full_description.html" "$repo/homebrew/preview_full_description.html"
@@ -231,7 +254,7 @@ Prepared release v$version ($release_date).
 Next steps:
   git diff
   cd native-app && ./tests/run-host-tests.sh
-  git add VERSION native-app/webos/app/appinfo.json native-app/tizen/app/config.xml CHANGELOG.md homebrew/full_description.html homebrew/preview_full_description.html
+  git add VERSION native-app/webos/app/appinfo.json native-app/tizen/app/config.xml native-app/android/app/src/main/AndroidManifest.xml CHANGELOG.md homebrew/full_description.html homebrew/preview_full_description.html
   git commit -m "chore(release): v$version"
   git tag v$version
   git push origin main

@@ -198,6 +198,56 @@ void App::set_boot_chime_hooks(std::function<void()> prepare, std::function<bool
     boot_chime_stop_ = std::move(stop);
 }
 
+void App::set_render_reset_hook(std::function<void()> hook) { render_reset_hook_ = std::move(hook); }
+
+void App::handle_render_device_reset() {
+    ui_.clear_caches();
+    ui_.refresh_render_state();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        for (auto &[key, tex] : art_tex_) {
+            if (tex) SDL_DestroyTexture(tex);
+            art_.release_image(key);
+        }
+        art_tex_.clear();
+        art_order_.clear();
+        prev_hero_tex_ = nullptr;
+        cur_hero_tex_ = nullptr;
+        home_.prev_hero_art = nullptr;
+        home_.hero_blend = 1.0f;
+        auto clear_tile_art = [](screens::TitleTile &t) {
+            t.art = nullptr;
+            t.hero_art = nullptr;
+        };
+        for (auto &t : home_.titles) clear_tile_art(t);
+        for (auto &t : home_.featured) clear_tile_art(t);
+        for (auto &t : library_.titles) clear_tile_art(t);
+        clear_tile_art(detail_.tile);
+        clear_tile_art(shell_.last_played);
+        motion_.art_fades.clear();
+        motion_.clear_hero_fade();
+        if (avatar_) {
+            SDL_DestroyTexture(avatar_);
+            avatar_ = nullptr;
+        }
+        shell_.avatar = nullptr;
+        if (!avatar_bytes_.empty()) avatar_dirty_ = true;
+        refresh_art_pointers_locked();
+        art_req_dirty_.store(true, std::memory_order_release);
+        art_hash_valid_ = false;
+    }
+    drew_stream_menu_ = false;
+    drew_transparent_ = false;
+    drew_stream_hint_ = false;
+    drew_idle_ = 0;
+    drawn_pad_lost_ = false;
+    drawn_toast_lines_.clear();
+    if (render_reset_hook_) render_reset_hook_();
+    mark_ui_dirty();
+    mark_stream_dirty();
+    LOGI("ui", "SDL render device reset; texture caches invalidated");
+}
+
 void App::prepare_boot_chime() {
     if (boot_chime_prepare_) boot_chime_prepare_();
 }
@@ -1077,6 +1127,19 @@ void App::shutdown() {
 
 bool App::handle_sdl_event(const SDL_Event &e) {
     if (e.type == SDL_QUIT) return false;
+    if (e.type == SDL_RENDER_TARGETS_RESET) {
+        ui_.release_cached_layer();
+        drew_stream_menu_ = false;
+        drew_transparent_ = false;
+        mark_ui_dirty();
+        mark_stream_dirty();
+        LOGI("ui", "SDL render targets reset; cached layer invalidated");
+        return true;
+    }
+    if (e.type == SDL_RENDER_DEVICE_RESET) {
+        handle_render_device_reset();
+        return true;
+    }
     if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_DIDENTERBACKGROUND) {
         set_app_background(true);
         return true;

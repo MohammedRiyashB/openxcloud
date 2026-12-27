@@ -73,6 +73,8 @@ public:
     bool begin_cached_layer(uint64_t key);
     void end_cached_layer();
     void release_cached_layer();
+    // Drops all GPU-backed textures and cached layers (e.g. after SDL_RENDER_DEVICE_RESET).
+    void clear_caches();
 
     // Host measurement hooks: count of SDL draw submissions issued by Ui since reset.
     uint64_t draw_calls() const { return draw_calls_; }

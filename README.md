@@ -9,6 +9,7 @@
   <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg">
   <img alt="webOS 3.5 to 11.x" src="https://img.shields.io/badge/webOS-3.5%20to%2011.x-0B1115.svg">
   <img alt="Tizen 5.5+" src="https://img.shields.io/badge/Tizen-5.5%2B-0B1115.svg">
+  <img alt="Android 5.0+ / Android TV" src="https://img.shields.io/badge/Android%20TV-API%2021%2B-0B1115.svg">
   <img alt="0% telemetry" src="https://img.shields.io/badge/telemetry-0%25-2ea44f.svg">
   <img alt="webOS IPK under 5 MB" src="https://img.shields.io/badge/webOS%20IPK-%3C%205%20MB-0B1115.svg">
   <img alt="Tizen WGT ~2.4 MB" src="https://img.shields.io/badge/Tizen%20WGT-~2.4%20MB-0B1115.svg">
@@ -18,6 +19,7 @@
   <a href="#screenshots">Screenshots</a> |
   <a href="#lg-webos-35-to-11x">Install (LG webOS)</a> |
   <a href="#samsung-tizen-55-2020-tvs">Install (Samsung Tizen)</a> |
+  <a href="#android-tv-google-tv-and-android-50">Install (Android TV)</a> |
   <a href="#why-openxcloud">Why OpenXCloud</a> |
   <a href="#compatibility">Compatibility</a> |
   <a href="#build-from-source">Build from source</a>
@@ -30,14 +32,20 @@ close to bare metal as each TV OS allows. On **LG webOS**, it ships as an ARMv7 
 evdev controllers, and NDL/SS4S hardware H.264 decode. On **Samsung Tizen 5.5+**, the same
 C++17 core, UI, and WebRTC stack compiles to a **~2.4 MB** signed WebAssembly `.wgt` using
 Samsung's EMSS `kLowLatency` hardware decode and Tizen Sockets, with zero React or DOM web
-UI. Both targets support Xbox Cloud Gaming and Remote Play with 0% telemetry.
+UI. On **Android TV, Google TV, Fire TV, Nvidia Shield, Sony Bravia, and Android 5.0+**, the
+same C++17 engine compiles natively (`armeabi-v7a`, `arm64-v8a`, `x86_64`) with Android NDK
+`AMediaCodec` hardware H.264 decode, SDL2 GLES2 UI + AAudio/OpenSL ES audio, and a bundled
+Mozilla CA store for 2015+ Android 5-7 TVs. All targets support Xbox Cloud Gaming and Remote
+Play with 0% telemetry.
 
 > **Status:** Public preview. Verified on real hardware with **LG OLED65G45LW (webOS
 > 11.2.0)**. Legacy **webOS 3.9.3** is container-verified in Beanjar (`ndl-webos4`, 720p30
 > target, diagnostics, and live cloud stream). **Samsung Tizen 5.5 and 6.5** are
 > container-built as signed `.wgt` packages and verified with headless Chromium WASM E2E.
-> Real-TV verification for webOS 3.5-4.10.2, physical Samsung TV hardware validation, and the
-> remaining `1.0.0` exit criteria are still pending.
+> **Android TV / Android (`minSdk 21`)** is container-built as a universal signed `.apk`
+> (`armeabi-v7a`, `arm64-v8a`, `x86_64`) and verified on a KVM-accelerated Android TV API 36
+> emulator. Real-TV verification for webOS 3.5-4.10.2, physical Samsung Tizen TVs, and
+> physical Android TV / Sony Bravia hardware remains pending.
 
 ## Screenshots
 
@@ -83,6 +91,7 @@ OpenXCloud is an independent, non-commercial project.
 |---|---|---|---|
 | [LG webOS (3.5 to 11.x)](#lg-webos-35-to-11x) | `.ipk` (~4.5 MB ARMv7 ELF) | webOS Homebrew Channel | No |
 | [Samsung Tizen (5.5+, 2020+ TVs)](#samsung-tizen-55-2020-tvs) | `.wgt` (~2.4 MB signed WASM) | `tools/containers.sh tizen-install` or `sdb` / Tizen Studio CLI | No |
+| [Android TV / Google TV / Android (5.0+)](#android-tv-google-tv-and-android-50) | `.apk` (universal 3-ABI native) | `adb install` or sideload on TV / phone | No |
 
 ### LG webOS (3.5 to 11.x)
 
@@ -172,6 +181,25 @@ tizen install -n OpenXCloud_<version>_tizen.wgt -s <TV_IP>:26101 -- <dir-contain
 
 </details>
 
+### Android TV, Google TV and Android (5.0+)
+
+> **Note:** Supports Android 5.0 Lollipop (`minSdk 21`) through Android 16 (`targetSdk 36`)
+> across `armeabi-v7a`, `arm64-v8a`, and `x86_64`, including 2015+ Sony Bravia Android TVs,
+> Nvidia Shield TV, Google TV, Fire TV (Fire OS 5+), and Android phones/tablets. Containerized
+> Android TV API 36 emulator E2E is verified; physical Android TV / Bravia hardware validation
+> is pending.
+
+1. Download `OpenXCloud_<version>_android.apk` from
+   [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) (or build locally
+   with `./tools/build-android.sh "$(cat ../VERSION)"`).
+2. Install over `adb` (with Developer Options / USB or Network Debugging enabled on the TV)
+   or sideload directly:
+   ```sh
+   adb connect <TV_IP>:5555
+   adb install -r OpenXCloud_<version>_android.apk
+   ```
+3. Launch **OpenXCloud** from the Android TV Apps row (Leanback banner) or Android launcher.
+
 ## Why OpenXCloud
 
 ### Built like a console app, not a web page
@@ -236,7 +264,7 @@ TV shell (`app/tv/`) drive both TV platforms behind strict adapter boundaries (s
 | **LG webOS 3.5-4.x (ARMv7)** | Legacy target (720p30, NDL v1) | Container-verified on **webOS 3.9.3** in Beanjar (`ndl-webos4` video/audio and live cloud stream). Real-TV verification for webOS 3.5-4.10.2 pending. In-app Bluetooth2 pairing on webOS 4.x only; 2017 `m16p` SoC direct NDL audio is disabled by SS4S (`m16plite` or later recommended) |
 | **Samsung Tizen 5.5+ (2020+)** | Preview (`.wgt`, EMSS decode) | Container-built signed `.wgt` and headless Chromium WASM E2E verified for **Tizen 5.5 and 6.5** (Game Mode metadata on 6.5+). Physical Samsung TV hardware validation pending |
 | **Samsung Tizen 3.0-5.0** | Unsupported | Lacks WASM Player and Tizen Sockets |
-| **Android TV / Android** | Planned | Shared C++17 core; platform media/input adapters needed |
+| **Android TV / Google TV / Android (5.0+, API 21+)** | Preview (universal `.apk`, `AMediaCodec`) | Container-built universal `.apk` (`armeabi-v7a`, `arm64-v8a`, `x86_64`, 16 KB page-aligned) verified on KVM Android TV API 36 emulator. Covers Sony Bravia (2015+), Nvidia Shield TV, Google TV, Fire TV, and phones/tablets. Physical Android TV / Bravia hardware validation pending |
 
 ## Privacy and network
 
@@ -280,11 +308,17 @@ cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-na
 ./tools/build-tizen.sh "$(cat ../VERSION)"
 ./tools/e2e-tizen.sh --all-versions --assert-only
 
-# Unified Podman workbench (host, webos/tv Beanjar VM, tizen-build, tizen-e2e, tizen-install)
+# Build signed Android & Android TV universal .apk (minSdk 21, 3 ABIs) and run KVM TV E2E
+./tools/build-android.sh "$(cat ../VERSION)" --all-variants
+./tools/e2e-android.sh --assert-only
+
+# Unified Podman workbench (host, webos/tv Beanjar VM, tizen-*, android-*)
 ./tools/containers.sh host run -- ./tests/run-host-tests.sh
 ./tools/containers.sh tizen-build build "$(cat ../VERSION)"
 ./tools/containers.sh tizen-e2e run -- --all-versions --assert-only
 ./tools/containers.sh tizen-install <TV_IP> dist/OpenXCloud_"$(cat ../VERSION)"_tizen.wgt
+./tools/containers.sh android-build build "$(cat ../VERSION)" --all-variants
+./tools/containers.sh android-e2e run -- --assert-only
 
 # Incremental webOS preview build/install loop
 ./tools/dev-preview.sh

@@ -282,6 +282,88 @@ jobs:
           name: tizen-wgt
           path: native-app/dist/OpenXCloud_*_tizen.wgt
 
+  android-build:
+    name: Android & Android TV APK build
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native-app
+    env:
+      ANDROID_NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docs-only skip
+        if: needs.changes.outputs.app != 'true'
+        run: echo "Docs-only change; skipping Android APK build"
+      - name: Install Android build tools & NDK
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake fonts-dejavu-core
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmgr=$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [[ -z $sdkmgr ]]; then
+            echo "sdkmanager not found under $sdk" >&2
+            exit 1
+          fi
+          pkgs=()
+          [[ -d "$sdk/ndk/${ANDROID_NDK_VERSION}" ]] || pkgs+=("ndk;${ANDROID_NDK_VERSION}")
+          [[ -f "$sdk/platforms/android-36/android.jar" ]] || pkgs+=("platforms;android-36")
+          [[ -f "$sdk/build-tools/36.0.0/aapt2" ]] || pkgs+=("build-tools;36.0.0")
+          if (( ${#pkgs[@]} > 0 )); then
+            yes | "$sdkmgr" --licenses >/dev/null 2>&1 || true
+            "$sdkmgr" --install "${pkgs[@]}"
+          fi
+          echo "ANDROID_NDK_HOME=$sdk/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_PLATFORM_JAR=$sdk/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+          echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Generate ephemeral CI signing keystore
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          rm -f /tmp/openxcloud-ci.keystore
+          keytool -genkeypair -noprompt \
+            -keystore /tmp/openxcloud-ci.keystore \
+            -storetype PKCS12 \
+            -storepass openxcloud-dev \
+            -keypass openxcloud-dev \
+            -alias openxcloud-dev \
+            -keyalg RSA -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=OpenXCloud Dev, OU=Dev, O=OpenXCloud, L=Local, ST=Local, C=US"
+          echo "XC_ANDROID_KEYSTORE=/tmp/openxcloud-ci.keystore" >> "$GITHUB_ENV"
+      - name: Fetch Android third-party sources
+        if: needs.changes.outputs.app == 'true'
+        run: tools/fetch-deps.sh android
+      - name: Cache Android third-party dependencies
+        if: needs.changes.outputs.app == 'true'
+        id: cache-android-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party/install-android
+          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+      - name: Build Android universal APKs (Release & Debug)
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          version=$(cat ../VERSION 2>/dev/null || echo 1.0.1)
+          tools/build-android.sh "$version" --all-variants
+          python3 tests/test_android_packaging.py
+          python3 tools/e2e_android.py --validate \
+            --apk "dist/OpenXCloud_${version}_android.apk" \
+            --debug-apk "dist/OpenXCloud_${version}_android-debug.apk"
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.app == 'true'
+        with:
+          name: android-apk
+          path: |
+            native-app/dist/OpenXCloud_*_android.apk
+            native-app/dist/OpenXCloud_*_android-debug.apk
+
   preview-build:
     name: Build preview IPK + channel manifest
     needs: [changes, host-tests, cross-build]

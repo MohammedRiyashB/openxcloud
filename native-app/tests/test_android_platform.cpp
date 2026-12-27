@@ -575,12 +575,23 @@ static void test_touch_gamepad() {
     CHECK(pad.consume_guide_request());
     CHECK(!pad.consume_guide_request());
 
+    // reset() clears a queued Guide request so stale menu opens cannot fire after pause/exit.
+    pad.finger_down(10, btn_guide.cx, btn_guide.cy);
+    pad.finger_up(10, btn_guide.cx, btn_guide.cy);
+    pad.reset();
+    CHECK(!pad.consume_guide_request());
+
     // 5. Collapse (Hide) toggle -> Collapsed subtle handle -> Show handle restores Visible.
+    // Virtual slot 0 stays attached (snapshot().visible == true) in both Visible and Collapsed
+    // so collapsing does not trigger the Controller Disconnected modal.
+    CHECK(pad.snapshot().visible);
     pad.finger_down(11, btn_hide.cx, btn_hide.cy);
     pad.finger_up(11, btn_hide.cx, btn_hide.cy);
     CHECK(pad.visibility() == TouchVisibility::Collapsed);
     CHECK(!pad.is_visible());
     CHECK(pad.has_overlay());
+    CHECK(pad.snapshot().visible);
+    CHECK_EQ(pad.snapshot().state.buttons, uint16_t{0});
 
     // Tapping outside the show handle while collapsed does not press controls or expand.
     pad.finger_down(12, btn_a.cx, btn_a.cy);
@@ -593,6 +604,7 @@ static void test_touch_gamepad() {
     pad.finger_down(13, handle.cx, handle.cy);
     pad.finger_up(13, handle.cx, handle.cy);
     CHECK(pad.visibility() == TouchVisibility::Visible);
+    CHECK(pad.snapshot().visible);
 
     // 6. Auto-hide on physical gamepad input (button or stick > 25% or trigger > 25%).
     pad.finger_down(14, btn_a.cx, btn_a.cy);
@@ -611,6 +623,7 @@ static void test_touch_gamepad() {
     CHECK(pad.on_physical_gamepad_input(real_stick));
     CHECK(pad.visibility() == TouchVisibility::Hidden);
     CHECK(!pad.has_overlay());
+    CHECK(!pad.snapshot().visible);
     CHECK_EQ(pad.current_state().buttons, uint16_t{0});
 
     // Re-appears immediately on next screen touch.
@@ -683,12 +696,55 @@ static void test_touch_gamepad() {
     CHECK(!gesture.active());
 }
 
+static void test_touch_event_queue() {
+    TouchEventQueue q;
+
+    // 1. Consecutive Motion events for the same finger coalesce in place.
+    q.push(TouchEventKind::Down, 1, 0.1f, 0.1f);
+    for (int i = 0; i < 200; ++i) {
+        q.push(TouchEventKind::Motion, 1, 0.2f + i * 0.001f, 0.5f);
+    }
+    CHECK_EQ(q.size(), size_t{2});
+    auto drained = q.drain();
+    CHECK_EQ(drained.size(), size_t{2});
+    CHECK(drained[0].kind == TouchEventKind::Down);
+    CHECK(drained[1].kind == TouchEventKind::Motion);
+    CHECK(std::fabs(drained[1].x - 0.399f) < 1e-4f);
+
+    // 2. Motion does NOT coalesce across a Down/Up boundary for the same finger.
+    q.push(TouchEventKind::Down, 1, 0.1f, 0.1f);
+    q.push(TouchEventKind::Motion, 1, 0.2f, 0.2f);
+    q.push(TouchEventKind::Up, 1, 0.2f, 0.2f);
+    q.push(TouchEventKind::Down, 1, 0.3f, 0.3f);
+    q.push(TouchEventKind::Motion, 1, 0.4f, 0.4f);
+    drained = q.drain();
+    CHECK_EQ(drained.size(), size_t{5});
+    CHECK(drained[1].kind == TouchEventKind::Motion && std::fabs(drained[1].x - 0.2f) < 1e-4f);
+    CHECK(drained[2].kind == TouchEventKind::Up);
+    CHECK(drained[4].kind == TouchEventKind::Motion && std::fabs(drained[4].x - 0.4f) < 1e-4f);
+
+    // 3. Even when filled past kMaxMotionEvents across distinct fingers, Up/Down are NEVER dropped.
+    for (size_t i = 0; i < TouchEventQueue::kMaxMotionEvents + 16; ++i) {
+        q.push(TouchEventKind::Motion, static_cast<TouchFingerId>(i + 1), 0.5f, 0.5f);
+    }
+    CHECK_EQ(q.size(), TouchEventQueue::kMaxMotionEvents);
+    q.push(TouchEventKind::Up, 999, 0.8f, 0.9f);
+    q.push(TouchEventKind::Down, 1000, 0.1f, 0.2f);
+    drained = q.drain();
+    CHECK_EQ(drained.size(), TouchEventQueue::kMaxMotionEvents + 2);
+    CHECK(drained[drained.size() - 2].kind == TouchEventKind::Up);
+    CHECK_EQ(drained[drained.size() - 2].finger_id, TouchFingerId{999});
+    CHECK(drained[drained.size() - 1].kind == TouchEventKind::Down);
+    CHECK_EQ(drained[drained.size() - 1].finger_id, TouchFingerId{1000});
+}
+
 int main() {
     test_platform_info();
     test_input_map();
     test_mediacodec_policy();
     test_debug_bridge();
     test_touch_gamepad();
+    test_touch_event_queue();
     printf("android-platform: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

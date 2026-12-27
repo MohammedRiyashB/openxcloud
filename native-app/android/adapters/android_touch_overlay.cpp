@@ -44,6 +44,10 @@ struct RendererStateGuard {
     int saved_lw = 0;
     int saved_lh = 0;
     SDL_BlendMode saved_blend = SDL_BLENDMODE_BLEND;
+    Uint8 saved_r = 0;
+    Uint8 saved_g = 0;
+    Uint8 saved_b = 0;
+    Uint8 saved_a = 0;
     int out_w = 0;
     int out_h = 0;
 
@@ -51,6 +55,7 @@ struct RendererStateGuard {
         if (!ren) return;
         SDL_RenderGetLogicalSize(ren, &saved_lw, &saved_lh);
         SDL_GetRenderDrawBlendMode(ren, &saved_blend);
+        SDL_GetRenderDrawColor(ren, &saved_r, &saved_g, &saved_b, &saved_a);
         SDL_GetRendererOutputSize(ren, &out_w, &out_h);
         if (saved_lw != 0 || saved_lh != 0) {
             SDL_RenderSetLogicalSize(ren, 0, 0);
@@ -63,6 +68,7 @@ struct RendererStateGuard {
         if (saved_lw != 0 || saved_lh != 0) {
             SDL_RenderSetLogicalSize(ren, saved_lw, saved_lh);
         }
+        SDL_SetRenderDrawColor(ren, saved_r, saved_g, saved_b, saved_a);
         SDL_SetRenderDrawBlendMode(ren, saved_blend);
     }
 };
@@ -314,10 +320,12 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
     const float border_px = std::max(2.0f, h * 0.0032f);
     const float stroke_px = std::max(2.0f, h * 0.0038f);
 
-    std::vector<SDL_Vertex> verts;
-    std::vector<int> indices;
-    verts.reserve(1024);
-    indices.reserve(2048);
+    verts_.clear();
+    indices_.clear();
+    if (verts_.capacity() < 1024) verts_.reserve(1024);
+    if (indices_.capacity() < 2048) indices_.reserve(2048);
+    auto &verts = verts_;
+    auto &indices = indices_;
 
     if (vis == TouchVisibility::Collapsed) {
         // Subtle low-opacity pull handle at top center when touch mode is collapsed.

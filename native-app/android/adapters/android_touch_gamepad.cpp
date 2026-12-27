@@ -75,6 +75,43 @@ GamepadState merge_gamepad_state(const GamepadState &physical, const GamepadStat
     return out;
 }
 
+void TouchEventQueue::push(TouchEventKind kind, TouchFingerId finger_id, float x, float y) {
+    if (kind == TouchEventKind::Motion) {
+        size_t motion_count = 0;
+        for (size_t i = events_.size(); i-- > 0;) {
+            auto &ev = events_[i];
+            if (ev.kind == TouchEventKind::Motion) {
+                ++motion_count;
+                if (ev.finger_id == finger_id) {
+                    ev.x = x;
+                    ev.y = y;
+                    return;
+                }
+            } else if (ev.finger_id == finger_id) {
+                break;
+            }
+        }
+        // Keep searching older entries only for counting motion events if we broke on Down/Up.
+        if (motion_count < kMaxMotionEvents) {
+            size_t total_motion = 0;
+            for (const auto &ev : events_) {
+                if (ev.kind == TouchEventKind::Motion) ++total_motion;
+            }
+            if (total_motion >= kMaxMotionEvents) return;
+            events_.push_back({kind, finger_id, x, y});
+        }
+        return;
+    }
+    // Never drop Down or Up events so buttons, sticks and gestures cannot get stuck.
+    events_.push_back({kind, finger_id, x, y});
+}
+
+std::vector<QueuedTouchEvent> TouchEventQueue::drain() {
+    std::vector<QueuedTouchEvent> out;
+    out.swap(events_);
+    return out;
+}
+
 AndroidTouchGamepad::AndroidTouchGamepad(float aspect) : aspect_(sanitize_aspect(aspect)) {
     rebuild_layout();
 }
@@ -440,6 +477,7 @@ bool AndroidTouchGamepad::on_physical_gamepad_input() {
 }
 
 void AndroidTouchGamepad::reset() {
+    guide_pending_ = false;
     bool had_active = false;
     for (auto &f : fingers_) {
         if (f.active) had_active = true;

@@ -5,6 +5,8 @@
 
 #include <SDL2/SDL.h>
 
+#include <vector>
+
 #include "android/adapters/android_touch_gamepad.hpp"
 
 namespace xs::android {
@@ -15,11 +17,15 @@ public:
 
     // Renders the active overlay (full gamepad in Visible mode, subtle top-center pull handle in
     // Collapsed mode, nothing in Hidden mode) across the full physical output surface while
-    // preserving the caller's logical size and blend mode.
+    // preserving the caller's logical size, draw color and blend mode.
     void render(SDL_Renderer *renderer, const AndroidTouchGamepad &gamepad) const;
 
     // Clears the entire physical output surface to transparent alpha=0.
     void clear_transparent(SDL_Renderer *renderer) const;
+
+private:
+    mutable std::vector<SDL_Vertex> verts_;
+    mutable std::vector<int> indices_;
 };
 
 }  // namespace xs::android

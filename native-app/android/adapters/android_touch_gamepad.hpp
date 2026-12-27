@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 #include "core/domain/input.hpp"
 
@@ -78,7 +79,29 @@ struct TouchPixelRect {
 
 struct TouchSnapshot {
     GamepadState state{};
-    bool visible = false;
+    bool visible = false;  // True while virtual slot 0 stays attached (Visible or Collapsed).
+};
+
+enum class TouchEventKind : uint8_t { Down, Motion, Up };
+
+struct QueuedTouchEvent {
+    TouchEventKind kind = TouchEventKind::Down;
+    TouchFingerId finger_id = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// Coalesces consecutive Motion events per finger in place and never drops Down/Up events.
+class TouchEventQueue {
+public:
+    static constexpr size_t kMaxMotionEvents = 64;
+
+    void push(TouchEventKind kind, TouchFingerId finger_id, float x, float y);
+    std::vector<QueuedTouchEvent> drain();
+    size_t size() const { return events_.size(); }
+
+private:
+    std::vector<QueuedTouchEvent> events_;
 };
 
 // Pure helpers shared by renderer and hit-testing (single source of truth).
@@ -125,7 +148,7 @@ public:
     void set_visibility(TouchVisibility v);
 
     GamepadState current_state() const { return state_; }
-    TouchSnapshot snapshot() const { return {state_, is_visible()}; }
+    TouchSnapshot snapshot() const { return {state_, has_overlay()}; }
 
     bool consume_guide_request();
     bool is_control_pressed(TouchControlId id) const;

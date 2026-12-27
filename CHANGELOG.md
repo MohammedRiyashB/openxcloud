@@ -10,6 +10,18 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Remote Play (xHome) ICE candidate prioritization now assigns RFC 8445 host priorities to
+  direct console LAN and Teredo-decoded IPv4 candidates instead of priority `1`, places
+  private LAN host candidates first, demotes raw Teredo IPv6 (`2001:0000::/32`) below direct
+  IPv4 when `Prefer IPv6` is off, deduplicates candidates by IP:port keeping the highest
+  priority, and logs the sanitized selected ICE candidate pair type and family.
+- Direct LAN Remote Play sessions using legacy ordered SCTP input no longer allow RFC 4960
+  200 ms Delayed SACK inflation in `spinfo_srtt` to saturate `RtpRecovery` packet wait to
+  180 ms, keeping packet recovery on LAN cadence while preserving honest RTT reporting in
+  the HUD.
+- LG webOS 5+ (`ndl-webos5` / NDL v2) runtime symbol lookup for `NDL_DirectAudioCheckBufferSize`
+  and `NDL_DirectVideoSetArea` now checks `RTLD_DEFAULT` and `libNDL_directmedia2.so.1` before
+  falling back to `libNDL_directmedia.so.1`, enabling startup audio burst trimming on NDL v2.
 - D-pad Up and Down now move focus between the vertically stacked buttons in all confirmation,
   update, and two-button error modals (Quit app, Sign out, Remove account, Restore defaults,
   Unpair controller, End session, Restart Xbox, Update available/error, and two-button Error

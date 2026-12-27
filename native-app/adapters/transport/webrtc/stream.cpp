@@ -206,7 +206,12 @@ void Stream::sample_rtt() {
     } catch (...) {
     }
     rtt_ms_.store(ms);
-    if (auto recovery = recovery_shared()) recovery->set_rtt_ms(ms);
+    if (auto recovery = recovery_shared()) {
+        const int recovery_ms = application::effective_recovery_rtt_ms(
+            ms, is_direct_lan_.load(std::memory_order_acquire),
+            modern_input_selected_.load(std::memory_order_acquire));
+        recovery->set_rtt_ms(recovery_ms);
+    }
 }
 
 void Stream::after_handshake() {

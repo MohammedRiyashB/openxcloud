@@ -241,8 +241,10 @@ handshakes with a physical Samsung certificate are not hardware-verified yet.
    with `./tools/build-android.sh "$(cat ../VERSION)"`).
 2. Install using either method below:
    - **Sideload directly on TV or phone (no PC required):** Download the `.apk` using
-     **Downloader**, copy it over a **USB drive**, or open it with a TV file manager (with
-     **Install unknown apps** enabled for that app).
+     **Downloader** (short code **7092639**, redirecting via `aftv.news/7092639` to
+     [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases/latest)), copy it
+     over a **USB drive**, or open it with a TV file manager (with **Install unknown apps**
+     enabled for that app).
    - **Install over `adb`** (with Developer Options / USB or Network Debugging enabled):
      ```sh
      adb connect <TV_IP>:5555

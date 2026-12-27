@@ -94,10 +94,9 @@ inline bool should_fallback_native_curl_to_fetch(long status, std::string_view e
     return !ascii_iequals(error, "cancelled");
 }
 
-// Prefixes a compact, non-PII Tizen transport tag ("[tizen:sock=<0|1> via=<path>]") onto
+// Compact, non-PII Tizen transport markers ("[tizen:sock=<0|1> via=<path>]") for logs and
 // transport failure strings so real-TV screenshots immediately identify the active stack.
-inline std::string format_tizen_transport_error(bool native_sockets, std::string_view via,
-                                                std::string_view error) {
+inline std::string format_tizen_transport_tag(bool native_sockets, std::string_view via) {
     std::string clean_via;
     clean_via.reserve(via.size() < 24 ? via.size() : 24);
     for (char ch : via) {
@@ -109,12 +108,44 @@ inline std::string format_tizen_transport_error(bool native_sockets, std::string
         }
     }
     if (clean_via.empty()) clean_via = "unknown";
-    std::string out = std::string("[tizen:sock=") + (native_sockets ? "1" : "0") + " via=" + clean_via + "]";
+    return std::string("[tizen:sock=") + (native_sockets ? "1" : "0") + " via=" + clean_via + "]";
+}
+
+inline std::string format_tizen_transport_error(bool native_sockets, std::string_view via,
+                                                std::string_view error) {
+    std::string out = format_tizen_transport_tag(native_sockets, via);
     if (!error.empty()) {
         out.push_back(' ');
         out.append(error.data(), error.size());
     }
     return out;
 }
+
+// Samsung Tizen cloud requests try the real TV WebView fetch/XHR bridge first so its TLS
+// stack can present the system client certificate; non-TV/desktop runs keep existing selection.
+inline bool should_prefer_tizen_webview(bool prefer_system_tls, bool real_tizen_tv) {
+    return prefer_system_tls && real_tizen_tv;
+}
+
+// After a WebView transport failure, retry native curl with non-Samsung fallback headers only
+// when native sockets exist and the failure is not cancellation or the 16 MiB response cap.
+inline bool should_fallback_tizen_webview_to_native_curl(long status, std::string_view error,
+                                                         bool native_sockets, bool cancelled) {
+    if (status != 0 || cancelled || !native_sockets) return false;
+    if (ascii_iequals(error, "cancelled")) return false;
+    return error.find("exceeds 16 MiB limit") == std::string_view::npos;
+}
+
+// Without native sockets on a real Tizen TV the existing fallback is direct WebView fetch;
+// retry it once with non-Samsung headers unless cancellation or the 16 MiB cap terminated it.
+inline bool should_retry_tizen_tv_fetch(long status, std::string_view error, bool native_sockets,
+                                        bool real_tizen_tv, bool cancelled) {
+    if (status != 0 || cancelled || native_sockets || !real_tizen_tv) return false;
+    if (ascii_iequals(error, "cancelled")) return false;
+    return error.find("exceeds 16 MiB limit") == std::string_view::npos;
+}
+
+// Activates the Samsung TV cloud identity transport on the Tizen composition root only.
+void configure_samsung_tv_identity(bool active, std::string duid);
 
 }  // namespace xs::tizen

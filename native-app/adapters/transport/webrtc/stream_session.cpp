@@ -155,10 +155,17 @@ void Stream::post_late_ice_candidates(int64_t now_ms) {
     }
 }
 
-Headers Stream::gssv_headers() {
+GssvCloudHeaders Stream::gssv_headers(bool play_request) {
     const std::string token = home_mode_ ? auth_.xhome_credential().token : auth_.cloud_credential().token;
-    return make_api_headers(token, options_.os_name, options_.width, options_.height,
-                            options_.modern_web_profile);
+    if (!home_mode_) {
+        return make_gssv_cloud_api_headers(token, options_.os_name, options_.width, options_.height,
+                                           options_.modern_web_profile, play_request);
+    }
+    GssvCloudHeaders out;
+    out.headers = make_api_headers(token, options_.os_name, options_.width, options_.height,
+                                   options_.modern_web_profile);
+    out.native_headers = out.headers;
+    return out;
 }
 
 http::RequestOptions Stream::http_options(bool abort_on_stop) const {
@@ -174,13 +181,16 @@ http::RequestOptions Stream::http_options(bool abort_on_stop) const {
 
 Response Stream::api(const std::string &method, const std::string &path, const json &body,
                      const Headers &extra) {
-    Headers h = gssv_headers();
+    const bool play = !home_mode_ && path == endpoints::kCloudPlay;
+    GssvCloudHeaders gh = gssv_headers(play);
+    Headers h = std::move(gh.headers);
     for (const auto &kv : extra) h[kv.first] = kv.second;
     std::string rel = path;
     while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
     std::string url = base_ + "/" + rel;
     Response r;
-    const auto options = http_options(false);
+    auto options = http_options(false);
+    gh.apply(options);
     if (method == "POST") r = http::post_json(url, body.is_null() ? json::object() : body, h, options);
     else r = http::request(method, url, h, {}, options);
     LOGD("api", "%s %s -> %ld %s", method.c_str(), path.c_str(), r.status, r.body.substr(0, 200).c_str());
@@ -189,11 +199,13 @@ Response Stream::api(const std::string &method, const std::string &path, const j
 
 Response Stream::session_api(const std::string &method, const std::string &suffix, const json &body,
                              const Headers &extra) {
-    Headers h = gssv_headers();
+    GssvCloudHeaders gh = gssv_headers(false);
+    Headers h = std::move(gh.headers);
     for (const auto &kv : extra) h[kv.first] = kv.second;
     std::string url = resolve_session_url(base_, session_path_, transfer_uri_, suffix);
     Response r;
-    const auto options = http_options(running_.load(std::memory_order_relaxed));
+    auto options = http_options(running_.load(std::memory_order_relaxed));
+    gh.apply(options);
     if (method == "POST") r = http::post_json(url, body.is_null() ? json::object() : body, h, options);
     else r = http::request(method, url, h, {}, options);
     LOGD("api", "%s <session>%s -> %ld %s", method.c_str(), suffix.c_str(), r.status, r.body.substr(0, 200).c_str());

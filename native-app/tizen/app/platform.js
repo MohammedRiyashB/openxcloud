@@ -299,6 +299,26 @@
         return typeof window.xcTizenIsTvUserAgent === 'function' && window.xcTizenIsTvUserAgent() === true;
     }
 
+    window.xcIsRealTizenTvRuntime = function () {
+        return isRealTizenTvRuntime();
+    };
+
+    // Samsung TV DUID for the official play.xbox.com X-MS-Device-Info dev.hw.id header.
+    // Returns '' when webapis/productinfo is absent, throws or returns an empty value.
+    window.xcGetSamsungTvDuid = function () {
+        try {
+            if (!isRealTizenTvRuntime()) return '';
+            if (!window.webapis || !window.webapis.productinfo ||
+                typeof window.webapis.productinfo.getDuid !== 'function') return '';
+            var duid = window.webapis.productinfo.getDuid();
+            if (typeof duid !== 'string') return '';
+            duid = duid.trim();
+            return duid ? duid : '';
+        } catch (e) {
+            return '';
+        }
+    };
+
     window.xcFetchBridge = function (requestId, method, url, headersJson, bodyBytes, timeoutMs, complete) {
         var key = String(requestId >>> 0);
         var done = false;

@@ -1,11 +1,13 @@
 // Host tests for XboxCatalogClient::home_catalog() partial-offering survival.
 #include <cstdio>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/application/catalog_use_case.hpp"
 
 using namespace xs;
@@ -58,9 +60,17 @@ public:
 class StubHttp : public ports::HttpPort {
 public:
     std::function<Result<ports::HttpResponse>(const ports::HttpRequest &)> handler;
+    std::vector<ports::HttpRequest> requests;
     Result<ports::HttpResponse> send(const ports::HttpRequest &request) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            requests.push_back(request);
+        }
         return handler(request);
     }
+
+private:
+    std::mutex mutex_;
 };
 
 }  // namespace
@@ -149,9 +159,79 @@ static void test_home_catalog_fails_when_both_offerings_fail() {
     CHECK(!loaded.ok());
 }
 
+static Result<ports::HttpResponse> ok_catalog_response(const ports::HttpRequest &request) {
+    ports::HttpResponse r;
+    r.status = 200;
+    if (request.url.find("/v2/titles/mru") != std::string::npos) {
+        r.body = R"({"results":[]})";
+    } else if (request.url.find("/v1/waittime/") != std::string::npos) {
+        r.body = R"({})";
+    } else if (request.url.find("/v6/servers/home") != std::string::npos) {
+        r.body = R"({"results":[]})";
+    } else {
+        r.body = R"({"results":[]})";
+    }
+    return r;
+}
+
+static void test_samsung_cloud_catalog_transport() {
+    set_samsung_tv_identity(false, "");
+    {
+        StubAuth auth;
+        auth.creds = {{CatalogOffering::GamePass, "tok-gp", "https://gp.test", "us", 9999999999.0}};
+        StubHttp http;
+        http.handler = ok_catalog_response;
+        XboxCatalogClient client(http, auth);
+        CHECK(client.list_games(CatalogOffering::GamePass).ok());
+        CHECK(client.recently_played(10).ok());
+        CHECK(client.wait_text("GAME").ok());
+        CHECK_EQ(http.requests.size(), size_t{3});
+        for (const auto &request : http.requests) {
+            CHECK(!request.prefer_system_tls);
+            CHECK(request.fallback_headers.empty());
+            CHECK(request.headers.at("X-MS-Device-Info").find("4.55.962") == std::string::npos);
+            CHECK(request.headers.at("X-MS-Device-Info").find("\"tizen\"") == std::string::npos);
+        }
+    }
+    set_samsung_tv_identity(true, "DUID-CATALOG-42");
+    {
+        StubAuth auth;
+        auth.creds = {{CatalogOffering::GamePass, "tok-gp", "https://gp.test", "us", 9999999999.0}};
+        StubHttp http;
+        http.handler = ok_catalog_response;
+        XboxCatalogClient client(http, auth);
+        CHECK(client.list_games(CatalogOffering::GamePass).ok());
+        CHECK(client.recently_played(10).ok());
+        CHECK(client.wait_text("GAME").ok());
+        CHECK_EQ(http.requests.size(), size_t{3});
+        for (const auto &request : http.requests) {
+            CHECK(request.prefer_system_tls);
+            CHECK(request.headers.count("X-MS-Device-Info") == 1);
+            const auto info = nlohmann::json::parse(request.headers.at("X-MS-Device-Info"), nullptr, false);
+            CHECK_EQ(info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+            CHECK(!info["dev"]["hw"].contains("id"));
+            CHECK(request.fallback_headers.count("X-MS-Device-Info") == 1);
+            const auto fallback =
+                nlohmann::json::parse(request.fallback_headers.at("X-MS-Device-Info"), nullptr, false);
+            CHECK_EQ(fallback["dev"]["os"]["name"].get<std::string>(), std::string("android"));
+            CHECK(!fallback["dev"]["hw"].contains("id"));
+            CHECK(request.fallback_headers.at("X-MS-Device-Info").find("DUID-CATALOG-42") == std::string::npos);
+        }
+        // Remote Play console list keeps the native transport and non-Samsung headers.
+        CHECK(client.list_consoles().ok());
+        CHECK_EQ(http.requests.size(), size_t{4});
+        const auto &console_request = http.requests.back();
+        CHECK(!console_request.prefer_system_tls);
+        CHECK(console_request.fallback_headers.empty());
+        CHECK_EQ(console_request.headers.at("X-MS-Device-Info").find("tizen"), std::string::npos);
+    }
+    set_samsung_tv_identity(false, "");
+}
+
 int main() {
     test_home_catalog_survives_game_pass_failure();
     test_home_catalog_fails_when_both_offerings_fail();
+    test_samsung_cloud_catalog_transport();
     printf("catalog: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

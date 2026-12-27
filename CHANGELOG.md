@@ -15,6 +15,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   ultrawide (19.5:9 / 20:9 / 21:9) or 4:3 displays, `Fit (16:9)` centers the video surface
   with pure black bars while `Stretch` fills the display edge-to-edge; Picture-in-Picture
   always preserves exact 16:9 logical coordinates.
+- Samsung Tizen TV cloud identity: cloud offering login, catalog and session API requests on a real Samsung TV use the Tizen WebView fetch/XHR transport with the official `X-MS-Device-Info` `nativeAppVersion` (`4.55.962`), Tizen `os.name`, and `dev.hw.id` from `webapis.productinfo.getDuid()` when available, so the TV's system client certificate can be presented. Native libcurl fallback stays available without Samsung headers and Remote Play is unchanged.
 
 ### Fixed
 

@@ -1309,6 +1309,119 @@ static void test_modern_web_profile_and_resolution() {
     CHECK_EQ(resolution_msg["resolutionAlias"].get<std::string>(), std::string("1440"));
 }
 
+static void test_samsung_tv_cloud_headers() {
+    set_samsung_tv_identity(false, "");
+    {
+        auto login = make_gssv_cloud_login_headers();
+        CHECK(!login.prefer_system_tls);
+        CHECK_EQ(login.headers.size(), size_t{2});
+        CHECK_EQ(login.headers.at("x-gssv-client"), std::string("XboxComBrowser"));
+        CHECK_EQ(login.headers.at("Cache-Control"), std::string("no-store"));
+        CHECK(login.headers.count("X-MS-Device-Info") == 0);
+        CHECK_EQ(login.native_headers, login.headers);
+        auto api = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true);
+        CHECK(!api.prefer_system_tls);
+        CHECK_EQ(api.headers, make_api_headers("tok", "windows", 1920, 1080, false));
+        CHECK_EQ(api.native_headers, api.headers);
+        CHECK(api.headers.at("X-MS-Device-Info").find("4.55.962") == std::string::npos);
+    }
+    set_samsung_tv_identity(true, "");
+    {
+        auto login = make_gssv_cloud_login_headers();
+        CHECK(login.prefer_system_tls);
+        const json info = json::parse(login.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK(info.is_object());
+        CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
+        CHECK(!info.contains("dev"));
+        CHECK(login.native_headers.count("X-MS-Device-Info") == 0);
+        auto api = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true);
+        CHECK(api.prefer_system_tls);
+        const json api_info = json::parse(api.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(api_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK(!api_info["dev"]["hw"].contains("id"));
+        CHECK_EQ(api.native_headers, make_api_headers("tok", "windows", 1920, 1080, false));
+    }
+    set_samsung_tv_identity(true, "DUID-TEST-1234");
+    {
+        auto login = make_gssv_cloud_login_headers();
+        CHECK(login.prefer_system_tls);
+        const json info = json::parse(login.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
+        CHECK_EQ(info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-TEST-1234"));
+        CHECK_EQ(info.size(), size_t{2});
+        CHECK(login.native_headers.count("X-MS-Device-Info") == 0);
+        CHECK_EQ(login.native_headers.at("x-gssv-client"), std::string("XboxComBrowser"));
+        CHECK_EQ(login.native_headers.at("Cache-Control"), std::string("no-store"));
+
+        auto play = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true);
+        CHECK(play.prefer_system_tls);
+        const json play_info = json::parse(play.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(play_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK_EQ(play_info["dev"]["os"]["ver"].get<std::string>(), std::string("10.0"));
+        CHECK_EQ(play_info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-TEST-1234"));
+        CHECK_EQ(play_info["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 1920);
+        CHECK_EQ(play.native_headers, make_api_headers("tok", "windows", 1920, 1080, false));
+        CHECK(play.native_headers.at("X-MS-Device-Info").find("DUID-TEST-1234") == std::string::npos);
+
+        auto state = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, false);
+        const json state_info = json::parse(state.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(state_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK(!state_info["dev"]["hw"].contains("id"));
+        CHECK_EQ(state.native_headers, make_api_headers("tok", "windows", 1920, 1080, false));
+
+        auto modern = make_gssv_cloud_api_headers("tok", "macOS", 2560, 1440, true, true);
+        const json modern_info = json::parse(modern.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(modern_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK_EQ(modern_info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-TEST-1234"));
+        CHECK_EQ(modern_info["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 2560);
+        CHECK_EQ(modern.native_headers, make_api_headers("tok", "macOS", 2560, 1440, true));
+        CHECK(modern.native_headers.at("X-MS-Device-Info").find("DUID-TEST-1234") == std::string::npos);
+        CHECK_EQ(kSamsungTvNativeAppVersion, std::string("4.55.962"));
+    }
+    set_samsung_tv_identity(false, "");
+}
+
+static void test_samsung_tv_cloud_play_os_name() {
+    set_samsung_tv_identity(false, "");
+    const json inactive_play = make_play_body("title-1", "windows", "en-US", -300, false);
+    const json inactive_console = make_console_play_body("console-1", "windows", "en-US", -300, false);
+    CHECK_EQ(inactive_play["settings"]["osName"].get<std::string>(), std::string("windows"));
+    CHECK_EQ(inactive_console["settings"]["osName"].get<std::string>(), std::string("windows"));
+    CHECK_EQ(make_play_body("title-1", "android", "en-US", -300, false)["settings"]["osName"].get<std::string>(),
+             std::string("android"));
+    CHECK_EQ(make_play_body("title-1", "macOS", "en-US", -300, false)["settings"]["osName"].get<std::string>(),
+             std::string("macOS"));
+
+    set_samsung_tv_identity(true, "DUID-TEST-1234");
+    for (const char *profile : {"windows", "android", "tizen", "macOS"}) {
+        CHECK_EQ(make_play_body("title-1", profile, "en-US", -300, false)["settings"]["osName"].get<std::string>(),
+                 std::string("tizen"));
+    }
+    CHECK_EQ(make_play_body("title-1", "macOS", "en-US", -300, true)["settings"]["osName"].get<std::string>(),
+             std::string("tizen"));
+
+    json active_play = make_play_body("title-1", "windows", "en-US", -300, false);
+    CHECK_EQ(active_play["settings"]["osName"].get<std::string>(), std::string("tizen"));
+    json expected_play = inactive_play;
+    expected_play["settings"]["osName"] = "tizen";
+    CHECK_EQ(active_play, expected_play);
+    // xHome/console play body stays on the selected profile.
+    CHECK_EQ(make_console_play_body("console-1", "windows", "en-US", -300, false), inactive_console);
+    CHECK_EQ(make_console_play_body("console-1", "macOS", "en-US", -300, true)["settings"]["osName"].get<std::string>(),
+             std::string("macOS"));
+    // Direct device-info and native header builders are untouched; Samsung API headers still
+    // advertise tizen in X-MS-Device-Info as before.
+    CHECK_EQ(make_device_info("windows", 1920, 1080, false)["dev"]["os"]["name"].get<std::string>(),
+             std::string("windows"));
+    CHECK_EQ(make_api_headers("tok", "windows", 1920, 1080, false),
+             make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true).native_headers);
+    const json header_info = json::parse(
+        make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true).headers.at("X-MS-Device-Info"),
+        nullptr, false);
+    CHECK_EQ(header_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+    set_samsung_tv_identity(false, "");
+}
+
 static void test_h264_access_unit_inspection() {
     const std::vector<uint8_t> sps = make_test_sps(100, 2560, 1440);
     const std::vector<uint8_t> baseline_sps = make_test_sps(66, 1280, 720);
@@ -2084,6 +2197,8 @@ int main() {
     test_input_domain();
     test_http_body_cap();
     test_modern_web_profile_and_resolution();
+    test_samsung_tv_cloud_headers();
+    test_samsung_tv_cloud_play_os_name();
     test_h264_access_unit_inspection();
     test_xbox_auth_failure_classification();
     printf("%d checks, %d failures\n", g_checks, g_fail);

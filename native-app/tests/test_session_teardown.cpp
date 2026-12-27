@@ -47,13 +47,13 @@ static void test_enqueue_quiesce_and_serial_order() {
         cv.notify_all();
     });
 
-    teardown.enqueue({"https://host/1", {}, true});
+    teardown.enqueue({"https://host/1", {}, true, false, {}});
     {
         std::unique_lock<std::mutex> lock(mutex);
         CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return first_entered; }));
     }
     // enqueue returns while the worker is busy; the second DELETE waits behind the first.
-    teardown.enqueue({"https://host/2", {}, true});
+    teardown.enqueue({"https://host/2", {}, true, false, {}});
     std::thread waiter([&] { teardown.quiesce(); });
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -94,12 +94,12 @@ static void test_shutdown_cancels_and_joins_queued_work() {
             }
             cv.notify_all();
         });
-        teardown.enqueue({"https://host/1", {}, true});
+        teardown.enqueue({"https://host/1", {}, true, false, {}});
         {
             std::unique_lock<std::mutex> lock(mutex);
             CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return invoked.size() == 1u; }));
         }
-        teardown.enqueue({"https://host/2", {}, false});
+        teardown.enqueue({"https://host/2", {}, false, false, {}});
         // Cancels the in-flight DELETE and invokes the queued one with cancelled()==true, then joins.
         teardown.shutdown();
         CHECK(invoked.size() == 2u);

@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
 #include <random>
 #include <cstring>
 #include <sstream>
@@ -809,6 +810,50 @@ const char *modern_web_user_agent() {
            "Chrome/148.0.0.0 Safari/537.36";
 }
 
+namespace {
+std::mutex g_samsung_identity_mutex;
+SamsungTvIdentity g_samsung_identity;
+}  // namespace
+
+SamsungTvIdentity samsung_tv_identity() {
+    std::lock_guard<std::mutex> lock(g_samsung_identity_mutex);
+    return g_samsung_identity;
+}
+
+void set_samsung_tv_identity(bool active, std::string duid) {
+    std::lock_guard<std::mutex> lock(g_samsung_identity_mutex);
+    g_samsung_identity.active = active;
+    g_samsung_identity.duid = active ? std::move(duid) : std::string();
+}
+
+GssvCloudHeaders make_gssv_cloud_login_headers() {
+    GssvCloudHeaders out;
+    out.native_headers = {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}};
+    out.headers = out.native_headers;
+    const SamsungTvIdentity identity = samsung_tv_identity();
+    if (!identity.active) return out;
+    json info = {{"appInfo", {{"env", {{"nativeAppVersion", kSamsungTvNativeAppVersion}}}}}};
+    if (!identity.duid.empty()) info["dev"] = {{"hw", {{"id", identity.duid}}}};
+    out.headers["X-MS-Device-Info"] = info.dump();
+    out.prefer_system_tls = true;
+    return out;
+}
+
+GssvCloudHeaders make_gssv_cloud_api_headers(const std::string &bearer_token, const std::string &os_name,
+                                             int width, int height, bool modern_web, bool play_request) {
+    GssvCloudHeaders out;
+    out.native_headers = make_api_headers(bearer_token, os_name, width, height, modern_web);
+    out.headers = out.native_headers;
+    const SamsungTvIdentity identity = samsung_tv_identity();
+    if (!identity.active) return out;
+    json info = make_device_info(os_name, width, height, modern_web);
+    info["dev"]["os"]["name"] = "tizen";
+    if (play_request && !identity.duid.empty()) info["dev"]["hw"]["id"] = identity.duid;
+    out.headers["X-MS-Device-Info"] = info.dump();
+    out.prefer_system_tls = true;
+    return out;
+}
+
 std::string make_modern_client_session_id() {
     std::string raw = uuid4();
     std::string hex;
@@ -825,6 +870,10 @@ std::string make_user_requested_resolution_update_message(const std::string &res
     return json{{"message", "userRequestedResolutionUpdate"}, {"resolutionAlias", resolution_alias}}.dump();
 }
 
+std::string cloud_play_os_name(const std::string &os_name) {
+    return samsung_tv_identity().active ? std::string("tizen") : os_name;
+}
+
 json make_play_body(const std::string &title_id, const std::string &os_name, const std::string &locale,
                     int tz_offset_minutes, bool modern_web) {
     return json{{"titleId", title_id},
@@ -838,7 +887,7 @@ json make_play_body(const std::string &title_id, const std::string &os_name, con
                   {"useIceConnection", false},
                   {"timezoneOffsetMinutes", tz_offset_minutes},
                   {"sdkType", "web"},
-                  {"osName", os_name}}},
+                  {"osName", cloud_play_os_name(os_name)}}},
                 {"serverId", ""},
                 {"fallbackRegionNames", json::array()}};
 }

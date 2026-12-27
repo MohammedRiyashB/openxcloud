@@ -139,10 +139,13 @@ inline bool should_fallback_tizen_webview_to_native_curl(long status, std::strin
 }
 
 // Without native sockets on a real Tizen TV the existing fallback is direct WebView fetch;
-// retry it once with non-Samsung headers unless cancellation or the 16 MiB cap terminated it.
+// retry it once with non-Samsung headers unless native fallback is disallowed, cancellation
+// or the 16 MiB cap terminated it.
 inline bool should_retry_tizen_tv_fetch(long status, std::string_view error, bool native_sockets,
-                                        bool real_tizen_tv, bool cancelled) {
-    if (status != 0 || cancelled || native_sockets || !real_tizen_tv) return false;
+                                        bool real_tizen_tv, bool cancelled,
+                                        bool allow_native_fallback = true) {
+    if (!allow_native_fallback || status != 0 || cancelled || native_sockets || !real_tizen_tv)
+        return false;
     if (ascii_iequals(error, "cancelled")) return false;
     return error.find("exceeds 16 MiB limit") == std::string_view::npos;
 }

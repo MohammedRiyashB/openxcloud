@@ -604,6 +604,8 @@ static void test_http_policy() {
     CHECK(!should_fallback_tizen_webview_to_native_curl(
         0, "HTTP response body exceeds 16 MiB limit", true, false, true));
     CHECK(should_retry_tizen_tv_fetch(0, "Failed to fetch", false, true, false));
+    CHECK(should_retry_tizen_tv_fetch(0, "Failed to fetch", false, true, false, true));
+    CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", false, true, false, false));
     CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", true, true, false));
     CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", false, false, false));
     CHECK(!should_retry_tizen_tv_fetch(403, "Forbidden", false, true, false));

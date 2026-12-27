@@ -679,12 +679,13 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     }
     http::RequestOptions options;
     gh.apply(options);
+    if (gh.prefer_system_tls) options.allow_native_fallback = false;
     const json payload = {{"token", xsts_token}, {"offeringId", offering}};
     Response h = http::post_json(url, payload, gh.headers, options);
     bool samsung_attempt = gh.prefer_system_tls;
-    if (h.status >= 400 && samsung_attempt) {
-        // Samsung identity headers rejected: retry once with the clean generic login headers
-        // over native TLS. Keep the bypass header and the original Samsung response on failure.
+    if (!h.ok() && samsung_attempt) {
+        // Samsung identity headers failed or were rejected: retry once with the clean generic
+        // login headers over native TLS. Keep the bypass header and the original response on failure.
         const http::RequestOptions clean_options;
         Response clean = http::post_json(url, payload, gh.native_headers, clean_options);
         if (clean.ok()) {
@@ -702,14 +703,15 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
         LOGW("auth", "%s", err.c_str());
         return false;
     }
+    std::vector<std::string> winning_regions;
     CloudToken token;
-    if (!parse_offering_login_response(h, offering, preferred_region, regions_out, token, err)) {
+    if (!parse_offering_login_response(h, offering, preferred_region, winning_regions, token, err)) {
         LOGW("auth", "%s", err.c_str());
         return false;
     }
     if (samsung_attempt) {
         GssvCloudHeaders probe_headers = make_gssv_cloud_api_headers(
-            token.gs_token, "tizen", 1920, 1080, false, false, true);
+            token.gs_token, "android", 1920, 1080, false, false, true);
         http::RequestOptions probe_options;
         probe_options.timeout_ms = 8000;
         probe_options.connect_timeout_ms = 5000;
@@ -733,16 +735,22 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
                 LOGW("auth", "%s", err.c_str());
                 return false;
             }
+            std::vector<std::string> clean_regions;
             CloudToken clean_token;
-            if (!parse_offering_login_response(clean, offering, preferred_region, regions_out, clean_token,
+            if (!parse_offering_login_response(clean, offering, preferred_region, clean_regions, clean_token,
                                                err)) {
                 LOGW("auth", "%s", err.c_str());
                 return false;
             }
             clean_token.prefer_system_tls = false;
             token = std::move(clean_token);
+            winning_regions = std::move(clean_regions);
             LOGI("auth", "%s adopted clean GSSV login after Samsung CSE probe failure", offering.c_str());
         }
+    }
+    for (const auto &name : winning_regions) {
+        if (std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
+            regions_out.push_back(name);
     }
     out = std::move(token);
     LOGI("auth", "xCloud offering %s region %s (%s)", offering.c_str(), out.region.c_str(), out.base_uri.c_str());

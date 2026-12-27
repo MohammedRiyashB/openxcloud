@@ -523,10 +523,12 @@ Response request(const std::string &method, const std::string &url, const Header
             return res;
         }
         if (tizen::should_retry_tizen_tv_fetch(web.status, web.error, native_sockets, real_tizen_tv,
-                                               cancelled)) {
+                                               cancelled, options.allow_native_fallback)) {
             std::string fb_via;
-            Response fb = fetch_bridge_request(method, url, options.fallback_headers, body, options,
-                                               /*direct_tizen_fetch=*/true, &fb_via);
+            http::RequestOptions fallback_options = options;
+            fallback_options.prefer_system_tls = false;
+            Response fb = fetch_bridge_request(method, url, options.fallback_headers, body,
+                                               fallback_options, /*direct_tizen_fetch=*/true, &fb_via);
             if (fb.status > 0) {
                 LOGI("tizen-http", "Samsung WebView %s failed (%s); TV fetch fallback %s -> %ld",
                      method.c_str(),

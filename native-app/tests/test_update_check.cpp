@@ -447,6 +447,7 @@ static void test_settings_backward_compat() {
     CHECK_EQ(old.prefer_ipv6, 1);
     CHECK_EQ(old.local_coop, 1);
     CHECK_EQ(old.region, std::string("weu"));
+    CHECK_EQ(old.region_bypass, std::string("off"));
 
     SettingsState low_bitrate;
     storage::load_settings_text(R"({"max_kbps": 1000})", low_bitrate);
@@ -575,6 +576,37 @@ static void test_settings_backward_compat() {
         storage::load_settings_text(R"({"hud": "off"})", back);
         CHECK_EQ(back.hud, 0);
     }
+
+    // Region-lock bypass defaults to off, round-trips codes, and rejects missing or invalid values.
+    CHECK_EQ(defaults.region_bypass, std::string("off"));
+    CHECK(storage::save_settings_text(defaults).find("\"region_bypass\": \"off\"") != std::string::npos);
+    const char *bypass_codes[] = {"off", "br", "jp", "kr", "pl", "us"};
+    for (const char *code : bypass_codes) {
+        SettingsState bypass_set;
+        bypass_set.region_bypass = code;
+        const std::string bypass_json = storage::save_settings_text(bypass_set);
+        CHECK(bypass_json.find(std::string("\"region_bypass\": \"") + code + "\"") != std::string::npos);
+        SettingsState bypass_loaded;
+        storage::load_settings_text(bypass_json, bypass_loaded);
+        CHECK_EQ(bypass_loaded.region_bypass, std::string(code));
+    }
+    SettingsState bypass_missing;
+    bypass_missing.region_bypass = "us";
+    storage::load_settings_text("{}", bypass_missing);
+    CHECK_EQ(bypass_missing.region_bypass, std::string("off"));
+    SettingsState bypass_invalid;
+    bypass_invalid.region_bypass = "us";
+    storage::load_settings_text(R"({"region_bypass":"de"})", bypass_invalid);
+    CHECK_EQ(bypass_invalid.region_bypass, std::string("off"));
+    storage::load_settings_text(R"({"region_bypass":7})", bypass_invalid);
+    CHECK_EQ(bypass_invalid.region_bypass, std::string("off"));
+    SettingsState bypass_reset;
+    bypass_reset.region_bypass = "kr";
+    bypass_reset.defaults();
+    CHECK_EQ(bypass_reset.region_bypass, std::string("off"));
+    SettingsState bypass_bad_save;
+    bypass_bad_save.region_bypass = "zz";
+    CHECK(storage::save_settings_text(bypass_bad_save).find("\"region_bypass\": \"off\"") != std::string::npos);
 }
 
 static void test_update_translations() {
@@ -659,6 +691,13 @@ static void test_update_translations() {
         "Text size",
         "Large",
         "Increases UI text size for easier reading from the couch.",
+        "Bypass region lock",
+        "Spoofs the Xbox Cloud Gaming login location with a supported country's IP address. Use at your own risk, like a VPN. Applies after refresh or next launch.",
+        "Brazil",
+        "Japan",
+        "Korea",
+        "Poland",
+        "United States",
     };
     static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
                                         "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};

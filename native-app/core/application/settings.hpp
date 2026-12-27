@@ -29,11 +29,14 @@ struct SettingsState {
     static constexpr const char *kLibrarySortCodes[] = {"default", "alphabetical", "recently_added",
                                                         "favorites_first"};
     static constexpr int kLibrarySortCount = 4;
+    static constexpr const char *kRegionBypassLabels[] = {"Off", "Brazil", "Japan", "Korea", "Poland", "United States"};
+    static constexpr const char *kRegionBypassCodes[] = {"off", "br", "jp", "kr", "pl", "us"};
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
     static constexpr int kUiAnimationCount = 4;
     static constexpr int kTextScaleCount = 3;
+    static constexpr int kRegionBypassCount = 6;
 
     int bitrate = 0;     // index into kBitrates
     int audio = 1;       // index into kAudio
@@ -54,6 +57,7 @@ struct SettingsState {
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first
     std::string region;     // preferred xCloud region name, empty = Auto
+    std::string region_bypass = "off";  // stable code into kRegionBypassCodes
 
     void defaults() { *this = SettingsState{}; }
 

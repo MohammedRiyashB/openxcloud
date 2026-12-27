@@ -220,6 +220,7 @@ std::string build_diag_json(App &app, TizenPlatformPort &platform) {
     add_json_num(out, "deadzone", st.settings.deadzone, setf);
     add_json_num(out, "codec_profile", st.settings.codec_profile, setf);
     add_json_bool(out, "local_coop", st.input.local_coop, setf);
+    add_json_str(out, "region_bypass", st.settings.region_bypass, setf);
     out << '}';
 
     out << ",\"update\":{";

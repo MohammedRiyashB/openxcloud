@@ -371,6 +371,7 @@ void App::switch_account(std::string target_id) {
     account_storage_.set_account_id(target_id);
     sign_in_.reload_session();
     auth_.set_preferred_region(settings_.region);
+    auth_.set_region_bypass(settings_.region_bypass);
     {
         std::lock_guard<std::mutex> lock(m_);
         load_favorites_locked();
@@ -437,6 +438,7 @@ void App::start_add_account() {
     }
     account_storage_.set_account_id(staging_id);
     sign_in_.reload_session();
+    auth_.set_region_bypass(settings_.region_bypass);
     run([this] { job_add_account(); }, "", false);
 }
 
@@ -472,6 +474,7 @@ void App::finish_add_account_cancel() {
     account_storage_.set_account_id(prev_id);
     sign_in_.reload_session();
     auth_.set_preferred_region(settings_.region);
+    auth_.set_region_bypass(settings_.region_bypass);
     {
         std::lock_guard<std::mutex> lock(m_);
         screen_ = Screen::Home;
@@ -564,6 +567,7 @@ void App::job_add_account() {
         }
         account_storage_.set_account_id(final_id);
         auth_.set_preferred_region(settings_.region);
+        auth_.set_region_bypass(settings_.region_bypass);
         const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
         application::upsert_account(roster_, SavedAccount{final_id, p.gamertag, p.display_name, now_s});
         storage::AccountRosterStore(storage_).save(roster_);
@@ -623,6 +627,7 @@ void App::sign_out() {
         application::is_valid_account_id(next_id) ? next_id : storage::kLegacyDefaultAccountId);
     sign_in_.reload_session();
     auth_.set_preferred_region(settings_.region);
+    auth_.set_region_bypass(settings_.region_bypass);
     {
         std::lock_guard<std::mutex> lock(m_);
         load_favorites_locked();
@@ -712,6 +717,7 @@ void App::apply_pending_home_refresh() {
         startup_refreshing_ = false;
         toasts_.dismiss("home_refresh");
         if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
+        else toasts_.dismiss("cloud_unavailable");
     }
     wake_ui();
     LOGI("main", "Startup: warm refresh published (%zu titles, %zu consoles)", titles.size(), consoles.size());

@@ -276,9 +276,13 @@ TV shell (`app/tv/`) drive all three TV platforms behind strict adapter boundari
   (raw axes, optional 4/8/15% radial deadzone in Settings), analog reports coalesce while
   discrete button edges stay ordered, and unacknowledged reports retry with a bounded count.
 - **Resilient startup and error recovery.** Accounts outside supported Xbox Cloud Gaming
-  regions start in Remote Play-only mode instead of failing profile load. Failed sign-in
-  never persists a broken token file, startup errors explain the actual account or
-  connection problem, and the error screen offers **Sign out** to recover a saved session.
+  regions start in Remote Play-only mode instead of failing profile load; the optional
+  Settings -> Streaming **Bypass region lock** setting (`Off`, `Brazil`, `Japan`, `Korea`,
+  `Poland`, `United States`) can spoof the Xbox Cloud Gaming login location with a supported
+  country IP to unlock cloud gaming, use at your own risk like a VPN. In already-supported
+  regions Xbox may ignore the spoofed IP for server-region selection. Failed sign-in never
+  persists a broken token file, startup errors explain the actual account or connection
+  problem, and the error screen offers **Sign out** to recover a saved session.
 - **Floating PiP while you browse.** Keep a live stream running in the PiP window while
   moving through Home, Library, or Consoles without tearing down the session.
 - **10 languages, full TV navigation.** Home, Library, Consoles, Guide, Profile, and Settings

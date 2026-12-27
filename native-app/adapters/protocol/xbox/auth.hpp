@@ -106,6 +106,9 @@ public:
     // Preferred xCloud region name (empty = Auto/default). Changing it drops cached cloud tokens
     // so the next catalog/session login selects the chosen region (or the offering default).
     void set_preferred_region(const std::string &region);
+    // Optional region-lock bypass country code ("off" or br/jp/kr/pl/us). Changing it drops
+    // cached cloud tokens so the next offering login sends the bypass country IP.
+    void set_region_bypass(const std::string &code);
     std::vector<std::string> cloud_regions() const;
     std::string selected_cloud_region() const;
     std::string console_region() const { return xhome_.region; }
@@ -152,6 +155,8 @@ private:
     std::vector<std::string> regions_;  // xCloud region names discovered from offering login
     std::string preferred_region_;      // empty = Auto (offering default)
     std::string applied_region_;        // region cached cloud_ credentials belong to
+    std::string region_bypass_ = "off";         // requested bypass country code ("off" = disabled)
+    std::string applied_region_bypass_ = "off"; // bypass code cached cloud_ credentials belong to
     bool cloud_unavailable_ = false;    // all cloud offerings denied; Remote Play-only session
     bool last_cloud_denied_ = false;
     std::string last_cloud_error_;
@@ -173,6 +178,7 @@ public:
     std::string selected_cloud_region() const override { return auth_.selected_cloud_region(); }
     std::string selected_console_region() const override { return auth_.console_region(); }
     void set_preferred_region(const std::string &region) override { auth_.set_preferred_region(region); }
+    void set_region_bypass(const std::string &code) override { auth_.set_region_bypass(code); }
     bool cloud_available() const override { return auth_.cloud_available(); }
     bool cloud_region_unavailable() const override { return auth_.cloud_region_unavailable(); }
 

@@ -58,6 +58,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Stream language") return "stream_language";
     if (label == "Performance overlay") return "performance_overlay";
     if (label == "Cloud region") return "cloud_region";
+    if (label == "Bypass region lock") return "region_bypass";
     if (label == "Prefer IPv6") return "prefer_ipv6";
     if (label == "Performance HUD") return "performance_hud";
     if (label == "UI animations") return "ui_animations";

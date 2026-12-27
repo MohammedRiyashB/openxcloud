@@ -412,6 +412,7 @@ std::string json_state(const ports::DiagnosticState &s) {
         st += join_field("prefer_ipv6", std::to_string(s.settings.prefer_ipv6), f);
         st += join_field("local_coop", std::to_string(s.settings.local_coop), f);
         st += join_field("region", json_quote(s.settings.region), f);
+        st += join_field("region_bypass", json_quote(s.settings.region_bypass), f);
         st += "}";
         out += join_field("settings", st, first);
     }

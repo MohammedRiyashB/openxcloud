@@ -69,6 +69,7 @@ struct PendingHttp {
     std::condition_variable cv;
     bool done = false;
     Response response;
+    std::string via;
 };
 
 std::mutex g_pending_mutex;
@@ -312,12 +313,13 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
         }
 
         var finished = false;
-        function complete(status, bytes, errText) {
+        function complete(status, bytes, errText, viaText) {
             if (finished) return;
             finished = true;
             var outPtr = 0;
             var outLen = 0;
             var errPtr = 0;
+            var viaPtr = 0;
             try {
                 if (bytes && bytes.byteLength > 0) {
                     var view = (bytes instanceof Uint8Array) ? bytes : new Uint8Array(bytes);
@@ -341,25 +343,32 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
                     errPtr = _malloc(n);
                     if (errPtr) stringToUTF8(s, errPtr, n);
                 }
+                if (viaText) {
+                    var vs = String(viaText);
+                    var vn = lengthBytesUTF8(vs) + 1;
+                    viaPtr = _malloc(vn);
+                    if (viaPtr) stringToUTF8(vs, viaPtr, vn);
+                }
                 if (typeof _xc_tizen_http_complete === "function") {
-                    _xc_tizen_http_complete(reqId, status | 0, outPtr, outLen | 0, errPtr);
+                    _xc_tizen_http_complete(reqId, status | 0, outPtr, outLen | 0, errPtr, viaPtr);
                 } else if (typeof Module !== "undefined" && typeof Module._xc_tizen_http_complete === "function") {
-                    Module._xc_tizen_http_complete(reqId, status | 0, outPtr, outLen | 0, errPtr);
+                    Module._xc_tizen_http_complete(reqId, status | 0, outPtr, outLen | 0, errPtr, viaPtr);
                 }
             } finally {
                 if (outPtr) _free(outPtr);
                 if (errPtr) _free(errPtr);
+                if (viaPtr) _free(viaPtr);
             }
         }
 
         if (typeof window === "undefined" || typeof window.xcFetchBridge !== "function") {
-            complete(0, null, "xcFetchBridge unavailable");
+            complete(0, null, "xcFetchBridge unavailable", "none");
             return;
         }
         try {
             window.xcFetchBridge(reqId, methodStr, urlStr, headersStr, bodyCopy, tMs, complete);
         } catch (e) {
-            complete(0, null, e && e.message ? e.message : String(e));
+            complete(0, null, e && e.message ? e.message : String(e), "none");
         }
     }, request_id, method_p, url_p, headers_p, body_p, body_len, timeout_i);
 }
@@ -368,7 +377,8 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
 // headers; direct Tizen TV fetch strips browser-forbidden headers (UA/Origin/Referer/etc.).
 Response fetch_bridge_request(const std::string &method, const std::string &url, const Headers &headers,
                               const std::string &body, const RequestOptions &options,
-                              bool direct_tizen_fetch) {
+                              bool direct_tizen_fetch, std::string *via_out = nullptr) {
+    if (via_out) *via_out = direct_tizen_fetch ? "fetch" : "proxy";
     Response res;
     if (emscripten_is_main_runtime_thread()) {
         res.error = "HTTP request blocked on main thread";
@@ -410,6 +420,7 @@ Response fetch_bridge_request(const std::string &method, const std::string &url,
     for (;;) {
         if (entry->done) {
             res = std::move(entry->response);
+            if (via_out && !entry->via.empty()) *via_out = entry->via;
             return res;
         }
         if (is_cancelled(options)) {
@@ -474,36 +485,49 @@ Response request(const std::string &method, const std::string &url, const Header
             if (tizen::should_fallback_native_curl_to_fetch(
                     res.status, res.error, overflow, is_cancelled(options),
                     detect_tizen_tv_fetch_fallback())) {
+                std::string fb_via;
                 Response fb = fetch_bridge_request(method, url, headers, body, options,
-                                                   /*direct_tizen_fetch=*/true);
+                                                   /*direct_tizen_fetch=*/true, &fb_via);
                 if (fb.status > 0) {
-                    LOGI("tizen-http", "Tizen TV fetch fallback %s succeeded (%ld)",
-                         method.c_str(), fb.status);
+                    LOGI("tizen-http", "Tizen TV %s fallback %s succeeded (%ld)",
+                         fb_via.c_str(), method.c_str(), fb.status);
                     return fb;
                 }
                 if (!fb.error.empty()) {
-                    LOGW("tizen-http", "Tizen TV fetch fallback %s failed: %.160s",
-                         method.c_str(), fb.error.c_str());
-                    res.error += "; fallback: " + fb.error;
+                    LOGW("tizen-http", "Tizen TV %s fallback %s failed: %.160s",
+                         fb_via.c_str(), method.c_str(), fb.error.c_str());
                 }
+                const std::string via = "curl->" + (fb_via.empty() ? std::string("fetch") : fb_via);
+                const std::string combined =
+                    fb.error.empty() ? res.error : (res.error + "; " + fb.error);
+                res.error = tizen::format_tizen_transport_error(true, via, combined);
+                return res;
             }
+            res.error = tizen::format_tizen_transport_error(true, "curl", res.error);
         }
         return res;
     }
     if (g_debug_proxy_allowed.load(std::memory_order_acquire)) {
-        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/false);
-        if (res.status == 0 && !res.error.empty())
+        std::string via;
+        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/false, &via);
+        if (res.status == 0 && !res.error.empty()) {
             LOGW("tizen-http", "Fetch proxy %s failed: %.160s", method.c_str(), res.error.c_str());
+            res.error = tizen::format_tizen_transport_error(false, via.empty() ? "proxy" : via, res.error);
+        }
         return res;
     }
     if (detect_tizen_tv_fetch_fallback()) {
-        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/true);
-        if (res.status == 0 && !res.error.empty())
-            LOGW("tizen-http", "Tizen TV fetch %s failed: %.160s", method.c_str(), res.error.c_str());
+        std::string via;
+        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/true, &via);
+        if (res.status == 0 && !res.error.empty()) {
+            LOGW("tizen-http", "Tizen TV %s %s failed: %.160s",
+                 via.c_str(), method.c_str(), res.error.c_str());
+            res.error = tizen::format_tizen_transport_error(false, via.empty() ? "fetch" : via, res.error);
+        }
         return res;
     }
     LOGW("tizen-http", "No Tizen HTTP transport available for %s request", method.c_str());
-    res.error = "Tizen native socket runtime unavailable";
+    res.error = tizen::format_tizen_transport_error(false, "none", "Tizen native socket runtime unavailable");
     return res;
 }
 
@@ -540,7 +564,8 @@ bool tizen_tv_fetch_fallback_supported() { return http::detect_tizen_tv_fetch_fa
 
 extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_http_complete(uint32_t request_id, int status,
                                                             const uint8_t *body_ptr, int body_len,
-                                                            const char *err_ptr) {
+                                                            const char *err_ptr,
+                                                            const char *via_ptr) {
     std::shared_ptr<xs::http::PendingHttp> entry;
     {
         std::lock_guard<std::mutex> lock(xs::http::g_pending_mutex);
@@ -551,6 +576,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_http_complete(uint32_t request_id,
     }
 
     std::lock_guard<std::mutex> elock(entry->mutex);
+    if (via_ptr && via_ptr[0] != '\0') {
+        entry->via = via_ptr;
+    }
     if (body_len < 0 || !xs::tizen::response_size_allowed(static_cast<size_t>(body_len))) {
         entry->response.status = 0;
         entry->response.error = "HTTP response body exceeds 16 MiB limit";

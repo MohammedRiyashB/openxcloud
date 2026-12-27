@@ -567,6 +567,27 @@ static void test_http_policy() {
         "error detail word one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen");
     CHECK(long_msg.size() <= http::kMaxTransportErrorChars);
     CHECK(!long_msg.empty());
+
+    // Compact Tizen transport tags survive sanitization while URLs/tokens after them and
+    // spoofed tags are still redacted.
+    const std::string tagged_curl =
+        format_tizen_transport_error(true, "curl", "HTTP response body exceeds 16 MiB limit");
+    CHECK_EQ(tagged_curl, std::string("[tizen:sock=1 via=curl] HTTP response body exceeds 16 MiB limit"));
+    CHECK_EQ(http::sanitize_transport_error(tagged_curl), tagged_curl);
+    CHECK_EQ(http::format_transport_error(tagged_curl),
+             std::string("http.transport: [tizen:sock=1 via=curl] HTTP response body exceeds 16 MiB limit"));
+
+    const std::string tagged_xhr = format_tizen_transport_error(
+        false, "fetch->xhr", "Failed to fetch https://user.auth.xboxlive.com/user/authenticate?code=secret");
+    const std::string tagged_xhr_clean = http::sanitize_transport_error(tagged_xhr);
+    CHECK_EQ(tagged_xhr_clean, std::string("[tizen:sock=0 via=fetch->xhr] Failed to fetch [redacted]"));
+    CHECK(tagged_xhr_clean.find("xboxlive") == std::string::npos);
+    CHECK(tagged_xhr_clean.find("secret") == std::string::npos);
+
+    const std::string spoofed_tag =
+        http::sanitize_transport_error("[tizen:sock=0 token=eyJhbGciOiJIUzI1NiJ9] Failed");
+    CHECK(spoofed_tag.find("eyJ") == std::string::npos);
+    CHECK(spoofed_tag.find("[tizen:") == std::string::npos);
 }
 
 int main() {

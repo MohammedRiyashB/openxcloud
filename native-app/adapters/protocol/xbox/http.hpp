@@ -162,6 +162,27 @@ inline bool is_sensitive_token(std::string_view tok) {
     return false;
 }
 
+inline bool is_safe_tizen_transport_tag(std::string_view tag) {
+    // Allow only compact non-PII "[tizen:sock=<0|1> via=<path>]" tags (<= 36 chars).
+    if (tag.size() < 20 || tag.size() > 36) return false;
+    if (tag.front() != '[' || tag.back() != ']') return false;
+    constexpr std::string_view kPrefix = "[tizen:sock=";
+    if (tag.substr(0, kPrefix.size()) != kPrefix) return false;
+    const char sock = tag[kPrefix.size()];
+    if (sock != '0' && sock != '1') return false;
+    constexpr std::string_view kVia = " via=";
+    const size_t via_pos = kPrefix.size() + 1;
+    if (tag.substr(via_pos, kVia.size()) != kVia) return false;
+    const std::string_view path = tag.substr(via_pos + kVia.size(), tag.size() - 1 - (via_pos + kVia.size()));
+    if (path.empty()) return false;
+    for (char ch : path) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '>';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 }  // namespace detail
 
 // Returns a concise, ASCII-safe transport error summary with URLs, query strings,
@@ -189,6 +210,17 @@ inline std::string sanitize_transport_error(std::string_view raw) {
     bool redact_next = false;
     bool last_was_redacted = false;
     size_t pos = 0;
+    if (normalized.size() >= 20 && normalized.compare(0, 7, "[tizen:") == 0) {
+        const size_t close = normalized.find(']');
+        if (close != std::string::npos) {
+            const std::string_view tag(normalized.data(), close + 1);
+            if (detail::is_safe_tizen_transport_tag(tag)) {
+                out.append(tag.data(), tag.size());
+                pos = close + 1;
+                if (pos < normalized.size() && normalized[pos] == ' ') pos++;
+            }
+        }
+    }
     while (pos < normalized.size()) {
         size_t end = normalized.find(' ', pos);
         if (end == std::string::npos) end = normalized.size();

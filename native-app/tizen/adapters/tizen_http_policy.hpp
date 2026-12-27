@@ -94,4 +94,27 @@ inline bool should_fallback_native_curl_to_fetch(long status, std::string_view e
     return !ascii_iequals(error, "cancelled");
 }
 
+// Prefixes a compact, non-PII Tizen transport tag ("[tizen:sock=<0|1> via=<path>]") onto
+// transport failure strings so real-TV screenshots immediately identify the active stack.
+inline std::string format_tizen_transport_error(bool native_sockets, std::string_view via,
+                                                std::string_view error) {
+    std::string clean_via;
+    clean_via.reserve(via.size() < 24 ? via.size() : 24);
+    for (char ch : via) {
+        if (clean_via.size() >= 24) break;
+        unsigned char c = static_cast<unsigned char>(ch);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + ('a' - 'A'));
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '>') {
+            clean_via.push_back(static_cast<char>(c));
+        }
+    }
+    if (clean_via.empty()) clean_via = "unknown";
+    std::string out = std::string("[tizen:sock=") + (native_sockets ? "1" : "0") + " via=" + clean_via + "]";
+    if (!error.empty()) {
+        out.push_back(' ');
+        out.append(error.data(), error.size());
+    }
+    return out;
+}
+
 }  // namespace xs::tizen

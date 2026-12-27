@@ -51,6 +51,7 @@ struct FakeHttp {
             "expires_in":1,"interval":0})";
     long profile_status = 200;
     long xboxlive_xsts_status = 200;
+    std::string xboxlive_xsts_error;
     std::string xboxlive_xsts_body =
         R"({"Token":"xbl-token","DisplayClaims":{"xui":[
             {"uhs":"UHS","xid":"2535410551663423","gtg":"Fallback"}]}})";
@@ -85,6 +86,7 @@ struct FakeHttp {
             Response r;
             r.status = xboxlive_xsts_status;
             r.body = xboxlive_xsts_body;
+            r.error = xboxlive_xsts_error;
             return r;
         }
         if (url == "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user" ||
@@ -244,6 +246,20 @@ static void test_malformed_xsts_does_not_fail_profile() {
     CHECK(!denied.ok());
     CHECK_EQ(denied.error().code, std::string("no_xbox_profile"));
     CHECK(denied.error().message_key.find("Xbox profile") != std::string::npos);
+
+    // Status 0 XSTS transport errors keep their sanitized Tizen transport tag without leaking URLs.
+    g_http.xboxlive_xsts_status = 0;
+    g_http.xboxlive_xsts_body.clear();
+    g_http.xboxlive_xsts_error =
+        "[tizen:sock=0 via=fetch->xhr] Failed to fetch https://xsts.auth.xboxlive.com/xsts/authorize?token=secret123";
+    auto net_err = client.profile();
+    CHECK(!net_err.ok());
+    CHECK_EQ(net_err.error().code, std::string("network"));
+    CHECK(net_err.error().message_key.find("Couldn't reach Xbox Live.") != std::string::npos);
+    CHECK(net_err.error().message_key.find("[tizen:sock=0 via=fetch->xhr] Failed to fetch [redacted]") !=
+          std::string::npos);
+    CHECK(net_err.error().message_key.find("xboxlive") == std::string::npos);
+    CHECK(net_err.error().message_key.find("secret123") == std::string::npos);
 }
 
 static void test_nonfinite_and_huge_device_code_numbers() {

@@ -213,7 +213,7 @@
         }
     };
 
-    var MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
+    var MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024;
     var activeFetches = Object.create(null);
 
     function uint8ToBase64(bytes) {
@@ -238,7 +238,7 @@
                 if (controller) {
                     try { controller.abort(); } catch (e) {}
                 }
-                return Promise.reject(new Error('HTTP response body exceeds 4 MiB limit'));
+                return Promise.reject(new Error('HTTP response body exceeds 16 MiB limit'));
             }
         }
         if (resp.body && typeof resp.body.getReader === 'function') {
@@ -261,7 +261,7 @@
                         total += chunk.byteLength;
                         if (total > maxBytes) {
                             try { reader.cancel(); } catch (e) {}
-                            throw new Error('HTTP response body exceeds 4 MiB limit');
+                            throw new Error('HTTP response body exceeds 16 MiB limit');
                         }
                         chunks.push(chunk);
                     }
@@ -272,7 +272,7 @@
         }
         return resp.arrayBuffer().then(function (buf) {
             if (buf.byteLength > maxBytes) {
-                throw new Error('HTTP response body exceeds 4 MiB limit');
+                throw new Error('HTTP response body exceeds 16 MiB limit');
             }
             return new Uint8Array(buf);
         });
@@ -286,6 +286,9 @@
         clearTimeout(entry.timer);
         if (entry.controller) {
             try { entry.controller.abort(); } catch (e) {}
+        }
+        if (entry.xhr) {
+            try { entry.xhr.abort(); } catch (e) {}
         }
     };
 
@@ -301,7 +304,7 @@
         var done = false;
         var controller = (typeof AbortController === 'function') ? new AbortController() : null;
         var timer = null;
-        var entry = { controller: controller, timer: null };
+        var entry = { controller: controller, xhr: null, timer: null };
         activeFetches[key] = entry;
 
         function finish(status, bytes, errText) {
@@ -313,21 +316,17 @@
                 timer = null;
                 entry.timer = null;
             }
+            entry.xhr = null;
             complete(status, bytes, errText);
         }
 
         // Debug E2E proxy wins when explicitly active. Otherwise only a real Tizen TV
-        // widget may use direct fetch() after native Worker sockets were unavailable.
+        // widget may use direct fetch()/XHR after native Worker sockets were unavailable.
         var proxyUrl = (window.__xcDebugRequested === true && typeof window.__xcHttpProxy === 'string' && window.__xcHttpProxy)
             ? window.__xcHttpProxy
             : '';
         if (!proxyUrl && !isRealTizenTvRuntime()) {
             finish(0, null, 'debug proxy disabled');
-            return;
-        }
-
-        if (typeof fetch !== 'function') {
-            finish(0, null, 'fetch unavailable');
             return;
         }
 
@@ -341,15 +340,23 @@
 
         var upperMethod = String(method || 'GET').toUpperCase();
         var waitMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 30000;
+        var deadline = Date.now() + waitMs;
         timer = setTimeout(function () {
             if (controller) {
                 try { controller.abort(); } catch (e) {}
+            }
+            if (entry.xhr) {
+                try { entry.xhr.abort(); } catch (e) {}
             }
             finish(0, null, 'timeout');
         }, waitMs);
         entry.timer = timer;
 
         if (proxyUrl) {
+            if (typeof fetch !== 'function') {
+                finish(0, null, 'fetch unavailable');
+                return;
+            }
             var payload = JSON.stringify({
                 method: upperMethod,
                 url: String(url || ''),
@@ -389,6 +396,96 @@
             return;
         }
 
+        function runXhrFallback(priorError) {
+            if (done) return;
+            if (typeof XMLHttpRequest !== 'function') {
+                finish(0, null, priorError || 'XMLHttpRequest unavailable');
+                return;
+            }
+            var remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+                finish(0, null, 'timeout');
+                return;
+            }
+            var xhr;
+            try {
+                xhr = new XMLHttpRequest();
+                entry.xhr = xhr;
+                xhr.open(upperMethod, String(url || ''), true);
+                xhr.responseType = 'arraybuffer';
+                xhr.timeout = remainingMs;
+                var headerKeys = Object.keys(rawHeaders);
+                for (var i = 0; i < headerKeys.length; i++) {
+                    try {
+                        xhr.setRequestHeader(headerKeys[i], String(rawHeaders[headerKeys[i]]));
+                    } catch (hdrErr) {}
+                }
+            } catch (openErr) {
+                finish(0, null, openErr && openErr.message ? openErr.message : String(openErr));
+                return;
+            }
+            xhr.onreadystatechange = function () {
+                if (done || xhr.readyState !== 2) return;
+                try {
+                    var lenHdr = typeof xhr.getResponseHeader === 'function'
+                        ? xhr.getResponseHeader('content-length')
+                        : null;
+                    if (lenHdr) {
+                        var declared = parseInt(lenHdr, 10);
+                        if (!isNaN(declared) && declared > MAX_HTTP_RESPONSE_BYTES) {
+                            finish(0, null, 'HTTP response body exceeds 16 MiB limit');
+                            try { xhr.abort(); } catch (e) {}
+                        }
+                    }
+                } catch (e) {}
+            };
+            xhr.onprogress = function (ev) {
+                if (done) return;
+                if (ev && typeof ev.loaded === 'number' && ev.loaded > MAX_HTTP_RESPONSE_BYTES) {
+                    finish(0, null, 'HTTP response body exceeds 16 MiB limit');
+                    try { xhr.abort(); } catch (e) {}
+                }
+            };
+            xhr.onload = function () {
+                if (done) return;
+                var status = xhr.status | 0;
+                if (status <= 0) {
+                    finish(0, null, priorError || 'XHR status 0');
+                    return;
+                }
+                var buf = xhr.response;
+                if (buf && buf.byteLength > MAX_HTTP_RESPONSE_BYTES) {
+                    finish(0, null, 'HTTP response body exceeds 16 MiB limit');
+                    return;
+                }
+                var bytes = (buf && buf.byteLength > 0) ? new Uint8Array(buf) : null;
+                finish(status, bytes, '');
+            };
+            xhr.onerror = function () {
+                finish(0, null, 'XHR network error');
+            };
+            xhr.ontimeout = function () {
+                finish(0, null, 'timeout');
+            };
+            xhr.onabort = function () {
+                finish(0, null, 'cancelled');
+            };
+            try {
+                if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && bodyBytes && bodyBytes.byteLength > 0) {
+                    xhr.send(bodyBytes);
+                } else {
+                    xhr.send();
+                }
+            } catch (sendErr) {
+                finish(0, null, sendErr && sendErr.message ? sendErr.message : String(sendErr));
+            }
+        }
+
+        if (typeof fetch !== 'function') {
+            runXhrFallback('fetch unavailable');
+            return;
+        }
+
         var init = {
             method: upperMethod,
             headers: rawHeaders
@@ -397,15 +494,25 @@
             init.body = bodyBytes;
         }
         if (controller) init.signal = controller.signal;
+        var gotResponse = false;
         fetch(String(url || ''), init).then(function (resp) {
+            gotResponse = true;
             var status = resp.status | 0;
             return readBoundedBody(resp, MAX_HTTP_RESPONSE_BYTES, controller).then(function (bytes) {
                 finish(status, bytes, '');
             });
         }).catch(function (err) {
-            var msg = (err && err.name === 'AbortError')
-                ? 'cancelled'
-                : (err && err.message ? err.message : String(err));
+            if (done) return;
+            if (err && err.name === 'AbortError') {
+                finish(0, null, 'cancelled');
+                return;
+            }
+            var isTypeError = !!(err && (err.name === 'TypeError' || err instanceof TypeError));
+            var msg = (err && err.message) ? err.message : String(err);
+            if (!gotResponse && isTypeError && typeof XMLHttpRequest === 'function') {
+                runXhrFallback(msg);
+                return;
+            }
             finish(0, null, msg);
         });
     };

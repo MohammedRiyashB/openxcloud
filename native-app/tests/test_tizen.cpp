@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstdio>
 
+#define XC_HTTP_POLICY_ONLY
+#include "adapters/protocol/xbox/http.hpp"
 #include "tizen/adapters/emss_media_sink_policy.hpp"
 #include "tizen/adapters/tizen_http_policy.hpp"
 #include "tizen/adapters/tizen_input_map.hpp"
@@ -441,6 +443,8 @@ static void test_http_policy() {
     CHECK(is_browser_forbidden_header("connection"));
     CHECK(is_browser_forbidden_header("Content-Length"));
     CHECK(is_browser_forbidden_header("expect"));
+    CHECK(is_browser_forbidden_header("Accept-Encoding"));
+    CHECK(is_browser_forbidden_header("accept-encoding"));
     CHECK(!is_browser_forbidden_header("Authorization"));
     CHECK(!is_browser_forbidden_header("Content-Type"));
     CHECK(!is_browser_forbidden_header("Accept"));
@@ -458,6 +462,7 @@ static void test_http_policy() {
         {"Connection", "close"},
         {"Content-Length", "42"},
         {"Expect", ""},
+        {"Accept-Encoding", "gzip, deflate"},
         {"Authorization", "Bearer tok"},
         {"Content-Type", "application/json"},
         {"Accept", "application/json"},
@@ -476,6 +481,7 @@ static void test_http_policy() {
     CHECK(filtered.count("Connection") == 0);
     CHECK(filtered.count("Content-Length") == 0);
     CHECK(filtered.count("Expect") == 0);
+    CHECK(filtered.count("Accept-Encoding") == 0);
     CHECK_EQ(filtered.at("Authorization"), std::string("Bearer tok"));
     CHECK_EQ(filtered.at("Content-Type"), std::string("application/json"));
     CHECK_EQ(filtered.at("Accept"), std::string("application/json"));
@@ -485,11 +491,82 @@ static void test_http_policy() {
     CHECK_EQ(filtered.at("skillplatform"), std::string("RemoteManagement"));
     CHECK_EQ(filtered.at("X-MS-Device-Info"), std::string("{}"));
 
-    // 4 MiB response body cap.
-    CHECK_EQ(kMaxHttpResponseBytes, size_t{4u * 1024u * 1024u});
+    // 16 MiB response body cap: accepts 6 MiB catalog payloads, rejects > 16 MiB.
+    CHECK_EQ(kMaxHttpResponseBytes, size_t{16u * 1024u * 1024u});
+    CHECK_EQ(http::kMaxHttpResponseBytes, kMaxHttpResponseBytes);
     CHECK(response_size_allowed(0));
+    CHECK(response_size_allowed(6u * 1024u * 1024u));
     CHECK(response_size_allowed(kMaxHttpResponseBytes));
     CHECK(!response_size_allowed(kMaxHttpResponseBytes + 1));
+
+    // Shared append_http_body honors the 16 MiB cap (accepts 6 MiB, rejects > 16 MiB).
+    {
+        std::string large;
+        const std::string chunk(1024u * 1024u, 'x');
+        for (int i = 0; i < 6; i++) {
+            CHECK(http::append_http_body(large, chunk.data(), chunk.size()));
+        }
+        CHECK_EQ(large.size(), size_t{6u * 1024u * 1024u});
+        for (int i = 6; i < 16; i++) {
+            CHECK(http::append_http_body(large, chunk.data(), chunk.size()));
+        }
+        CHECK_EQ(large.size(), size_t{16u * 1024u * 1024u});
+        CHECK(!http::append_http_body(large, "x", 1));
+        CHECK_EQ(large.size(), size_t{16u * 1024u * 1024u});
+    }
+
+    // Native curl -> TV fetch fallback policy: transport failures on real TVs only.
+    CHECK(should_fallback_native_curl_to_fetch(0, "Couldn't connect to server", false, false, true));
+    CHECK(should_fallback_native_curl_to_fetch(0, "Timeout was reached", false, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(200, "", false, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(403, "Forbidden", false, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(0, "HTTP response body exceeds 16 MiB limit", true, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(0, "Couldn't connect to server", false, true, true));
+    CHECK(!should_fallback_native_curl_to_fetch(0, "cancelled", false, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(0, "Couldn't connect to server", false, false, false));
+
+    // Sanitized transport error details: preserve diagnostics, strip URLs/tokens/PII, cap length.
+    CHECK_EQ(http::sanitize_transport_error("HTTP response body exceeds 16 MiB limit"),
+             std::string("HTTP response body exceeds 16 MiB limit"));
+    CHECK_EQ(http::sanitize_transport_error("timeout"), std::string("timeout"));
+    CHECK_EQ(http::sanitize_transport_error("Failed to fetch"), std::string("Failed to fetch"));
+    CHECK_EQ(http::sanitize_transport_error("Couldn't connect to server"),
+             std::string("Couldn't connect to server"));
+    CHECK_EQ(http::sanitize_transport_error("Problem with the SSL CA cert (path? access rights?)"),
+             std::string("Problem with the SSL CA cert (path? access rights?)"));
+    CHECK_EQ(http::format_transport_error("timeout"), std::string("http.transport: timeout"));
+    CHECK_EQ(http::format_transport_error("   \r\n\t "), std::string("http.transport"));
+
+    const std::string url_sanitized = http::sanitize_transport_error(
+        "Failed to fetch https://uks.core.gssv-play-prod.xboxlive.com/v2/titles?token=secret123&code=abc");
+    CHECK(url_sanitized.find("xboxlive") == std::string::npos);
+    CHECK(url_sanitized.find("secret123") == std::string::npos);
+    CHECK(url_sanitized.find("https://") == std::string::npos);
+    CHECK_EQ(url_sanitized, std::string("Failed to fetch [redacted]"));
+
+    const std::string bearer_sanitized = http::sanitize_transport_error(
+        "Auth failed Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.sig");
+    CHECK(bearer_sanitized.find("eyJ") == std::string::npos);
+    CHECK_EQ(bearer_sanitized, std::string("Auth failed Bearer [redacted]"));
+
+    const std::string xbl_sanitized = http::sanitize_transport_error(
+        "Rejected XBL3.0 x=1234567890;verysecrettokenvalue");
+    CHECK(xbl_sanitized.find("1234567890") == std::string::npos);
+    CHECK(xbl_sanitized.find("verysecret") == std::string::npos);
+    CHECK_EQ(xbl_sanitized, std::string("Rejected XBL3.0 [redacted]"));
+
+    const std::string pii_sanitized = http::sanitize_transport_error(
+        "Connect to 192.168.1.50:443 for user@example.com failed on [fe80::1]\r\nnow");
+    CHECK(pii_sanitized.find("192.168.1.50") == std::string::npos);
+    CHECK(pii_sanitized.find("user@example.com") == std::string::npos);
+    CHECK(pii_sanitized.find("fe80::1") == std::string::npos);
+    CHECK(pii_sanitized.find('\r') == std::string::npos);
+    CHECK(pii_sanitized.find('\n') == std::string::npos);
+
+    const std::string long_msg = http::sanitize_transport_error(
+        "error detail word one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen");
+    CHECK(long_msg.size() <= http::kMaxTransportErrorChars);
+    CHECK(!long_msg.empty());
 }
 
 int main() {

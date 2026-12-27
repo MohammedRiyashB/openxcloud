@@ -9,7 +9,7 @@
 
 namespace xs::tizen {
 
-inline constexpr size_t kMaxHttpResponseBytes = 4u * 1024u * 1024u;
+inline constexpr size_t kMaxHttpResponseBytes = 16u * 1024u * 1024u;
 
 inline bool response_size_allowed(size_t size, size_t max_bytes = kMaxHttpResponseBytes) {
     return size <= max_bytes;
@@ -69,6 +69,7 @@ inline bool is_browser_forbidden_header(std::string_view name) {
         "connection",
         "content-length",
         "expect",
+        "accept-encoding",
     };
     for (std::string_view f : kForbidden) {
         if (ascii_iequals(name, f)) return true;
@@ -83,6 +84,14 @@ inline std::map<std::string, std::string> filter_browser_headers(
         if (!is_browser_forbidden_header(k)) out.emplace(k, v);
     }
     return out;
+}
+
+// Fall back once from native Tizen sockets/libcurl to direct TV fetch only for transport
+// failures on a real Tizen TV runtime, never on cancellation or response body overflow.
+inline bool should_fallback_native_curl_to_fetch(long status, std::string_view error, bool overflow,
+                                                 bool cancelled, bool tv_fetch_supported) {
+    if (status != 0 || overflow || cancelled || !tv_fetch_supported) return false;
+    return !ascii_iequals(error, "cancelled");
 }
 
 }  // namespace xs::tizen

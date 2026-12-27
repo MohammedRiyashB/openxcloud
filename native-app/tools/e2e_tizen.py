@@ -102,7 +102,7 @@ WASM_ABORT_MARKERS = (
 WIDGET_NS = "http://www.w3.org/ns/widgets"
 TIZEN_NS = "http://tizen.org/ns/widgets"
 
-MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_PROXY_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_PROXY_REDIRECTS = 5
 MAX_SEED_FILE_BYTES = 4 * 1024 * 1024
@@ -246,7 +246,7 @@ def _read_bounded_http_response(resp, max_bytes=MAX_HTTP_RESPONSE_BYTES):
             break
         total += len(chunk)
         if total > max_bytes:
-            raise ValueError("upstream response body exceeds 4 MiB limit")
+            raise ValueError("upstream response body exceeds 16 MiB limit")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -255,7 +255,7 @@ def _decode_content_encoding(data, encoding, max_bytes=MAX_HTTP_RESPONSE_BYTES):
     enc = (encoding or "").strip().lower()
     if not enc or enc == "identity":
         if len(data) > max_bytes:
-            raise ValueError("response body exceeds 4 MiB limit")
+            raise ValueError("response body exceeds 16 MiB limit")
         return data
     if enc == "gzip":
         decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -276,7 +276,7 @@ def _decode_content_encoding(data, encoding, max_bytes=MAX_HTTP_RESPONSE_BYTES):
             out = decomp.decompress(piece, remaining + 1)
             total += len(out)
             if total > max_bytes:
-                raise ValueError("decompressed response body exceeds 4 MiB limit")
+                raise ValueError("decompressed response body exceeds 16 MiB limit")
             if out:
                 chunks.append(out)
             while decomp.unconsumed_tail:
@@ -284,13 +284,13 @@ def _decode_content_encoding(data, encoding, max_bytes=MAX_HTTP_RESPONSE_BYTES):
                 out = decomp.decompress(decomp.unconsumed_tail, remaining + 1)
                 total += len(out)
                 if total > max_bytes:
-                    raise ValueError("decompressed response body exceeds 4 MiB limit")
+                    raise ValueError("decompressed response body exceeds 16 MiB limit")
                 if out:
                     chunks.append(out)
         flushed = decomp.flush()
         total += len(flushed)
         if total > max_bytes:
-            raise ValueError("decompressed response body exceeds 4 MiB limit")
+            raise ValueError("decompressed response body exceeds 16 MiB limit")
         if flushed:
             chunks.append(flushed)
         return b"".join(chunks)

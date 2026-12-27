@@ -38,7 +38,8 @@ Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &reque
     options.cancelled = request.cancelled;
     Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
-        return Result<ports::HttpResponse>::failure({"http.transport", "http.transport"});
+        return Result<ports::HttpResponse>::failure(
+            {"http.transport", http::format_transport_error(raw.error)});
     return ports::HttpResponse{raw.status, raw.body, raw.error};
 }
 
@@ -160,7 +161,9 @@ int progress_cb(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) 
 }
 
 Response native_curl_request(const std::string &method, const std::string &url, const Headers &headers,
-                             const std::string &body, const RequestOptions &options) {
+                             const std::string &body, const RequestOptions &options,
+                             bool *overflow_out = nullptr) {
+    if (overflow_out) *overflow_out = false;
     Response res;
     if (global_init_once() != CURLE_OK) {
         res.error = "curl_global_init failed";
@@ -182,6 +185,7 @@ Response native_curl_request(const std::string &method, const std::string &url, 
     hdrs = curl_slist_append(hdrs, "Expect:");
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
     if (method == "POST" || !body.empty()) {
@@ -214,8 +218,9 @@ Response native_curl_request(const std::string &method, const std::string &url, 
     if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
 
     const CURLcode rc = curl_easy_perform(curl);
+    if (overflow_out) *overflow_out = sink.overflow;
     if (rc != CURLE_OK) {
-        res.error = sink.overflow ? "HTTP response body exceeds 4 MiB limit" : curl_easy_strerror(rc);
+        res.error = sink.overflow ? "HTTP response body exceeds 16 MiB limit" : curl_easy_strerror(rc);
     } else {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status);
     }
@@ -316,9 +321,9 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
             try {
                 if (bytes && bytes.byteLength > 0) {
                     var view = (bytes instanceof Uint8Array) ? bytes : new Uint8Array(bytes);
-                    if (view.byteLength > 4194304) {
+                    if (view.byteLength > 16777216) {
                         status = 0;
-                        errText = "HTTP response body exceeds 4 MiB limit";
+                        errText = "HTTP response body exceeds 16 MiB limit";
                     } else {
                         outPtr = _malloc(view.byteLength);
                         if (outPtr) {
@@ -462,9 +467,27 @@ Response request(const std::string &method, const std::string &url, const Header
         return res;
     }
     if (detect_native_tizen_sockets()) {
-        res = native_curl_request(method, url, headers, body, options);
-        if (res.status == 0 && !res.error.empty())
+        bool overflow = false;
+        res = native_curl_request(method, url, headers, body, options, &overflow);
+        if (res.status == 0 && !res.error.empty()) {
             LOGW("tizen-http", "Native HTTPS %s failed: %.160s", method.c_str(), res.error.c_str());
+            if (tizen::should_fallback_native_curl_to_fetch(
+                    res.status, res.error, overflow, is_cancelled(options),
+                    detect_tizen_tv_fetch_fallback())) {
+                Response fb = fetch_bridge_request(method, url, headers, body, options,
+                                                   /*direct_tizen_fetch=*/true);
+                if (fb.status > 0) {
+                    LOGI("tizen-http", "Tizen TV fetch fallback %s succeeded (%ld)",
+                         method.c_str(), fb.status);
+                    return fb;
+                }
+                if (!fb.error.empty()) {
+                    LOGW("tizen-http", "Tizen TV fetch fallback %s failed: %.160s",
+                         method.c_str(), fb.error.c_str());
+                    res.error += "; fallback: " + fb.error;
+                }
+            }
+        }
         return res;
     }
     if (g_debug_proxy_allowed.load(std::memory_order_acquire)) {
@@ -530,7 +553,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_http_complete(uint32_t request_id,
     std::lock_guard<std::mutex> elock(entry->mutex);
     if (body_len < 0 || !xs::tizen::response_size_allowed(static_cast<size_t>(body_len))) {
         entry->response.status = 0;
-        entry->response.error = "HTTP response body exceeds 4 MiB limit";
+        entry->response.error = "HTTP response body exceeds 16 MiB limit";
     } else {
         entry->response.status = status;
         if (body_ptr && body_len > 0) {

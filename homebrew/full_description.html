@@ -7,11 +7,14 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.4.2</h2>
+  <h2>What is new in 1.4.3</h2>
+  <h3>Added</h3>
+  <ul>
+    <li>Optional bring-your-own Samsung TV TLS 1.2 client certificate support on webOS, Android, Android TV, desktop, and Samsung Tizen native sockets: place <code>samsung_mtls.pem</code> (full certificate chain) and <code>samsung_mtls.key</code> in the app&#x27;s <code>conf/</code> directory to opt in. If the files are missing, incomplete, invalid, or rejected, Samsung BYO mTLS stays off and requests fall back to the existing clean flow.</li>
+  </ul>
   <h3>Fixed</h3>
   <ul>
-    <li>Fixed scrambled PS5 DualSense and DualSense Edge face buttons on Android 11 and earlier (SDL2 <code>050000004c050000e60c0000fffe3f80</code> and <code>050000004c050000f20d0000fffe3f80</code> legacy <code>Generic.kl</code> mappings) without altering Android 12+ <code>ffff3f00</code> mappings, and enabled PlayStation button prompts when Android reports a controller as <code>Wireless Controller</code>.</li>
-    <li>Bumped Android OpenSSL from 3.5.0 LTS to 3.5.10 LTS to fix a 32-bit <code>armeabi-v7a</code> SIGSEGV in <code>aes_v8_set_encrypt_key</code> on ARMv8 AES Android TVs (Issue #87).</li>
+    <li>Samsung Tizen TVs now present the TV system client certificate on cloud requests, recover quickly when Samsung&#x27;s restricted cloud endpoints are unavailable instead of stalling, send coherent Samsung TV device info, and explain <code>DeviceTypeNotAllowed</code> and cloud streaming time-limit disconnects clearly.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

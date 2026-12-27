@@ -8,17 +8,19 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-27
+
 ### Fixed
 
 - Samsung Tizen Cloud catalog and Xbox Live auth requests no longer fail on real TVs with
   opaque transport errors (`http.transport` / `Couldn't reach Xbox Live`): HTTP response
   body limits are raised from 4 MiB to 16 MiB across native libcurl, Tizen bridge and E2E
-  tooling with transparent libcurl compression (`CURLOPT_ACCEPT_ENCODING`), the Tizen WASM
-  build preallocates an Emscripten pthread pool (`PTHREAD_POOL_SIZE=12`) to prevent nested
-  worker starvation during startup, real Tizen TV transport falls back from native curl
-  failures to direct TV `fetch()` and `XMLHttpRequest` while keeping desktop release gating
-  strict, and both catalog and Xbox Live auth transport failures surface a compact sanitized
-  transport tag and reason (`[tizen:sock=<0|1> via=<path>]`).
+  tooling with transparent libcurl gzip compression (`CURLOPT_ACCEPT_ENCODING`), the Tizen WASM
+  build preallocates an Emscripten pthread pool (`-s PTHREAD_POOL_SIZE=12`) to prevent nested
+  worker starvation during startup, real Tizen TV transport falls back along
+  `curl -> fetch -> XMLHttpRequest` while keeping desktop release gating strict, and both
+  catalog and Xbox Live auth transport failures surface a compact sanitized transport tag and
+  reason (`[tizen:sock=<0|1> via=<path>]`).
 - LG webOS legacy Bluetooth pairing (`bluetooth2`): Luna calls now capture bounded, MAC-redacted
   stderr for diagnostics, try `luna-send` with fallback to `luna-send-pub` on denial/empty
   responses, and probe `adapter/getStatus` before showing in-app pairing or scanning. Non-rooted
@@ -31,7 +33,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   follows the two visual rows (tabs above filter pills), `home_catalog()` and `load_home()` keep
   `xgpuwebf2p` owned/free-to-play games and recents when `xgpuweb` fails, `userPrograms` entries
   (`F2P`, `FERDINAND`, `BYOG`) populate `free_to_play` and `owned` entitlements, and Home's
-  featured shelf now surfaces up to 6 named playable catalog titles.
+  featured shelf now surfaces up to 6 named playable catalog titles using single-source
+  lower-shelf scroll geometry.
 
 ## [1.0.1] - 2026-12-27
 
@@ -851,7 +854,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/batjeciftci/openxcloud/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/batjeciftci/openxcloud/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/batjeciftci/openxcloud/compare/v0.4.2...v1.0.0
 [0.4.2]: https://github.com/batjeciftci/openxcloud/compare/v0.4.1...v0.4.2

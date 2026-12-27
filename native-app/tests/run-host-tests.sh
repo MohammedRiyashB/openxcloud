@@ -123,6 +123,7 @@ compile auth -I . -I core -pthread \
     adapters/protocol/xbox/xbox_session_wire.cpp
 compile tizen -I . -I core \
     tests/test_tizen.cpp \
+    adapters/protocol/xbox/client_cert.cpp \
     tizen/adapters/tizen_input_map.cpp \
     tizen/adapters/tizen_platform_info.cpp
 compile android -I . -I core -pthread \

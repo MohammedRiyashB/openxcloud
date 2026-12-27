@@ -3,8 +3,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define XC_HTTP_POLICY_ONLY
+#include "adapters/protocol/xbox/client_cert.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "tizen/adapters/emss_media_sink_policy.hpp"
 #include "tizen/adapters/tizen_http_policy.hpp"
@@ -590,13 +596,22 @@ static void test_http_policy() {
     CHECK(spoofed_tag.find("[tizen:") == std::string::npos);
 
     // Samsung Tizen WebView-first selection and native curl/TV fetch fallback policy.
-    CHECK(should_prefer_tizen_webview(true, true));
-    CHECK(!should_prefer_tizen_webview(true, false));
-    CHECK(!should_prefer_tizen_webview(false, true));
-    CHECK(!should_prefer_tizen_webview(false, false));
+    CHECK(should_prefer_tizen_webview(true, true, false, false));
+    CHECK(!should_prefer_tizen_webview(true, false, false, false));
+    CHECK(!should_prefer_tizen_webview(false, true, false, false));
+    CHECK(!should_prefer_tizen_webview(false, false, false, false));
+    CHECK(should_prefer_tizen_webview(true, true, false, true));
+    // BYO client certificate with native sockets prefers native libcurl TLS 1.2 mTLS.
+    CHECK(!should_prefer_tizen_webview(true, true, true, true));
+    CHECK(!should_prefer_tizen_webview(true, false, true, true));
+    // Without native sockets the existing WebView selection is unchanged.
+    CHECK(should_prefer_tizen_webview(true, true, true, false));
+    CHECK(!should_prefer_tizen_webview(false, true, true, false));
     CHECK(should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", true, false, true));
     CHECK(should_fallback_tizen_webview_to_native_curl(0, "timeout", true, false, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(403, "Forbidden", true, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(0, "SSL connect error", false, false, true, false));
+    CHECK(should_fallback_native_curl_to_fetch(0, "SSL connect error", false, false, true, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, true, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, false, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", false, false, true));
@@ -618,11 +633,98 @@ static void test_http_policy() {
              std::string("[tizen:sock=0 via=fetch->curl] Failed to fetch"));
 }
 
+static void write_text_file(const std::string &path, const std::string &content) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+static void test_client_cert_loader() {
+    const std::string valid_cert =
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n";
+    const std::string valid_key =
+        "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+    char dir_tmpl[] = "/tmp/xc-mtls-XXXXXX";
+    char *dir_p = mkdtemp(dir_tmpl);
+    CHECK(dir_p != nullptr);
+    if (!dir_p) return;
+    const std::string dir(dir_p);
+    const std::string cert_path = dir + "/samsung_mtls.pem";
+    const std::string key_path = dir + "/samsung_mtls.key";
+
+    const auto missing = http::load_client_cert_from_dir(dir);
+    CHECK(missing.status == http::ClientCertStatus::Absent);
+    CHECK(missing.config.cert_path.empty());
+    CHECK(missing.config.key_path.empty());
+    CHECK(http::load_client_cert_from_dir("").status == http::ClientCertStatus::Absent);
+
+    write_text_file(cert_path, valid_cert);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Incomplete);
+    unlink(cert_path.c_str());
+    write_text_file(key_path, valid_key);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Incomplete);
+    unlink(key_path.c_str());
+
+    write_text_file(cert_path, valid_cert);
+    write_text_file(key_path, valid_key);
+    const auto valid = http::load_client_cert_from_dir(dir);
+    CHECK(valid.status == http::ClientCertStatus::Valid);
+    CHECK_EQ(valid.config.cert_path, cert_path);
+    CHECK_EQ(valid.config.key_path, key_path);
+
+    write_text_file(cert_path, "");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(cert_path, valid_cert);
+    write_text_file(key_path, "");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(key_path, valid_key);
+    write_text_file(cert_path, "not a pem certificate");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(cert_path, valid_cert);
+    write_text_file(key_path, "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+
+    // Truncated PEM without a matching END marker is rejected for cert and key.
+    write_text_file(cert_path, "-----BEGIN CERTIFICATE-----\nMIIB\n");
+    write_text_file(key_path, valid_key);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(cert_path, valid_cert);
+    write_text_file(key_path, "-----BEGIN PRIVATE KEY-----\nMIIE\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+
+    const std::string cert_end = "\n-----END CERTIFICATE-----\n";
+    std::string oversized = "-----BEGIN CERTIFICATE-----\n";
+    oversized.append(http::kMaxClientCertFileBytes, 'A');
+    oversized += cert_end;
+    write_text_file(cert_path, oversized);
+    write_text_file(key_path, valid_key);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    std::string at_cap = "-----BEGIN CERTIFICATE-----\n";
+    at_cap.append(http::kMaxClientCertFileBytes - at_cap.size() - cert_end.size(), 'A');
+    at_cap += cert_end;
+    CHECK_EQ(at_cap.size(), http::kMaxClientCertFileBytes);
+    write_text_file(cert_path, at_cap);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Valid);
+
+    const std::string outside = dir + ".outside-cert";
+    unlink(outside.c_str());
+    write_text_file(outside, valid_cert);
+    unlink(cert_path.c_str());
+    CHECK(symlink(outside.c_str(), cert_path.c_str()) == 0);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+
+    unlink(cert_path.c_str());
+    unlink(key_path.c_str());
+    unlink(outside.c_str());
+    rmdir(dir.c_str());
+}
+
 int main() {
     test_emss_policy();
     test_input_map();
     test_platform_info();
     test_http_policy();
+    test_client_cert_loader();
     printf("tizen: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

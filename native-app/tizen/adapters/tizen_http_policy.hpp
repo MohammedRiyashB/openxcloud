@@ -87,10 +87,13 @@ inline std::map<std::string, std::string> filter_browser_headers(
 }
 
 // Fall back once from native Tizen sockets/libcurl to direct TV fetch only for transport
-// failures on a real Tizen TV runtime, never on cancellation or response body overflow.
+// failures on a real Tizen TV runtime, never on cancellation, response body overflow, or a
+// request that opted out of native fallback (including BYO mTLS probes and BYO requests).
 inline bool should_fallback_native_curl_to_fetch(long status, std::string_view error, bool overflow,
-                                                 bool cancelled, bool tv_fetch_supported) {
-    if (status != 0 || overflow || cancelled || !tv_fetch_supported) return false;
+                                                 bool cancelled, bool tv_fetch_supported,
+                                                 bool allow_native_fallback = true) {
+    if (status != 0 || overflow || cancelled || !tv_fetch_supported || !allow_native_fallback)
+        return false;
     return !ascii_iequals(error, "cancelled");
 }
 
@@ -123,7 +126,10 @@ inline std::string format_tizen_transport_error(bool native_sockets, std::string
 
 // Samsung Tizen cloud requests try the real TV WebView fetch/XHR bridge first so its TLS
 // stack can present the system client certificate; non-TV/desktop runs keep existing selection.
-inline bool should_prefer_tizen_webview(bool prefer_system_tls, bool real_tizen_tv) {
+// A BYO client certificate with native sockets uses native libcurl TLS 1.2 mTLS directly.
+inline bool should_prefer_tizen_webview(bool prefer_system_tls, bool real_tizen_tv,
+                                        bool byo_client_cert, bool native_sockets) {
+    if (byo_client_cert && native_sockets) return false;
     return prefer_system_tls && real_tizen_tv;
 }
 

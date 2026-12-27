@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Optional bring-your-own Samsung TV TLS 1.2 client certificate support on webOS, Android,
+  Android TV, desktop, and Samsung Tizen native sockets: place `samsung_mtls.pem` (full
+  certificate chain) and `samsung_mtls.key` in the app's `conf/` directory to opt in. If the
+  files are missing, incomplete, invalid, or rejected, Samsung BYO mTLS stays off and
+  requests fall back to the existing clean flow.
+
 ### Fixed
 
 - Samsung Tizen TVs now present the TV system client certificate on cloud requests, recover

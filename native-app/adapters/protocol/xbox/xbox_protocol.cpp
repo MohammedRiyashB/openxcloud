@@ -896,6 +896,7 @@ GssvCloudHeaders make_gssv_cloud_login_headers() {
     if (!identity.active) return out;
     json info = {{"appInfo", {{"env", {{"nativeAppVersion", kSamsungTvNativeAppVersion}}}}}};
     out.headers["X-MS-Device-Info"] = info.dump();
+    out.headers["User-Agent"] = kSamsungTvUserAgent;
     out.prefer_system_tls = true;
     return out;
 }
@@ -909,6 +910,7 @@ GssvCloudHeaders make_gssv_cloud_api_headers(const std::string &bearer_token, co
     const SamsungTvIdentity identity = samsung_tv_identity();
     if (!identity.active || !samsung_cloud_active) return out;
     out.headers["X-MS-Device-Info"] = make_samsung_tv_device_info(width, height, identity.duid, play_request).dump();
+    out.headers["User-Agent"] = kSamsungTvUserAgent;
     out.prefer_system_tls = true;
     return out;
 }

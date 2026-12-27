@@ -1,15 +1,15 @@
 # Architecture: hexagonal ports and adapters
 
 OpenXCloud uses a platform-agnostic C++17 core with inward-only dependencies. Shared
-platform-agnostic TV shell code lives in `app/tv/`; each platform group (`webos/`, `tizen/`)
-supplies adapters, a composition root, toolchain files and assets. Adapters implement
-ports; composition roots select adapters and platform behavior. The explicit adapter-to-adapter
-edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire helpers,
-`adapters/protocol/update -> adapters/protocol/xbox` and
+platform-agnostic TV shell code lives in `app/tv/`; each platform group (`webos/`, `tizen/`,
+`android/`) supplies adapters, a composition root, toolchain/packaging files and assets.
+Adapters implement ports; composition roots select adapters and platform behavior. The explicit
+adapter-to-adapter edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire
+helpers, `adapters/protocol/update -> adapters/protocol/xbox` and
 `tizen/adapters -> adapters/protocol/xbox` for the Tizen HTTP adapter (native libcurl over
 `tizentvwasm` sockets on real TVs, debug-only JS fetch proxy bridge in Chromium E2E), and
-`adapters/transport/webrtc` / `webos/adapters` / `tizen/adapters -> adapters/media/timing` for
-the shared lock-free debug timing header.
+`adapters/transport/webrtc` / `webos/adapters` / `tizen/adapters` / `android/adapters -> adapters/media/timing`
+for the shared lock-free debug timing header.
 
 ## Dependency rules
 
@@ -131,6 +131,8 @@ holds the Tizen WGT manifest, HTML shell, platform bridge and icon/logo assets.
 | `xcloud-native` | `xc_tv_shell`, `xc_ui_sdl`, `xc_platform_webos`, SS4S, SDL2 | webOS composition root `webos/main_webos.cpp`; ships IPK; static libstdc++/libgcc; RPATH `$ORIGIN/../lib`; preview/debug defines |
 | `xc_platform_tizen` | `xc_core`, libdatachannel, OpenSSL/curl/SDL2 ports, Opus | Tizen EMSS sink, SDL window, gamepad/platform ports, pure policy/input/version helpers |
 | `xcloud-tizen` | `xc_tv_shell`, `xc_ui_sdl`, `xc_platform_tizen`, `xc_shared`, `xc_core` | Tizen composition root `tizen/main_tizen.cpp`; ships signed `.wgt` with preloaded font, logo and CA bundle |
+| `xc_platform_android` | `xc_core`, SDL2, `android`, `mediandk`, `log`, Threads | Android NDK `AMediaCodec` sink, translucent GLES2 SDL window, JNI/platform/gamepad ports, debug-only loopback bridge, pure policy/input/API helpers |
+| `main` (`libmain.so`) | `xc_tv_shell`, `xc_ui_sdl`, `xc_platform_android`, `xc_shared`, `xc_core`, SDL2, `mediandk` | Android composition root `android/main_android.cpp`; packaged into universal 3-ABI signed `.apk` (`minSdk 21`, `targetSdk 36`, 16 KB page-aligned) |
 
 UI preview (`app/preview/`) builds on the host with `tools/render-ui-preview.sh` and is not
 linked into shipped binaries.

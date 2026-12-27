@@ -31,6 +31,7 @@
         android:banner="@drawable/tv_banner"
         android:allowBackup="false"
         android:debuggable="false"
+        android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true"
         android:extractNativeLibs="false"
         android:theme="@style/Theme.OpenXCloud">

@@ -679,15 +679,18 @@ class AdbClient:
 
     def seed_conf(self, package, seed_entries):
         """Copy allowlisted conf files into app-private files/conf via run-as without logging values."""
-        self.shell("run-as", package, "sh", "-c", "umask 077 && mkdir -p files/conf/cache", check=True)
+        # adb shell concatenates arguments with spaces before invoking device /system/bin/sh;
+        # quote the inner sh -c script so && and redirections execute inside run-as.
+        self.shell("run-as", package, "mkdir", "-p", "files/conf/cache", check=True)
+        self.shell("run-as", package, "chmod", "700", "files/conf", "files/conf/cache", check=True)
         count = 0
         for rel, data in seed_entries:
             remote_path = f"files/conf/{rel}"
             parent_dir = str(Path(remote_path).parent).replace("\\", "/")
+            inner = f"umask 077 && mkdir -p {parent_dir} && cat > {remote_path} && chmod 600 {remote_path}"
             # Pass raw bytes over stdin with `adb shell -T` so secrets never enter argv or logs.
             res = self.run(
-                "shell", "-T", "run-as", package, "sh", "-c",
-                f"umask 077 && mkdir -p '{parent_dir}' && cat > '{remote_path}' && chmod 600 '{remote_path}'",
+                "shell", "-T", f"run-as {package} sh -c '{inner}'",
                 timeout=30.0,
                 text=False,
                 input_data=data,
@@ -841,34 +844,44 @@ def _navigate_header_and_open(adb, diag, target_nav_id, target_screen, deadline)
     return diag.get_state(timeout=5.0)
 
 
+GUIDE_DOCK_ORDER = (
+    "guide:controllers",
+    "guide:settings",
+    "guide:sign_out",
+    "guide:quit",
+)
+
+
 def _open_guide(adb, diag, deadline):
-    for _ in range(12):
+    tried_menu_key = False
+    for _ in range(16):
         st = diag.get_state(timeout=5.0)
         if st.get("modal") == "guide":
             return st
-        adb.keyevent(KEY_MENU, settle=0.55)
-        st = diag.get_state(timeout=5.0)
-        if st.get("modal") == "guide":
-            return st
-        adb.keyevent(KEY_INFO, settle=0.55)
-        st = diag.get_state(timeout=5.0)
-        if st.get("modal") == "guide":
-            return st
-        # Fallback: select nav:guide from top header.
+        if st.get("screen") == "game_detail":
+            adb.keyevent(KEY_BACK, settle=0.6)
+            continue
+        if not tried_menu_key:
+            tried_menu_key = True
+            adb.keyevent(KEY_MENU, settle=0.45)
+            st = diag.get_state(timeout=5.0)
+            if st.get("modal") == "guide":
+                return st
+        # Navigate to nav:guide on the top shell header and confirm.
         fid = (st.get("focus") or {}).get("id", "")
         if fid == "nav:guide":
             adb.keyevent(KEY_DPAD_CENTER, settle=0.6)
         elif fid in NAV_ORDER:
-            adb.keyevent(KEY_DPAD_LEFT, settle=0.35)
+            adb.keyevent(KEY_DPAD_LEFT, settle=0.3)
         else:
-            adb.keyevent(KEY_DPAD_UP, settle=0.4)
+            adb.keyevent(KEY_DPAD_UP, settle=0.35)
         if time.monotonic() >= deadline:
             break
     return diag.get_state(timeout=5.0)
 
 
 def _open_screen_via_guide(adb, diag, target_focus_id, target_screen, deadline):
-    for _ in range(24):
+    for _ in range(28):
         st = diag.get_state(timeout=5.0)
         if st.get("screen") == target_screen and not _has_modal(st):
             return st
@@ -878,6 +891,11 @@ def _open_screen_via_guide(adb, diag, target_focus_id, target_screen, deadline):
         fid = (st.get("focus") or {}).get("id", "")
         if fid == target_focus_id:
             adb.keyevent(KEY_DPAD_CENTER, settle=0.8)
+        elif fid in GUIDE_DOCK_ORDER and target_focus_id in GUIDE_DOCK_ORDER:
+            key = KEY_DPAD_RIGHT if GUIDE_DOCK_ORDER.index(target_focus_id) > GUIDE_DOCK_ORDER.index(fid) else KEY_DPAD_LEFT
+            adb.keyevent(key, settle=0.35)
+        elif fid in GUIDE_DOCK_ORDER:
+            adb.keyevent(KEY_DPAD_UP, settle=0.35)
         else:
             adb.keyevent(KEY_DPAD_DOWN, settle=0.35)
         if time.monotonic() >= deadline:
@@ -1005,7 +1023,20 @@ def run_release_case(emu, apk_path, diag_port, out_dir, save_screenshots):
     finally:
         emu.adb.remove_forward_tcp(diag_port)
 
-    stats, shot_path = _save_shot(emu.adb, out_dir, "release_1080p.png", save_screenshots)
+    # Wait past the OLED BootIntro fade so the steady post-boot screen is captured cleanly.
+    stats, shot_path = None, None
+    shot_deadline = time.monotonic() + 12.0
+    sent_skip = False
+    while True:
+        stats, shot_path = _save_shot(emu.adb, out_dir, "release_1080p.png", save_screenshots)
+        if stats["non_blank"] and stats["width"] == TV_WIDTH and stats["height"] == TV_HEIGHT:
+            break
+        if time.monotonic() >= shot_deadline:
+            break
+        if not sent_skip:
+            emu.adb.keyevent(KEY_DPAD_CENTER, settle=0.6)
+            sent_skip = True
+        time.sleep(1.5)
     record(
         "release_screenshot_non_blank_1080p",
         stats["non_blank"] and stats["width"] == TV_WIDTH and stats["height"] == TV_HEIGHT,

@@ -133,8 +133,8 @@ for abi in "${android_abis[@]}"; do
         -DANDROID_STL=c++_shared
         -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
         -DCMAKE_BUILD_TYPE=Release
-        -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG"
-        -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"
+        -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -ffunction-sections -fdata-sections"
+        -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -ffunction-sections -fdata-sections"
         -DCMAKE_INSTALL_PREFIX="$prefix"
     )
 
@@ -148,7 +148,12 @@ for abi in "${android_abis[@]}"; do
             export ANDROID_NDK_ROOT="$ndk"
             export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
             "$tp/openssl/Configure" "$ssl_target" -D__ANDROID_API__=21 \
-                no-shared no-tests no-ui-console no-docs \
+                -ffunction-sections -fdata-sections \
+                no-shared no-tests no-ui-console no-docs no-legacy no-quic \
+                no-cms no-ts no-ocsp no-srp no-gost no-sm2 no-sm3 no-sm4 \
+                no-aria no-bf no-camellia no-cast no-idea no-md2 no-md4 \
+                no-mdc2 no-rc2 no-rc4 no-rc5 no-rmd160 no-seed no-whirlpool \
+                no-comp \
                 --prefix="$prefix" --libdir=lib >/dev/null
             make -j"$jobs" build_libs >/dev/null
             make install_dev >/dev/null
@@ -157,6 +162,7 @@ for abi in "${android_abis[@]}"; do
 
     if [[ ! -f "$prefix/lib/libcurl.a" ]]; then
         echo "== curl 8.12.1 (android/$abi)"
+        rm -rf "$tp/curl/build-android-$abi"
         cmake -S "$tp/curl" -B "$tp/curl/build-android-$abi" "${android_cmake_common[@]}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DBUILD_CURL_EXE=OFF \
@@ -200,6 +206,7 @@ for abi in "${android_abis[@]}"; do
 
     if [[ ! -f "$prefix/lib/libSDL2.so" ]]; then
         echo "== SDL2 2.30.12 (android/$abi)"
+        rm -rf "$tp/sdl2/build-android-$abi"
         cmake -S "$tp/sdl2" -B "$tp/sdl2/build-android-$abi" "${android_cmake_common[@]}" \
             -DSDL_SHARED=ON \
             -DSDL_STATIC=OFF \
@@ -213,6 +220,7 @@ for abi in "${android_abis[@]}"; do
 
     if [[ ! -f "$prefix/lib/libdatachannel.a" ]]; then
         echo "== libdatachannel (android/$abi)"
+        rm -rf "$tp/libdatachannel/build-android-$abi"
         cmake -S "$tp/libdatachannel" -B "$tp/libdatachannel/build-android-$abi" "${android_cmake_common[@]}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DNO_WEBSOCKET=ON \
@@ -232,6 +240,7 @@ for abi in "${android_abis[@]}"; do
 
     if [[ ! -f "$prefix/lib/libopus.a" ]]; then
         echo "== libopus (android/$abi)"
+        rm -rf "$tp/opus/build-android-$abi"
         cmake -S "$tp/opus" -B "$tp/opus/build-android-$abi" "${android_cmake_common[@]}" \
             -DBUILD_SHARED_LIBS=OFF \
             -DOPUS_BUILD_TESTING=OFF \

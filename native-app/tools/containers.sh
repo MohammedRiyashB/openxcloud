@@ -8,6 +8,8 @@
 #   tools/containers.sh tizen-build up|down|run CMD...|build [VERSION]
 #   tools/containers.sh tizen-e2e up|down|run [ARGS...]
 #   tools/containers.sh tizen-install <TV_IP> [WGT]
+#   tools/containers.sh android-build up|down|name|run CMD...|build [ARGS...]
+#   tools/containers.sh android-e2e up|down|name|run [ARGS...]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,10 +19,14 @@ host_name=xc-host-$tag
 tv_name=xc-tv-$tag
 tizen_build_name=xc-tizen-build-$tag
 tizen_e2e_name=xc-tizen-e2e-$tag
+android_build_name=xc-android-build-$tag
+android_e2e_name=xc-android-e2e-$tag
 host_image=xc-host:latest
 tv_image=xc-tv:latest
 tizen_build_image=xc-tizen-build:latest
 tizen_e2e_image=xc-tizen-e2e:latest
+android_build_image=xc-android-build:latest
+android_e2e_image=xc-android-e2e:latest
 tv_state=${XC_TV_STATE:-$root/.local/beanjar}
 
 die() { echo "containers: $*" >&2; exit 1; }
@@ -30,6 +36,8 @@ usage() {
     echo "       tools/containers.sh tizen-build up|down|run CMD...|build [VERSION]" >&2
     echo "       tools/containers.sh tizen-e2e up|down|run [ARGS...]" >&2
     echo "       tools/containers.sh tizen-install <TV_IP> [WGT]" >&2
+    echo "       tools/containers.sh android-build up|down|name|run CMD...|build [ARGS...]" >&2
+    echo "       tools/containers.sh android-e2e up|down|name|run [ARGS...]" >&2
     exit 2
 }
 running() { podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -qx true; }
@@ -201,6 +209,28 @@ tizen_install() {
         _ "$target" "$wgt_name" "$wgt_dir"
 }
 
+android_build_up() {
+    if running "$android_build_name"; then return; fi
+    drop "$android_build_name"
+    ensure_image android-build.Containerfile "$android_build_image"
+    local args=(-d --name "$android_build_name" -v "$root:$root" -w "$here" -e XC_ANDROID_IN_CONTAINER=1)
+    local tp
+    tp=$(readlink -f "$here/third_party" 2>/dev/null || true)
+    [[ -n $tp && $tp != "$here/third_party" ]] && args+=(-v "$tp:$tp")
+    podman run "${args[@]}" "$android_build_image" >/dev/null
+    echo "android-build container ready: $android_build_name"
+}
+
+android_e2e_up() {
+    if running "$android_e2e_name"; then return; fi
+    drop "$android_e2e_name"
+    ensure_image android-e2e.Containerfile "$android_e2e_image"
+    local args=(-d --name "$android_e2e_name" --shm-size=1g -v "$root:$root" -w "$here" -e XC_ANDROID_E2E_IN_CONTAINER=1)
+    [[ -e /dev/kvm ]] && args+=(--device /dev/kvm)
+    podman run "${args[@]}" "$android_e2e_image" >/dev/null
+    echo "android-e2e container ready: $android_e2e_name"
+}
+
 [[ $# -ge 2 ]] || usage
 service=$1 action=$2; shift 2
 if [[ ${1:-} == -- ]]; then shift; fi
@@ -240,5 +270,21 @@ case "$service:$action" in
         podman exec -w "$here" "$tizen_e2e_name" "$here/tools/e2e-tizen.sh" "$@" ;;
     tizen-install:*)
         tizen_install "$action" "$@" ;;
+    android-build:up) android_build_up ;;
+    android-build:down) drop "$android_build_name" ;;
+    android-build:name) echo "$android_build_name" ;;
+    android-build:build)
+        if ! running "$android_build_name"; then android_build_up; fi
+        podman exec -w "$here" "$android_build_name" "$here/tools/build-android.sh" "$@" ;;
+    android-build:run)
+        if ! running "$android_build_name"; then android_build_up; fi
+        [[ $# -gt 0 ]] || usage
+        podman exec -w "$here" "$android_build_name" "$@" ;;
+    android-e2e:up) android_e2e_up ;;
+    android-e2e:down) drop "$android_e2e_name" ;;
+    android-e2e:name) echo "$android_e2e_name" ;;
+    android-e2e:run)
+        if ! running "$android_e2e_name"; then android_e2e_up; fi
+        podman exec -w "$here" "$android_e2e_name" "$here/tools/e2e-android.sh" "$@" ;;
     *) usage ;;
 esac

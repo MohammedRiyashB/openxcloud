@@ -15,12 +15,15 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.RelativeLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
@@ -75,6 +78,9 @@ public class OpenXCloudActivity extends SDLActivity {
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 33) {
+            Api33BackHelper.register(this);
+        }
 
         mVideoSurface = new SurfaceView(this);
         mVideoSurface.setFocusable(false);
@@ -357,5 +363,20 @@ public class OpenXCloudActivity extends SDLActivity {
 
     private static int clamp(int value, int lo, int hi) {
         return Math.max(lo, Math.min(hi, value));
+    }
+
+    // Isolated class so API 21-32 ART/Dalvik never loads API 33 OnBackInvokedDispatcher symbols.
+    private static final class Api33BackHelper {
+        static void register(OpenXCloudActivity activity) {
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new OnBackInvokedCallback() {
+                        @Override
+                        public void onBackInvoked() {
+                            SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+                            SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+                        }
+                    });
+        }
     }
 }

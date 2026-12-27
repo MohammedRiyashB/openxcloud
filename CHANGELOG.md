@@ -14,6 +14,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   (SDL2 `050000004c050000e60c0000fffe3f80` and `050000004c050000f20d0000fffe3f80` legacy
   `Generic.kl` mappings) without altering Android 12+ `ffff3f00` mappings, and enabled
   PlayStation button prompts when Android reports a controller as `Wireless Controller`.
+- Bumped Android OpenSSL from 3.5.0 LTS to 3.5.10 LTS to fix a 32-bit `armeabi-v7a`
+  SIGSEGV in `aes_v8_set_encrypt_key` on ARMv8 AES Android TVs (Issue #87).
 
 ## [1.4.1] - 2026-12-27
 

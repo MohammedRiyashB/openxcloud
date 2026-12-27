@@ -139,7 +139,7 @@ for abi in "${android_abis[@]}"; do
     )
 
     if [[ ! -f "$prefix/lib/libssl.a" || ! -f "$prefix/lib/libcrypto.a" ]]; then
-        echo "== OpenSSL 3.5.0 (android/$abi)"
+        echo "== OpenSSL 3.5.10 (android/$abi)"
         ssl_build="$tp/openssl/build-android-$abi"
         rm -rf "$ssl_build"
         mkdir -p "$ssl_build"

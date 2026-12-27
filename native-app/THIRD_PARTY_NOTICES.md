@@ -15,7 +15,7 @@ installed app).
 | SDL2 (2.30.12: webosbrew SDL-webOS, Tizen Emscripten port, Android NDK) | zlib | window, input and Android audio (`libSDL2`) | https://github.com/libsdl-org/SDL |
 | Opus (v1.5.2) | BSD-3-Clause | audio decoding, linked statically | https://opus-codec.org |
 | curl (8.12.1 on Android; SDK on webOS/Tizen) | curl (MIT-style) | HTTPS, `libcurl` | https://curl.se |
-| OpenSSL 3 (3.5.0 LTS on Android; SDK on webOS/Tizen) | Apache-2.0 | TLS, `libssl`/`libcrypto` | https://www.openssl.org |
+| OpenSSL 3 (3.5.10 LTS on Android; SDK on webOS/Tizen) | Apache-2.0 | TLS, `libssl`/`libcrypto` | https://www.openssl.org |
 | stb_truetype, stb_image | MIT / public domain | text and image rendering | https://github.com/nothings/stb |
 | QR Code generator (v1.8.0) | MIT | sign-in QR code | https://www.nayuki.io/page/qr-code-generator-library |
 | GCC / LLVM runtime (`libstdc++`, `libgcc`, `libc++_shared`) | GPL-3.0 with GCC Runtime Exception / Apache-2.0 with LLVM Exception | C++ runtime | https://gcc.gnu.org / https://llvm.org |

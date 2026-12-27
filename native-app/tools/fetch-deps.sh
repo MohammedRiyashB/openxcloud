@@ -40,11 +40,11 @@ if [[ ! -d sdl2-webos ]]; then
         | tar xz -C sdl2-webos
 fi
 
-# Android cross-build dependencies (OpenSSL 3.5.0 LTS, curl 8.12.1, SDL2 2.30.12)
+# Android cross-build dependencies (OpenSSL 3.5.10 LTS, curl 8.12.1, SDL2 2.30.12)
 if [[ ${XC_FETCH_ANDROID:-0} == 1 || ${1:-} == android || ${1:-} == all ]]; then
     if [[ ! -d openssl ]]; then
         mkdir openssl
-        curl -sSLf https://github.com/openssl/openssl/releases/download/openssl-3.5.0/openssl-3.5.0.tar.gz \
+        curl -sSLf https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz \
             | tar xz --strip-components=1 -C openssl
     fi
     if [[ ! -d curl ]]; then

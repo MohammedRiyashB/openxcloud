@@ -16,24 +16,36 @@ unsigned library_facet_bit(int facet) {
         case 3: return catalog_filter::kCloudPlayable;
         case 4: return catalog_filter::kFreeToPlay;
         case 5: return catalog_filter::kOwned;
+        case 6: return catalog_filter::kFavorites;
         default: return catalog_filter::kAll;
     }
 }
 
 const char *library_facet_slug(int facet) {
-    static const char *const slugs[] = {"recent", "all", "game_pass", "cloud", "free_to_play", "owned"};
-    return slugs[std::clamp(facet, 0, 5)];
+    static const char *const slugs[] = {"recent", "all", "game_pass", "cloud",
+                                        "free_to_play", "owned", "favorites"};
+    return slugs[std::clamp(facet, 0, 6)];
 }
 
 const char *library_facet_name(int facet) {
     static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned"};
-    return names[std::clamp(facet, 0, 5)];
+                                        "Free to play", "Owned", "Favorites"};
+    return names[std::clamp(facet, 0, 6)];
 }
 
 bool library_facet_selected(CatalogFilterMask filters, int facet) {
     if (facet == 1) return filters == catalog_filter::kAll;
     return (filters & library_facet_bit(facet)) != 0;
+}
+
+const char *library_sort_name(LibrarySort sort) {
+    switch (clamp_library_sort(static_cast<int>(sort))) {
+        case LibrarySort::Alphabetical: return "Sort: A-Z";
+        case LibrarySort::RecentlyAdded: return "Sort: Recently added";
+        case LibrarySort::FavoritesFirst: return "Sort: Favorites first";
+        case LibrarySort::Default:
+        default: return "Sort: Default";
+    }
 }
 
 // Stable semantic slug for a Settings row (used by automation IDs).

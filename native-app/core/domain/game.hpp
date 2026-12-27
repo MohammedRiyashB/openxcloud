@@ -53,6 +53,7 @@ struct Game {
     bool cloud_playable = false;
     bool recent = false;
     int recent_rank = 0;           // 0 = most recent
+    int added_rank = -1;           // 0 = newest catalog arrival order, -1 = unknown
     bool meta_loaded = false;
     std::vector<std::string> programs;
 };
@@ -135,6 +136,8 @@ inline void merge_game_record(Game &into, const Game &from) {
     if (!had_recent || (from.recent && from.recent_rank < into.recent_rank))
         into.recent_rank = from.recent_rank;
     into.recent = into.recent || from.recent;
+    if (from.added_rank >= 0 && (into.added_rank < 0 || from.added_rank < into.added_rank))
+        into.added_rank = from.added_rank;
     into.meta_loaded = into.meta_loaded || from.meta_loaded;
     for (const auto &p : from.programs) {
         if (is_game_pass_program(p)) into.entitlement.game_pass = true;

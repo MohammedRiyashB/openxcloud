@@ -212,6 +212,7 @@ void hash_title_tile(uint64_t &h, const TitleTile &t) {
     hash_mix(h, badge_hash_bits(t.badges));
     hash_mix(h, static_cast<uint64_t>(t.last_played_epoch));
     hash_mix(h, t.meta_loaded ? 1u : 0u);
+    hash_mix(h, t.favorite ? 1u : 0u);
 }
 
 void hash_console_tile(uint64_t &h, const ConsoleTile &c) {
@@ -421,6 +422,25 @@ int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag)
     const std::string label = badge_label(b);
     if (label.empty()) return 0;
     return draw_styled_badge(ui, primary_badge_style(b), label, x, y, h, kTypeBadge, dark_tag);
+}
+
+void draw_favorite_badge(Ui &ui, int x, int y, int w) {
+    const int bs = 30;
+    const int bx = x + w - 12 - bs;
+    const int by = y + 12;
+    ui.rounded(bx, by, bs, bs, bs / 2, Color{12, 14, 18, 204});
+    ui.rounded_outline(bx, by, bs, bs, bs / 2, 1, Color{255, 255, 255, 42});
+    ui.icon(Icon::Star, bx + bs / 2, by + bs / 2, 16, kBrandLime);
+}
+
+const char *library_sort_pill_label(LibrarySort sort) {
+    switch (clamp_library_sort(static_cast<int>(sort))) {
+        case LibrarySort::Alphabetical: return T("Sort: A-Z");
+        case LibrarySort::RecentlyAdded: return T("Sort: Recently added");
+        case LibrarySort::FavoritesFirst: return T("Sort: Favorites first");
+        case LibrarySort::Default:
+        default: return T("Sort: Default");
+    }
 }
 
 std::string format_relative_played_ui(int64_t played_epoch, int64_t now_epoch) {

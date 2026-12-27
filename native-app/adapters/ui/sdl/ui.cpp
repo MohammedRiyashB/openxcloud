@@ -1438,6 +1438,25 @@ inline float sdf_tri(float u, float v, float ax, float ay, float bx, float by, f
     };
     return std::max({half(ax, ay, bx, by), half(bx, by, cx, cy), half(cx, cy, ax, ay)});
 }
+inline float sdf_star5(float u, float v, float r, float rf) {
+    float px = std::abs(u);
+    float py = -v;
+    const float k1x = 0.809016994375f, k1y = -0.587785252292f;
+    const float k2x = -k1x, k2y = k1y;
+    const float d1 = 2.0f * std::max(k1x * px + k1y * py, 0.0f);
+    px -= d1 * k1x;
+    py -= d1 * k1y;
+    const float d2 = 2.0f * std::max(k2x * px + k2y * py, 0.0f);
+    px -= d2 * k2x;
+    py -= d2 * k2y;
+    px = std::abs(px);
+    py -= r;
+    const float bax = rf * (-k1y);
+    const float bay = rf * k1x - 1.0f;
+    const float h = std::clamp((px * bax + py * bay) / (bax * bax + bay * bay), 0.0f, r);
+    const float dist = std::hypot(px - bax * h, py - bay * h);
+    return (py * bax - px * bay < 0.0f) ? -dist : dist;
+}
 float icon_sdf(Icon ic, float u, float v) {
     switch (ic) {
         case Icon::Home: {
@@ -1773,6 +1792,16 @@ float icon_sdf(Icon ic, float u, float v) {
             float h2 = sdf_circle(u, v, 0.34f, -0.18f, 0.18f);
             float b2 = std::max(sdf_box(u, v, 0.36f, 0.38f, 0.26f, 0.24f, 0.20f), v - 0.44f);
             return std::min({h1, b1, h2, b2});
+        }
+        case Icon::Star:
+            return sdf_star5(u, v, 0.78f, 0.44f);
+        case Icon::StarOutline:
+            return std::abs(sdf_star5(u, v, 0.74f, 0.46f)) - 0.075f;
+        case Icon::Sort: {
+            float b1 = sdf_box(u, v, 0.0f, -0.38f, 0.58f, 0.08f, 0.04f);
+            float b2 = sdf_box(u, v, -0.14f, 0.0f, 0.44f, 0.08f, 0.04f);
+            float b3 = sdf_box(u, v, -0.28f, 0.38f, 0.30f, 0.08f, 0.04f);
+            return std::min({b1, b2, b3});
         }
         default:
             return 1.0f;

@@ -20,7 +20,7 @@ namespace {
 
 void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const std::string &label,
                         Icon icon, bool has_icon, bool focused, bool primary, bool disabled, bool fluid,
-                        float focus_p) {
+                        float focus_p, bool accent_active = false) {
     const bool hov = ui.hover(hit_id, r.x, r.y, r.w, r.h);
     const ds::FocusBox fb = ds::focus_frame(ui, r.x, r.y, r.w, r.h, kRadiusCard, focused ? focus_p : 0.0f,
                                             kFocusRing, fluid, hov, kStage, false);
@@ -29,22 +29,30 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
         ui.rounded_outline(fb.x, fb.y, fb.w, fb.h, fb.radius, 1, kHairline);
     } else if (primary) {
         ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, focused || hov ? kAccentCtaHover : kAccentCta);
+    } else if (accent_active) {
+        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius,
+                   focused || hov ? Color{32, 50, 34, 230} : Color{24, 36, 26, 210});
+        ui.rounded_outline(fb.x, fb.y, fb.w, fb.h, fb.radius, 1, alpha(kBrandLime, 130));
     } else {
         ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, focused || hov ? kGlassButtonHover : kGlassButton);
         ui.rounded_outline(fb.x, fb.y, fb.w, fb.h, fb.radius, 1, Color{107, 117, 132, 64});
     }
     const Color fg = disabled ? muted_color(ui) : kText;
+    const Color icon_col = accent_active ? kBrandLime : fg;
     const int icon_sz = 24;
     const int icon_gap = has_icon ? 12 : 0;
-    const int tw = ui.measure_raw(label, kTypeTitle, Weight::Bold);
-    const int total = (has_icon ? icon_sz : 0) + icon_gap + tw;
+    const int inner_pad = 24;
+    const int max_text_w = std::max(40, fb.w - 2 * inner_pad - (has_icon ? (icon_sz + icon_gap) : 0));
+    const int natural_tw = ui.measure_raw(label, kTypeTitle, Weight::Bold);
+    const int shown_tw = std::min(natural_tw, max_text_w);
+    const int total = (has_icon ? icon_sz : 0) + icon_gap + shown_tw;
     const int sx = fb.x + (fb.w - total) / 2;
     const int label_y = vcenter(ui, fb.y, fb.h, kTypeTitle, Weight::Bold);
     if (has_icon) {
-        ui.icon(icon, sx + icon_sz / 2, fb.y + fb.h / 2, icon_sz, fg);
+        ui.icon(icon, sx + icon_sz / 2, fb.y + fb.h / 2, icon_sz, icon_col);
     }
-    ui.text_raw(label, sx + (has_icon ? icon_sz + icon_gap : 0), label_y, kTypeTitle, fg, Weight::Bold,
-                Align::Left);
+    fit_text_raw(ui, label, sx + (has_icon ? icon_sz + icon_gap : 0), label_y, kTypeTitle, 18, max_text_w,
+                 fg, Weight::Bold, Align::Left);
     if (focused) ds::focus_ring(ui, fb.x, fb.y, fb.w, fb.h, fb.radius, focus_p, kFocusRing);
 }
 
@@ -193,15 +201,26 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
     }
 
-    // 5. Primary CTA [80, 574, 458, 95] (#008746). Show Back only when not cloud playable.
+    // 5. Primary CTA [80, 574, 458, 95] (#008746) + secondary Favorite toggle (+ Back when unavailable).
     const bool header_owns_focus = shell && shell->header_focused;
     const bool playable = tile.badges.cloud_playable;
     const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Unavailable"));
+    const std::string fav_label_off = T("Favorite");
+    const std::string fav_label_on = T("Favorited");
+    const std::string &fav_label = tile.favorite ? fav_label_on : fav_label_off;
     const std::string back_label = T("Back");
-    const detail_layout::ActionButtons btns = detail_layout::compute_buttons(M, 574, 458, 220, 95, 16);
-    const bool play_focused = !header_owns_focus && !modal && (playable ? true : (d.focus == detail_focus::kPlay));
+    const int fav_text_w = std::max(ui.measure_raw(fav_label_off, kTypeTitle, Weight::Bold),
+                                    ui.measure_raw(fav_label_on, kTypeTitle, Weight::Bold));
+    const int fav_w = std::clamp(fav_text_w + 24 + 12 + 56, 232, 340);
+    const detail_layout::ActionButtons btns =
+        detail_layout::compute_buttons(M, 574, 458, fav_w, 220, 95, 16);
+    const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
+    const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
     draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
                        true, play_focused, playable, !playable, fluid, focus_p);
+    draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
+                       tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
+                       fluid, focus_p, tile.favorite);
     if (!playable) {
         draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
                            !header_owns_focus && !modal && d.focus == detail_focus::kBack, false, false,

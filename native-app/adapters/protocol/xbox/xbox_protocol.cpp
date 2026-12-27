@@ -521,12 +521,14 @@ std::vector<Game> parse_titles(const json &body) {
         for (const auto &value : *it)
             if (value.is_string()) dest.push_back(value.get<std::string>());
     };
+    int arrival_rank = 0;
     for (const auto &item : *list) {
         if (!item.is_object()) continue;
         Game t;
         t.id = string_field(item, "titleId");
         if (t.id.empty()) t.id = string_field(item, "title_id");
         if (t.id.empty()) continue;
+        t.added_rank = arrival_rank++;
         bool explicit_cloud = false;
         bool cloud_value = false;
         bool account_cloud_program = false;

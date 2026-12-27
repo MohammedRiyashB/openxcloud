@@ -94,6 +94,8 @@ struct ViewState {
     int library_title_count = 0;
     bool library_keyboard_open = false;
     unsigned library_filters = 0;
+    int library_sort = 0;
+    uint64_t favorites_version = 0;
     std::string library_query;
     int overlay = 0;
     bool has_last_played = false;
@@ -130,6 +132,8 @@ inline uint64_t view_fingerprint(const ViewState &v) {
     h = mix_value(h, static_cast<uint64_t>(v.library_title_count));
     h = mix_value(h, v.library_keyboard_open ? 1u : 0u);
     h = mix_value(h, v.library_filters);
+    h = mix_value(h, static_cast<uint64_t>(v.library_sort));
+    h = mix_value(h, v.favorites_version);
     h = mix_text(h, v.library_query);
     h = mix_value(h, static_cast<uint64_t>(v.overlay));
     h = mix_value(h, v.has_last_played ? 1u : 0u);

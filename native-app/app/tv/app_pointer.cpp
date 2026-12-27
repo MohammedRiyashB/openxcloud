@@ -97,7 +97,7 @@ void App::dispatch_virtual_input(const ports::InputEvent &ev) {
     if (ev.kind == Kind::SemanticClick) {
         // Legacy semantic tab/filter actions target logical destinations, not a visible widget.
         if ((ev.hit_id >= screens::hit::kTabBase && ev.hit_id <= screens::hit::kTabBase + 3) ||
-            (ev.hit_id >= screens::hit::kFilterBase && ev.hit_id < screens::hit::kFilterBase + 6)) {
+            (ev.hit_id >= screens::hit::kFilterBase && ev.hit_id <= screens::hit::kLibrarySort)) {
             dispatch_pointer(ev.hit_id);
             return;
         }
@@ -156,13 +156,17 @@ void App::dispatch_pointer(int hit_id) {
         }
         return;
     }
-    if (hit_id >= kFilterBase && hit_id < kFilterBase + 6) {
+    if (hit_id >= kFilterBase && hit_id <= kLibrarySort) {
         std::unique_lock<std::mutex> lock(m_);
         if (modal_owns_input_locked()) return;
         open_library_locked();
         library_.focus = screens::kLibraryFocusFilters;
         library_.keyboard_open = false;
-        toggle_library_facet_locked(hit_id - kFilterBase);
+        if (hit_id == kLibrarySort) {
+            cycle_library_sort_locked();
+        } else {
+            toggle_library_facet_locked(hit_id - kFilterBase);
+        }
         return;
     }
     if (hit_id >= kHeaderGuide && hit_id <= kHeaderSearch) {
@@ -301,6 +305,10 @@ void App::dispatch_pointer(int hit_id) {
                     lock.unlock();
                     connect_cloud(t);
                 }
+            } else if (hit_id == kDetailFavorite) {
+                shell_.header_focused = false;
+                detail_.focus = screens::detail_focus::kFavorite;
+                toggle_favorite_locked(detail_game_.id);
             } else if (hit_id == kDetailBack) {
                 shell_.header_focused = false;
                 detail_.focus = screens::detail_focus::kBack;

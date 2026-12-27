@@ -157,6 +157,8 @@ void App::open_settings() {
 void App::restore_defaults() {
     const bool coop_before = settings_.local_coop != 0;
     settings_.defaults();
+    library_.sort = LibrarySort::Default;
+    apply_filter_locked();
     auth_.set_preferred_region("");
     region_refresh_pending_ = true;
     request_refresh();

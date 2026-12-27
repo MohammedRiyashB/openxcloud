@@ -516,19 +516,30 @@ static void test_detail_and_launch_guards() {
     using namespace xs::screens;
     using namespace xs::ui;
 
-    // GameDetail focus policy and hit geometry.
+    // GameDetail focus policy and hit geometry (Play, Favorite, and Back when unavailable).
     CHECK_EQ(detail_layout::initial_focus(true), detail_focus::kPlay);
     CHECK_EQ(detail_layout::initial_focus(false), detail_focus::kBack);
-    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, -1), detail_focus::kPlay);
-    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, 1), detail_focus::kBack);
-    CHECK_EQ(detail_layout::move_focus(detail_focus::kBack, 1), detail_focus::kBack);
-    CHECK_EQ(detail_layout::move_focus(detail_focus::kBack, -1), detail_focus::kPlay);
-    const auto btns = detail_layout::compute_buttons(74, 520, 240, 180, 72, 20);
+    // Playable game: Left/Right moves between Play(0) and Favorite(1).
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, -1, true), detail_focus::kPlay);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, 1, true), detail_focus::kFavorite);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kFavorite, 1, true), detail_focus::kFavorite);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kFavorite, -1, true), detail_focus::kPlay);
+    // Unavailable game: Left/Right moves across Play(0) <-> Favorite(1) <-> Back(2).
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, -1, false), detail_focus::kPlay);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, 1, false), detail_focus::kFavorite);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kFavorite, 1, false), detail_focus::kBack);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kBack, 1, false), detail_focus::kBack);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kBack, -1, false), detail_focus::kFavorite);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kFavorite, -1, false), detail_focus::kPlay);
+    const auto btns = detail_layout::compute_buttons(80, 574, 458, 280, 220, 95, 16);
+    CHECK(!btns.play.overlaps(btns.favorite));
+    CHECK(!btns.favorite.overlaps(btns.back));
     CHECK(!btns.play.overlaps(btns.back));
-    CHECK(btns.play.contains(100, 550));
-    CHECK(!btns.play.contains(btns.back.x + 10, 550));
-    CHECK(btns.back.contains(btns.back.x + 10, 550));
-    CHECK(btns.back.x + btns.back.w <= 1920);
+    CHECK(btns.play.contains(100, 600));
+    CHECK(!btns.play.contains(btns.favorite.x + 10, 600));
+    CHECK(btns.favorite.contains(btns.favorite.x + 10, 600));
+    CHECK(btns.back.contains(btns.back.x + 10, 600));
+    CHECK(btns.back.x + btns.back.w <= 1419);  // clear of right-hand frosted rating card
     CHECK(btns.play.y + btns.play.h <= 1080);
 
     // Controller pre-flight modal and auto-resume transitions.

@@ -282,6 +282,8 @@ void App::request_visible_art_locked(bool force) {
     state.library_title_count = static_cast<int>(library_.titles.size());
     state.library_keyboard_open = library_.keyboard_open;
     state.library_filters = static_cast<unsigned>(library_.filters);
+    state.library_sort = static_cast<int>(library_.sort);
+    state.favorites_version = favorites_version_;
     state.library_query = library_.query;
     state.overlay = static_cast<int>(shell_.overlay);
     state.has_last_played = shell_.has_last_played;

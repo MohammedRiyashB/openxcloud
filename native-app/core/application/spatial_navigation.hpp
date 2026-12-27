@@ -459,4 +459,100 @@ inline OskNavResult step_osk_navigation(int key_focus, const std::vector<int> &r
     return out;
 }
 
+// ---- Library Filter Tabs + Filter/Sort Row 2D Navigation -------------------------------------
+
+namespace library_filter_nav {
+constexpr int kRecent = 0;
+constexpr int kAll = 1;
+constexpr int kGamePass = 2;
+constexpr int kCloud = 3;
+constexpr int kFreeToPlay = 4;
+constexpr int kOwned = 5;
+constexpr int kFavorites = 6;
+constexpr int kSort = 7;
+constexpr int kCount = 8;
+}  // namespace library_filter_nav
+
+enum class LibraryFilterNavOutcome {
+    Stay,
+    FocusHeader,
+    FocusSearch,
+    FocusGrid,
+    Activate
+};
+
+struct LibraryFilterNavResult {
+    LibraryFilterNavOutcome outcome = LibraryFilterNavOutcome::Stay;
+    int cursor = library_filter_nav::kAll;
+};
+
+// Visual rows on Library:
+//   Row 0 (top tabs):    {Recent(0), All(1), Owned(5)}
+//   Row 1 (filter/sort): {GamePass(2), Cloud(3), FreeToPlay(4), Favorites(6), Sort(7)}
+inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiAction action,
+                                                             bool search_mode, bool has_titles) {
+    static constexpr int kRow0[3] = {library_filter_nav::kRecent, library_filter_nav::kAll,
+                                     library_filter_nav::kOwned};
+    static constexpr int kRow1[5] = {library_filter_nav::kGamePass, library_filter_nav::kCloud,
+                                     library_filter_nav::kFreeToPlay, library_filter_nav::kFavorites,
+                                     library_filter_nav::kSort};
+    int row = 0, col = 0;
+    bool found = false;
+    for (int i = 0; i < 3; ++i) {
+        if (cursor == kRow0[i]) {
+            row = 0;
+            col = i;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        for (int i = 0; i < 5; ++i) {
+            if (cursor == kRow1[i]) {
+                row = 1;
+                col = i;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        row = 0;
+        col = 1;
+    }
+
+    LibraryFilterNavResult out;
+    out.cursor = row == 0 ? kRow0[col] : kRow1[col];
+    switch (action) {
+        case UiAction::Left:
+            if (col > 0) out.cursor = row == 0 ? kRow0[col - 1] : kRow1[col - 1];
+            break;
+        case UiAction::Right:
+            if (row == 0 && col < 2) out.cursor = kRow0[col + 1];
+            else if (row == 1 && col < 4) out.cursor = kRow1[col + 1];
+            break;
+        case UiAction::Up:
+            if (row == 1) {
+                out.cursor = kRow0[std::min(col, 2)];
+            } else {
+                out.outcome = search_mode ? LibraryFilterNavOutcome::FocusSearch
+                                          : LibraryFilterNavOutcome::FocusHeader;
+            }
+            break;
+        case UiAction::Down:
+            if (row == 0) {
+                out.cursor = kRow1[col];
+            } else if (has_titles) {
+                out.outcome = LibraryFilterNavOutcome::FocusGrid;
+            }
+            break;
+        case UiAction::Confirm:
+            out.outcome = LibraryFilterNavOutcome::Activate;
+            break;
+        default:
+            break;
+    }
+    return out;
+}
+
 }  // namespace xs::application

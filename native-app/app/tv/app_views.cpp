@@ -103,6 +103,7 @@ screens::TitleTile App::make_tile(const Game &t) const {
     tile.art = art_texture(t.product_id, false);
     tile.hero_art = nullptr;
     tile.meta_loaded = t.meta_loaded;
+    tile.favorite = favorites_.count(t.id) != 0;
     return tile;
 }
 
@@ -186,23 +187,8 @@ void App::rebuild_home_tiles_locked() {
     for (const auto &t : recent_titles_) home_.titles.push_back(make_tile(t));
     home_.featured.clear();
     constexpr size_t kMaxHomeFeatured = 6;
-    for (const auto &t : all_titles_) {
-        if (t.cloud_playable && !t.recent && has_display_name(t) &&
-            home_.featured.size() < kMaxHomeFeatured)
-            home_.featured.push_back(make_tile(t));
-    }
-    if (home_.featured.size() < kMaxHomeFeatured) {
-        for (const auto &t : all_titles_) {
-            if (t.cloud_playable && !t.recent && !has_display_name(t) &&
-                home_.featured.size() < kMaxHomeFeatured)
-                home_.featured.push_back(make_tile(t));
-        }
-    }
-    if (home_.featured.empty()) {
-        for (const auto &t : all_titles_)
-            if (t.cloud_playable && home_.featured.size() < kMaxHomeFeatured)
-                home_.featured.push_back(make_tile(t));
-    }
+    const auto featured = application::select_home_featured(all_titles_, favorites_, kMaxHomeFeatured);
+    for (const auto &t : featured) home_.featured.push_back(make_tile(t));
     const int lower_n = static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size());
     const int jump_slots = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
     if (home_.lower_focus < 0) home_.lower_focus = 0;
@@ -237,20 +223,22 @@ void App::apply_filter_locked() {
         focused_id = library_titles_[static_cast<size_t>(library_.focus - 1)].id;
     library_.filters &= (catalog_filter::kRecent | catalog_filter::kGamePass |
                          catalog_filter::kCloudPlayable | catalog_filter::kFreeToPlay |
-                         catalog_filter::kOwned);
-    const auto counts = application::filter_facet_counts(all_titles_, library_.query);
+                         catalog_filter::kOwned | catalog_filter::kFavorites);
+    const auto counts = application::filter_facet_counts(all_titles_, library_.query, favorites_);
     library_.facet_counts[0] = counts.recent;
     library_.facet_counts[1] = counts.all;
     library_.facet_counts[2] = counts.game_pass;
     library_.facet_counts[3] = counts.cloud_playable;
     library_.facet_counts[4] = counts.free_to_play;
     library_.facet_counts[5] = counts.owned;
+    library_.facet_counts[6] = counts.favorites;
     library_titles_.clear();
     library_.titles.clear();
     CatalogQuery query;
     query.text = library_.query;
     query.filters = library_.filters;
-    library_titles_ = application::filter_games(all_titles_, query);
+    query.sort = library_.sort;
+    library_titles_ = application::filter_games(all_titles_, query, favorites_);
     library_.titles.reserve(library_titles_.size());
     for (const auto &t : library_titles_) library_.titles.push_back(make_tile(t));
     const int n = static_cast<int>(library_titles_.size());
@@ -435,8 +423,50 @@ void App::close_settings_locked() {
     normalize_shell_focus_locked();
 }
 
+void App::load_favorites_locked() {
+    storage::FavoritesStore store(storage_);
+    favorite_order_ = store.load();
+    favorites_.clear();
+    favorites_.insert(favorite_order_.begin(), favorite_order_.end());
+    favorites_version_++;
+}
+
+bool App::toggle_favorite_locked(const GameId &id) {
+    if (id.empty()) return false;
+    const bool added = storage::toggle_favorite_id(favorite_order_, id);
+    favorites_.clear();
+    favorites_.insert(favorite_order_.begin(), favorite_order_.end());
+    favorites_version_++;
+    storage::FavoritesStore store(storage_);
+    store.save(favorite_order_);
+    if (detail_game_.id == id) detail_.tile.favorite = added;
+    rebuild_home_tiles_locked();
+    apply_filter_locked();
+    art_hash_valid_ = false;
+    request_visible_art_locked(true);
+    toasts_.push("favorite", i18n::tr(added ? "Added to Favorites" : "Removed from Favorites"),
+                 clock_.monotonic_ms(), 3000);
+    mark_ui_dirty();
+    LOGI("favorites", "%s %s (%zu total)", added ? "Pinned" : "Unpinned", id.c_str(), favorites_.size());
+    return added;
+}
+
+void App::cycle_library_sort_locked() {
+    library_.search_mode = false;
+    library_.sort = next_library_sort(library_.sort);
+    library_.filter_cursor = application::library_filter_nav::kSort;
+    library_.scroll_row = 0;
+    settings_.library_sort = static_cast<int>(library_.sort);
+    settings_.save(storage_);
+    apply_filter_locked();
+    art_hash_valid_ = false;
+    request_visible_art_locked(true);
+    LOGI("library", "Library sort -> %d (%zu titles)", static_cast<int>(library_.sort),
+         library_titles_.size());
+}
+
 void App::toggle_library_facet_locked(int facet) {
-    facet = std::clamp(facet, 0, 5);
+    facet = std::clamp(facet, 0, 6);
     library_.search_mode = false;
     if (facet == 0) {
         // Top-level tabs (Recently played, My games, Owned) are mutually exclusive.

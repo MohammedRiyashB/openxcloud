@@ -68,6 +68,7 @@ json game_to_json(const Game &game) {
                 {"cloud_playable", game.cloud_playable},
                 {"recent", game.recent},
                 {"recent_rank", game.recent_rank},
+                {"added_rank", game.added_rank},
                 {"meta_loaded", game.meta_loaded},
                 {"programs", game.programs},
                 {"last_played_epoch", game.last_played_epoch},
@@ -100,6 +101,7 @@ bool game_from_json(const json &j, Game &game) {
     game.cloud_playable = bool_field(j, "cloud_playable");
     game.recent = bool_field(j, "recent");
     game.recent_rank = int_field(j, "recent_rank");
+    game.added_rank = int_field(j, "added_rank", -1);
     game.meta_loaded = bool_field(j, "meta_loaded");
     game.programs = strings_field(j, "programs");
     game.last_played_epoch = std::max<int64_t>(0, int64_field(j, "last_played_epoch"));

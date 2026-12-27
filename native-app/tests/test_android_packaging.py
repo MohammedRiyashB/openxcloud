@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Android & Android TV packaging checks: manifest, minSdk 21, Leanback banner, brand neutrality and APK layout."""
+import re
 import shutil
 import struct
 import subprocess
@@ -13,6 +14,7 @@ NATIVE_APP = HERE.parent
 REPO = NATIVE_APP.parent
 ANDROID_APP = NATIVE_APP / "android" / "app" / "src" / "main"
 ANDROID_PATCH = NATIVE_APP / "android" / "patches" / "sdl2-android-java.patch"
+FETCH_DEPS = NATIVE_APP / "tools" / "fetch-deps.sh"
 MANIFEST = ANDROID_APP / "AndroidManifest.xml"
 ACTIVITY = ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "OpenXCloudActivity.java"
 STRINGS = ANDROID_APP / "res" / "values" / "strings.xml"
@@ -214,10 +216,28 @@ def check_built_apks():
                     )
 
 
+def check_android_openssl_version():
+    fetch_text = FETCH_DEPS.read_text(encoding="utf-8")
+    assert "openssl-3.5.0" not in fetch_text, (
+        "fetch-deps.sh must not fetch vulnerable OpenSSL 3.5.0 (Issue #87 armeabi-v7a SIGSEGV)"
+    )
+    matches = re.findall(
+        r"openssl/releases/download/openssl-(\d+)\.(\d+)\.(\d+)/openssl-\1\.\2\.\3\.tar\.gz",
+        fetch_text,
+    )
+    assert len(matches) == 1, f"expected one OpenSSL release tarball URL in {FETCH_DEPS}, found {matches!r}"
+    version = tuple(int(part) for part in matches[0])
+    assert version >= (3, 5, 1), (
+        f"Android OpenSSL {'.'.join(matches[0])} must be >= 3.5.1 to include the ARMv7 "
+        "aes_v8_set_encrypt_key adr r3, .Lrcon fix (Issue #87)"
+    )
+
+
 def main():
     check_manifest()
     check_resources_and_activity()
     check_sdl2_java_patch()
+    check_android_openssl_version()
     check_built_apks()
     print("android packaging checks passed")
 

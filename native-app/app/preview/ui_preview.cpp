@@ -649,6 +649,13 @@ int main(int argc, char *argv[]) {
             v.category = screens::kGroupAudioVideo;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
+        shots.push_back({"settings-slider-editing", [&] {
+            screens::SettingsState v;
+            v.focus = 2;
+            v.category = screens::kGroupAudioVideo;
+            v.editing = true;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
         shots.push_back({"settings-toggle", [&] {
             screens::SettingsState v;
             v.focus = 7;

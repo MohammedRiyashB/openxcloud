@@ -441,11 +441,13 @@ void App::dispatch_pointer(int hit_id) {
                 return;
             }
             if (hit_id == kSettingClose) {
+                settings_editing_ = false;
                 settings_.save(storage_);
                 close_settings_locked();
                 return;
             }
             if (hit_id >= kSettingCategoryBase && hit_id < kSettingCategoryBase + screens::kSettingCategories) {
+                settings_editing_ = false;
                 settings_category_ = hit_id - kSettingCategoryBase;
                 settings_category_focus_ = false;
                 const int first = first_row_in_group_locked(settings_category_);
@@ -455,11 +457,16 @@ void App::dispatch_pointer(int hit_id) {
             if (hit_id >= kSettingRowBase && hit_id < kSettingRowBase + 32) {
                 const int i = hit_id - kSettingRowBase;
                 if (i >= 0 && i < static_cast<int>(settings_rows_.size())) {
+                    settings_editing_ = false;
                     settings_category_ = std::clamp(settings_rows_[static_cast<size_t>(i)].group, 0,
                                                     screens::kSettingCategories - 1);
                     settings_focus_ = i;
                     settings_category_focus_ = false;
-                    settings_key_locked(UiAction::Confirm, lock);
+                    if (settings_rows_[static_cast<size_t>(i)].action) {
+                        activate_settings_action_locked(lock);
+                    } else {
+                        apply_cycle_settings_locked(1);
+                    }
                 }
             }
             return;

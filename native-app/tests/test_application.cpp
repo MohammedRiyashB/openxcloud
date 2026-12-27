@@ -22,6 +22,7 @@
 #include "core/application/media_policy.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
+#include "core/application/spatial_navigation.hpp"
 #include "core/domain/console.hpp"
 #include "core/application/preview_identity.hpp"
 #include "core/application/session_use_case.hpp"
@@ -1872,10 +1873,227 @@ static void test_library_grid_layout() {
     CHECK_EQ(flat.row_count(), 2);
     CHECK_EQ(flat.vertical_focus(0, 1), 6);
     CHECK_EQ(flat.vertical_focus(1, 1), 7);
+
+    // Row-edge horizontal clamping in both grouped and flat 6-column grids.
+    CHECK_EQ(layout.horizontal_focus(0, -1), 0);
+    CHECK_EQ(layout.horizontal_focus(5, 1), 5);
+    CHECK_EQ(layout.horizontal_focus(6, -1), 6);
+    CHECK_EQ(layout.horizontal_focus(6, 1), 6);
+    CHECK_EQ(layout.horizontal_focus(7, -1), 7);
+    CHECK_EQ(layout.horizontal_focus(11, 1), 11);
+    CHECK_EQ(flat.horizontal_focus(0, -1), 0);
+    CHECK_EQ(flat.horizontal_focus(5, 1), 5);
+    CHECK_EQ(flat.horizontal_focus(6, -1), 6);
+    CHECK_EQ(flat.horizontal_focus(6, 1), 7);
+    CHECK_EQ(flat.horizontal_focus(11, 1), 11);
+}
+
+static void test_spatial_navigation() {
+    using namespace application;
+
+    // 1. Settings two-state Xbox/PS5 control model.
+    {
+        const std::vector<SettingsRowMeta> rows = {
+            {0, false, false},  // 0: Video quality (slider)
+            {0, false, false},  // 1: Frame rate (slider)
+            {1, false, true},   // 2: Prefer IPv6 (toggle)
+            {1, false, false},  // 3: Cloud region (multi-value)
+            {2, true, false},   // 4: Controllers (action)
+            {2, false, true},   // 5: Controller rumble (toggle)
+            {3, true, false},   // 6: Check for updates (action)
+            {3, true, false},   // 7: Sign out (action)
+        };
+        SettingsNavState s{0, 0, false, false};
+
+        // Up on row 0 stays clamped at row 0 (never jumps sideways to sidebar).
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Up) == SettingsNavOutcome::None);
+        CHECK(!s.category_focus);
+        CHECK_EQ(s.focus, 0);
+
+        // Down moves vertically; Left from ANY right-pane row jumps straight to sidebar.
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Down) == SettingsNavOutcome::None);
+        CHECK_EQ(s.focus, 1);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Left) == SettingsNavOutcome::None);
+        CHECK(s.category_focus);
+        CHECK_EQ(s.category, 0);
+
+        // Right from sidebar restores focus in the active category.
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Right) == SettingsNavOutcome::None);
+        CHECK(!s.category_focus);
+        CHECK_EQ(s.focus, 1);
+
+        // Right on unfocused multi-value row is a no-op; Confirm enters inline edit mode.
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Right) == SettingsNavOutcome::None);
+        CHECK(!s.editing);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Confirm) == SettingsNavOutcome::None);
+        CHECK(s.editing);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Left) == SettingsNavOutcome::CyclePrev);
+        CHECK(s.editing);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Right) == SettingsNavOutcome::CycleNext);
+        CHECK(s.editing);
+
+        // Back unwinds: edit mode -> right pane -> left sidebar -> CloseSettings.
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Back) == SettingsNavOutcome::None);
+        CHECK(!s.editing);
+        CHECK(!s.category_focus);
+        CHECK_EQ(s.focus, 1);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Back) == SettingsNavOutcome::None);
+        CHECK(s.category_focus);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Back) == SettingsNavOutcome::CloseSettings);
+
+        // Confirm exits edit mode cleanly; Up/Down exit edit mode and step rows.
+        s = {0, 1, false, true};
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Confirm) == SettingsNavOutcome::None);
+        CHECK(!s.editing);
+        CHECK_EQ(s.focus, 1);
+        s.editing = true;
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Up) == SettingsNavOutcome::None);
+        CHECK(!s.editing);
+        CHECK_EQ(s.focus, 0);
+
+        // Exit/Menu close immediately even from inline edit mode.
+        s = {0, 0, false, true};
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Exit) == SettingsNavOutcome::CloseSettings);
+        CHECK(!s.editing);
+        s = {0, 0, false, true};
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Menu) == SettingsNavOutcome::CloseSettings);
+        CHECK(!s.editing);
+
+        // LB/RB exits edit mode and switches categories immediately.
+        s = {0, 1, false, true};
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::PageDown) == SettingsNavOutcome::None);
+        CHECK(!s.editing);
+        CHECK(!s.category_focus);
+        CHECK_EQ(s.category, 1);
+        CHECK_EQ(s.focus, 2);
+
+        // 2-state boolean toggle flips immediately on Confirm (never enters edit mode).
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Confirm) ==
+              SettingsNavOutcome::ToggleImmediate);
+        CHECK(!s.editing);
+
+        // Right on an action row is strictly a no-op; Confirm triggers the action.
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::PageDown) == SettingsNavOutcome::None);
+        CHECK_EQ(s.category, 2);
+        CHECK_EQ(s.focus, 4);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Right) == SettingsNavOutcome::None);
+        CHECK(!s.editing);
+        CHECK(step_settings_navigation(s, rows, 4, UiAction::Confirm) ==
+              SettingsNavOutcome::TriggerAction);
+    }
+
+    // 2. Guide Drawer strict 2D axis separation.
+    {
+        GuideNavState g;
+        g.focus = guide_nav::kItemHome;
+
+        // Left on vertical list is a no-op (never moves upward); Right closes Guide.
+        CHECK(step_guide_navigation(g, UiAction::Left, false) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kItemHome);
+        CHECK(step_guide_navigation(g, UiAction::Right, false) == GuideNavOutcome::CloseGuide);
+
+        // Up from Home skips absent LastPlayed -> lands on Profile -> Up enters top tab bar.
+        CHECK(step_guide_navigation(g, UiAction::Up, false) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kItemProfile);
+        CHECK(step_guide_navigation(g, UiAction::Up, false) == GuideNavOutcome::None);
+        CHECK(g.tab_bar_focused);
+
+        // Top tab bar: Up clamped; Left/Right switches tabs clamped; Down enters Profile on Primary.
+        CHECK(step_guide_navigation(g, UiAction::Up, true) == GuideNavOutcome::None);
+        CHECK(g.tab_bar_focused);
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::SwitchTab);
+        CHECK_EQ(g.tab, 1);
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::SwitchTab);
+        CHECK_EQ(g.tab, 2);
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.tab, 2);
+        CHECK(step_guide_navigation(g, UiAction::Left, true) == GuideNavOutcome::SwitchTab);
+        CHECK(step_guide_navigation(g, UiAction::Left, true) == GuideNavOutcome::SwitchTab);
+        CHECK_EQ(g.tab, 0);
+        g.focus = guide_nav::kItemSearch;
+        CHECK(step_guide_navigation(g, UiAction::Down, true) == GuideNavOutcome::None);
+        CHECK(!g.tab_bar_focused);
+        CHECK_EQ(g.focus, guide_nav::kItemProfile);
+
+        // Down from Search enters bottom 4-icon dock (Controllers); Left/Right clamped on dock;
+        // Down stays clamped on dock; Up steps cleanly back to Search.
+        g.focus = guide_nav::kItemSearch;
+        g.saved_dock_index = 0;
+        CHECK(step_guide_navigation(g, UiAction::Down, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockFirst);
+        CHECK(step_guide_navigation(g, UiAction::Left, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockFirst);
+        CHECK(step_guide_navigation(g, UiAction::Down, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockFirst);
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockFirst + 1);  // Settings
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::None);
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockLast);       // Quit
+        CHECK(step_guide_navigation(g, UiAction::Right, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockLast);       // Clamped, no wrap
+        CHECK(step_guide_navigation(g, UiAction::Up, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kItemSearch);
+        CHECK(step_guide_navigation(g, UiAction::Down, true) == GuideNavOutcome::None);
+        CHECK_EQ(g.focus, guide_nav::kDockLast);       // Restores saved dock slot
+
+        // LB/RB switches Guide tabs from anywhere inside Guide.
+        CHECK(step_guide_navigation(g, UiAction::PageDown, true) == GuideNavOutcome::SwitchTab);
+        CHECK_EQ(g.tab, 1);
+        CHECK(step_guide_navigation(g, UiAction::PageUp, true) == GuideNavOutcome::SwitchTab);
+        CHECK_EQ(g.tab, 0);
+    }
+
+    // 3. Top shell LB/RB instant section switching and spatially aligned Up-into-Header.
+    {
+        CHECK(next_top_shell_section(TopShellSection::Home, 1) == TopShellSection::Library);
+        CHECK(next_top_shell_section(TopShellSection::Library, 1) == TopShellSection::Search);
+        CHECK(next_top_shell_section(TopShellSection::Search, 1) == TopShellSection::Consoles);
+        CHECK(next_top_shell_section(TopShellSection::Consoles, 1) == TopShellSection::Home);
+        CHECK(next_top_shell_section(TopShellSection::Home, -1) == TopShellSection::Consoles);
+
+        CHECK_EQ(step_header_cursor(0, -1, 7), 0);
+        CHECK_EQ(step_header_cursor(6, 1, 7), 6);
+        CHECK_EQ(step_header_cursor(2, 1, 7), 3);
+
+        for (int slot = 1; slot <= 6; ++slot) CHECK_EQ(header_cursor_for_home_jump(slot), slot);
+        CHECK_EQ(header_cursor_for_home_lower(0), 1);
+        CHECK_EQ(header_cursor_for_home_lower(1), 3);
+        CHECK_EQ(header_cursor_for_home_lower(2), 4);
+        CHECK_EQ(header_cursor_for_consoles_slot(0), 4);
+        CHECK_EQ(header_cursor_for_consoles_slot(3), 4);
+        CHECK_EQ(header_cursor_for_consoles_slot(4), 5);
+        CHECK_EQ(header_cursor_for_consoles_slot(5), 6);
+    }
+
+    // 4. Search OSK seamless vertical entry/exit and row-edge clamping.
+    {
+        const std::vector<int> rows = {10, 10, 10, 10};
+        // Row 0 edge clamping + Up exits to Search capsule.
+        auto r = step_osk_navigation(0, rows, UiAction::Left, true);
+        CHECK(r.outcome == OskNavOutcome::Stay && r.key_focus == 0);
+        r = step_osk_navigation(9, rows, UiAction::Right, true);
+        CHECK(r.outcome == OskNavOutcome::Stay && r.key_focus == 9);
+        r = step_osk_navigation(4, rows, UiAction::Up, true);
+        CHECK(r.outcome == OskNavOutcome::ExitToSearchCapsule);
+
+        // Bottom row Down exits to result #1 when results exist; clamps when empty.
+        r = step_osk_navigation(33, rows, UiAction::Down, true);
+        CHECK(r.outcome == OskNavOutcome::ExitToFirstResult);
+        r = step_osk_navigation(33, rows, UiAction::Down, false);
+        CHECK(r.outcome == OskNavOutcome::Stay && r.key_focus == 33);
+
+        // Row 1 Left/Right stays clamped on row 1.
+        r = step_osk_navigation(10, rows, UiAction::Left, true);
+        CHECK(r.outcome == OskNavOutcome::Stay && r.key_focus == 10);
+        r = step_osk_navigation(19, rows, UiAction::Right, true);
+        CHECK(r.outcome == OskNavOutcome::Stay && r.key_focus == 19);
+    }
 }
 
 int main() {
     test_library_grid_layout();
+    test_spatial_navigation();
     test_social_enrichment();
     test_background_work_policy();
     test_background_write_admission_interleaving();

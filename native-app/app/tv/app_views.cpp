@@ -118,15 +118,6 @@ int App::first_row_in_group_locked(int g) const {
     return -1;
 }
 
-int App::next_setting_group_locked(int from, int dir) const {
-    for (int step = 1; step <= screens::kSettingCategories; step++) {
-        const int g = ((from + dir * step) % screens::kSettingCategories + screens::kSettingCategories) %
-                      screens::kSettingCategories;
-        if (first_row_in_group_locked(g) >= 0) return g;
-    }
-    return std::clamp(from, 0, screens::kSettingCategories - 1);
-}
-
 void App::sync_settings_selection_locked() {
     if (settings_rows_.empty()) {
         settings_category_ = 0;
@@ -343,6 +334,7 @@ void App::open_guide_overlay_locked() {
     shell_.guide_tab = screens::guide_tab::kPrimary;
     shell_.social.scroll = 0;
     shell_.social.tab_bar_focused = false;
+    guide_dock_focus_ = 0;
     shell_.overlay_focus = shell_.has_last_played ? screens::guide_focus::kLastPlayed
                                                  : screens::guide_focus::kHome;
     shell_.header_focused = false;
@@ -417,6 +409,7 @@ void App::open_settings_locked() {
     settings_focus_ = 0;
     settings_category_ = settings_rows_.empty() ? 0 : settings_rows_[0].group;
     settings_category_focus_ = false;
+    settings_editing_ = false;
     settings_confirm_action_ = 0;
     settings_dialog_focus_ = 1;
     shell_.header_focused = false;
@@ -431,6 +424,7 @@ void App::close_settings_locked() {
                   : Screen::Home;
     settings_confirm_action_ = 0;
     settings_dialog_focus_ = 1;
+    settings_editing_ = false;
     close_update_dialog_locked();
     shell_.confirm = screens::kConfirmNone;
     shell_.overlay = screens::Overlay::None;

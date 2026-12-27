@@ -13,6 +13,8 @@
     {"wait_state": {"focus.id": "setting:check_for_updates"}},
     {"checkpoint": "01-settings-update-row"},
     {"act": "back"},
+    {"wait_state": {"screen": "settings", "focus.id": "category:account"}},
+    {"act": "back"},
     {"wait_screen": "home"},
     {"wait_idle": true}
   ]

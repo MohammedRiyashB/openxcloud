@@ -546,6 +546,25 @@ static void test_detail_and_launch_guards() {
     CHECK_EQ(pf.focus, 2);  // Close (X) button focusable via Up
     pf.move_focus(1);
     CHECK_EQ(pf.focus, 0);
+    // 2D axis separation: Right from 0 or 1 -> Close (2); Left from 2 -> Continue (0); edges clamp.
+    pf.move_focus_2d(-1, 0);
+    CHECK_EQ(pf.focus, 0);
+    pf.move_focus_2d(1, 0);
+    CHECK_EQ(pf.focus, 2);
+    pf.move_focus_2d(0, -1);
+    CHECK_EQ(pf.focus, 2);
+    pf.move_focus_2d(-1, 0);
+    CHECK_EQ(pf.focus, 0);
+    pf.move_focus_2d(0, 1);
+    CHECK_EQ(pf.focus, 1);
+    pf.move_focus_2d(0, 1);
+    CHECK_EQ(pf.focus, 1);
+    pf.move_focus_2d(-1, 0);
+    CHECK_EQ(pf.focus, 1);
+    pf.move_focus_2d(1, 0);
+    CHECK_EQ(pf.focus, 2);
+    pf.move_focus_2d(0, 1);
+    CHECK_EQ(pf.focus, 0);
     CHECK(!pf.on_pad_activity(false));
     CHECK(pf.open);
     CHECK(pf.on_pad_activity(true));
@@ -680,6 +699,79 @@ static void test_detail_and_launch_guards() {
         auto cancel_remote = evaluate_launch_progress(true, "Cancelling\xE2\x80\xA6", "", "");
         CHECK(cancel_remote.is_cancelling);
         CHECK(cancel_remote.progress > 0.0f);
+
+        // Monotonic LaunchProgressTracker across full Cloud launch (including pre-queue,
+        // Starting cloud session, server queue retry, Provisioning, unmatched intermediate text,
+        // Connecting stream, Negotiating, Session ready) must NEVER regress.
+        LaunchProgressTracker tracker;
+        const std::pair<const char *, const char *> cloud_seq[] = {
+            {"Finding a cloud console", ""},
+            {"Starting cloud session", ""},
+            {"Waiting in queue\xE2\x80\xA6", "Estimated wait: ~2 min"},
+            {"Starting cloud session", ""},
+            {"Waiting for a cloud server", ""},
+            {"Provisioning your cloud session", ""},
+            {"Waiting for video", ""},
+            {"Connecting stream", "Connecting to session"},
+            {"Negotiating", ""},
+            {"Connecting stream", "Session ready"},
+            {"Cancelling\xE2\x80\xA6", ""},
+        };
+        float prev_p = 0.0f;
+        double sim_t = 1.0;
+        for (const auto &step : cloud_seq) {
+            const auto raw = evaluate_launch_progress(false, step.first, step.second, "");
+            for (int f = 0; f < 6; ++f) {
+                sim_t += 0.1;
+                const float cur_p = tracker.sample(raw, sim_t, true);
+                CHECK(cur_p >= prev_p);
+                prev_p = cur_p;
+            }
+        }
+        CHECK(prev_p >= 0.85f);
+
+        // Resetting starts a fresh launch session cleanly at stage 1.
+        tracker.reset();
+        const float fresh_p =
+            tracker.sample(evaluate_launch_progress(false, "Finding a cloud console", "", ""), 20.0, true);
+        CHECK(fresh_p > 0.15f && fresh_p < 0.17f);
+
+        // Remote Play full sequence is also strictly monotonic.
+        tracker.reset();
+        const std::pair<const char *, const char *> remote_seq[] = {
+            {"Waking console", ""},
+            {"Connecting to your Xbox", ""},
+            {"Unmatched intermediate", ""},
+            {"Connecting to session", ""},
+            {"Session ready", ""},
+        };
+        prev_p = 0.0f;
+        for (const auto &step : remote_seq) {
+            const auto raw = evaluate_launch_progress(true, step.first, step.second, "");
+            for (int f = 0; f < 6; ++f) {
+                sim_t += 0.1;
+                const float cur_p = tracker.sample(raw, sim_t, true);
+                CHECK(cur_p >= prev_p);
+                prev_p = cur_p;
+            }
+        }
+        CHECK(prev_p >= 0.88f);
+
+        // Non-launch indeterminate Busy sweep moves strictly left-to-right (zero ping-pong).
+        float prev_end = -1.0f;
+        int wraps = 0;
+        for (int i = 0; i < 60; ++i) {
+            const auto seg = evaluate_indeterminate_sweep(static_cast<double>(i) * 0.05, true);
+            CHECK(seg.start >= 0.0f && seg.end <= 1.0f && seg.start <= seg.end);
+            if (prev_end >= 0.0f && seg.end < prev_end) {
+                CHECK(prev_end > 0.95f && seg.start < 0.05f);  // clean wrap only at right edge
+                wraps++;
+            }
+            prev_end = seg.end;
+        }
+        CHECK(wraps >= 1);
+        const auto static_seg = evaluate_indeterminate_sweep(1.2, false);
+        CHECK(static_seg.end > static_seg.start && static_seg.start >= 0.0f && static_seg.end <= 1.0f);
     }
 
     // Regression: pad-lost overlay never leaves drew_transparent_ false (no 0ms polling spin),

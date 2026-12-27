@@ -123,9 +123,10 @@ public:
     void vertical_gradient_rounded(int x, int y, int w, int h, int radius, Color top, Color bottom);
     // Dark diagonal shimmer loading skeleton surface (#FFFFFF1A -> #FFFFFF3A).
     void shimmer_rect(int x, int y, int w, int h, int radius, float phase, Color mask_bg = {6, 7, 9, 255});
-    // Rounded progress bar & pure-white comet-glow provisioning progress bar.
+    // Rounded progress bar, determinate comet-glow bar, and one-way indeterminate sweep bar.
     void progress_bar(int x, int y, int w, int h, float progress01, Color track, Color fill);
     void comet_progress_bar(int x, int y, int w, int h, float progress01);
+    void indeterminate_comet_bar(int x, int y, int w, int h, float start01, float end01);
     // Small corner masks matching rounded radii: covers the square corners outside r with bg.
     void mask_corners(int x, int y, int w, int h, int r, Color bg);
     // Punches a transparent hole through the current UI backbuffer (for hardware video PiP).

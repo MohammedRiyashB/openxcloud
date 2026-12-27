@@ -278,6 +278,8 @@ void App::clear_account_state_locked() {
     settings_focus_ = 0;
     settings_category_ = 0;
     settings_category_focus_ = false;
+    settings_editing_ = false;
+    guide_dock_focus_ = 0;
     settings_confirm_action_ = 0;
     close_update_dialog_locked();
     pair_return_screen_ = Screen::Home;
@@ -371,6 +373,8 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
         settings_focus_ = 0;
         settings_category_ = 0;
         settings_category_focus_ = false;
+        settings_editing_ = false;
+        guide_dock_focus_ = 0;
         refresh_settings_rows();
         sync_settings_selection_locked();
         last_refresh_ms_ = clock_.monotonic_ms();
@@ -1205,7 +1209,7 @@ void App::job_connect_cloud(const Game &t) {
     }
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (busy_meta_.queue_detail.empty()) busy_title_ = "Connecting stream";
+        if (busy_meta_.queue_detail.empty()) busy_title_ = "Starting cloud session";
     }
     stream_adapter_.set_options(opts);
     stream_adapter_.set_rumble_callback([this](int index, const RumbleState &rumble) {

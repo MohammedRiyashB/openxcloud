@@ -8,6 +8,36 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Changed
+
+- Spatial 2D TV remote and controller navigation across all shell screens:
+  - Settings now uses a two-state Xbox/PlayStation model: `Left` from any row moves straight to
+    the left category sidebar, `Right` on action or unfocused rows never accidentally triggers
+    actions, `Confirm` flips boolean toggles immediately and toggles inline edit mode (with
+    active slider/arrow highlight) on multi-value and slider rows, `Up` on row 0 stays clamped,
+    `Back` unwinds edit mode -> category sidebar -> close, and `LB`/`RB` switches categories
+    directly while pointer clicks continue to activate or cycle rows without entering edit mode.
+  - Guide drawer separates vertical list navigation from the bottom 4-icon horizontal dock
+    (`Left`/`Right` clamped on dock, `Up` returns to `Search`, `Down` from `Search` enters the
+    dock, `Right` on vertical lists closes Guide, `Up` from `Profile` enters the tab bar, `Down`
+    from the tab bar enters the first list item, and `LB`/`RB` switches Guide tabs).
+  - Top shell navigation adds instant `LB`/`RB` switching across `Home`, `Library`, `Search`,
+    and `Consoles` from any shell screen (including inside Library's grid, filters, and Search
+    keyboard) plus spatially aligned `Up` transitions into the top header bar.
+  - Library and Search 6-column grids now clamp `Left`/`Right` strictly at row edges, the
+    Search on-screen keyboard exits cleanly on `Up` (back to the search capsule) and `Down` (to
+    the first search result), and the Controller Preflight modal separates vertical (`1 -> 0 ->
+    X`) and horizontal (`0/1 -> X`, `X -> 0`) axes.
+
+### Fixed
+
+- Cloud and Remote Play launch progress bar no longer jumps backwards on intermediate or
+  reordered status updates: `evaluate_launch_progress()` orders `"Starting cloud session"`
+  ahead of queue/provisioning stages, `job_connect_cloud()` no longer emits a premature
+  `"Connecting stream"` before session creation, a per-session monotonic high-water tracker
+  smoothly interpolates progress without regressing, and the non-launch Busy screen replaces
+  the sine-wave ping-pong bar with a clean one-directional left-to-right comet sweep.
+
 ## [1.0.2] - 2026-12-27
 
 ### Fixed

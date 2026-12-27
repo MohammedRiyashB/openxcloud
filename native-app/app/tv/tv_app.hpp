@@ -54,6 +54,7 @@
 #include "core/application/frame_policy.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
+#include "core/application/spatial_navigation.hpp"
 #include "core/application/preview_identity.hpp"
 #include "core/application/remote_pad.hpp"
 #include "core/application/session_use_case.hpp"
@@ -200,7 +201,6 @@ private:
     static void apply_meta_to_tile(screens::TitleTile &tile, const TitleMeta &m);
     const Game *find_game_by_id_locked(const std::string &id) const;
     int first_row_in_group_locked(int g) const;
-    int next_setting_group_locked(int from, int dir) const;
     void sync_settings_selection_locked();
     void refresh_shell_locked();
     void normalize_shell_focus_locked();
@@ -219,7 +219,6 @@ private:
     void close_settings_locked();
     void toggle_library_facet_locked(int facet);
     void clear_library_query_locked();
-    bool guide_focus_ok_locked(int f) const;
     void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
     void activate_guide_locked(int f, std::unique_lock<std::mutex> &lock);
     void activate_profile_locked(int row, std::unique_lock<std::mutex> &lock);
@@ -231,7 +230,7 @@ private:
     void wake_ui_controller();
     bool shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool shell_header_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
-    void focus_header_from_content_locked(int dir, int from_cursor);
+    void switch_top_shell_section_locked(int dir);
     void home_key(UiAction k);
     void library_key(UiAction k);
     void consoles_key(UiAction k);
@@ -272,6 +271,7 @@ private:
     void poll_browser_launch();
     void maybe_auto_update_check();
     void activate_update_dialog_locked(std::unique_lock<std::mutex> &lock);
+    void activate_settings_action_locked(std::unique_lock<std::mutex> &lock);
     void settings_key(UiAction k);
     void settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     std::vector<std::string> connected_pad_names();
@@ -439,6 +439,8 @@ private:
     Screen pair_return_screen_ = Screen::Home;
     int settings_category_ = 0;
     bool settings_category_focus_ = false;
+    bool settings_editing_ = false;
+    int guide_dock_focus_ = 0;
     int settings_confirm_action_ = 0;
     int settings_dialog_focus_ = 1;
     std::vector<screens::SettingRow> settings_rows_;
@@ -487,6 +489,7 @@ private:
     bool drawn_pad_lost_ = false;
     uint32_t drawn_pad_lost_pointer_revision_ = 0;
     ui::BusyLaunchMeta busy_meta_;
+    ui::LaunchProgressTracker launch_progress_;
     std::atomic<int> rumble_atomic_{1};
     std::atomic<uint16_t> last_pad_buttons_{0};
     std::atomic<uint16_t> last_pad_pressed_buttons_{0};

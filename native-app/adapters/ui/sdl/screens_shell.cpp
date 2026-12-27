@@ -468,7 +468,8 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     const int fw = 96, fh = 64, fy = py + ph - 92;
     for (int i = 0; i < 4; i++) {
         const int fx = px + 36 + i * 116;
-        const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == bars[i].focus;
+        const bool f = sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused &&
+                       sh.overlay_focus == bars[i].focus;
         const bool hov = ui.hover(bars[i].hit_id, fx, fy, fw, fh);
         const bool danger = bars[i].focus == guide_focus::kSignOut || bars[i].focus == guide_focus::kQuit;
         ui.rounded(fx, fy, fw, fh, kRadiusIcon,

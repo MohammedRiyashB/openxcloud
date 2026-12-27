@@ -36,6 +36,7 @@ void App::job_refresh_bt() {
         return;
     }
     int total = 1 + static_cast<int>(paired.size()) + static_cast<int>(pair_state_.devices.size());
+    pair_state_.can_pair = true;
     pair_state_.focus = std::clamp(pair_state_.focus, 0, std::max(0, total - 1));
     pair_state_.status = paired.empty() ? "No paired controllers found. Scan to add one."
                                         : "LEFT / RIGHT chooses Connect, Disconnect or Unpair.";

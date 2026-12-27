@@ -30,4 +30,26 @@ std::string format_android_release(const AndroidDeviceInfo &info) {
     return std::string(info.is_tv ? "Android TV API " : "Android API ") + std::to_string(api);
 }
 
+std::vector<AndroidEglAttempt> android_egl_attempts() {
+    return {
+        {"rgba8888-transparent", 8, 8, 8, 8, 0, 0, 2, 0, true, false},
+        {"rgba8888-opaque", 8, 8, 8, 8, 0, 0, 2, 0, false, false},
+        {"rgb888", 8, 8, 8, 0, 0, 0, 2, 0, false, false},
+        {"sdl-default", 0, 0, 0, 0, 0, 0, 2, 0, false, true},
+    };
+}
+
+AndroidStartupHints android_startup_hints(int api_level) {
+    AndroidStartupHints hints;
+    hints.tv_remote_as_joystick = "0";
+    hints.accelerometer_as_joystick = "0";
+    hints.joystick_hidapi = "0";
+    if (api_level >= 30) {
+        hints.audio_driver = "android,aaudio,openslES";
+    } else {
+        hints.audio_driver = "";
+    }
+    return hints;
+}
+
 }  // namespace xs::android

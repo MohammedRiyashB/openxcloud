@@ -102,11 +102,13 @@ toolchain="$ndk/build/cmake/android.toolchain.cmake"
 strip_bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 platform_jar=${ANDROID_PLATFORM_JAR:-${ANDROID_HOME}/platforms/android-36/android.jar}
 font=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+font_bold=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 ca_bundle=/etc/ssl/certs/ca-certificates.crt
+sdl_java_patch="$here/android/patches/sdl2-android-java.patch"
 tp="$here/third_party"
 jobs=$(nproc 2>/dev/null || echo 4)
 
-for req in "$toolchain" "$platform_jar" "$font" "$ca_bundle"; do
+for req in "$toolchain" "$platform_jar" "$font" "$font_bold" "$ca_bundle" "$sdl_java_patch"; do
     if [[ ! -f $req ]]; then
         echo "Missing required build file: $req" >&2
         exit 1
@@ -202,6 +204,7 @@ package_variant() {
 
     cp "$here/android/app/src/main/assets/logo.png" "$stage/assets/logo.png"
     cp "$font" "$stage/assets/fonts/DejaVuSans.ttf"
+    cp "$font_bold" "$stage/assets/fonts/DejaVuSans-Bold.ttf"
     cp "$ca_bundle" "$stage/assets/ca-certificates.crt"
     cp "$here/THIRD_PARTY_NOTICES.md" "$stage/assets/THIRD_PARTY_NOTICES.md"
     cp "$here"/licenses/* "$stage/assets/licenses/"
@@ -244,8 +247,13 @@ public final class BuildConfig {
 }
 EOF
 
+    # Stage a clean copy of SDL2 Java glue and apply Android 14+/TV patches without mutating third_party/.
+    mkdir -p "$stage/sdl_java/org/libsdl/app"
+    cp "$tp/sdl2/android-project/app/src/main/java/org/libsdl/app/"*.java "$stage/sdl_java/org/libsdl/app/"
+    patch -p1 --batch --forward -d "$stage/sdl_java" < "$sdl_java_patch"
+
     mapfile -t java_sources < <(
-        find "$tp/sdl2/android-project/app/src/main/java/org/libsdl/app" \
+        find "$stage/sdl_java/org/libsdl/app" \
              "$here/android/app/src/main/java" \
              "$stage/gen_java" \
              -name '*.java' | sort

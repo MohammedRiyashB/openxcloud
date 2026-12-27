@@ -300,16 +300,35 @@ int main(int argc, char *argv[]) {
         LOGW("main", "Bundled CA store missing; using system default");
     }
 
+    const AndroidStartupHints hints = android_startup_hints(platform_port.device_info().api_level);
+    SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, hints.tv_remote_as_joystick);
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, hints.accelerometer_as_joystick);
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, hints.joystick_hidapi);
+    if (hints.audio_driver && hints.audio_driver[0] != '\0') {
+        SDL_SetHint(SDL_HINT_AUDIODRIVER, hints.audio_driver);
+    }
+
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        const std::string reason = std::string("Video initialization failed: ") + SDL_GetError();
         LOGE("main", "SDL_Init failed: %s", SDL_GetError());
+        jni::report_startup_failure(reason);
         install_posix_log();
         log_sink->stop();
         return 1;
     }
 
+    // Initialize SDL audio once so BootChimePlayer and streaming reuse it without subsystem
+    // init/quit thrashing against SDLAudioManager.AudioDeviceCallback.
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        LOGW("audio", "Initial SDL_INIT_AUDIO unavailable (continuing muted): %s", SDL_GetError());
+    }
+
     AndroidWindow window;
-    if (!window.open({1920, 1080, true})) {
-        LOGE("main", "Unable to open Android SDL window");
+    const auto win_res = window.open({1920, 1080, true});
+    if (!win_res) {
+        const std::string reason = "Display initialization failed: " + win_res.error().message_key;
+        LOGE("main", "Unable to open Android SDL window: %s", win_res.error().message_key.c_str());
+        jni::report_startup_failure(reason);
         SDL_Quit();
         install_posix_log();
         log_sink->stop();
@@ -348,7 +367,9 @@ int main(int argc, char *argv[]) {
             ui = std::make_unique<ui::Ui>(window.renderer(),
                                           std::vector<std::string>{files_dir + "/fonts", "/system/fonts"});
         } catch (const std::exception &e) {
+            const std::string reason = std::string("UI initialization failed: ") + e.what();
             LOGE("main", "UI font load failed: %s", e.what());
+            jni::report_startup_failure(reason);
             ret = 1;
         }
 

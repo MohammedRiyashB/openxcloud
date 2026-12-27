@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "android/adapters/android_platform_info.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs::android {
@@ -18,31 +19,56 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
     // virtual controls and shell tap/swipe navigation.
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
-    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
 
     const Uint32 flags = (config.fullscreen ? SDL_WINDOW_FULLSCREEN : 0) | SDL_WINDOW_OPENGL;
-    window_ = SDL_CreateWindow("OpenXCloud", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, config.width,
-                               config.height, flags);
-    if (!window_) {
-        const std::string err = std::string("SDL_CreateWindow: ") + SDL_GetError();
-        LOGE("main", "%s", err.c_str());
-        return Result<void>::failure({"window.open", err});
+    const auto attempts = android_egl_attempts();
+    std::string last_err = "no Android EGL attempts configured";
+    const char *selected_tier = "unknown";
+
+    for (const auto &attempt : attempts) {
+        if (attempt.reset_attributes) {
+            SDL_GL_ResetAttributes();
+        } else {
+            SDL_GL_SetAttribute(SDL_GL_RED_SIZE, attempt.red_size);
+            SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, attempt.green_size);
+            SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, attempt.blue_size);
+            SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, attempt.alpha_size);
+        }
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, attempt.gles_major);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, attempt.gles_minor);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, attempt.depth_size);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, attempt.stencil_size);
+        SDL_SetHint(SDL_HINT_VIDEO_EGL_ALLOW_TRANSPARENCY, attempt.allow_transparency ? "1" : "0");
+
+        window_ = SDL_CreateWindow("OpenXCloud", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, config.width,
+                                   config.height, flags);
+        if (!window_) {
+            last_err = std::string("SDL_CreateWindow [") + attempt.label + "]: " + SDL_GetError();
+            LOGW("main", "%s", last_err.c_str());
+            continue;
+        }
+        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!renderer_) {
+            renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
+        }
+        if (!renderer_) {
+            renderer_ = SDL_CreateRenderer(window_, -1, 0);
+        }
+        if (!renderer_) {
+            last_err = std::string("SDL_CreateRenderer [") + attempt.label + "]: " + SDL_GetError();
+            LOGW("main", "%s", last_err.c_str());
+            close();
+            continue;
+        }
+        selected_tier = attempt.label;
+        break;
     }
-    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!renderer_) {
-        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
-    }
-    if (!renderer_) {
-        renderer_ = SDL_CreateRenderer(window_, -1, 0);
-    }
-    if (!renderer_) {
-        const std::string err = std::string("SDL_CreateRenderer: ") + SDL_GetError();
-        LOGE("main", "%s", err.c_str());
+
+    if (!window_ || !renderer_) {
+        LOGE("main", "All Android EGL tiers failed: %s", last_err.c_str());
         close();
-        return Result<void>::failure({"window.open", err});
+        return Result<void>::failure({"window.open", last_err});
     }
     SDL_RenderSetLogicalSize(renderer_, 1920, 1080);
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
@@ -52,8 +78,8 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
     int out_w = 0, out_h = 0, win_w = 0, win_h = 0;
     SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
     SDL_GetWindowSize(window_, &win_w, &win_h);
-    LOGI("main", "Android renderer %s, output %dx%d, window %dx%d", info.name ? info.name : "?", out_w, out_h,
-         win_w, win_h);
+    LOGI("main", "Android renderer %s (tier=%s), output %dx%d, window %dx%d",
+         info.name ? info.name : "?", selected_tier, out_w, out_h, win_w, win_h);
     return Result<void>{};
 }
 

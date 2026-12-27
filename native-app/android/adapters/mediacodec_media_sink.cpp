@@ -67,8 +67,12 @@ void MediaCodecMediaSink::set_video_info(int width, int height, int fps) {
         if (height > 0) video_height_ = height;
         if (fps > 0) video_fps_ = fps;
     }
-    std::lock_guard<std::mutex> lock(policy_mutex_);
-    policy_.set_video_info(width, height, fps);
+    {
+        std::lock_guard<std::mutex> lock(policy_mutex_);
+        policy_.set_video_info(width, height, fps);
+    }
+    // Activate the hardware video SurfaceView only when a stream starts so boot stays single-surface.
+    jni::set_video_visible(true);
 }
 
 bool MediaCodecMediaSink::supports_video_resolution(int width, int height) const {
@@ -111,7 +115,10 @@ void MediaCodecMediaSink::set_background(bool bg) {
     }
 }
 
-void MediaCodecMediaSink::set_display_area(int x, int y, int w, int h) { jni::set_video_rect(x, y, w, h); }
+void MediaCodecMediaSink::set_display_area(int x, int y, int w, int h) {
+    jni::set_video_visible(true);
+    jni::set_video_rect(x, y, w, h);
+}
 
 void MediaCodecMediaSink::set_aspect_ratio(int mode) {
     const int clamped = (mode == static_cast<int>(VideoAspectMode::Stretch)) ? 1 : 0;
@@ -191,6 +198,7 @@ void MediaCodecMediaSink::close() {
     video_feed_timing_.reset();
     audio_feed_timing_.reset();
     audio_buffer_query_timing_.reset();
+    jni::set_video_visible(false);
     jni::set_video_rect(0, 0, 1920, 1080);
 }
 
@@ -425,7 +433,7 @@ bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool k
 
 bool MediaCodecMediaSink::ensure_audio_open_locked() {
     if (audio_dev_ != 0) return true;
-    if (!audio_subsystem_init_) {
+    if (!audio_subsystem_init_ && (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
             LOGW("audio", "SDL_INIT_AUDIO failed: %s", SDL_GetError());
             return false;
@@ -438,7 +446,7 @@ bool MediaCodecMediaSink::ensure_audio_open_locked() {
     want.channels = ports::AudioDecoderPort::kChannels;
     want.samples = 480;  // 10 ms at 48 kHz
     SDL_AudioSpec have{};
-    audio_dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    audio_dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
     if (audio_dev_ == 0) {
         LOGW("audio", "SDL_OpenAudioDevice failed: %s", SDL_GetError());
         return false;

@@ -1,8 +1,11 @@
 package io.github.batjeciftci.openxcloud;
 
+import android.app.AlertDialog;
 import android.app.UiModeManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
@@ -55,6 +58,8 @@ public class OpenXCloudActivity extends SDLActivity {
     private int mVideoLogicalH = 1080;
     private int mVideoAspectMode = 0; // 0 = Fit (16:9), 1 = Stretch
     private volatile boolean mDebugDiagnosticsRequested = false;
+    private volatile boolean mShowingStartupFailure = false;
+    private AlertDialog mStartupFailureDialog = null;
 
     private static native void nativeSetVideoSurface(Surface surface);
 
@@ -81,6 +86,9 @@ public class OpenXCloudActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
         updateDebugFlagFromIntent(getIntent());
+        if (isTv()) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        }
         extractBundledAssets();
         super.onCreate(savedInstanceState);
 
@@ -99,6 +107,8 @@ public class OpenXCloudActivity extends SDLActivity {
         mVideoSurface = new SurfaceView(this);
         mVideoSurface.setFocusable(false);
         mVideoSurface.setFocusableInTouchMode(false);
+        // Keep the video overlay SurfaceView GONE until a stream starts so boot uses a single SurfaceView.
+        mVideoSurface.setVisibility(View.GONE);
         mVideoSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
@@ -176,7 +186,31 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        if (isTv()) {
+            return;
+        }
+        super.setOrientationBis(w, h, resizable, hint);
+    }
+
+    @Override
+    public void finish() {
+        if (mShowingStartupFailure) {
+            return;
+        }
+        super.finish();
+    }
+
+    @Override
     protected void onDestroy() {
+        mShowingStartupFailure = false;
+        if (mStartupFailureDialog != null) {
+            try {
+                mStartupFailureDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            mStartupFailureDialog = null;
+        }
         if (mLayout != null && mLayoutChangeListener != null) {
             mLayout.removeOnLayoutChangeListener(mLayoutChangeListener);
             mLayoutChangeListener = null;
@@ -223,6 +257,7 @@ public class OpenXCloudActivity extends SDLActivity {
         String[] assets = new String[] {
             "ca-certificates.crt",
             "fonts/DejaVuSans.ttf",
+            "fonts/DejaVuSans-Bold.ttf",
             "logo.png"
         };
 
@@ -395,6 +430,24 @@ public class OpenXCloudActivity extends SDLActivity {
         return act != null && act.mDebugDiagnosticsRequested;
     }
 
+    public static void setVideoVisible(final boolean visible) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (act.mVideoSurface == null) return;
+                int target = visible ? View.VISIBLE : View.GONE;
+                if (act.mVideoSurface.getVisibility() != target) {
+                    act.mVideoSurface.setVisibility(target);
+                }
+                if (visible) {
+                    act.applyVideoSurfaceLayout();
+                }
+            }
+        });
+    }
+
     public static void setVideoAspectMode(final int mode) {
         final OpenXCloudActivity act = sInstance;
         if (act == null) return;
@@ -420,6 +473,59 @@ public class OpenXCloudActivity extends SDLActivity {
                 act.mVideoLogicalW = logicalW;
                 act.mVideoLogicalH = logicalH;
                 act.applyVideoSurfaceLayout();
+            }
+        });
+    }
+
+    public static void reportStartupFailure(final String reason) {
+        final String summary = (reason != null && !reason.trim().isEmpty())
+                ? reason.trim()
+                : "Startup initialization failed.";
+        Log.e(TAG, "Fatal startup failure: " + summary);
+        final OpenXCloudActivity act = sInstance;
+        if (act == null || act.mDebugDiagnosticsRequested || act.isFinishing() || act.isDestroyed()) {
+            return;
+        }
+        act.mShowingStartupFailure = true;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (act.isFinishing() || act.isDestroyed()) {
+                    act.mShowingStartupFailure = false;
+                    return;
+                }
+                try {
+                    AlertDialog dialog = new AlertDialog.Builder(act)
+                            .setTitle("OpenXCloud")
+                            .setMessage("OpenXCloud could not start:\n\n" + summary)
+                            .setCancelable(true)
+                            .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int which) {
+                                    d.dismiss();
+                                }
+                            })
+                            .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                                @Override
+                                public void onDismiss(DialogInterface d) {
+                                    act.mStartupFailureDialog = null;
+                                    act.mShowingStartupFailure = false;
+                                    if (!act.isFinishing()) {
+                                        act.finish();
+                                    }
+                                }
+                            })
+                            .create();
+                    act.mStartupFailureDialog = dialog;
+                    dialog.show();
+                } catch (Exception e) {
+                    Log.e(TAG, "Unable to show startup failure dialog: " + e.getMessage());
+                    act.mStartupFailureDialog = null;
+                    act.mShowingStartupFailure = false;
+                    if (!act.isFinishing()) {
+                        act.finish();
+                    }
+                }
             }
         });
     }

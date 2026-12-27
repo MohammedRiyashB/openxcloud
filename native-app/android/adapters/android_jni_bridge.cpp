@@ -186,6 +186,20 @@ void set_video_surface_callback(std::function<void(bool ready, uint64_t generati
     if (ready && copy) copy(true, gen);
 }
 
+void set_video_visible(bool visible) {
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = env->GetStaticMethodID(cls, "setVideoVisible", "(Z)V");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    env->CallStaticVoidMethod(cls, mid, visible ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
 void set_video_rect(int x, int y, int w, int h) {
     ScopedJniEnv scoped;
     JNIEnv *env = scoped.get();
@@ -212,6 +226,26 @@ void set_video_aspect_mode(int mode) {
         return;
     }
     env->CallStaticVoidMethod(cls, mid, static_cast<jint>(mode));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void report_startup_failure(const std::string &reason) {
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = env->GetStaticMethodID(cls, "reportStartupFailure", "(Ljava/lang/String;)V");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    jstring jreason = env->NewStringUTF(reason.c_str());
+    if (!jreason) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    env->CallStaticVoidMethod(cls, mid, jreason);
+    env->DeleteLocalRef(jreason);
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 

@@ -14,6 +14,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   update, and two-button error modals (Quit app, Sign out, Remove account, Restore defaults,
   Unpair controller, End session, Restart Xbox, Update available/error, and two-button Error
   screens), while keeping Left and Right toggling for remote muscle memory.
+- Hardened Android and Android TV startup against immediate logo-screen exits on MediaTek/Google TV hardware: added a 4-tier GLES2 EGL fallback ladder (`depth=0, stencil=0`), deferred the hardware video `SurfaceView` (`View.GONE`) until streaming starts, and added a diagnostic startup failure dialog on interactive fatal init errors.
+- Guarded TrueType font header/table bounds and caught optional font load failures in `Ui::Ui()`, and bundled `DejaVuSans-Bold.ttf` in Android APKs so corrupt or incompatible OEM fonts in `/system/fonts` cannot abort startup.
+- Preferred the Android `AudioTrack` SDL audio driver ahead of deprecated OpenSL ES on API 30+, allowed HAL period-size changes (`SDL_AUDIO_ALLOW_SAMPLES_CHANGE`), initialized SDL audio once to prevent `AudioDeviceCallback` subsystem thrashing, and guarded `SDLAudioManager` against uncaught `AudioTrack` exceptions.
+- Patched SDL2 Android Java glue (`HIDDeviceManager` API 33+ broadcast receiver flags under `targetSdk 36`, `SDLControllerManager` null guards and mutable motion-range sort copy), disabled TV remote/accelerometer/HIDAPI joystick hints on Android, added `colorMode|layoutDirection|locale` to `android:configChanges`, and made `setOrientationBis()` a no-op on Android TV.
 
 ## [1.4.0] - 2026-12-27
 

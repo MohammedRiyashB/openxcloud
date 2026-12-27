@@ -199,6 +199,7 @@ Response request(const std::string &method, const std::string &url, const Header
         if (!options.allow_native_fallback) {
             curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
             curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+            curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
         }
     }
 

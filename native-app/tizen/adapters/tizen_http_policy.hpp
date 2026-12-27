@@ -87,10 +87,13 @@ inline std::map<std::string, std::string> filter_browser_headers(
 }
 
 // Fall back once from native Tizen sockets/libcurl to direct TV fetch only for transport
-// failures on a real Tizen TV runtime, never on cancellation or response body overflow.
+// failures on a real Tizen TV runtime, never on cancellation, response body overflow, or a
+// request that opted out of native fallback (including BYO mTLS probes and BYO requests).
 inline bool should_fallback_native_curl_to_fetch(long status, std::string_view error, bool overflow,
-                                                 bool cancelled, bool tv_fetch_supported) {
-    if (status != 0 || overflow || cancelled || !tv_fetch_supported) return false;
+                                                 bool cancelled, bool tv_fetch_supported,
+                                                 bool allow_native_fallback = true) {
+    if (status != 0 || overflow || cancelled || !tv_fetch_supported || !allow_native_fallback)
+        return false;
     return !ascii_iequals(error, "cancelled");
 }
 

@@ -209,10 +209,13 @@ Community workflow shared by `u/Ch1zko` (tested on Samsung `UN43DU8000GXZS`, Tiz
 #### Optional: bring your own Samsung TV client certificate
 
 If you already own a compatible Samsung certificate chain for your TV, place these two files
-in the app's private `conf/` directory (the same directory used for `tokens.json`):
+in the app's private `conf/` directory (the same directory used for `tokens.json`) on webOS,
+Android, and Tizen. The desktop host (`xcloud-native-host`) stores tokens in
+`~/.config/xcloud-native/` or the directory containing `$XS_TOKENS`, so place
+`samsung_mtls.pem` and `samsung_mtls.key` directly in that directory on desktop:
 
-- `conf/samsung_mtls.pem`: full 4-certificate PEM chain.
-- `conf/samsung_mtls.key`: matching PEM private key.
+- `samsung_mtls.pem`: full 4-certificate PEM chain.
+- `samsung_mtls.key`: matching PEM private key.
 
 The app never bundles, generates, downloads, or logs certificate or key contents, common
 names, serial numbers, or DUIDs; it only checks that both files are regular, non-empty files

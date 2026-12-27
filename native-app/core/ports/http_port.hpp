@@ -17,8 +17,8 @@ struct HttpRequest {
     HttpHeaders headers;
     std::string body;
     std::function<bool()> cancelled;  // optional abort predicate polled by the HTTP adapter
-    // Opt-in for the system TLS transport (Tizen WebView fetch) or a configured BYO client
-    // certificate on native libcurl; ignored by adapters without either.
+    // Opt-in for a platform TLS transport or a configured client certificate; ignored where
+    // unsupported.
     bool prefer_system_tls = false;
     // Whether the adapter may retry over native TLS when the preferred transport is unavailable.
     bool allow_native_fallback = true;

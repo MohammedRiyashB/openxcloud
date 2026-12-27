@@ -610,6 +610,8 @@ static void test_http_policy() {
     CHECK(should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", true, false, true));
     CHECK(should_fallback_tizen_webview_to_native_curl(0, "timeout", true, false, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(403, "Forbidden", true, false, true));
+    CHECK(!should_fallback_native_curl_to_fetch(0, "SSL connect error", false, false, true, false));
+    CHECK(should_fallback_native_curl_to_fetch(0, "SSL connect error", false, false, true, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, true, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, false, true));
     CHECK(!should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", false, false, true));
@@ -682,13 +684,26 @@ static void test_client_cert_loader() {
     write_text_file(key_path, "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n");
     CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
 
+    // Truncated PEM without a matching END marker is rejected for cert and key.
+    write_text_file(cert_path, "-----BEGIN CERTIFICATE-----\nMIIB\n");
+    write_text_file(key_path, valid_key);
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(cert_path, valid_cert);
+    write_text_file(key_path, "-----BEGIN PRIVATE KEY-----\nMIIE\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+
+    const std::string cert_end = "\n-----END CERTIFICATE-----\n";
     std::string oversized = "-----BEGIN CERTIFICATE-----\n";
-    oversized.append(http::kMaxClientCertFileBytes + 1 - oversized.size(), 'A');
+    oversized.append(http::kMaxClientCertFileBytes, 'A');
+    oversized += cert_end;
     write_text_file(cert_path, oversized);
     write_text_file(key_path, valid_key);
     CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
-    oversized.resize(http::kMaxClientCertFileBytes);
-    write_text_file(cert_path, oversized);
+    std::string at_cap = "-----BEGIN CERTIFICATE-----\n";
+    at_cap.append(http::kMaxClientCertFileBytes - at_cap.size() - cert_end.size(), 'A');
+    at_cap += cert_end;
+    CHECK_EQ(at_cap.size(), http::kMaxClientCertFileBytes);
+    write_text_file(cert_path, at_cap);
     CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Valid);
 
     const std::string outside = dir + ".outside-cert";

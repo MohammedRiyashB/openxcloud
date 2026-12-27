@@ -248,6 +248,7 @@ Response native_curl_request(const std::string &method, const std::string &url, 
         if (!options.allow_native_fallback) {
             curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
             curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+            curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
         }
     }
 
@@ -526,6 +527,7 @@ Response request(const std::string &method, const std::string &url, const Header
     const bool native_sockets = detect_native_tizen_sockets();
     const bool real_tizen_tv = detect_tizen_tv_fetch_fallback();
     const bool byo_client_cert = has_client_cert();
+    const bool use_client_cert = options.prefer_system_tls && byo_client_cert;
     if (tizen::should_prefer_tizen_webview(options.prefer_system_tls, real_tizen_tv,
                                            byo_client_cert, native_sockets)) {
         std::string via;
@@ -600,14 +602,15 @@ Response request(const std::string &method, const std::string &url, const Header
     // BYO mTLS uses the Samsung headers over native libcurl; the clean fallback keeps the
     // non-Samsung fallback_headers.
     const Headers &direct_headers =
-        (options.prefer_system_tls && !byo_client_cert) ? options.fallback_headers : headers;
+        (options.prefer_system_tls && !use_client_cert) ? options.fallback_headers : headers;
     if (native_sockets) {
         bool overflow = false;
         res = native_curl_request(method, url, direct_headers, body, options, &overflow);
         if (res.status == 0 && !res.error.empty()) {
             LOGW("tizen-http", "Native HTTPS %s failed: %.160s", method.c_str(), res.error.c_str());
             if (tizen::should_fallback_native_curl_to_fetch(
-                    res.status, res.error, overflow, is_cancelled(options), real_tizen_tv)) {
+                    res.status, res.error, overflow, is_cancelled(options), real_tizen_tv,
+                    options.allow_native_fallback && !use_client_cert)) {
                 std::string fb_via;
                 Response fb = fetch_bridge_request(method, url, direct_headers, body, options,
                                                    /*direct_tizen_fetch=*/true, &fb_via);

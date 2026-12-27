@@ -104,8 +104,7 @@ int main(int argc, char *argv[]) {
         XboxAuthClient auth_client(auth);
         http::global_init();
         {
-            const http::ClientCertLookup cert =
-                http::load_client_cert_from_dir(token_dir + "/conf");
+            const http::ClientCertLookup cert = http::load_client_cert_from_dir(token_dir);
             if (cert.status == http::ClientCertStatus::Valid) {
                 http::set_client_cert(cert.config);
                 set_samsung_tv_identity(true, "");

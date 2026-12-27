@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <string_view>
 #include <utility>
 
 namespace xs::http {
@@ -61,13 +62,26 @@ ReadStatus read_regular_file_bounded(const std::string &path, std::string *out) 
     return ReadStatus::Ok;
 }
 
+bool has_ordered_pem_markers(const std::string &content, std::string_view begin,
+                             std::string_view end) {
+    const size_t begin_pos = content.find(begin);
+    if (begin_pos == std::string::npos) return false;
+    return content.find(end, begin_pos + begin.size()) != std::string::npos;
+}
+
 bool has_pem_certificate_marker(const std::string &content) {
-    return content.find("-----BEGIN CERTIFICATE-----") != std::string::npos;
+    return has_ordered_pem_markers(content, "-----BEGIN CERTIFICATE-----",
+                                   "-----END CERTIFICATE-----");
 }
 
 bool has_pem_private_key_marker(const std::string &content) {
-    return content.find("-----BEGIN ") != std::string::npos &&
-           content.find("PRIVATE KEY-----") != std::string::npos;
+    const size_t begin = content.find("-----BEGIN ");
+    if (begin == std::string::npos) return false;
+    const size_t begin_key = content.find("PRIVATE KEY-----", begin + 11);
+    if (begin_key == std::string::npos) return false;
+    const size_t end = content.find("-----END ", begin_key + 15);
+    if (end == std::string::npos) return false;
+    return content.find("PRIVATE KEY-----", end + 9) != std::string::npos;
 }
 
 }  // namespace

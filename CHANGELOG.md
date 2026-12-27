@@ -8,6 +8,18 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Samsung Tizen Cloud catalog and Xbox Live auth requests no longer fail on real TVs with
+  opaque transport errors (`http.transport` / `Couldn't reach Xbox Live`): HTTP response
+  body limits are raised from 4 MiB to 16 MiB across native libcurl, Tizen bridge and E2E
+  tooling with transparent libcurl compression (`CURLOPT_ACCEPT_ENCODING`), the Tizen WASM
+  build preallocates an Emscripten pthread pool (`PTHREAD_POOL_SIZE=12`) to prevent nested
+  worker starvation during startup, real Tizen TV transport falls back from native curl
+  failures to direct TV `fetch()` and `XMLHttpRequest` while keeping desktop release gating
+  strict, and both catalog and Xbox Live auth transport failures surface a compact sanitized
+  transport tag and reason (`[tizen:sock=<0|1> via=<path>]`).
+
 ## [1.0.1] - 2026-12-27
 
 ### Fixed

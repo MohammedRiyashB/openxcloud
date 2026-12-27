@@ -1224,7 +1224,7 @@ static void test_http_body_cap() {
     std::string empty;
     CHECK(!http::append_http_body(empty, "123456", 6, 5));
     CHECK(empty.empty());
-    CHECK_EQ(http::kMaxHttpResponseBytes, size_t(4u * 1024u * 1024u));
+    CHECK_EQ(http::kMaxHttpResponseBytes, size_t(16u * 1024u * 1024u));
     CHECK(http::append_http_body(empty, "x", 1));
     CHECK_EQ(empty, std::string("x"));
 }

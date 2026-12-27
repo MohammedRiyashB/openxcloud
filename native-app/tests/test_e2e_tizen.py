@@ -526,15 +526,23 @@ esac
         finally:
             e2e_tizen._PinnedHTTPSConnection = orig_conn_cls
 
-        # Bounded streaming gzip/deflate decompression must reject payloads expanding past 4 MiB.
+        # Bounded streaming gzip/deflate decompression accepts 6 MiB catalogs and rejects payloads past 16 MiB.
+        check(e2e_tizen.MAX_HTTP_RESPONSE_BYTES == 16 * 1024 * 1024,
+              f"expected 16 MiB cap, got {e2e_tizen.MAX_HTTP_RESPONSE_BYTES}")
+        mid_raw = b"B" * (6 * 1024 * 1024)
+        mid_gz = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+        mid_bytes = mid_gz.compress(mid_raw) + mid_gz.flush()
+        check(len(e2e_tizen._decode_content_encoding(mid_bytes, "gzip")) == len(mid_raw),
+              "6 MiB gzip payload should decode cleanly under 16 MiB cap")
+
         bomb_raw = b"A" * (e2e_tizen.MAX_HTTP_RESPONSE_BYTES + 1024)
         bomb_gz = zlib.compressobj(9, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
         bomb_bytes = bomb_gz.compress(bomb_raw) + bomb_gz.flush()
         try:
             e2e_tizen._decode_content_encoding(bomb_bytes, "gzip")
-            check(False, "expected ValueError for gzip expanding past 4 MiB")
+            check(False, "expected ValueError for gzip expanding past 16 MiB")
         except ValueError as exc:
-            check("4 MiB" in str(exc), f"unexpected gzip cap error: {exc}")
+            check("16 MiB" in str(exc), f"unexpected gzip cap error: {exc}")
 
         ok_gz = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
         ok_bytes = ok_gz.compress(b"hello-tizen") + ok_gz.flush()
@@ -785,15 +793,17 @@ esac
             ):
                 gate_probe = (
                     "let fetchCalled = false;\n"
+                    "let xhrCalled = false;\n"
                     "global.location = { search: '' };\n"
                     "global.document = { getElementById: () => null };\n"
                     f"global.window = {window_expr};\n"
                     "global.fetch = () => { fetchCalled = true; return Promise.reject(new Error('must not fetch')); };\n"
+                    "global.XMLHttpRequest = function () { xhrCalled = true; };\n"
                     + platform_js
                     + "\n"
                     "global.window.xcFetchBridge(8, 'GET', 'https://profile.xboxlive.com/test', '{}', null, 5000,\n"
                     "  (status, bytes, err) => {\n"
-                    f"    if (fetchCalled) process.exit({code});\n"
+                    f"    if (fetchCalled || xhrCalled) process.exit({code});\n"
                     "    if (status !== 0 || bytes !== null || err !== 'debug proxy disabled') process.exit(83);\n"
                     "    console.log('TIZEN_TV_FETCH_GATED_OK');\n"
                     "  });\n"
@@ -801,6 +811,103 @@ esac
                 r = subprocess.run([node, "-e", gate_probe], capture_output=True, text=True, timeout=10)
                 check(r.returncode == 0 and "TIZEN_TV_FETCH_GATED_OK" in r.stdout,
                       f"platform.js Tizen fetch gating ({label}) failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+            # 15. Real Tizen TV XMLHttpRequest fallback on fetch() TypeError, 16 MiB cap,
+            # abort via xcFetchAbort, and no fallback after fetch() body overflow.
+            xhr_probe = (
+                "let xhrCalls = 0;\n"
+                "let lastXhr = null;\n"
+                "global.location = { search: '' };\n"
+                "global.document = { getElementById: () => null };\n"
+                "global.window = { tizen: {}, xcTizenIsTvUserAgent: () => true };\n"
+                "let fetchMode = 'typeerror';\n"
+                "global.fetch = () => {\n"
+                "  if (fetchMode === 'typeerror') return Promise.reject(new TypeError('Failed to fetch'));\n"
+                "  if (fetchMode === 'security') {\n"
+                "    const e = new Error('CORS blocked');\n"
+                "    e.name = 'SecurityError';\n"
+                "    return Promise.reject(e);\n"
+                "  }\n"
+                "  return Promise.resolve({\n"
+                "    status: 200,\n"
+                "    headers: { get: (n) => n.toLowerCase() === 'content-length' ? String(16 * 1024 * 1024 + 1) : null },\n"
+                "    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0))\n"
+                "  });\n"
+                "};\n"
+                "let xhrMode = 'ok';\n"
+                "global.XMLHttpRequest = function () {\n"
+                "  xhrCalls++;\n"
+                "  lastXhr = this;\n"
+                "  this.headers = {};\n"
+                "  this.readyState = 0;\n"
+                "  this.status = 0;\n"
+                "  this.aborted = false;\n"
+                "  this.open = (m, u) => { this.method = m; this.url = u; };\n"
+                "  this.setRequestHeader = (k, v) => { this.headers[k] = v; };\n"
+                "  this.getResponseHeader = (k) => (xhrMode === 'oversize' && k.toLowerCase() === 'content-length')\n"
+                "    ? String(16 * 1024 * 1024 + 1) : null;\n"
+                "  this.abort = () => { this.aborted = true; if (this.onabort) this.onabort(); };\n"
+                "  this.send = () => {\n"
+                "    if (xhrMode === 'ok') {\n"
+                "      this.status = 200;\n"
+                "      this.response = new Uint8Array([123, 125]).buffer;\n"
+                "      if (this.onload) this.onload();\n"
+                "    } else if (xhrMode === 'oversize') {\n"
+                "      this.readyState = 2;\n"
+                "      if (this.onreadystatechange) this.onreadystatechange();\n"
+                "    } else if (xhrMode === 'error') {\n"
+                "      if (this.onerror) this.onerror();\n"
+                "    }\n"
+                "  };\n"
+                "};\n"
+                + platform_js
+                + "\n"
+                "global.window.xcFetchBridge(10, 'GET', 'https://uks.core.gssv-play-prod.xboxlive.com/v2/titles',\n"
+                "  JSON.stringify({'X-Gssv-Client': 'XboxComBrowser', 'Authorization': 'Bearer tok'}), null, 5000,\n"
+                "  (status, bytes, err, via) => {\n"
+                "    if (status !== 200 || err || via !== 'fetch->xhr' || !bytes || bytes.length !== 2 || bytes[0] !== 123) process.exit(91);\n"
+                "    if (xhrCalls !== 1 || lastXhr.responseType !== 'arraybuffer') process.exit(92);\n"
+                "    if (lastXhr.headers['X-Gssv-Client'] !== 'XboxComBrowser') process.exit(93);\n"
+                "    xhrMode = 'oversize';\n"
+                "    global.window.xcFetchBridge(11, 'GET', 'https://uks.core.gssv-play-prod.xboxlive.com/v2/titles',\n"
+                "      '{}', null, 5000,\n"
+                "      (st2, b2, e2, v2) => {\n"
+                "        if (st2 !== 0 || b2 !== null || e2 !== 'HTTP response body exceeds 16 MiB limit' || v2 !== 'fetch->xhr') process.exit(94);\n"
+                "        xhrMode = 'hang';\n"
+                "        let abortedDone = false;\n"
+                "        global.window.xcFetchBridge(12, 'GET', 'https://uks.core.gssv-play-prod.xboxlive.com/v2/titles',\n"
+                "          '{}', null, 5000,\n"
+                "          (st3, b3, e3, v3) => {\n"
+                "            abortedDone = true;\n"
+                "            if (st3 !== 0 || b3 !== null || e3 !== 'cancelled' || v3 !== 'fetch->xhr') process.exit(95);\n"
+                "            fetchMode = 'oversize';\n"
+                "            const callsBefore = xhrCalls;\n"
+                "            global.window.xcFetchBridge(13, 'GET', 'https://uks.core.gssv-play-prod.xboxlive.com/v2/titles',\n"
+                "              '{}', null, 5000,\n"
+                "              (st4, b4, e4, v4) => {\n"
+                "                if (st4 !== 0 || b4 !== null || e4 !== 'HTTP response body exceeds 16 MiB limit' || v4 !== 'fetch') process.exit(96);\n"
+                "                if (xhrCalls !== callsBefore) process.exit(97);\n"
+                "                fetchMode = 'security';\n"
+                "                xhrMode = 'error';\n"
+                "                global.window.xcFetchBridge(14, 'POST', 'https://user.auth.xboxlive.com/user/authenticate',\n"
+                "                  '{}', new Uint8Array([123, 125]), 5000,\n"
+                "                  (st5, b5, e5, v5) => {\n"
+                "                    if (st5 !== 0 || b5 !== null || v5 !== 'fetch->xhr') process.exit(99);\n"
+                "                    if (e5 !== 'CORS blocked; XHR network error') process.exit(100);\n"
+                "                    console.log('TIZEN_TV_XHR_FALLBACK_OK');\n"
+                "                  });\n"
+                "              });\n"
+                "          });\n"
+                "        setTimeout(() => {\n"
+                "          global.window.xcFetchAbort(12);\n"
+                "          if (!abortedDone || !lastXhr.aborted) process.exit(98);\n"
+                "        }, 10);\n"
+                "      });\n"
+                "  });\n"
+            )
+            r = subprocess.run([node, "-e", xhr_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "TIZEN_TV_XHR_FALLBACK_OK" in r.stdout,
+                  f"platform.js Tizen XHR fallback check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

@@ -64,17 +64,28 @@ json jwt_claims(const std::string &jwt) {
 }
 
 [[noreturn]] void fail(const std::string &what, const Response &r) {
-    throw std::runtime_error(what + " failed (" + std::to_string(r.status) + "): " +
-                             (r.error.empty() ? r.body.substr(0, 300) : r.error));
+    std::string detail;
+    if (!r.error.empty()) {
+        detail = http::sanitize_transport_error(r.error);
+        if (detail.empty()) detail = "http.transport";
+    } else {
+        detail = r.body.substr(0, 300);
+    }
+    throw std::runtime_error(what + " failed (" + std::to_string(r.status) + "): " + detail);
 }
 
 [[noreturn]] void throw_xsts_failure(const char *what, const Response &r) {
     const json body = r.json_body();
     const uint64_t xerr = parse_xsts_xerr(body);
     const XboxAuthFailure failure = classify_xsts_failure(r.status, body, r.error);
+    std::string message = failure.message;
+    if (r.status == 0 && !r.error.empty()) {
+        const std::string detail = http::sanitize_transport_error(r.error);
+        if (!detail.empty()) message += " (" + detail + ")";
+    }
     LOGW("auth", "%s failed (HTTP %ld, XErr %llu): %s", what, r.status,
          static_cast<unsigned long long>(xerr), failure.code.c_str());
-    throw Auth::AuthError(failure.code, failure.message);
+    throw Auth::AuthError(failure.code, message);
 }
 
 std::string trim_slash(std::string s) {

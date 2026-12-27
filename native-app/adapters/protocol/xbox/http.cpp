@@ -13,7 +13,8 @@ Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &reque
     options.cancelled = request.cancelled;
     Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
-        return Result<ports::HttpResponse>::failure({"http.transport", "http.transport"});
+        return Result<ports::HttpResponse>::failure(
+            {"http.transport", http::format_transport_error(raw.error)});
     return ports::HttpResponse{raw.status, raw.body, raw.error};
 }
 
@@ -131,6 +132,7 @@ Response request(const std::string &method, const std::string &url, const Header
     hdrs = curl_slist_append(hdrs, "Expect:");
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
     if (method == "POST" || !body.empty()) {
@@ -155,7 +157,7 @@ Response request(const std::string &method, const std::string &url, const Header
 
     CURLcode rc = curl_easy_perform(curl);
     if (rc != CURLE_OK) {
-        res.error = sink.overflow ? "HTTP response body exceeds 4 MiB limit" : curl_easy_strerror(rc);
+        res.error = sink.overflow ? "HTTP response body exceeds 16 MiB limit" : curl_easy_strerror(rc);
     } else {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status);
     }

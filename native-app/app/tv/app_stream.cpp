@@ -1030,7 +1030,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     std::string pic;
     const std::string avatar_url = cached_picture_url;
     const auto parallel_started = std::chrono::steady_clock::now();
-    std::thread profile_thread([this, &p, &profile_ok, &profile_error, background_epoch] {
+    auto fetch_profile = [this, &p, &profile_ok, &profile_error, background_epoch] {
         http::CancelScope thread_cancel([this, background_epoch] {
             return startup_background_cancelled(background_epoch);
         });
@@ -1042,9 +1042,8 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         } else {
             profile_error = restored.error();
         }
-    });
-    JoinGuard profile_join(profile_thread);
-    std::thread con_thread([this, &consoles, background_epoch] {
+    };
+    auto fetch_consoles = [this, &consoles, background_epoch] {
         http::CancelScope thread_cancel([this, background_epoch] {
             return startup_background_cancelled(background_epoch);
         });
@@ -1056,9 +1055,8 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         } catch (const std::exception &e) {
             LOGW("main", "Remote Play consoles unavailable: %s", e.what());
         }
-    });
-    JoinGuard con_join(con_thread);
-    std::thread cat_thread([this, &titles, &catalog_error, background_epoch] {
+    };
+    auto fetch_catalog = [this, &titles, &catalog_error, background_epoch] {
         http::CancelScope thread_cancel([this, background_epoch] {
             return startup_background_cancelled(background_epoch);
         });
@@ -1074,23 +1072,45 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         } catch (const std::exception &e) {
             catalog_error = e.what();
         }
-    });
-    JoinGuard cat_join(cat_thread);
-    std::thread pic_thread([this, &pic, avatar_url, background_epoch] {
+    };
+    auto fetch_pic = [this, &pic, avatar_url, background_epoch] {
         http::CancelScope thread_cancel([this, background_epoch] {
             return startup_background_cancelled(background_epoch);
         });
         if (!avatar_url.empty() && !startup_background_cancelled(background_epoch))
             pic = fetch_gamerpic(avatar_url, background_epoch);
+    };
+#if defined(__EMSCRIPTEN__)
+    // Cap nested fan-out to 1 child thread on Tizen WASM to stay well inside PTHREAD_POOL_SIZE.
+    std::thread profile_and_pic_thread([&] {
+        fetch_profile();
+        if (profile_ok && !startup_background_cancelled(background_epoch)) fetch_pic();
     });
+    JoinGuard profile_and_pic_join(profile_and_pic_thread);
+    fetch_catalog();
+    fetch_consoles();
+    profile_and_pic_thread.join();
+    auto join_pic = [] {};
+#else
+    std::thread profile_thread(fetch_profile);
+    JoinGuard profile_join(profile_thread);
+    std::thread con_thread(fetch_consoles);
+    JoinGuard con_join(con_thread);
+    std::thread cat_thread(fetch_catalog);
+    JoinGuard cat_join(cat_thread);
+    std::thread pic_thread(fetch_pic);
     JoinGuard pic_join(pic_thread);
     profile_thread.join();
     cat_thread.join();
     con_thread.join();
+    auto join_pic = [&] {
+        if (pic_thread.joinable()) pic_thread.join();
+    };
+#endif
     const auto parallel_ms = elapsed_ms(parallel_started);
     if (cancelled()) return;
     if (!profile_ok) {
-        pic_thread.join();
+        join_pic();
         const bool rejected = !sign_in_.has_session() ||
                               (profile_error && profile_error->code == "rejected");
         const std::string detail = !rejected && profile_error &&
@@ -1105,7 +1125,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     }
     if (!catalog_error.empty()) {
         const bool rejected = !sign_in_.has_session();
-        pic_thread.join();
+        join_pic();
         handle_startup_refresh_failure(
             rejected ? application::StartupRefreshOutcome::AuthRejected
                      : application::StartupRefreshOutcome::TransientError,
@@ -1141,7 +1161,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
             }
         }
     }
-    pic_thread.join();
+    join_pic();
     if (stopped || cancelled()) return;
     {
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
@@ -1412,7 +1432,7 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
     std::vector<Game> titles;
     std::string catalog_error;
     const auto parallel_started = std::chrono::steady_clock::now();
-    std::thread con_thread([this, &consoles, job_cancelled] {
+    auto fetch_consoles = [this, &consoles, job_cancelled] {
         http::CancelScope thread_cancel(job_cancelled);
         if (job_cancelled()) return;
         try {
@@ -1422,9 +1442,8 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
         } catch (const std::exception &e) {
             LOGW("main", "Remote Play consoles unavailable: %s", e.what());
         }
-    });
-    JoinGuard con_join(con_thread);
-    std::thread cat_thread([this, &titles, &catalog_error, job_cancelled] {
+    };
+    auto fetch_catalog = [this, &titles, &catalog_error, job_cancelled] {
         http::CancelScope thread_cancel(job_cancelled);
         if (job_cancelled()) return;
         if (!sign_in_.cloud_available()) {
@@ -1438,9 +1457,46 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
         } catch (const std::exception &e) {
             catalog_error = e.what();
         }
-    });
-    JoinGuard cat_join(cat_thread);
+    };
     std::optional<DomainError> profile_error;
+#if defined(__EMSCRIPTEN__)
+    std::thread cat_and_con_thread([&] {
+        fetch_catalog();
+        fetch_consoles();
+    });
+    JoinGuard cat_and_con_join(cat_and_con_thread);
+    if (needs_profile) {
+        auto restored = sign_in_.refresh_profile();
+        if (restored) p = *restored;
+        else profile_error = restored.error();
+        if (profile_error) {
+            cat_and_con_thread.join();
+            if (job_cancelled()) throw Stream::Cancelled();
+            if (profile_error->code == "rejected") {
+                rejected_ = true;
+                return;
+            }
+            const std::string fallback =
+                "Couldn\xE2\x80\x99t load your profile. Check your connection and try again.";
+            throw std::runtime_error(application::user_facing_error_message(*profile_error, fallback));
+        }
+    }
+    set_failure_title("Couldn\xE2\x80\x99t load cloud games");
+    if (!job_cancelled()) record_active_account_profile(p);
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    application::apply_preview_identity(p);
+#endif
+    if (!p.picture_url.empty()) {
+        std::string url = p.picture_url;
+        (void)start_startup_background(
+            [this, url = std::move(url)](uint32_t epoch) { job_fetch_avatar(url, epoch); });
+    }
+    cat_and_con_thread.join();
+#else
+    std::thread con_thread(fetch_consoles);
+    JoinGuard con_join(con_thread);
+    std::thread cat_thread(fetch_catalog);
+    JoinGuard cat_join(cat_thread);
     std::thread profile_thread;
     JoinGuard profile_join(profile_thread);
     if (needs_profile) {
@@ -1477,6 +1533,7 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
     }
     con_thread.join();
     cat_thread.join();
+#endif
     if (job_cancelled()) throw Stream::Cancelled();
     const auto parallel_ms = elapsed_ms(parallel_started);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD

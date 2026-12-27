@@ -240,8 +240,9 @@ void EmssMediaSink::set_background(bool bg) {
 }
 
 void EmssMediaSink::set_display_area(int x, int y, int w, int h) {
-    EM_ASM({
-        if (window.xcSetVideoRect) window.xcSetVideoRect($0, $1, $2, $3);
+    MAIN_THREAD_ASYNC_EM_ASM({
+        if (typeof window !== "undefined" && typeof window.xcSetVideoRect === "function")
+            window.xcSetVideoRect($0, $1, $2, $3);
     }, x, y, w, h);
     pip_failed_.store(false, std::memory_order_relaxed);
 }

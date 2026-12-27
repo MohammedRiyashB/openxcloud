@@ -83,7 +83,7 @@ public:
     void reload();
 
     // Returns a valid xCloud token (prefers xgpuweb, falls back to xgpuwebf2p). Throws on failure.
-    const CloudToken &cloud();
+    CloudToken cloud();
 
     // All logged-in offering tokens (primary first) so catalogs from xgpuweb and xgpuwebf2p can be merged.
     std::vector<CloudToken> cloud_tokens();
@@ -101,7 +101,7 @@ public:
     void restart_console(const ConsoleId &console_id);
 
     // xHome (Remote Play) token; refreshed via the saved refresh token when needed.
-    const XhomeToken &xhome();
+    XhomeToken xhome();
 
     // Preferred xCloud region name (empty = Auto/default). Changing it drops cached cloud tokens
     // so the next catalog/session login selects the chosen region (or the offering default).
@@ -111,7 +111,7 @@ public:
     void set_region_bypass(const std::string &code);
     std::vector<std::string> cloud_regions() const;
     std::string selected_cloud_region() const;
-    std::string console_region() const { return xhome_.region; }
+    std::string console_region() const;
     bool cloud_available() const;
     bool cloud_region_unavailable() const;
     // Keep cached cloud tokens pinned while a live session still uses them; a region change
@@ -120,26 +120,36 @@ public:
     void end_session();
 
 private:
-    void load();
-    void save();
+    struct CloudFetchResult {
+        std::vector<CloudToken> tokens;
+        std::vector<std::string> regions;
+        bool all_denied = false;
+        std::string last_error;
+    };
+
+    void load_locked();
+    void save_locked();
+    void clear_tokens_locked(bool clear_regions);
+    void merge_regions_locked(const std::vector<std::string> &discovered);
     std::string refresh_msa();                 // returns MSA access token, rotates refresh token
     std::string xbl_user_token(const std::string &msa_access_token);
     std::string gssv_xsts_token(const std::string &xbl_user_token);
-    void fetch_cloud(const std::string &msa_access_token);
-    void fetch_cloud_with_user_token(const std::string &xbl_user_token);
-    void fetch_cloud_with_xsts(const std::string &xsts_token);
-    void fetch_xhome(const std::string &msa_access_token);
-    void fetch_xhome_with_user_token(const std::string &xbl_user_token);
-    void fetch_xhome_with_xsts(const std::string &xsts_token);
-    bool xhome_valid() const;
-    bool login_offering(const std::string &offering, const std::string &xsts_token, CloudToken &out,
-                        std::string &err, bool &denied);
+    bool xhome_valid_locked() const;
+    static bool login_offering(const std::string &offering, const std::string &xsts_token,
+                               const std::string &preferred_region, const std::string &applied_region_bypass,
+                               CloudToken &out, std::vector<std::string> &regions_out, std::string &err,
+                               bool &denied);
+    static CloudFetchResult fetch_cloud_with_xsts(const std::string &xsts_token,
+                                                  const std::string &preferred_region,
+                                                  const std::string &applied_region_bypass);
+    static XhomeToken fetch_xhome_with_xsts(const std::string &xsts_token);
 
     json id_claims_;                           // claims of the last ID token (name, email)
     ports::StoragePort &storage_;
     std::string token_key_;
     std::string refresh_token_;
     uint64_t session_epoch_ = 0;               // bumped whenever sign-out/login replaces session state
+    uint64_t cloud_config_epoch_ = 0;          // bumped whenever region/bypass invalidates cloud_
     std::string msa_access_;
     double msa_access_expires_ = 0;
     std::string xbl_user_token_;
@@ -161,7 +171,10 @@ private:
     bool last_cloud_denied_ = false;
     std::string last_cloud_error_;
     int active_sessions_ = 0;           // live streams pinning cloud_
-    mutable std::recursive_mutex mutex_;
+    // Lock order: refresh_mutex_ -> mutex_. mutex_ is never held across network I/O;
+    // refresh_mutex_ is only acquired by worker-side token refreshes, never by UI getters/setters.
+    mutable std::mutex mutex_;
+    mutable std::recursive_mutex refresh_mutex_;
 };
 
 // AuthPort + SessionAuthPort + ConsoleControlPort adapter over the Xbox wire client.

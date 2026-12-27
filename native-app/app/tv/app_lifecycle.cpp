@@ -48,8 +48,14 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
           sink_(sink), update_port_(update_port), social_(social), ui_(ui), diagnostics_(diagnostics),
           virtual_input_(virtual_input), platform_release_(std::move(platform_release)),
           current_version_(std::move(current_version)),
-          art_(artwork, storage_.cache_path("titles.json"),
-               platform_.capabilities().modern_decoder ? 48u * 1024u * 1024u : 20u * 1024u * 1024u) {
+          art_(artwork,
+#if defined(__EMSCRIPTEN__)
+               "/tmp/art-cache/titles.json", 8u * 1024u * 1024u
+#else
+               storage_.cache_path("titles.json"),
+               platform_.capabilities().modern_decoder ? 48u * 1024u * 1024u : 20u * 1024u * 1024u
+#endif
+          ) {
     ui_thread_ = pthread_self();
     ui_thread_id_ = std::this_thread::get_id();
 
@@ -481,6 +487,7 @@ bool App::tick(double t) {
     ui_wake_pending_.store(false, std::memory_order_release);
     if (quit_) return false;
     poll_browser_launch();
+    reap_finished_threads();
     if (app_backgrounded_) return true;
     if (virtual_input_ && virtual_input_->pending() != 0) {
         std::vector<ports::InputEvent> events = virtual_input_->poll();
@@ -988,6 +995,7 @@ void App::resume_background_work() {
 }
 
 void App::begin_background_join() {
+    cancel_.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         background_epoch_.fetch_add(1, std::memory_order_acq_rel);
@@ -1365,6 +1373,10 @@ void App::set_screen(App::Screen s) {
 // `busy_title` unless it is empty.
 void App::run(std::function<void()> job, const std::string &busy_title, bool stop_session,
               bool show_log, const ui::BusyLaunchMeta *launch_meta, bool error_show_log) {
+    if (stop_session) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (stream_) stream_->cancel();
+    }
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] { finish_worker(); },
@@ -1766,7 +1778,7 @@ void App::maybe_refresh() {
         }
         std::vector<Console> consoles;
         bool consoles_ok = false;
-        std::thread con([this, &consoles, &consoles_ok, epoch] {
+        auto fetch_consoles = [this, &consoles, &consoles_ok, epoch] {
             http::CancelScope thread_cancel([this, epoch] {
                 return startup_background_cancelled(epoch);
             });
@@ -1782,8 +1794,11 @@ void App::maybe_refresh() {
             } catch (const std::exception &e) {
                 LOGW("main", "Console list refresh failed: %s", e.what());
             }
-        });
+        };
+#if !defined(__EMSCRIPTEN__)
+        std::thread con(fetch_consoles);
         JoinGuard con_join(con);
+#endif
         std::vector<Game> titles;
         std::string catalog_error;
         const bool cloud_available = sign_in_.cloud_available();
@@ -1799,7 +1814,11 @@ void App::maybe_refresh() {
         } else {
             LOGI("main", "Cloud catalog refresh skipped; Cloud Gaming unavailable for this session");
         }
+#if defined(__EMSCRIPTEN__)
+        fetch_consoles();
+#else
         con.join();
+#endif
         const bool cancelled = startup_background_cancelled(epoch);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
         application::apply_preview_identity(consoles);
@@ -1833,7 +1852,6 @@ void App::maybe_refresh() {
         } else if (!cancelled) {
             LOGW("main", "Cloud catalog refresh failed: %s", catalog_error.c_str());
         }
-        job_finished_ = true;
         {
             std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
             std::lock_guard<std::mutex> lock(m_);
@@ -1841,6 +1859,8 @@ void App::maybe_refresh() {
                 !application::session_is_active(session_activity_locked()))
                 wake_ui();
         }
+        job_finished_.store(true, std::memory_order_release);
+        wake_ui();
     });
 }
 
@@ -1882,6 +1902,19 @@ void App::set_busy(const std::string &title, const std::string &detail) {
 
 void App::finish_worker() {
     if (worker_.joinable()) worker_.join();
+}
+
+void App::reap_finished_threads() {
+    if (job_finished_.load(std::memory_order_acquire) && worker_.joinable()) {
+        worker_.join();
+    }
+    if (startup_bg_done_.load(std::memory_order_acquire)) {
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
+        if (lock.owns_lock() && startup_bg_done_.load(std::memory_order_acquire) &&
+            startup_bg_thread_.joinable()) {
+            startup_bg_thread_.join();
+        }
+    }
 }
 
 }  // namespace xs::tv::app_detail

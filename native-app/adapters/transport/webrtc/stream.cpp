@@ -622,6 +622,10 @@ void Stream::background_loop() {
 }
 
 void Stream::keepalive_loop() {
+    http::CancelScope cancel_scope([this] {
+        return cancelled_.load(std::memory_order_acquire) || !running_.load(std::memory_order_acquire) ||
+               ended_.load(std::memory_order_acquire);
+    });
     auto last_keepalive = std::chrono::steady_clock::now();
     while (running_ && !ended_) {
         const auto keepalive_at = last_keepalive + std::chrono::seconds(keepalive_s_.load());

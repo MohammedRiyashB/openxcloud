@@ -72,7 +72,12 @@ void ArtService::start() {
     stopping_.store(false, std::memory_order_release);
     if (running_.exchange(true)) return;
     artwork_.set_cancel_check([this] { return aborting(); });
-    for (int i = 0; i < 3; i++) threads_.emplace_back([this] { loop(); });
+#if defined(__EMSCRIPTEN__)
+    constexpr int kWorkerCount = 2;
+#else
+    constexpr int kWorkerCount = 3;
+#endif
+    for (int i = 0; i < kWorkerCount; i++) threads_.emplace_back([this] { loop(); });
 }
 
 void ArtService::stop() {

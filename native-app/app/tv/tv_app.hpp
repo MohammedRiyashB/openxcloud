@@ -375,6 +375,7 @@ private:
     void set_failure_title(const std::string &title);
     void set_busy(const std::string &title, const std::string &detail);
     void finish_worker();
+    void reap_finished_threads();
     void stop_stream();
     ports::PlatformPort &platform_;
     ports::GamepadBackendPort &gamepads_;

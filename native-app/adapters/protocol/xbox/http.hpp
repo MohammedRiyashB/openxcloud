@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+#include "adapters/protocol/xbox/client_cert.hpp"
+
 #if !defined(XC_HTTP_POLICY_ONLY)
 #include <functional>
 #include <map>
@@ -259,8 +261,9 @@ struct RequestOptions {
     long timeout_ms = 30000;
     long connect_timeout_ms = 0;          // 0 = libcurl default bounded by timeout_ms
     std::function<bool()> cancelled;      // optional abort predicate polled by libcurl
-    // Tizen only: try the TV WebView fetch/XHR bridge (system client certificate) before
-    // native libcurl; on transport failure retry native curl with fallback_headers when allowed.
+    // Samsung cloud requests: prefer the Tizen WebView system client certificate, or native
+    // libcurl TLS 1.2 mTLS with the configured BYO client certificate. On transport failure
+    // retry native curl with fallback_headers when allowed.
     bool prefer_system_tls = false;
     bool allow_native_fallback = true;
     Headers fallback_headers;
@@ -284,7 +287,9 @@ private:
 std::function<bool()> current_cancel_check();
 
 void global_init();
-void set_ca_bundle(const std::string &path);  // empty = curl's default
+void set_ca_bundle(const std::string &path);      // empty = curl's default
+void set_client_cert(const ClientCertConfig &config);  // empty paths clear BYO mTLS
+bool has_client_cert();
 
 Response request(const std::string &method, const std::string &url,
                  const Headers &headers = {}, const std::string &body = {},

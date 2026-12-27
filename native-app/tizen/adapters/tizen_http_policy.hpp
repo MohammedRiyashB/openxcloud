@@ -123,7 +123,10 @@ inline std::string format_tizen_transport_error(bool native_sockets, std::string
 
 // Samsung Tizen cloud requests try the real TV WebView fetch/XHR bridge first so its TLS
 // stack can present the system client certificate; non-TV/desktop runs keep existing selection.
-inline bool should_prefer_tizen_webview(bool prefer_system_tls, bool real_tizen_tv) {
+// A BYO client certificate with native sockets uses native libcurl TLS 1.2 mTLS directly.
+inline bool should_prefer_tizen_webview(bool prefer_system_tls, bool real_tizen_tv,
+                                        bool byo_client_cert, bool native_sockets) {
+    if (byo_client_cert && native_sockets) return false;
     return prefer_system_tls && real_tizen_tv;
 }
 

@@ -3,6 +3,7 @@
 #include <strings.h>
 
 #include <limits>
+#include <mutex>
 
 #include <curl/curl.h>
 
@@ -11,6 +12,9 @@ namespace xs {
 Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &request) {
     http::RequestOptions options;
     options.cancelled = request.cancelled;
+    options.prefer_system_tls = request.prefer_system_tls;
+    options.allow_native_fallback = request.allow_native_fallback;
+    if (request.prefer_system_tls) options.fallback_headers = request.fallback_headers;
     Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
         return Result<ports::HttpResponse>::failure(
@@ -28,6 +32,15 @@ namespace http {
 namespace {
 
 std::string g_ca_bundle;
+std::mutex g_client_cert_mutex;
+ClientCertConfig g_client_cert;
+
+bool snapshot_client_cert(ClientCertConfig *out) {
+    std::lock_guard<std::mutex> lock(g_client_cert_mutex);
+    if (g_client_cert.cert_path.empty() || g_client_cert.key_path.empty()) return false;
+    if (out) *out = g_client_cert;
+    return true;
+}
 
 // Microsoft's Azure gateway rejects some bare/non-browser user agents (403); use a normal Chrome UA.
 const char *kUserAgent =
@@ -108,6 +121,16 @@ void global_init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
 void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
 
+void set_client_cert(const ClientCertConfig &config) {
+    std::lock_guard<std::mutex> lock(g_client_cert_mutex);
+    g_client_cert = config;
+}
+
+bool has_client_cert() {
+    std::lock_guard<std::mutex> lock(g_client_cert_mutex);
+    return !g_client_cert.cert_path.empty() && !g_client_cert.key_path.empty();
+}
+
 Response request(const std::string &method, const std::string &url, const Headers &headers,
                  const std::string &body, const RequestOptions &options) {
     Response res;
@@ -121,9 +144,16 @@ Response request(const std::string &method, const std::string &url, const Header
         res.error = "curl_easy_init failed";
         return res;
     }
+    ClientCertConfig client_cert;
+    const bool use_client_cert =
+        options.prefer_system_tls && snapshot_client_cert(&client_cert);
+    const Headers &effective_headers =
+        (options.prefer_system_tls && !use_client_cert && !options.fallback_headers.empty())
+            ? options.fallback_headers
+            : headers;
     curl_slist *hdrs = nullptr;
     bool has_ua = false;
-    for (const auto &[k, v] : headers) {
+    for (const auto &[k, v] : effective_headers) {
         hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
         if (strcasecmp(k.c_str(), "User-Agent") == 0) has_ua = true;
     }
@@ -154,6 +184,23 @@ Response request(const std::string &method, const std::string &url, const Header
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &active_cancel);
     }
     if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
+    if (use_client_cert) {
+        curl_easy_setopt(curl, CURLOPT_SSLCERT, client_cert.cert_path.c_str());
+        curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, "PEM");
+        curl_easy_setopt(curl, CURLOPT_SSLKEY, client_cert.key_path.c_str());
+        curl_easy_setopt(curl, CURLOPT_SSLKEYTYPE, "PEM");
+#ifdef CURL_SSLVERSION_MAX_TLSv1_2
+        curl_easy_setopt(
+            curl, CURLOPT_SSLVERSION,
+            static_cast<long>(CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2));
+#else
+        curl_easy_setopt(curl, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
+#endif
+        if (!options.allow_native_fallback) {
+            curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
+            curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+        }
+    }
 
     CURLcode rc = curl_easy_perform(curl);
     if (rc != CURLE_OK) {

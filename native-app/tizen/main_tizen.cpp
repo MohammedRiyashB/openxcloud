@@ -27,6 +27,7 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/social_client.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/storage/file/account_roster_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
 #include "adapters/storage/file/scoped_storage.hpp"
@@ -460,6 +461,18 @@ void initialize_runtime(Runtime *rt) {
     if (access(kCaBundlePath, R_OK) == 0) {
         rt->ca_bundle = kCaBundlePath;
         http::set_ca_bundle(rt->ca_bundle);
+    }
+    // main_loop waits for the IDBFS /conf mount before initialize_runtime() runs.
+    {
+        const http::ClientCertLookup cert = http::load_client_cert_from_dir(kConfDir);
+        if (cert.status == http::ClientCertStatus::Valid) {
+            http::set_client_cert(cert.config);
+            const SamsungTvIdentity identity = samsung_tv_identity();
+            set_samsung_tv_identity(true, identity.active ? identity.duid : std::string());
+            LOGI("main", "Samsung BYO mTLS client certificate configured");
+        } else if (cert.status != http::ClientCertStatus::Absent) {
+            LOGW("main", "Samsung BYO mTLS client certificate incomplete or invalid; BYO mTLS disabled");
+        }
     }
     LOGI("main", "Tizen HTTP: CA bundle %s, debug fetch proxy %s, direct TV fetch fallback %s",
          rt->ca_bundle.empty() ? "missing" : "ready", proxy_allowed ? "enabled" : "disabled",

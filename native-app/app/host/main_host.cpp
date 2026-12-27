@@ -103,6 +103,18 @@ int main(int argc, char *argv[]) {
         Auth auth(storage, token_key);
         XboxAuthClient auth_client(auth);
         http::global_init();
+        {
+            const http::ClientCertLookup cert =
+                http::load_client_cert_from_dir(token_dir + "/conf");
+            if (cert.status == http::ClientCertStatus::Valid) {
+                http::set_client_cert(cert.config);
+                set_samsung_tv_identity(true, "");
+                LOGI("main", "Samsung BYO mTLS client certificate configured");
+            } else if (cert.status != http::ClientCertStatus::Absent) {
+                LOGW("main",
+                     "Samsung BYO mTLS client certificate incomplete or invalid; BYO mTLS disabled");
+            }
+        }
         CurlHttpClient http_client;
         XboxCatalogClient catalog_client(http_client, auth_client);
         application::CatalogUseCase catalog(catalog_client);

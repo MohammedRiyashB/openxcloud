@@ -38,6 +38,7 @@ Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &reque
     http::RequestOptions options;
     options.cancelled = request.cancelled;
     options.prefer_system_tls = request.prefer_system_tls;
+    options.allow_native_fallback = request.allow_native_fallback;
     if (request.prefer_system_tls) options.fallback_headers = request.fallback_headers;
     Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
@@ -64,8 +65,17 @@ const char *kDefaultUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 
 std::string g_ca_bundle;
+std::mutex g_client_cert_mutex;
+ClientCertConfig g_client_cert;
 std::atomic<bool> g_debug_proxy_allowed{false};
 std::atomic<uint32_t> g_next_request_id{1};
+
+bool snapshot_client_cert(ClientCertConfig *out) {
+    std::lock_guard<std::mutex> lock(g_client_cert_mutex);
+    if (g_client_cert.cert_path.empty() || g_client_cert.key_path.empty()) return false;
+    if (out) *out = g_client_cert;
+    return true;
+}
 
 struct PendingHttp {
     std::mutex mutex;
@@ -169,6 +179,9 @@ Response native_curl_request(const std::string &method, const std::string &url, 
                              bool *overflow_out = nullptr) {
     if (overflow_out) *overflow_out = false;
     Response res;
+    ClientCertConfig client_cert;
+    const bool use_client_cert =
+        options.prefer_system_tls && snapshot_client_cert(&client_cert);
     if (global_init_once() != CURLE_OK) {
         res.error = "curl_global_init failed";
         return res;
@@ -220,6 +233,23 @@ Response native_curl_request(const std::string &method, const std::string &url, 
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &active_cancel);
     }
     if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
+    if (use_client_cert) {
+        curl_easy_setopt(curl, CURLOPT_SSLCERT, client_cert.cert_path.c_str());
+        curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, "PEM");
+        curl_easy_setopt(curl, CURLOPT_SSLKEY, client_cert.key_path.c_str());
+        curl_easy_setopt(curl, CURLOPT_SSLKEYTYPE, "PEM");
+#ifdef CURL_SSLVERSION_MAX_TLSv1_2
+        curl_easy_setopt(
+            curl, CURLOPT_SSLVERSION,
+            static_cast<long>(CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2));
+#else
+        curl_easy_setopt(curl, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
+#endif
+        if (!options.allow_native_fallback) {
+            curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
+            curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+        }
+    }
 
     const CURLcode rc = curl_easy_perform(curl);
     if (overflow_out) *overflow_out = sink.overflow;
@@ -472,6 +502,16 @@ void global_init() {
 
 void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
 
+void set_client_cert(const ClientCertConfig &config) {
+    std::lock_guard<std::mutex> lock(g_client_cert_mutex);
+    g_client_cert = config;
+}
+
+bool has_client_cert() {
+    std::lock_guard<std::mutex> lock(g_client_cert_mutex);
+    return !g_client_cert.cert_path.empty() && !g_client_cert.key_path.empty();
+}
+
 Response request(const std::string &method, const std::string &url, const Headers &headers,
                  const std::string &body, const RequestOptions &options) {
     Response res;
@@ -485,7 +525,9 @@ Response request(const std::string &method, const std::string &url, const Header
     }
     const bool native_sockets = detect_native_tizen_sockets();
     const bool real_tizen_tv = detect_tizen_tv_fetch_fallback();
-    if (tizen::should_prefer_tizen_webview(options.prefer_system_tls, real_tizen_tv)) {
+    const bool byo_client_cert = has_client_cert();
+    if (tizen::should_prefer_tizen_webview(options.prefer_system_tls, real_tizen_tv,
+                                           byo_client_cert, native_sockets)) {
         std::string via;
         Response web = fetch_bridge_request(method, url, headers, body, options,
                                             /*direct_tizen_fetch=*/true, &via);
@@ -555,7 +597,10 @@ Response request(const std::string &method, const std::string &url, const Header
              http::sanitize_transport_error(res.error).c_str());
         return res;
     }
-    const Headers &direct_headers = options.prefer_system_tls ? options.fallback_headers : headers;
+    // BYO mTLS uses the Samsung headers over native libcurl; the clean fallback keeps the
+    // non-Samsung fallback_headers.
+    const Headers &direct_headers =
+        (options.prefer_system_tls && !byo_client_cert) ? options.fallback_headers : headers;
     if (native_sockets) {
         bool overflow = false;
         res = native_curl_request(method, url, direct_headers, body, options, &overflow);

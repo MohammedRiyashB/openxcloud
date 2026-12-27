@@ -27,6 +27,7 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/social_client.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/storage/file/account_roster_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
 #include "adapters/storage/file/scoped_storage.hpp"
@@ -298,6 +299,17 @@ int main(int argc, char *argv[]) {
     } else {
         ca_bundle.clear();
         LOGW("main", "Bundled CA store missing; using system default");
+    }
+
+    {
+        const http::ClientCertLookup cert = http::load_client_cert_from_dir(conf_dir);
+        if (cert.status == http::ClientCertStatus::Valid) {
+            http::set_client_cert(cert.config);
+            set_samsung_tv_identity(true, "");
+            LOGI("main", "Samsung BYO mTLS client certificate configured");
+        } else if (cert.status != http::ClientCertStatus::Absent) {
+            LOGW("main", "Samsung BYO mTLS client certificate incomplete or invalid; BYO mTLS disabled");
+        }
     }
 
     const AndroidStartupHints hints = android_startup_hints(platform_port.device_info().api_level);

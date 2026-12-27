@@ -160,6 +160,7 @@ add_library(xc_shared STATIC
     adapters/protocol/xbox/artwork_client.cpp
     adapters/protocol/xbox/auth.cpp
     adapters/protocol/xbox/catalog.cpp
+    adapters/protocol/xbox/client_cert.cpp
     ${XC_HTTP_SOURCE}
     adapters/protocol/xbox/social_client.cpp
     adapters/protocol/xbox/xbox_protocol.cpp

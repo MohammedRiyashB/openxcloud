@@ -22,6 +22,7 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/social_client.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/storage/file/account_roster_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
 #include "adapters/storage/file/scoped_storage.hpp"
@@ -221,6 +222,17 @@ int main(int argc, char *argv[]) {
     std::string ca_bundle = webos::select_ca_bundle(ca_candidates);
     if (!ca_bundle.empty()) http::set_ca_bundle(ca_bundle);
     LOGI("main", "CA bundle: %s", ca_bundle.empty() ? "system default" : ca_bundle.c_str());
+
+    {
+        const http::ClientCertLookup cert = http::load_client_cert_from_dir(home + "/conf");
+        if (cert.status == http::ClientCertStatus::Valid) {
+            http::set_client_cert(cert.config);
+            set_samsung_tv_identity(true, "");
+            LOGI("main", "Samsung BYO mTLS client certificate configured");
+        } else if (cert.status != http::ClientCertStatus::Absent) {
+            LOGW("main", "Samsung BYO mTLS client certificate incomplete or invalid; BYO mTLS disabled");
+        }
+    }
 
     // Capability probe: cloudgame_active window hint only on webOS 8.3+ (not on legacy webOS 3.5-4).
     WebosPlatformPort platform_port;

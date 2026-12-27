@@ -10,6 +10,7 @@
 #include "adapters/protocol/xbox/artwork_client.hpp"
 #include "adapters/protocol/xbox/social_client.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "tizen/adapters/tizen_http_policy.hpp"
 #include "webos/adapters/evdev/gamepad_discovery.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/navigation.hpp"
@@ -1471,12 +1472,14 @@ static void test_samsung_tv_cloud_headers() {
         CHECK_EQ(login.headers.at("x-gssv-client"), std::string("XboxComBrowser"));
         CHECK_EQ(login.headers.at("Cache-Control"), std::string("no-store"));
         CHECK(login.headers.count("X-MS-Device-Info") == 0);
+        CHECK(login.headers.count("User-Agent") == 0);
         CHECK_EQ(login.native_headers, login.headers);
         auto api = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true, false);
         CHECK(!api.prefer_system_tls);
         CHECK_EQ(api.headers, make_api_headers("tok", "windows", 1920, 1080, false));
         CHECK_EQ(api.native_headers, api.headers);
         CHECK(api.headers.at("X-MS-Device-Info").find("4.55.962") == std::string::npos);
+        CHECK(api.headers.count("User-Agent") == 0);
     }
     set_samsung_tv_identity(true, "");
     {
@@ -1487,8 +1490,15 @@ static void test_samsung_tv_cloud_headers() {
         CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
         CHECK(!info.contains("dev"));
         CHECK(login.native_headers.count("X-MS-Device-Info") == 0);
+        CHECK_EQ(login.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
+        CHECK(login.native_headers.count("User-Agent") == 0);
+        const auto web_headers = tizen::filter_browser_headers(login.headers);
+        CHECK(web_headers.count("User-Agent") == 0);
+        CHECK(web_headers.count("X-MS-Device-Info") == 1);
         auto api = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true, true);
         CHECK(api.prefer_system_tls);
+        CHECK_EQ(api.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
+        CHECK(api.native_headers.count("User-Agent") == 0);
         const json api_info = json::parse(api.headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK_EQ(api_info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
         CHECK_EQ(api_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
@@ -1511,9 +1521,13 @@ static void test_samsung_tv_cloud_headers() {
         CHECK(login.native_headers.count("X-MS-Device-Info") == 0);
         CHECK_EQ(login.native_headers.at("x-gssv-client"), std::string("XboxComBrowser"));
         CHECK_EQ(login.native_headers.at("Cache-Control"), std::string("no-store"));
+        CHECK_EQ(login.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
+        CHECK(login.native_headers.count("User-Agent") == 0);
 
         auto play = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true, true);
         CHECK(play.prefer_system_tls);
+        CHECK_EQ(play.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
+        CHECK(play.native_headers.count("User-Agent") == 0);
         const json play_info = json::parse(play.headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK_EQ(play_info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
         CHECK_EQ(play_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
@@ -1557,6 +1571,7 @@ static void test_samsung_tv_cloud_headers() {
         CHECK(!clean.prefer_system_tls);
         CHECK_EQ(clean.headers, make_api_headers("tok", "windows", 1920, 1080, false));
         CHECK_EQ(clean.headers, clean.native_headers);
+        CHECK(clean.headers.count("User-Agent") == 0);
         CHECK(clean.headers.at("X-MS-Device-Info").find("4.55.962") == std::string::npos);
         CHECK(clean.headers.at("X-MS-Device-Info").find("DUID-TEST-1234") == std::string::npos);
     }

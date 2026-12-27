@@ -215,6 +215,15 @@ void App::handle_render_device_reset() {
         cur_hero_tex_ = nullptr;
         home_.prev_hero_art = nullptr;
         home_.hero_blend = 1.0f;
+        auto clear_tile_art = [](screens::TitleTile &t) {
+            t.art = nullptr;
+            t.hero_art = nullptr;
+        };
+        for (auto &t : home_.titles) clear_tile_art(t);
+        for (auto &t : home_.featured) clear_tile_art(t);
+        for (auto &t : library_.titles) clear_tile_art(t);
+        clear_tile_art(detail_.tile);
+        clear_tile_art(shell_.last_played);
         motion_.art_fades.clear();
         motion_.clear_hero_fade();
         if (avatar_) {

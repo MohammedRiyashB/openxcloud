@@ -240,6 +240,11 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
         }
 
         AMediaFormat *fmt = AMediaFormat_new();
+        if (!fmt) {
+            LOGE("video", "AMediaFormat_new failed on tier %s", attempt.label);
+            AMediaCodec_delete(codec);
+            break;
+        }
         AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
         AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, video_width_);
         AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, video_height_);

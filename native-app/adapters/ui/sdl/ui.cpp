@@ -175,6 +175,8 @@ void Ui::clear_caches() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
     cache_.clear();
     text_lru_.clear();
+    measure_cache_.clear();
+    measure_lru_.clear();
     for (auto &[key, m] : rounded_masks_) SDL_DestroyTexture(m.tex);
     rounded_masks_.clear();
     mask_lru_.clear();

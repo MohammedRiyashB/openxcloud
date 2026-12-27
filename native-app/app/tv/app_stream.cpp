@@ -45,6 +45,7 @@ void App::enter_pip_browse() {
     session_use_case_.set_background(false);
     screens::PipRect r = screens::pip_rect(ui_);
     lock.unlock();
+    reset_guide_detectors();
     set_ndl_display_rect(r);
     wake_ui();
     LOGI("main", "Session moved to PiP %dx%d at %d,%d; browsing UI", r.w, r.h, r.x, r.y);
@@ -95,6 +96,7 @@ void App::resume_session() {
         on_error_ok_ = [this] { set_screen(Screen::Home); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
     } else {
+        reset_guide_detectors();
         ui_.release_cached_layer();
         LOGI("main", "Resumed background session");
     }
@@ -195,6 +197,45 @@ void App::quiesce_shell_background_for_session() {
         defer_startup_refresh_locked();
     }
     mark_ui_dirty();
+}
+
+void App::restart_stream() {
+    bool is_cloud = true;
+    Game game;
+    Console console;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        is_cloud = stream_kind_cloud_;
+        game = stream_game_;
+        console = stream_console_;
+        if (is_cloud && game.id.empty() && !stream_game_id_.empty()) {
+            if (const Game *found = find_game_by_id_locked(stream_game_id_)) game = *found;
+        }
+        if (!is_cloud && console.id.empty() && !stream_console_id_.empty()) {
+            for (const auto &c : consoles_) {
+                if (c.id == stream_console_id_) {
+                    console = c;
+                    break;
+                }
+            }
+        }
+        menu_open_ = false;
+        stream_confirm_ = 0;
+        stream_dialog_focus_ = 1;
+    }
+    if (is_cloud ? game.id.empty() : console.id.empty()) {
+        LOGW("main", "Restart stream ignored: no active stream target");
+        return;
+    }
+    LOGI("main", "Restarting %s stream with current settings (%s)",
+         is_cloud ? "cloud" : "Remote Play",
+         is_cloud ? game_label(game).c_str() : console_label(console).c_str());
+    stop_stream();
+    if (is_cloud) {
+        connect_cloud(game, true);
+    } else {
+        connect_console(console, true);
+    }
 }
 
 void App::restart_console(ConsoleId console_id) {
@@ -609,6 +650,8 @@ void App::clear_account_state_locked() {
     stream_menu_tab_ = screens::guide_tab::kPrimary;
     stream_remaining_playtime_s_ = 0;
     stream_game_id_.clear();
+    stream_game_ = {};
+    stream_console_ = {};
     achievements_fetched_ms_ = 0;
     friends_fetched_ms_ = 0;
     playtime_minutes_cache_.clear();
@@ -1546,6 +1589,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
         abort_started_session();
         throw Stream::Cancelled();
     }
+    reset_guide_detectors();
     // Shell notices (coop reset, fresh stream) cross the runtime boundary as an event.
     request_shell_event(shell_event::kStreamStarted | shell_event::kCoop | shell_event::kSession);
 }
@@ -1555,6 +1599,8 @@ void App::job_connect_cloud(const Game &t) {
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_game_id_ = t.id;
+        stream_game_ = t;
+        stream_console_ = {};
         stream_remaining_playtime_s_ = 0;
     }
     StreamOptions opts = make_stream_options(false);
@@ -1630,6 +1676,12 @@ void App::job_restart_console(const ConsoleId &console_id) {
 
 // Worker: start a Remote Play session on console `c` -> Streaming.
 void App::job_connect_console(const Console &c) {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        stream_console_ = c;
+        stream_game_ = {};
+        stream_game_id_.clear();
+    }
     StreamOptions opts = make_stream_options(true);
     LOGI("main", "Remote Play locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
          opts.tz_offset_minutes, opts.width, opts.height, opts.os_name.c_str(), opts.max_fps,
@@ -1833,7 +1885,10 @@ void App::stop_stream() {
     stream_kind_cloud_ = true;
     stream_console_id_.clear();
     stream_game_id_.clear();
+    stream_game_ = {};
+    stream_console_ = {};
     stream_remaining_playtime_s_ = 0;
+    reset_guide_detectors();
     stream_menu_tab_ = screens::guide_tab::kPrimary;
     stream_social_view_.scroll = 0;
     stream_social_view_.tab_bar_focused = false;

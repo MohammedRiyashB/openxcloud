@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "core/application/settings.hpp"
+#include "core/application/stream_menu.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/application/toast.hpp"
 
@@ -199,61 +200,59 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
         fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, py + 166, kTypeBody,
                      16, sub_max, muted_color(ui), Weight::Regular);
 
-        // Clean Cloud (6) and Remote Play (7) session controls, including live HUD quick cycle.
+        // Clean Cloud (7) and Remote Play (8) session controls from single-source spec.
         enum class RowControl { Action, Toggle, HudCycle };
-        struct RowSpec {
-            const char *label;
-            Icon icon;
-            bool danger;
-            RowControl control;
+        auto row_icon = [cloud](application::StreamMenuAction a) -> Icon {
+            using application::StreamMenuAction;
+            switch (a) {
+                case StreamMenuAction::ResumeOrXboxHome: return cloud ? Icon::Play : Icon::Home;
+                case StreamMenuAction::RestartStream: return Icon::Reset;
+                case StreamMenuAction::EndSession: return Icon::Power;
+                case StreamMenuAction::BrowsePip: return Icon::PictureInPicture;
+                case StreamMenuAction::PerformanceOverlay: return Icon::Gauge;
+                case StreamMenuAction::LocalCoop: return Icon::Controller;
+                case StreamMenuAction::RestartConsole: return Icon::Reset;
+                case StreamMenuAction::QuitApp: return Icon::SignOut;
+            }
+            return Icon::Settings;
         };
-        static const RowSpec kCloudRows[] = {
-            {"Resume game", Icon::Play, false, RowControl::Action},
-            {"Quit game", Icon::Power, true, RowControl::Action},
-            {"Browse while playing", Icon::PictureInPicture, false, RowControl::Action},
-            {"Performance overlay", Icon::Gauge, false, RowControl::HudCycle},
-            {"Local co-op", Icon::Controller, false, RowControl::Toggle},
-            {"Quit app", Icon::SignOut, true, RowControl::Action},
+        auto row_control = [](application::StreamMenuAction a) -> RowControl {
+            using application::StreamMenuAction;
+            if (a == StreamMenuAction::LocalCoop) return RowControl::Toggle;
+            if (a == StreamMenuAction::PerformanceOverlay) return RowControl::HudCycle;
+            return RowControl::Action;
         };
-        static const RowSpec kRemoteRows[] = {
-            {"Xbox Home button", Icon::Home, false, RowControl::Action},
-            {"Disconnect console", Icon::Power, true, RowControl::Action},
-            {"Browse while playing", Icon::PictureInPicture, false, RowControl::Action},
-            {"Performance overlay", Icon::Gauge, false, RowControl::HudCycle},
-            {"Local co-op", Icon::Controller, false, RowControl::Toggle},
-            {"Restart Xbox", Icon::Reset, false, RowControl::Action},
-            {"Quit app", Icon::SignOut, true, RowControl::Action},
-        };
-        const RowSpec *rows = cloud ? kCloudRows : kRemoteRows;
-        const int row_count = cloud ? 6 : 7;
+        const auto *rows = application::stream_menu_rows(cloud);
+        const int row_count = application::stream_menu_row_count(cloud);
         const int clamped_hud = std::clamp(hud_mode, 0, xs::SettingsState::kHudModeCount - 1);
 
         const int iy0 = py + 214;  // y=230, generous clearance below subtitle
-        const int ih = 72;
-        const int igap = 10;
+        const int ih = 66;
+        const int igap = 8;
         for (int i = 0; i < row_count; ++i) {
             const int iy = iy0 + i * (ih + igap);
             const bool f = !tab_bar_focused && focus == i;
             const bool hov = ui.hover(hit::kStreamItemBase + i, card_x, iy, card_w, ih);
             ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
             const Color ico_col = rows[i].danger ? kDanger : kText;
-            ui.icon(rows[i].icon, card_x + 34, iy + ih / 2, 26, ico_col);
+            const RowControl control = row_control(rows[i].action);
+            ui.icon(row_icon(rows[i].action), card_x + 34, iy + ih / 2, 26, ico_col);
             std::string mode_label;
             int chip_w = 0;
-            if (rows[i].control == RowControl::HudCycle) {
+            if (control == RowControl::HudCycle) {
                 mode_label = T(xs::SettingsState::kHudModes[clamped_hud]);
                 chip_w = std::clamp(ui.measure_raw(mode_label, kTypeCaption, Weight::Bold) + 28, 86, 132);
             }
             const int text_max =
-                rows[i].control == RowControl::HudCycle
+                control == RowControl::HudCycle
                     ? std::max(80, card_w - 64 - 16 - chip_w - 12)
-                    : card_w - (rows[i].control == RowControl::Toggle ? 160 : 108);
+                    : card_w - (control == RowControl::Toggle ? 160 : 108);
             fit_text(ui, T(rows[i].label), card_x + 64,
                      vcenter(ui, iy, ih, kTypeBody, Weight::Bold), kTypeBody, 16, text_max, kText,
                      Weight::Bold);
-            if (rows[i].control == RowControl::Toggle) {
+            if (control == RowControl::Toggle) {
                 draw_toggle(ui, card_x + card_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
-            } else if (rows[i].control == RowControl::HudCycle) {
+            } else if (control == RowControl::HudCycle) {
                 const int px_chip = card_x + card_w - 16 - chip_w;
                 const int py_chip = iy + (ih - 36) / 2;
                 const Color chip_bg = clamped_hud > 0 ? kAccentCta : kGlassButton;
@@ -268,7 +267,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
         }
 
         // Optional compact session note & achievement progress strip above footer dock.
-        int info_y = iy0 + row_count * (ih + igap) + 12;
+        int info_y = iy0 + row_count * (ih + igap) + 8;
         const bool has_ach =
             game_achievement != nullptr && (game_achievement->total > 0 || game_achievement->unlocked > 0);
         if (has_ach && info_y + 72 < footer_top) {
@@ -302,8 +301,9 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
 
     // Bottom quick-action icon dock inside Guide (all 4 buttons focusable & pointer-interactive).
     ui.fill(px + 24, footer_top, pw - 48, 1, kHairline);
-    const Icon footer_icons[4] = {Icon::Bell, Icon::Controller, Icon::Settings, Icon::Power};
-    const int dock_base_focus = cloud ? 6 : 7;
+    const Icon footer_icons[application::kStreamMenuDockCount] = {Icon::Bell, Icon::Controller, Icon::Settings,
+                                                                 Icon::Power};
+    const int dock_base_focus = application::stream_menu_row_count(cloud);
     const int fw = (card_w - 3 * 16) / 4;
     const int fy = footer_top + 16;
     for (int i = 0; i < 4; ++i) {
@@ -344,11 +344,12 @@ void stream_hint(Ui &ui, const std::string &text) {
     const int fs = kTypeBody;
     const int tw = ui.measure(label, fs, Weight::Bold);
     const int x = 32, y = 28, h = 52;
-    const int w = std::clamp(56 + tw + 24, 210, 460);
+    const int max_w = std::max(280, ui.width() - 64);
+    const int w = std::clamp(56 + tw + 24, 210, std::min(640, max_w));
     ui.rounded(x, y, w, h, kRadiusPill, Color{27, 29, 32, 205});
     ui.rounded_outline(x, y, w, h, kRadiusPill, 1, kGlassBorderBright);
     ui.icon(Icon::Brand, x + 30, y + h / 2, 34, kText);
-    fit_text(ui, label, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 16, w - 76, kText, Weight::Bold);
+    fit_text(ui, label, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 15, w - 76, kText, Weight::Bold);
 }
 
 void stream_hud(Ui &ui, const application::StreamHudView &hud) {

@@ -60,6 +60,27 @@ int read_library_sort(const json &j) {
     return 0;
 }
 
+int read_text_scale(const json &j) {
+    auto it = j.find("text_scale");
+    if (it == j.end()) return 0;
+    if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kTextScaleCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kTextScaleCount - 1));
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        if (v == "extra_large" || v == "extra large" || v == "2") return 2;
+        if (v == "large" || v == "1" || v == "on" || v == "true") return 1;
+        return 0;
+    }
+    return 0;
+}
+
 }  // namespace
 
 void load_settings_text(const std::string &text, SettingsState &state) {
@@ -103,7 +124,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
         return 0;
     };
     state.high_contrast = read_toggle_or_int("high_contrast");
-    state.text_scale = read_toggle_or_int("text_scale");
+    state.text_scale = read_text_scale(j);
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
     state.library_sort = read_library_sort(j);
@@ -125,7 +146,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
                 {"startup_sound", state.startup_sound != 0},
                 {"high_contrast", std::clamp(state.high_contrast, 0, 1)},
-                {"text_scale", std::clamp(state.text_scale, 0, 1)},
+                {"text_scale", std::clamp(state.text_scale, 0, SettingsState::kTextScaleCount - 1)},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
                 {"library_sort", SettingsState::kLibrarySortCodes[std::clamp(state.library_sort, 0, SettingsState::kLibrarySortCount - 1)]},

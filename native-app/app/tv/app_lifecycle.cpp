@@ -141,13 +141,19 @@ void App::request_shell_event(uint32_t bits) {
 void App::on_session_wake() { request_shell_event(shell_event::kSession); }
 
 void App::note_guide_hold_input() {
-    const uint8_t mask = physical_guide_mask_.load(std::memory_order_acquire);
+    const uint8_t guide_mask = physical_guide_mask_.load(std::memory_order_acquire);
+    const uint8_t chord_mask = physical_chord_mask_.load(std::memory_order_acquire);
+    const bool gameplay = gameplay_input_active_.load(std::memory_order_acquire);
     const int64_t now = steady_now_ms();
     bool triggered = false;
     {
         std::lock_guard<std::mutex> lock(guide_mutex_);
         if (guide_stop_) return;
-        triggered = guide_hold_.update(mask, now);
+        if (guide_hold_.update(guide_mask, now)) triggered = true;
+        for (int i = 0; i < 4; ++i) {
+            const bool held = gameplay && ((chord_mask & (1u << i)) != 0);
+            if (guide_chord_[static_cast<size_t>(i)].update(held, held, now)) triggered = true;
+        }
     }
     guide_cv_.notify_all();
     if (triggered && gameplay_input_active_.load(std::memory_order_acquire)) {
@@ -156,14 +162,31 @@ void App::note_guide_hold_input() {
     }
 }
 
+void App::reset_guide_detectors() {
+    {
+        std::lock_guard<std::mutex> lock(guide_mutex_);
+        guide_hold_.reset();
+        for (auto &chord : guide_chord_) chord.reset();
+    }
+    guide_cv_.notify_all();
+}
+
 void App::guide_timer_loop() {
     std::unique_lock<std::mutex> lock(guide_mutex_);
+    auto next_deadline = [&]() -> int64_t {
+        int64_t best = guide_hold_.next_deadline_ms();
+        for (const auto &chord : guide_chord_) {
+            const int64_t due = chord.next_deadline_ms();
+            if (due >= 0 && (best < 0 || due < best)) best = due;
+        }
+        return best;
+    };
     for (;;) {
         if (guide_stop_) break;
-        const int64_t due = guide_hold_.next_deadline_ms();
+        const int64_t due = next_deadline();
         if (due < 0) {
-            guide_cv_.wait(lock, [this] {
-                return guide_stop_ || guide_hold_.next_deadline_ms() >= 0;
+            guide_cv_.wait(lock, [this, &next_deadline] {
+                return guide_stop_ || next_deadline() >= 0;
             });
             continue;
         }
@@ -172,8 +195,14 @@ void App::guide_timer_loop() {
             guide_cv_.wait_for(lock, std::chrono::milliseconds(due - now));
             continue;
         }
-        const uint8_t mask = physical_guide_mask_.load(std::memory_order_acquire);
-        const bool triggered = guide_hold_.update(mask, now);
+        const uint8_t guide_mask = physical_guide_mask_.load(std::memory_order_acquire);
+        const uint8_t chord_mask = physical_chord_mask_.load(std::memory_order_acquire);
+        const bool gameplay = gameplay_input_active_.load(std::memory_order_acquire);
+        bool triggered = guide_hold_.update(guide_mask, now);
+        for (int i = 0; i < 4; ++i) {
+            const bool held = gameplay && ((chord_mask & (1u << i)) != 0);
+            if (guide_chord_[static_cast<size_t>(i)].update(held, held, now)) triggered = true;
+        }
         lock.unlock();
         if (triggered && gameplay_input_active_.load(std::memory_order_acquire)) {
             shell_events_.fetch_or(shell_event::kOpenMenu, std::memory_order_acq_rel);
@@ -208,6 +237,7 @@ void App::open_stream_menu() {
         if (live_rem > 0) stream_remaining_playtime_s_ = live_rem;
         refresh_input_live_locked();
     }
+    reset_guide_detectors();
     mark_stream_dirty();
     mark_ui_dirty();
     LOGI("input", "Stream menu opened");
@@ -829,6 +859,7 @@ void App::set_app_background(bool background) {
             }
             refresh_input_live_locked();
         }
+        reset_guide_detectors();
         if (finished_boot || boot_chime_started_) stop_boot_chime();
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
@@ -1088,8 +1119,14 @@ void App::start_gamepads() {
         const bool guide = present && (raw.buttons & GamepadButton::kGuide) != 0;
         const uint8_t new_guide = guide ? static_cast<uint8_t>(old_guide | bit)
                                         : static_cast<uint8_t>(old_guide & ~bit);
-        if (new_guide != old_guide) {
+        const uint8_t old_chord = physical_chord_mask_.load(std::memory_order_acquire);
+        const bool chord = present && (raw.buttons & GamepadButton::kView) != 0 &&
+                           (raw.buttons & GamepadButton::kMenu) != 0;
+        const uint8_t new_chord = chord ? static_cast<uint8_t>(old_chord | bit)
+                                        : static_cast<uint8_t>(old_chord & ~bit);
+        if (new_guide != old_guide || new_chord != old_chord) {
             physical_guide_mask_.store(new_guide, std::memory_order_release);
+            physical_chord_mask_.store(new_chord, std::memory_order_release);
             note_guide_hold_input();
         }
         if (update.presence_changed) {
@@ -1443,13 +1480,10 @@ void App::on_key(UiAction k) {
                 }
                 break;
             }
-            const int menu_count = stream_kind_cloud_ ? 6 : 7;
+            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
+            const auto *menu_rows = application::stream_menu_rows(stream_kind_cloud_);
             const int dock_base = menu_count;
-            const int dock_last = dock_base + 3;
-            const int hud_index = 3;
-            const int coop_index = 4;
-            const int restart_index = stream_kind_cloud_ ? -1 : 5;
-            const int quit_index = stream_kind_cloud_ ? 5 : 6;
+            const int dock_last = dock_base + application::kStreamMenuDockCount - 1;
             if (k == UiAction::PageUp || k == UiAction::PageDown) {
                 std::lock_guard<std::mutex> lock(m_);
                 const int dir = k == UiAction::PageDown ? 1 : -1;
@@ -1554,45 +1588,62 @@ void App::on_key(UiAction k) {
                         stream_confirm_ = 1;
                         stream_dialog_focus_ = 1;
                     }
-                } else if (menu_focus_ == 0) {
-                    const bool send_xbox_home = !stream_kind_cloud_;
-                    {
-                        std::lock_guard<std::mutex> lock(m_);
-                        menu_open_ = false;
-                        refresh_input_live_locked();
+                } else if (menu_focus_ >= 0 && menu_focus_ < menu_count) {
+                    using application::StreamMenuAction;
+                    switch (menu_rows[menu_focus_].action) {
+                        case StreamMenuAction::ResumeOrXboxHome: {
+                            const bool send_xbox_home = !stream_kind_cloud_;
+                            {
+                                std::lock_guard<std::mutex> lock(m_);
+                                menu_open_ = false;
+                                refresh_input_live_locked();
+                            }
+                            if (send_xbox_home) {
+                                set_pad(remote_pad_.tap(GamepadButton::kGuide, steady_now_us()));
+                            }
+                            break;
+                        }
+                        case StreamMenuAction::RestartStream:
+                            restart_stream();
+                            break;
+                        case StreamMenuAction::EndSession:
+                            stream_confirm_ = 1;
+                            stream_dialog_focus_ = 1;
+                            break;
+                        case StreamMenuAction::BrowsePip:
+                            enter_pip_browse();
+                            break;
+                        case StreamMenuAction::PerformanceOverlay:
+                            settings_.hud = (settings_.hud + 1) % Settings::kHudModeCount;
+                            settings_.save(storage_);
+                            LOGI("main", "Performance overlay set to %s from stream menu",
+                                 Settings::kHudModes[std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1)]);
+                            mark_stream_dirty();
+                            break;
+                        case StreamMenuAction::LocalCoop: {
+                            settings_.local_coop = (settings_.local_coop + 1) % 2;
+                            settings_.save(storage_);
+                            LOGI("input",
+                                 "Local co-op preference changed to %s during active stream; restart required to "
+                                 "apply input mode",
+                                 settings_.local_coop ? "on" : "off");
+                            std::lock_guard<std::mutex> lock(m_);
+                            toasts_.push("coop_restart",
+                                         i18n::tr("Local co-op changed. Restart the session to apply the new "
+                                                  "input mode."),
+                                         clock_.monotonic_ms(), 10000);
+                            shell_events_.fetch_or(shell_event::kCoop, std::memory_order_acq_rel);
+                            break;
+                        }
+                        case StreamMenuAction::RestartConsole:
+                            stream_confirm_ = 3;
+                            stream_dialog_focus_ = 1;
+                            break;
+                        case StreamMenuAction::QuitApp:
+                            stream_confirm_ = 2;
+                            stream_dialog_focus_ = 1;
+                            break;
                     }
-                    if (send_xbox_home) {
-                        set_pad(remote_pad_.tap(GamepadButton::kGuide, steady_now_us()));
-                    }
-                } else if (menu_focus_ == 1) {
-                    stream_confirm_ = 1;
-                    stream_dialog_focus_ = 1;
-                } else if (menu_focus_ == 2) {
-                    enter_pip_browse();
-                } else if (menu_focus_ == hud_index) {
-                    settings_.hud = (settings_.hud + 1) % Settings::kHudModeCount;
-                    settings_.save(storage_);
-                    LOGI("main", "Performance overlay set to %s from stream menu",
-                         Settings::kHudModes[std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1)]);
-                    mark_stream_dirty();
-                } else if (menu_focus_ == coop_index) {
-                    settings_.local_coop = (settings_.local_coop + 1) % 2;
-                    settings_.save(storage_);
-                    LOGI("input",
-                         "Local co-op preference changed to %s during active stream; restart required to apply "
-                         "input mode",
-                         settings_.local_coop ? "on" : "off");
-                    std::lock_guard<std::mutex> lock(m_);
-                    toasts_.push("coop_restart",
-                                 i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
-                                 clock_.monotonic_ms(), 10000);
-                    shell_events_.fetch_or(shell_event::kCoop, std::memory_order_acq_rel);
-                } else if (menu_focus_ == restart_index) {
-                    stream_confirm_ = 3;
-                    stream_dialog_focus_ = 1;
-                } else if (menu_focus_ == quit_index) {
-                    stream_confirm_ = 2;
-                    stream_dialog_focus_ = 1;
                 }
             }
             break;

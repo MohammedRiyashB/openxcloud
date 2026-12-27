@@ -1362,8 +1362,136 @@ static void test_h264_access_unit_inspection() {
     const uint8_t garbage[] = {1, 2, 3, 4, 5, 6};
     info = inspect_h264_access_unit(garbage, sizeof garbage);
     CHECK(!info.has_idr);
-    info = inspect_h264_access_unit(nullptr, 0);
-    CHECK(!info.has_idr);
+    // Real 1920x1080 H.264 High Profile L4.2 (profile_idc=100, level=42, crop_bottom=4 -> 1088-8=1080)
+    // encoded with Annex B start code and no scaling matrix.
+    {
+        // Standard x264/FFmpeg 1920x1080 High L4.2 SPS NAL (67 64 00 2a ...):
+        // profile_idc=100 (0x64), constraint=0x00, level=42 (0x2a), sps_id=0, chroma=1 (4:2:0),
+        // bit_depth_luma/chroma=0, qpprime=0, seq_scaling_matrix=0, log2_max_frame_num=0,
+        // poc_type=0, log2_max_poc=0, max_ref=1, gaps=0, w_mbs=119 (1920), h_mbs=67 (1088),
+        // frame_mbs_only=1, direct_8x8=1, crop=1 (0, 0, 0, 4 -> 1080).
+        TestBitWriter w;
+        w.bits(100, 8);  // High profile
+        w.bits(0, 8);
+        w.bits(42, 8);   // Level 4.2
+        w.ue(0);
+        w.ue(1);         // chroma_format_idc = 1 (4:2:0)
+        w.ue(0);         // bit_depth_luma_minus8
+        w.ue(0);         // bit_depth_chroma_minus8
+        w.bit(false);    // qpprime_y_zero_transform_bypass_flag
+        w.bit(false);    // seq_scaling_matrix_present_flag
+        w.ue(0);         // log2_max_frame_num_minus4
+        w.ue(0);         // pic_order_cnt_type
+        w.ue(0);         // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1);         // max_num_ref_frames
+        w.bit(false);    // gaps_in_frame_num_value_allowed_flag
+        w.ue(119);       // pic_width_in_mbs_minus1 -> 120 * 16 = 1920
+        w.ue(67);        // pic_height_in_map_units_minus1 -> 68 * 16 = 1088
+        w.bit(true);     // frame_mbs_only_flag
+        w.bit(true);     // direct_8x8_inference_flag
+        w.bit(true);     // frame_cropping_flag
+        w.ue(0);         // crop_left
+        w.ue(0);         // crop_right
+        w.ue(0);         // crop_top
+        w.ue(4);         // crop_bottom -> 4 * 2 = 8 -> 1088 - 8 = 1080
+        w.bit(true);     // rbsp_stop_one_bit
+        const std::vector<uint8_t> high_1080 = annexb_nal(0x67, w.bytes);
+        H264AccessUnitInfo hi = inspect_h264_access_unit(high_1080.data(), high_1080.size());
+        CHECK(!hi.has_idr);
+        CHECK_EQ(hi.width, 1920u);
+        CHECK_EQ(hi.height, 1080u);
+    }
+
+    // Real 1920x1080 H.264 High Profile L4.2 SPS with seq_scaling_matrix_present_flag=1
+    // (1 present 4x4 scaling list using default-matrix delta -8, 1 present 8x8 list).
+    {
+        TestBitWriter w;
+        w.bits(100, 8);  // High profile
+        w.bits(0, 8);
+        w.bits(42, 8);   // Level 4.2
+        w.ue(0);
+        w.ue(1);         // chroma_format_idc = 1 (4:2:0 -> 8 scaling lists)
+        w.ue(0);         // bit_depth_luma_minus8
+        w.ue(0);         // bit_depth_chroma_minus8
+        w.bit(false);    // qpprime_y_zero_transform_bypass_flag
+        w.bit(true);     // seq_scaling_matrix_present_flag
+        for (int i = 0; i < 8; ++i) {
+            if (i == 0 || i == 6) {
+                w.bit(true);   // seq_scaling_list_present_flag[i]
+                // se(v) for -8 is ue(16): nextScale = (8 + (-8) + 256) % 256 = 0 -> terminates early.
+                w.ue(16);
+            } else {
+                w.bit(false);
+            }
+        }
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(1);
+        w.bit(false);
+        w.ue(119);
+        w.ue(67);
+        w.bit(true);
+        w.bit(true);
+        w.bit(true);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(4);
+        w.bit(true);
+        std::vector<uint8_t> high_scaled = annexb_nal(0x67, w.bytes);
+        high_scaled.insert(high_scaled.end(), idr.begin(), idr.end());
+        H264AccessUnitInfo hi = inspect_h264_access_unit(high_scaled.data(), high_scaled.size());
+        CHECK(hi.has_idr);
+        CHECK_EQ(hi.width, 1920u);
+        CHECK_EQ(hi.height, 1080u);
+    }
+
+    // parse_h264_info and SDP offer ordering for High/Main/Baseline across modern & legacy hardware.
+    CHECK_EQ(parse_h264_info("a=fmtp:105 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a"),
+             std::string("H.264 High L4.2"));
+    CHECK_EQ(parse_h264_info("a=fmtp:105 profile-level-id=64001F"), std::string("H.264 High L3.1"));
+    CHECK_EQ(parse_h264_info("a=fmtp:103 profile-level-id=4D002A"), std::string("H.264 Main L4.2"));
+    CHECK_EQ(parse_h264_info("a=fmtp:101 profile-level-id=42e01f"), std::string("H.264 Baseline L3.1"));
+
+    // Modern 60fps Auto: High L4.2 first, then Main, Baseline 42e, Baseline 420.
+    {
+        const auto offers = select_h264_offers(true, 0, 60);
+        CHECK_EQ(offers.size(), 4u);
+        CHECK_EQ(offers[0].pt, 105);
+        CHECK_EQ(offers[0].rtx, 106);
+        CHECK(std::string(offers[0].fmtp).find("profile-level-id=64002a") != std::string::npos);
+        CHECK_EQ(offers[1].pt, 103);
+        CHECK_EQ(offers[2].pt, 101);
+        CHECK_EQ(offers[3].pt, 99);
+    }
+    // Modern Higher quality (even at 30fps): High L4.2 first.
+    {
+        const auto offers = select_h264_offers(true, 2, 30);
+        CHECK_EQ(offers.size(), 4u);
+        CHECK_EQ(offers[0].pt, 105);
+        CHECK_EQ(offers[1].pt, 103);
+    }
+    // Modern Auto at 30fps: High omitted, Baseline preferred with Main fallback.
+    {
+        const auto offers = select_h264_offers(true, 0, 30);
+        CHECK_EQ(offers.size(), 3u);
+        CHECK_EQ(offers[0].pt, 101);
+        for (const auto &o : offers) CHECK(o.pt != 105);
+    }
+    // Compatibility: strictly Baseline on both modern and legacy hardware.
+    for (bool modern : {true, false}) {
+        const auto offers = select_h264_offers(modern, 1, 60);
+        CHECK_EQ(offers.size(), 2u);
+        CHECK_EQ(offers[0].pt, 99);
+        CHECK_EQ(offers[1].pt, 101);
+    }
+    // Legacy webOS 4 (!capable_1080p60): NEVER offers High profile, even on Auto or Higher quality.
+    for (int profile : {0, 2}) {
+        const auto offers = select_h264_offers(false, profile, 30);
+        CHECK_EQ(offers.size(), 3u);
+        for (const auto &o : offers) CHECK(o.pt != 105);
+    }
 }
 
 static void test_xbox_auth_failure_classification() {

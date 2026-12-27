@@ -18,6 +18,8 @@
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/controller_input.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/guide_chord.hpp"
+#include "core/application/stream_menu.hpp"
 #include "core/application/stream_hud.hpp"
 #include "core/application/library_grid_layout.hpp"
 #include "core/application/media_policy.hpp"
@@ -2459,7 +2461,93 @@ static void test_favorites_and_library_sort() {
     }
 }
 
+static void test_guide_chord_and_stream_menu() {
+    using namespace application;
+
+    GuideChordDetector chord;
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{-1});
+
+    // Single-button holds never trigger.
+    CHECK(!chord.update(true, false, 100));
+    CHECK(!chord.update(true, false, 1000));
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{-1});
+    CHECK(!chord.update(false, true, 1100));
+    CHECK(!chord.update(false, true, 2000));
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{-1});
+
+    // Brief tap (< 350ms) does not fire.
+    CHECK(!chord.update(true, true, 2000));
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{2000 + GuideChordDetector::kGuideChordHoldMs});
+    CHECK(!chord.update(true, true, 2349));
+    CHECK(!chord.update(true, false, 2350));  // released one button just in time
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{-1});
+
+    // Continuous hold >= 350ms fires exactly once and stays latched while held.
+    CHECK(!chord.update(true, true, 3000));
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{3350});
+    CHECK(!chord.update(true, true, 3349));
+    CHECK(chord.update(true, true, 3350));
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{-1});
+    CHECK(!chord.update(true, true, 3500));
+    CHECK(!chord.update(true, true, 5000));
+
+    // Re-arms only after at least one button is released.
+    CHECK(!chord.update(false, true, 5100));
+    CHECK(!chord.update(true, true, 5200));
+    CHECK(!chord.update(true, true, 5549));
+    CHECK(chord.update(true, true, 5550));
+
+    // reset() clears pending hold without firing.
+    CHECK(!chord.update(false, false, 5600));
+    CHECK(!chord.update(true, true, 6000));
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{6350});
+    chord.reset();
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{-1});
+    CHECK(!chord.update(true, true, 6350));  // starts a fresh 350ms hold from 6350
+    CHECK_EQ(chord.next_deadline_ms(), int64_t{6700});
+    CHECK(chord.update(true, true, 6700));
+
+    // In-Stream Guide row contract & hit-test parity (Cloud = 7, Remote Play = 8).
+    CHECK_EQ(stream_menu_row_count(true), 7);
+    CHECK_EQ(stream_menu_row_count(false), 8);
+    CHECK_EQ(stream_menu_row_index(true, StreamMenuAction::RestartStream), 1);
+    CHECK_EQ(stream_menu_row_index(false, StreamMenuAction::RestartStream), 1);
+    CHECK_EQ(stream_menu_row_index(true, StreamMenuAction::RestartConsole), -1);
+    CHECK_EQ(stream_menu_row_index(false, StreamMenuAction::RestartConsole), 6);
+    CHECK_EQ(stream_menu_row_index(true, StreamMenuAction::QuitApp), 6);
+    CHECK_EQ(stream_menu_row_index(false, StreamMenuAction::QuitApp), 7);
+
+    constexpr int kItemBase = 270;
+    constexpr int kDockBase = 444;
+    for (bool cloud : {true, false}) {
+        const int count = stream_menu_row_count(cloud);
+        const auto *rows = stream_menu_rows(cloud);
+        for (int i = 0; i < count; ++i) {
+            CHECK(rows[i].diag_id != nullptr && rows[i].diag_id[0] != '\0');
+            CHECK(rows[i].label != nullptr && rows[i].label[0] != '\0');
+            CHECK_EQ(stream_menu_focus_for_hit(kItemBase + i, kItemBase, kDockBase, cloud), i);
+        }
+        CHECK_EQ(stream_menu_focus_for_hit(kItemBase + count, kItemBase, kDockBase, cloud), -1);
+        for (int d = 0; d < kStreamMenuDockCount; ++d) {
+            CHECK_EQ(stream_menu_focus_for_hit(kDockBase + d, kItemBase, kDockBase, cloud), count + d);
+        }
+        CHECK_EQ(stream_menu_focus_for_hit(kDockBase + kStreamMenuDockCount, kItemBase, kDockBase, cloud), -1);
+    }
+
+    // Verify new handheld UX strings are localized in long locales (German & Russian).
+    i18n::set_language("de");
+    CHECK(std::string(i18n::tr("Extra large")) != "Extra large");
+    CHECK(std::string(i18n::tr("Restart stream")) != "Restart stream");
+    CHECK(std::string(i18n::tr("Hold View + Menu for Guide")) != "Hold View + Menu for Guide");
+    i18n::set_language("ru");
+    CHECK(std::string(i18n::tr("Extra large")) != "Extra large");
+    CHECK(std::string(i18n::tr("Restart stream")) != "Restart stream");
+    CHECK(std::string(i18n::tr("Hold View + Menu for Guide")) != "Hold View + Menu for Guide");
+    i18n::set_language("en");
+}
+
 int main() {
+    test_guide_chord_and_stream_menu();
     test_favorites_and_library_sort();
     test_stream_hud_formatting_and_frame_deadline();
     test_library_grid_layout();

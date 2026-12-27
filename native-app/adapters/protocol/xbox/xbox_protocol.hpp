@@ -75,6 +75,12 @@ std::string resolve_session_url(const std::string &base_uri, const std::string &
 std::string patch_sdp_video_bitrate(const std::string &sdp, unsigned kbps);
 std::string ensure_rtx_ssrc_lines(const std::string &sdp);
 std::string parse_h264_info(const std::string &sdp);
+struct H264OfferSpec {
+    int pt = 0;
+    int rtx = 0;
+    const char *fmtp = "";
+};
+std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_profile, int max_fps);
 std::string message_envelope(const std::string &target, const nlohmann::json &content);
 std::string candidate_endpoint(const std::string &candidate);
 std::string candidate_with_priority(const std::string &candidate, uint32_t priority);

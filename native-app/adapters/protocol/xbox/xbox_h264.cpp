@@ -90,8 +90,9 @@ bool skip_h264_scaling_list(H264RbspReader &bits, int size) {
             // delta_scale is signed Exp-Golomb; its exact value only matters for nextScale.
             uint32_t code = 0;
             if (!bits.read_ue(code)) return false;
-            const int delta = (code & 1u) ? static_cast<int>((code + 1) / 2) : -static_cast<int>(code / 2);
-            next_scale = (last_scale + delta + 256) % 256;
+            const int64_t delta =
+                (code & 1u) ? static_cast<int64_t>(code / 2u + 1u) : -static_cast<int64_t>(code / 2u);
+            next_scale = static_cast<int>(((static_cast<int64_t>(last_scale) + delta) % 256 + 256) % 256);
         }
         last_scale = next_scale == 0 ? last_scale : next_scale;
     }

@@ -630,35 +630,27 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 st.focus.label = i18n::tr(tab_labels[active_tab]);
                 st.focus.path = "streaming/menu/" + st.focus.id;
             } else {
-                static const char *const cloud_ids[] = {"menu:resume", "menu:end_session", "menu:pip",
-                                                        "menu:performance_overlay", "menu:local_coop",
-                                                        "menu:quit_app"};
-                static const char *const cloud_labels[] = {"Resume game", "Quit game", "Browse while playing",
-                                                           "Performance overlay", "Local co-op", "Quit app"};
-                static const char *const remote_ids[] = {"menu:xbox_home", "menu:end_session", "menu:pip",
-                                                         "menu:performance_overlay", "menu:local_coop",
-                                                         "menu:restart_console", "menu:quit_app"};
-                static const char *const remote_labels[] = {"Xbox Home button", "Disconnect console",
-                                                            "Browse while playing", "Performance overlay",
-                                                            "Local co-op", "Restart Xbox", "Quit app"};
-                static const char *const dock_ids[4] = {"menu:dock:notifications", "menu:dock:controllers",
-                                                        "menu:dock:settings", "menu:dock:power"};
-                static const char *const dock_labels[4] = {"Notifications", "Controllers", "Settings", "Power"};
-                const int menu_count = stream_kind_cloud_ ? 6 : 7;
-                const char *const *ids = stream_kind_cloud_ ? cloud_ids : remote_ids;
-                const char *const *labels = stream_kind_cloud_ ? cloud_labels : remote_labels;
+                static const char *const dock_ids[application::kStreamMenuDockCount] = {
+                    "menu:dock:notifications", "menu:dock:controllers", "menu:dock:settings",
+                    "menu:dock:power"};
+                static const char *const dock_labels[application::kStreamMenuDockCount] = {
+                    "Notifications", "Controllers", "Settings", "Power"};
+                const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
+                const auto *rows = application::stream_menu_rows(stream_kind_cloud_);
                 for (int i = 0; i < menu_count; i++) {
-                    add_action(ids[i], i18n::tr(labels[i]), "menu", i == menu_focus_, i == menu_focus_);
+                    add_action(rows[i].diag_id, i18n::tr(rows[i].label), "menu", i == menu_focus_,
+                               i == menu_focus_);
                 }
-                for (int i = 0; i < 4; i++) {
+                for (int i = 0; i < application::kStreamMenuDockCount; i++) {
                     const bool f = menu_focus_ == menu_count + i;
                     add_action(dock_ids[i], i18n::tr(dock_labels[i]), "menu", f, f);
                 }
-                const int focus = std::clamp(menu_focus_, 0, menu_count + 3);
+                const int focus =
+                    std::clamp(menu_focus_, 0, menu_count + application::kStreamMenuDockCount - 1);
                 st.focus.kind = "menu";
                 if (focus < menu_count) {
-                    st.focus.id = ids[focus];
-                    st.focus.label = i18n::tr(labels[focus]);
+                    st.focus.id = rows[focus].diag_id;
+                    st.focus.label = i18n::tr(rows[focus].label);
                 } else {
                     const int d = focus - menu_count;
                     st.focus.id = dock_ids[d];

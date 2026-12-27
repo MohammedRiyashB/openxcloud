@@ -64,6 +64,30 @@ device test unless you actually ran it.
   webOS version.
 - Report the exact commands you ran and their results; never fabricate verification.
 
+### Mandatory PR review criteria (platform-agnostic)
+
+1. Input and navigation parity: every screen, modal, and overlay must match D-pad axes to
+   visual button layout (Up/Down for stacked controls, Left/Right for horizontal controls),
+   work cleanly across remote/controller/touch paths, dismiss safely on Back, and never
+   trap focus.
+2. Main-thread responsiveness and resource bounds: never block the UI/main thread on I/O,
+   mutexes held across network calls, blocking worker `.join()`, or waits depending on
+   main-thread callbacks; keep threads, textures, and caches strictly bounded for the
+   lowest-spec target device.
+3. Startup, lifecycle, and display resilience: startup paths (graphics/EGL, audio, fonts,
+   storage, native bridges), lifecycle transitions (background/resume, resize/expose,
+   teardown), and varied display geometries/PiP must degrade gracefully without crashing,
+   stretching, or leaking listeners.
+4. Truthful state and account isolation: never hardcode live presence, session, or device
+   status when real state is unknown or unavailable; show neutral fallbacks and clear
+   per-account/session state immediately on sign-out or account switch.
+5. Falsifying tests and honest hardware scope: for logic fixes where a silent regression is
+   costly (such as navigation/session/input policy, parsers, persistence, concurrency, or
+   security boundaries), include a deterministic host test on real production code that
+   fails if reverted (keeping tests off wiring, copy, constants, and UI behavior); check UI
+   changes with long translations and scaled text, and state untested physical hardware
+   behavior explicitly.
+
 ## Feedback loop and expensive checks
 
 - Pure protocol/domain/application logic: run the relevant host test binary (or

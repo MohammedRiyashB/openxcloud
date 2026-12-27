@@ -117,13 +117,14 @@ int main(int argc, char *argv[]) {
             t.badges.free_to_play = (i % 5) == 3;
             t.badges.early_access = (i == 6);
             t.badges.cloud_playable = true;
+            t.favorite = (i == 0 || i == 2 || i == 12);
             return t;
         };
 
         std::vector<screens::TitleTile> all_tiles;
         for (int i = 0; i < 24; i++) all_tiles.push_back(make_tile(i, i < 12));
         auto refresh_facet_counts = [](screens::LibraryState &l) {
-            int recent = 0, game_pass = 0, cloud = 0, free_to_play = 0, owned = 0;
+            int recent = 0, game_pass = 0, cloud = 0, free_to_play = 0, owned = 0, favorites = 0;
             for (size_t i = 0; i < l.titles.size(); i++) {
                 if (i < static_cast<size_t>(12)) recent++;
                 const auto &b = l.titles[i].badges;
@@ -131,6 +132,7 @@ int main(int argc, char *argv[]) {
                 if (b.cloud_playable) cloud++;
                 if (b.free_to_play) free_to_play++;
                 if (b.owned) owned++;
+                if (l.titles[i].favorite) favorites++;
             }
             l.facet_counts[0] = recent;
             l.facet_counts[1] = static_cast<int>(l.titles.size());
@@ -138,6 +140,7 @@ int main(int argc, char *argv[]) {
             l.facet_counts[3] = cloud;
             l.facet_counts[4] = free_to_play;
             l.facet_counts[5] = owned;
+            l.facet_counts[6] = favorites;
         };
 
         const PlayerProfile preview_profile = application::preview_identity_profile();
@@ -488,6 +491,55 @@ int main(int argc, char *argv[]) {
             screens::Shell sh = base_shell;
             sh.header_cursor = screens::shell_focus::kLibrary;
             screens::library(ui, l, sh);
+        }});
+        shots.push_back({"library-favorites", [&] {
+            auto l = base_library;
+            l.filters = catalog_filter::kFavorites;
+            l.sort = LibrarySort::FavoritesFirst;
+            l.titles = {all_tiles[0], all_tiles[2], all_tiles[12]};
+            refresh_facet_counts(l);
+            l.filter_cursor = 6;
+            l.focus = screens::kLibraryFocusFilters;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh);
+        }});
+        shots.push_back({"library-favorites-empty", [&] {
+            auto l = base_library;
+            l.filters = catalog_filter::kFavorites;
+            l.titles.clear();
+            refresh_facet_counts(l);
+            l.filter_cursor = 6;
+            l.focus = screens::kLibraryFocusFilters;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh);
+        }});
+        shots.push_back({"library-sort-de", [&] {
+            i18n::set_language("de");
+            auto l = base_library;
+            l.filters = catalog_filter::kGamePass | catalog_filter::kFavorites;
+            l.sort = LibrarySort::FavoritesFirst;
+            l.filter_cursor = 7;
+            l.focus = screens::kLibraryFocusFilters;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"library-sort-ru-large", [&] {
+            i18n::set_language("ru");
+            ui.set_accessibility(false, 1);
+            auto l = base_library;
+            l.filters = catalog_filter::kFavorites;
+            l.sort = LibrarySort::FavoritesFirst;
+            l.filter_cursor = 7;
+            l.focus = screens::kLibraryFocusFilters;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh);
+            ui.set_accessibility(false, 0);
+            i18n::set_language("en");
         }});
         shots.push_back({"library-focus", [&] {
             auto l = base_library;
@@ -941,6 +993,43 @@ int main(int argc, char *argv[]) {
             d.pad_present = false;
             d.hint_pad = false;
             screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
+        }});
+        shots.push_back({"game-detail-favorited", [&] {
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "PEGI 12";
+            d.tile.supported_language_count = 14;
+            d.tile.description =
+                "Set sail in a shared-world pirate adventure filled with treasure voyages, naval battles, "
+                "and legendary tales across an expansive ocean sandbox.";
+            d.tile.badges.game_pass = true;
+            d.tile.badges.owned = true;
+            d.tile.badges.cloud_playable = true;
+            d.tile.favorite = true;
+            d.focus = screens::detail_focus::kFavorite;
+            d.pad_present = true;
+            d.hint_pad = true;
+            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
+            screens::toast_overlay(ui, {i18n::tr("Added to Favorites")});
+        }});
+        shots.push_back({"game-detail-favorited-de", [&] {
+            i18n::set_language("de");
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "USK 12";
+            d.tile.supported_language_count = 14;
+            d.tile.badges.game_pass = true;
+            d.tile.badges.cloud_playable = true;
+            d.tile.favorite = true;
+            d.focus = screens::detail_focus::kFavorite;
+            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
+            i18n::set_language("en");
         }});
         shots.push_back({"controller-preflight", [&] {
             screens::Shell sh = base_shell;

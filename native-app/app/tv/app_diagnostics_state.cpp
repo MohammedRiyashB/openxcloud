@@ -281,12 +281,18 @@ ports::DiagnosticState App::build_diagnostics_state() {
                        "search", library_.keyboard_open || search_focus, search_focus);
             if (!library_.query.empty())
                 add_action("search:clear", i18n::tr("Clear"), "action", false, false);
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 7; i++) {
                 const bool sel = library_facet_selected(library_.filters, i);
                 const bool foc = !shell_.header_focused && library_.focus == screens::kLibraryFocusFilters &&
                                  library_.filter_cursor == i;
                 add_action(std::string("filter:") + library_facet_slug(i), i18n::tr(library_facet_name(i)),
                            "filter", sel, foc);
+            }
+            {
+                const bool foc = !shell_.header_focused && library_.focus == screens::kLibraryFocusFilters &&
+                                 library_.filter_cursor == application::library_filter_nav::kSort;
+                add_action("library:sort", i18n::tr(library_sort_name(library_.sort)), "filter",
+                           library_.sort != LibrarySort::Default, foc);
             }
             std::string focused_key_label;
             if (library_.keyboard_open) {
@@ -344,10 +350,15 @@ ports::DiagnosticState App::build_diagnostics_state() {
                     library_.query.empty() ? std::string(i18n::tr("Search games")) : library_.query;
                 st.focus.path = "library/search/search:field";
             } else if (library_.focus == screens::kLibraryFocusFilters) {
-                const int f = std::clamp(library_.filter_cursor, 0, 5);
+                const int f = std::clamp(library_.filter_cursor, 0, application::library_filter_nav::kSort);
                 st.focus.kind = "filter";
-                st.focus.id = std::string("filter:") + library_facet_slug(f);
-                st.focus.label = i18n::tr(library_facet_name(f));
+                if (f == application::library_filter_nav::kSort) {
+                    st.focus.id = "library:sort";
+                    st.focus.label = i18n::tr(library_sort_name(library_.sort));
+                } else {
+                    st.focus.id = std::string("filter:") + library_facet_slug(f);
+                    st.focus.label = i18n::tr(library_facet_name(f));
+                }
                 st.focus.path = "library/filters/" + st.focus.id;
             } else if (library_.focus >= 1 && library_.focus <= n) {
                 const Game &t = library_titles_[static_cast<size_t>(library_.focus - 1)];
@@ -396,6 +407,40 @@ ports::DiagnosticState App::build_diagnostics_state() {
             } else {
                 st.focus.kind = "none";
                 st.focus.path = "consoles";
+            }
+        }
+    } else if (screen_ == Screen::GameDetail) {
+        if (!add_shell_modal("game_detail")) {
+            add_header_actions();
+            const bool play_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kPlay;
+            const bool fav_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kFavorite;
+            const bool back_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kBack;
+            add_action("detail:play",
+                       i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Unavailable"),
+                       "action", play_foc, play_foc);
+            add_action("detail:favorite",
+                       i18n::tr(detail_.tile.favorite ? "Favorited" : "Favorite"),
+                       "action", detail_.tile.favorite, fav_foc);
+            if (!detail_game_.cloud_playable) {
+                add_action("detail:back", i18n::tr("Back"), "action", back_foc, back_foc);
+            }
+            if (shell_.header_focused) {
+                set_header_focus("game_detail");
+            } else if (detail_.focus == screens::detail_focus::kFavorite) {
+                st.focus.kind = "action";
+                st.focus.id = "detail:favorite";
+                st.focus.label = i18n::tr(detail_.tile.favorite ? "Favorited" : "Favorite");
+                st.focus.path = "game_detail/detail:favorite";
+            } else if (!detail_game_.cloud_playable && detail_.focus == screens::detail_focus::kBack) {
+                st.focus.kind = "action";
+                st.focus.id = "detail:back";
+                st.focus.label = i18n::tr("Back");
+                st.focus.path = "game_detail/detail:back";
+            } else {
+                st.focus.kind = "action";
+                st.focus.id = "detail:play";
+                st.focus.label = i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Unavailable");
+                st.focus.path = "game_detail/detail:play";
             }
         }
     } else if (screen_ == Screen::Settings) {

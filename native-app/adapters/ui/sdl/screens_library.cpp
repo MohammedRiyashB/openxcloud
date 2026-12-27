@@ -49,7 +49,7 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
                                             : std::max(screen_h, kSearchGridY + 2 * kSearchPosterH + kLibraryGapY);
     } else {
         const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
-        m.grouped = is_recent && now_epoch > 0;
+        m.grouped = is_recent && l.sort == LibrarySort::Default && now_epoch > 0;
         m.section_y = kLibrarySectionY;
         m.header_h = kLibraryGridY - kLibrarySectionY;  // 48
         m.card_w = kLibraryCardW;
@@ -75,8 +75,8 @@ const char *recency_bucket_heading(application::RecencyBucket b) {
 
 const char *library_filter_name(int f) {
     static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned"};
-    return T(names[std::clamp(f, 0, 5)]);
+                                        "Free to play", "Owned", "Favorites"};
+    return T(names[std::clamp(f, 0, 6)]);
 }
 
 CatalogFilterMask library_filter_bit(int facet) {
@@ -86,6 +86,7 @@ CatalogFilterMask library_filter_bit(int facet) {
         case 3: return catalog_filter::kCloudPlayable;
         case 4: return catalog_filter::kFreeToPlay;
         case 5: return catalog_filter::kOwned;
+        case 6: return catalog_filter::kFavorites;
         default: return catalog_filter::kAll;
     }
 }
@@ -146,6 +147,7 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
                      kTypeTitle, cw - 32, 2, kText, Weight::Bold, Align::Left, 2);
     }
 
+    if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
@@ -385,7 +387,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         return;
     }
 
-    // 1. Standalone XDS L2 Pill Tabs at y=140: "Recently played" | "My games" | "Owned"
+    // 1. Standalone XDS L2 Pill Tabs at y=140: "Recently played" | "My games" | "Owned" + count
     const int tab_y = kLibraryTabsY, tab_h = kLibraryTabsH;
     const int tab_pad_x = 32, tab_gap = 16;
     const int tab_facets[3] = {0, 1, 5};
@@ -409,45 +411,154 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         if (focused) ds::focus_ring(ui, tx, tab_y, w, tab_h, kRadiusPill, 1.0f, kFocusRing);
         tx += w + tab_gap;
     }
+    {
+        char count_buf[64];
+        snprintf(count_buf, sizeof count_buf, "%d %s", n, T("games"));
+        ui.text_raw(count_buf, right, vcenter(ui, tab_y, tab_h, kTypeBody, Weight::Regular), kTypeBody,
+                    muted_color(ui), Weight::Regular, Align::Right);
+    }
 
-    // 2. Filter bar at y=259 ("Last played on" / "Filter by" + glass pills with ChevronDown)
-    const int fy = kLibraryFilterY, fh = kLibraryFilterH, fgap = 12, fpad = 24;
+    // 2. Filter & Sort bar at y=259 ("Filter by" + 4 filter pills + right-aligned Sort cycle pill)
+    const int fy = kLibraryFilterY, fh = kLibraryFilterH;
     const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
     const char *row_lbl = is_recent ? T("Last played on") : T("Filter by");
+    const int filter_facets[4] = {2, 3, 4, 6};  // Game Pass, Cloud gaming, Free to play, Favorites
+    const char *sort_lbl = library_sort_pill_label(l.sort);
+    const bool sort_active = l.sort != LibrarySort::Default;
+    const Weight sort_weight = sort_active ? Weight::Bold : Weight::Regular;
+
+    // Fit all 4 filter pills + Sort pill within [M, right] without overlap in any locale/text scale.
+    int pill_fs = kTypeBody;
+    int fgap = 12;
+    int fpad = 22;
+    int lbl_gap = 16;
+    bool show_row_lbl = true;
+    int row_lbl_w = 0;
+    int pill_w[4] = {0, 0, 0, 0};
+    int sort_w = 0;
+    const int icon_sz = 20;
+    const int icon_gap = 8;
+
+    auto measure_bar = [&](int fs, int pad, int gap, bool with_lbl) {
+        row_lbl_w = with_lbl ? ui.measure_raw(row_lbl, fs, Weight::Regular) : 0;
+        int total = with_lbl ? (row_lbl_w + lbl_gap) : 0;
+        for (int idx = 0; idx < 4; ++idx) {
+            const int facet = filter_facets[idx];
+            const bool sel = library_filter_selected(l, facet);
+            const Weight wgt = sel ? Weight::Bold : Weight::Regular;
+            const int lw = ui.measure_raw(library_filter_name(facet), fs, wgt);
+            const int extra_icon = (facet == 6) ? (icon_sz + icon_gap) : 0;
+            pill_w[idx] = pad + extra_icon + lw + pad;
+            total += pill_w[idx] + gap;
+        }
+        const int sw = ui.measure_raw(sort_lbl, fs, sort_weight);
+        sort_w = pad + icon_sz + icon_gap + sw + pad;
+        total += sort_w;
+        return total;
+    };
+
+    static constexpr int kTryFs[4] = {kTypeBody, 22, 19, 17};
+    bool fitted = false;
+    for (int fs : kTryFs) {
+        if (measure_bar(fs, 22, 12, true) <= cw) {
+            pill_fs = fs;
+            fpad = 22;
+            fgap = 12;
+            show_row_lbl = true;
+            fitted = true;
+            break;
+        }
+        if (measure_bar(fs, 16, 8, true) <= cw) {
+            pill_fs = fs;
+            fpad = 16;
+            fgap = 8;
+            show_row_lbl = true;
+            fitted = true;
+            break;
+        }
+    }
+    if (!fitted) {
+        pill_fs = 17;
+        fpad = 14;
+        fgap = 8;
+        show_row_lbl = false;
+        const int total = measure_bar(pill_fs, fpad, fgap, false);
+        if (total > cw) {
+            // Proportioned clamp so extreme locales + Large text never overflow right margin.
+            const int avail = std::max(300, cw - 4 * fgap);
+            const int sum_w = pill_w[0] + pill_w[1] + pill_w[2] + pill_w[3] + sort_w;
+            if (sum_w > avail) {
+                for (int idx = 0; idx < 4; ++idx) pill_w[idx] = std::max(72, pill_w[idx] * avail / sum_w);
+                sort_w = std::max(96, avail - (pill_w[0] + pill_w[1] + pill_w[2] + pill_w[3]));
+            }
+        }
+    }
+
     int fx = M;
-    fx += ui.text(row_lbl, fx, vcenter(ui, fy, fh, kTypeBody, Weight::Regular), kTypeBody,
-                  muted_color(ui), Weight::Regular) + 18;
-    const int filter_facets[3] = {2, 3, 4};  // Game Pass, Cloud gaming, Free to play
-    for (int i : filter_facets) {
+    if (show_row_lbl) {
+        ui.text_raw(row_lbl, fx, vcenter(ui, fy, fh, pill_fs, Weight::Regular), pill_fs,
+                    muted_color(ui), Weight::Regular);
+        fx += row_lbl_w + lbl_gap;
+    }
+    for (int idx = 0; idx < 4; ++idx) {
+        const int i = filter_facets[idx];
         const bool sel = library_filter_selected(l, i);
+        const bool is_fav = (i == 6);
         const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
         const char *label = library_filter_name(i);
-        const int label_w = ui.measure(label, kTypeBody, sel ? Weight::Bold : Weight::Regular);
-        const int w = fpad + label_w + 40;
+        const int w = pill_w[idx];
         const bool hov = ui.hover(hit::kFilterBase + i, fx, fy, w, fh);
-        const Color pill_fill = focused ? kGlassButtonHover
-                                        : (sel ? Color{255, 255, 255, 38}
-                                               : (hov ? kGlassButtonHover : kGlassButton));
+        const Color pill_fill =
+            (is_fav && sel)
+                ? (focused || hov ? Color{32, 50, 34, 230} : Color{24, 36, 26, 210})
+                : (focused ? kGlassButtonHover
+                           : (sel ? Color{255, 255, 255, 38}
+                                  : (hov ? kGlassButtonHover : kGlassButton)));
+        const Color pill_border = (is_fav && sel) ? alpha(kBrandLime, 130) : Color{107, 117, 132, 64};
         ui.rounded(fx, fy, w, fh, kRadiusPill, pill_fill);
-        ui.rounded_outline(fx, fy, w, fh, kRadiusPill, 1, Color{107, 117, 132, 64});
-        ui.text(label, fx + fpad, vcenter(ui, fy, fh, kTypeBody, sel ? Weight::Bold : Weight::Regular),
-                kTypeBody, kText, sel ? Weight::Bold : Weight::Regular);
-        ui.icon(Icon::ChevronDown, fx + w - 26, fy + fh / 2, 22, kText);
+        ui.rounded_outline(fx, fy, w, fh, kRadiusPill, 1, pill_border);
+        int tx_pill = fx + fpad;
+        if (is_fav) {
+            ui.icon(sel ? Icon::Star : Icon::StarOutline, tx_pill + icon_sz / 2, fy + fh / 2, icon_sz,
+                    sel ? kBrandLime : kText);
+            tx_pill += icon_sz + icon_gap;
+        }
+        const int max_tw = std::max(24, fx + w - fpad - tx_pill);
+        const Weight wgt = sel ? Weight::Bold : Weight::Regular;
+        fit_text_raw(ui, label, tx_pill, vcenter(ui, fy, fh, pill_fs, wgt), pill_fs, 14, max_tw, kText, wgt);
         if (focused) ds::focus_ring(ui, fx, fy, w, fh, kRadiusPill, 1.0f, kFocusRing);
         fx += w + fgap;
     }
     {
-        char count_buf[64];
-        snprintf(count_buf, sizeof count_buf, "%d %s", n, T("games"));
-        ui.text_raw(count_buf, right, vcenter(ui, fy, fh, kTypeBody, Weight::Regular), kTypeBody,
-                    muted_color(ui), Weight::Regular, Align::Right);
+        const int sort_x = std::max(fx, right - sort_w);
+        const int clamped_sort_w = std::min(sort_w, std::max(80, right - sort_x));
+        const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == 7;
+        const bool hov = ui.hover(hit::kLibrarySort, sort_x, fy, clamped_sort_w, fh);
+        const Color pill_fill = focused ? kGlassButtonHover
+                                        : (sort_active ? Color{255, 255, 255, 38}
+                                                       : (hov ? kGlassButtonHover : kGlassButton));
+        ui.rounded(sort_x, fy, clamped_sort_w, fh, kRadiusPill, pill_fill);
+        ui.rounded_outline(sort_x, fy, clamped_sort_w, fh, kRadiusPill, 1, Color{107, 117, 132, 64});
+        const int sx_icon = sort_x + fpad;
+        ui.icon(Icon::Sort, sx_icon + icon_sz / 2, fy + fh / 2, icon_sz, sort_active ? kBrandLime : kText);
+        const int sx_txt = sx_icon + icon_sz + icon_gap;
+        const int max_sw = std::max(24, sort_x + clamped_sort_w - fpad - sx_txt);
+        fit_text_raw(ui, sort_lbl, sx_txt, vcenter(ui, fy, fh, pill_fs, sort_weight), pill_fs, 14, max_sw,
+                     kText, sort_weight);
+        if (focused) ds::focus_ring(ui, sort_x, fy, clamped_sort_w, fh, kRadiusPill, 1.0f, kFocusRing);
     }
 
     // 3. Tile Grid powered by single-source LibraryGridLayout (chronological groups never reflow to flat).
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? (l.focus - 1) : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
     if (n == 0) {
-        empty_panel(ui, Icon::Cloud, "No games match this filter", "Try another filter.", M, kLibraryGridY, cw, 320);
+        if ((l.filters & catalog_filter::kFavorites) != 0 && l.query.empty()) {
+            empty_panel(ui, Icon::StarOutline, "No favorite games yet",
+                        "Open any game and select Favorite to pin it here.", M, kLibraryGridY, cw, 320);
+        } else {
+            empty_panel(ui, Icon::Cloud, "No games match this filter", "Try another filter.", M, kLibraryGridY,
+                        cw, 320);
+        }
     } else {
         const application::LibraryGridLayout layout = library_grid_layout(l, H);
         const int scroll_row = layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
@@ -455,10 +566,15 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
         auto heading_for_group = [&](int grp_idx) -> const char * {
             if (!layout.metrics.grouped) {
-                if (is_recent && l.now_epoch > 0) {
-                    const char *b = recency_bucket_label(l.titles.front().last_played_epoch, l.now_epoch);
-                    return (b && *b) ? b : T("Recently played");
+                if ((l.filters & catalog_filter::kFavorites) != 0) return T("Favorites");
+                if (is_recent) {
+                    if (l.sort == LibrarySort::Default && l.now_epoch > 0) {
+                        const char *b = recency_bucket_label(l.titles.front().last_played_epoch, l.now_epoch);
+                        return (b && *b) ? b : T("Recently played");
+                    }
+                    return T("Recently played");
                 }
+                if ((l.filters & catalog_filter::kOwned) != 0) return T("Owned");
                 return T("My games");
             }
             return recency_bucket_heading(layout.groups[static_cast<size_t>(grp_idx)].bucket);
@@ -522,9 +638,10 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     hash_mix(k, l.keyboard_open ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.key_focus)));
     hash_mix(k, static_cast<uint64_t>(l.filters));
+    hash_mix(k, static_cast<uint64_t>(l.sort));
     hash_mix(k, static_cast<uint64_t>(l.now_epoch / 60));
     hash_mix(k, static_cast<uint64_t>(n));
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));
     hash_text(k, l.query);
     const application::LibraryGridLayout layout = library_grid_layout(l, ui.height());

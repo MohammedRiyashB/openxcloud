@@ -34,6 +34,8 @@ bool App::toast_visible_locked() const {
         case Screen::Home:
         case Screen::Consoles:
             return true;
+        case Screen::GameDetail:
+            return !preflight_state_.open;
         case Screen::Library:
             return !library_.keyboard_open;
         case Screen::Settings:

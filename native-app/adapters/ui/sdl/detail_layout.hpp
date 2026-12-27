@@ -6,8 +6,9 @@
 
 namespace xs::screens::detail_focus {
 constexpr int kPlay = 0;
-constexpr int kBack = 1;
-constexpr int kCount = 2;
+constexpr int kFavorite = 1;
+constexpr int kBack = 2;
+constexpr int kCount = 3;
 }  // namespace xs::screens::detail_focus
 
 namespace xs::screens::detail_layout {
@@ -29,6 +30,7 @@ struct Rect {
 
 struct ActionButtons {
     Rect play;
+    Rect favorite;
     Rect back;
 };
 
@@ -36,17 +38,20 @@ inline int initial_focus(bool cloud_playable) {
     return cloud_playable ? detail_focus::kPlay : detail_focus::kBack;
 }
 
-inline int move_focus(int current, int dir) {
-    const int cur = std::clamp(current, 0, detail_focus::kCount - 1);
+inline int move_focus(int current, int dir, bool cloud_playable = false) {
+    const int max_focus = cloud_playable ? detail_focus::kFavorite : detail_focus::kBack;
+    const int cur = std::clamp(current, 0, max_focus);
     if (dir < 0) return std::max(0, cur - 1);
-    if (dir > 0) return std::min(detail_focus::kCount - 1, cur + 1);
+    if (dir > 0) return std::min(max_focus, cur + 1);
     return cur;
 }
 
-inline ActionButtons compute_buttons(int x, int y, int play_w, int back_w, int height, int gap) {
+inline ActionButtons compute_buttons(int x, int y, int play_w, int favorite_w, int back_w, int height,
+                                     int gap) {
     ActionButtons out;
     out.play = {x, y, play_w, height};
-    out.back = {x + play_w + gap, y, back_w, height};
+    out.favorite = {x + play_w + gap, y, favorite_w, height};
+    out.back = {x + play_w + gap + favorite_w + gap, y, back_w, height};
     return out;
 }
 

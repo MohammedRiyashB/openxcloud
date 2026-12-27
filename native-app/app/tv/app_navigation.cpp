@@ -508,48 +508,34 @@ void App::library_key(UiAction k) {
         return;
     }
     if (l.focus == screens::kLibraryFocusFilters) {
-        // Visual rows: top tabs {0: Recently played, 1: My games, 5: Owned};
-        // secondary filter pills {2: Game Pass, 3: Cloud gaming, 4: Free to play}.
-        static constexpr int kTopTabs[3] = {0, 1, 5};
-        static constexpr int kFilterPills[3] = {2, 3, 4};
-        int row = 0, col = 0;
-        for (int i = 0; i < 3; i++) {
-            if (l.filter_cursor == kTopTabs[i]) {
-                row = 0;
-                col = i;
-                break;
-            }
-            if (l.filter_cursor == kFilterPills[i]) {
-                row = 1;
-                col = i;
-                break;
-            }
-        }
-        if (k == UiAction::Left) {
-            if (col > 0) l.filter_cursor = (row == 0 ? kTopTabs : kFilterPills)[col - 1];
-        } else if (k == UiAction::Right) {
-            if (col < 2) l.filter_cursor = (row == 0 ? kTopTabs : kFilterPills)[col + 1];
-        } else if (k == UiAction::Up) {
-            if (row == 1) {
-                l.filter_cursor = kTopTabs[col];
-            } else if (l.search_mode) {
-                l.focus = screens::kLibraryFocusSearch;
-            } else {
+        const auto nav = application::step_library_filter_navigation(l.filter_cursor, k, l.search_mode, n > 0);
+        l.filter_cursor = nav.cursor;
+        switch (nav.outcome) {
+            case application::LibraryFilterNavOutcome::FocusHeader:
                 shell_.header_focused = true;
                 shell_.header_cursor = screens::shell_focus::kLibrary;
-            }
-        } else if (k == UiAction::Confirm) {
-            toggle_library_facet_locked(l.filter_cursor);
-        } else if (k == UiAction::Down) {
-            if (row == 0) {
-                l.filter_cursor = kFilterPills[col];
-            } else if (n > 0) {
-                l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
-                l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
-                l.saved_focus = l.focus;
-                const auto layout = library_grid_layout_locked();
-                l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
-            }
+                break;
+            case application::LibraryFilterNavOutcome::FocusSearch:
+                l.focus = screens::kLibraryFocusSearch;
+                break;
+            case application::LibraryFilterNavOutcome::FocusGrid:
+                if (n > 0) {
+                    l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+                    l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
+                    l.saved_focus = l.focus;
+                    const auto layout = library_grid_layout_locked();
+                    l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
+                }
+                break;
+            case application::LibraryFilterNavOutcome::Activate:
+                if (l.filter_cursor == application::library_filter_nav::kSort) {
+                    cycle_library_sort_locked();
+                } else {
+                    toggle_library_facet_locked(l.filter_cursor);
+                }
+                break;
+            case application::LibraryFilterNavOutcome::Stay:
+                break;
         }
         return;
     }
@@ -588,6 +574,14 @@ void App::library_key(UiAction k) {
                 } else {
                     l.focus = l.search_mode ? screens::kLibraryFocusSearch
                                             : screens::kLibraryFocusFilters;
+                    if (!l.search_mode) {
+                        if (l.filter_cursor == application::library_filter_nav::kRecent)
+                            l.filter_cursor = application::library_filter_nav::kGamePass;
+                        else if (l.filter_cursor == application::library_filter_nav::kAll)
+                            l.filter_cursor = application::library_filter_nav::kCloud;
+                        else if (l.filter_cursor == application::library_filter_nav::kOwned)
+                            l.filter_cursor = application::library_filter_nav::kFreeToPlay;
+                    }
                     l.scroll_row = 0;
                 }
                 break;
@@ -778,17 +772,15 @@ void App::detail_key(UiAction k) {
                                                            : screens::shell_focus::kLibrary)
                                    : screens::shell_focus::kHome;
     } else if (k == UiAction::Left) {
-        detail_.focus = detail_game_.cloud_playable
-                            ? screens::detail_focus::kPlay
-                            : screens::detail_layout::move_focus(detail_.focus, -1);
+        detail_.focus = screens::detail_layout::move_focus(detail_.focus, -1, detail_game_.cloud_playable);
     } else if (k == UiAction::Right) {
-        detail_.focus = detail_game_.cloud_playable
-                            ? screens::detail_focus::kPlay
-                            : screens::detail_layout::move_focus(detail_.focus, 1);
+        detail_.focus = screens::detail_layout::move_focus(detail_.focus, 1, detail_game_.cloud_playable);
     } else if (k == UiAction::Back || k == UiAction::Exit) {
         close_game_detail_locked();
     } else if (k == UiAction::Confirm) {
-        if (detail_.focus == screens::detail_focus::kPlay && detail_game_.cloud_playable) {
+        if (detail_.focus == screens::detail_focus::kFavorite) {
+            toggle_favorite_locked(detail_game_.id);
+        } else if (detail_.focus == screens::detail_focus::kPlay && detail_game_.cloud_playable) {
             Game t = detail_game_;
             lock.unlock();
             connect_cloud(t);

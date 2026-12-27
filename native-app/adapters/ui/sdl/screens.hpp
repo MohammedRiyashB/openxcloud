@@ -82,11 +82,12 @@ struct TitleTile {
     SDL_Texture *art = nullptr;       // lazy-loaded cover art (borrowed)
     SDL_Texture *hero_art = nullptr;  // lazy-loaded spotlight art (borrowed)
     bool meta_loaded = false;
+    bool favorite = false;
 };
 
 struct GameDetailState {
     TitleTile tile;
-    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Back
+    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Favorite, 2 = Back
     bool pad_present = false;
     std::string pad_name;
     bool hint_pad = false;
@@ -226,8 +227,9 @@ constexpr int kLibraryFocusSearch = -4;
 struct LibraryState {
     std::vector<TitleTile> titles;  // cloud titles matching current query and filter facets
     CatalogFilterMask filters = catalog_filter::kAll;
-    int facet_counts[6] = {0, 0, 0, 0, 0, 0};  // clamp 0..5: UI chip order
-    int filter_cursor = 0;                     // focused chip when focus == kLibraryFocusFilters
+    LibrarySort sort = LibrarySort::Default;
+    int facet_counts[7] = {0, 0, 0, 0, 0, 0, 0};  // clamp 0..6: UI chip order (+ Favorites)
+    int filter_cursor = 0;                        // focused chip when focus == kLibraryFocusFilters (0..7)
     std::string query;                         // retained across Library exit/re-entry
     bool search_mode = false;                  // dedicated Xbox Search layout (/en-us/search)
     bool keyboard_open = false;                // inline keyboard panel over the grid
@@ -351,7 +353,8 @@ void pip_overlay(ui::Ui &ui, const std::string &title, bool live, bool paused);
 namespace hit {
 constexpr int kNone = 0;
 constexpr int kTabBase = 100;             // semantic automation: 0 Home, 1 Consoles, 2 Settings
-constexpr int kFilterBase = 110;          // + Library filter chip index 0..5
+constexpr int kFilterBase = 110;          // + Library filter/sort chip index 0..7 (6 = Favorites, 7 = Sort)
+constexpr int kLibrarySort = kFilterBase + 7;
 // Fixed control ids stay below kTitleBase. Title and console ranges are disjoint and sized so
 // large catalogs/console lists cannot collide with each other or with modal/menu targets.
 constexpr int kTitleBase = 10000;         // + absolute title index (Home/Library/search)
@@ -396,6 +399,7 @@ constexpr int kErrorOk = 390;             // error screen primary button
 constexpr int kErrorAlt = 391;            // error screen secondary button
 constexpr int kDetailPlay = 400;          // game detail Play button
 constexpr int kDetailBack = 401;          // game detail Back button
+constexpr int kDetailFavorite = 402;      // game detail Favorite toggle button
 constexpr int kPreflightConnect = 410;    // controller pre-flight Connect controller button
 constexpr int kPreflightContinue = 411;   // controller pre-flight Continue anyway button
 constexpr int kPreflightClose = 412;      // controller pre-flight top-right close button
@@ -441,6 +445,10 @@ static_assert(kSettingClose < kSettingCategoryBase ||
               "settings close must not alias a category hit");
 static_assert(kProfileDismiss > kSearchClear && kProfileClose < kTitleBase,
               "profile overlay ids must not alias earlier screen targets");
+static_assert(kLibrarySort < kDialogConfirm,
+              "library filter/sort hit range must stay below dialog targets");
+static_assert(kDetailFavorite < kPreflightConnect,
+              "game detail hit range must stay below preflight targets");
 }  // namespace hit
 
 struct BusyContext {

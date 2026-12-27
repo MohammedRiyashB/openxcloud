@@ -137,6 +137,7 @@ void wide_featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, 
                  Weight::Bold);
     const std::string sub = !t.publisher.empty() ? t.publisher : std::string(T("Cloud Gaming"));
     fit_text_raw(ui, sub, cx + 31, cy + 338, kTypeBody, 18, cw - 62, muted_color(ui), Weight::Regular);
+    if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
@@ -212,6 +213,7 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
         draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
     }
 
+    if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }

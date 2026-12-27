@@ -37,6 +37,11 @@ compile startup-cache -I . -I core -pthread \
     core/application/startup_cache.cpp \
     adapters/storage/file/startup_cache_store.cpp \
     adapters/ui/sdl/artwork.cpp
+compile favorites -I . -I core \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_favorites.cpp \
+    adapters/storage/file/favorites_store.cpp \
+    adapters/storage/file/settings_store.cpp
 compile media-sink -I . -I core -I third_party/ss4s/include -pthread \
     tests/test_media_sink.cpp
 compile network -I . -I core \
@@ -167,6 +172,7 @@ run_test() {
 run_test model
 run_test application
 run_test startup-cache
+run_test favorites
 run_test media-sink
 run_test network
 run_test media-queue

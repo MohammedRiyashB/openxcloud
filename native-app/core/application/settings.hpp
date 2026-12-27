@@ -26,6 +26,9 @@ struct SettingsState {
     static constexpr const char *kHudModes[] = {"Off", "Compact", "Detailed"};
     static constexpr const char *kHudModeCodes[] = {"off", "compact", "detailed"};
     static constexpr int kHudModeCount = 3;
+    static constexpr const char *kLibrarySortCodes[] = {"default", "alphabetical", "recently_added",
+                                                        "favorites_first"};
+    static constexpr int kLibrarySortCount = 4;
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
@@ -49,6 +52,7 @@ struct SettingsState {
     int text_scale = 0;     // 0 normal, 1 large (~1.12x UI text scale)
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
+    int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first
     std::string region;     // preferred xCloud region name, empty = Auto
 
     void defaults() { *this = SettingsState{}; }

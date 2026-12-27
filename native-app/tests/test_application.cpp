@@ -2257,7 +2257,210 @@ static void test_stream_hud_formatting_and_frame_deadline() {
     CHECK_EQ(frame_wait_ms(wait_on), application::kFrameWaitHudMs);
 }
 
+static void test_favorites_and_library_sort() {
+    using namespace application;
+
+    Game g1 = game("ID_Z", "Zelda", true, false);
+    g1.added_rank = 0;
+    g1.recent = true;
+    g1.recent_rank = 2;
+
+    Game g2 = game("ID_A2", "Alpha", true, true);
+    g2.added_rank = 2;
+    g2.recent = true;
+    g2.recent_rank = 0;
+
+    Game g3 = game("ID_A1", "alpha", false, true);  // case-insensitive tie with g2; ID_A1 < ID_A2
+    g3.added_rank = 1;
+    g3.recent = false;
+
+    Game g4 = game("ID_M", "Minecraft", true, false);
+    g4.added_rank = -1;  // unknown added_rank: sorts after known added_rank
+    g4.recent = true;
+    g4.recent_rank = 1;
+
+    Game g5 = game("ID_B", "Beta", false, false);
+    g5.added_rank = -1;
+    g5.recent = false;
+
+    const std::vector<Game> catalog = {g1, g2, g3, g4, g5};
+    const std::unordered_set<GameId> favs = {"ID_Z", "ID_M"};
+
+    // Facet counts include favorites independently of query.
+    const auto counts = filter_facet_counts(catalog, "", favs);
+    CHECK_EQ(counts.all, 5);
+    CHECK_EQ(counts.favorites, 2);
+    const auto qcounts = filter_facet_counts(catalog, "mine", favs);
+    CHECK_EQ(qcounts.all, 1);
+    CHECK_EQ(qcounts.favorites, 1);
+
+    // favorites_only and kFavorites filter identically.
+    {
+        CatalogQuery q;
+        q.favorites_only = true;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 2u);
+        CHECK_EQ(out[0].id, std::string("ID_M"));
+        CHECK_EQ(out[1].id, std::string("ID_Z"));
+    }
+    {
+        CatalogQuery q;
+        q.filters = catalog_filter::kFavorites;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 2u);
+        CHECK_EQ(out[0].id, std::string("ID_M"));
+        CHECK_EQ(out[1].id, std::string("ID_Z"));
+    }
+    // Empty favorites yields empty result when favorites_only is set.
+    {
+        CatalogQuery q;
+        q.favorites_only = true;
+        CHECK(filter_games(catalog, q, {}).empty());
+    }
+
+    // Sort: Default on My games (alphabetical, tie-broken case-insensitively by name then id).
+    {
+        CatalogQuery q;
+        q.sort = LibrarySort::Default;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 5u);
+        CHECK_EQ(out[0].id, std::string("ID_A1"));
+        CHECK_EQ(out[1].id, std::string("ID_A2"));
+        CHECK_EQ(out[2].id, std::string("ID_B"));
+        CHECK_EQ(out[3].id, std::string("ID_M"));
+        CHECK_EQ(out[4].id, std::string("ID_Z"));
+    }
+
+    // Sort: Default on Recently played preserves recent_rank.
+    {
+        CatalogQuery q;
+        q.filters = catalog_filter::kRecent;
+        q.sort = LibrarySort::Default;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 3u);
+        CHECK_EQ(out[0].id, std::string("ID_A2"));  // rank 0
+        CHECK_EQ(out[1].id, std::string("ID_M"));   // rank 1
+        CHECK_EQ(out[2].id, std::string("ID_Z"));   // rank 2
+    }
+
+    // Sort: Alphabetical overrides recent_rank on Recently played tab too.
+    {
+        CatalogQuery q;
+        q.filters = catalog_filter::kRecent;
+        q.sort = LibrarySort::Alphabetical;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 3u);
+        CHECK_EQ(out[0].id, std::string("ID_A2"));
+        CHECK_EQ(out[1].id, std::string("ID_M"));
+        CHECK_EQ(out[2].id, std::string("ID_Z"));
+    }
+
+    // Sort: RecentlyAdded orders known added_rank ascending, then unknown added_rank A-Z.
+    {
+        CatalogQuery q;
+        q.sort = LibrarySort::RecentlyAdded;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 5u);
+        CHECK_EQ(out[0].id, std::string("ID_Z"));   // added_rank 0
+        CHECK_EQ(out[1].id, std::string("ID_A1"));  // added_rank 1
+        CHECK_EQ(out[2].id, std::string("ID_A2"));  // added_rank 2
+        CHECK_EQ(out[3].id, std::string("ID_B"));   // unknown -> A-Z
+        CHECK_EQ(out[4].id, std::string("ID_M"));   // unknown -> A-Z
+    }
+    // RecentlyAdded fallback when all added_rank == -1 falls back cleanly to A-Z.
+    {
+        std::vector<Game> unranked = {game("Z", "Zebra"), game("A", "Ant"), game("M", "Moose")};
+        CatalogQuery q;
+        q.sort = LibrarySort::RecentlyAdded;
+        auto out = filter_games(unranked, q);
+        CHECK_EQ(out[0].id, std::string("A"));
+        CHECK_EQ(out[1].id, std::string("M"));
+        CHECK_EQ(out[2].id, std::string("Z"));
+    }
+
+    // Sort: FavoritesFirst pins favorites A-Z first, then non-favorites in default order.
+    {
+        CatalogQuery q;
+        q.sort = LibrarySort::FavoritesFirst;
+        auto out = filter_games(catalog, q, favs);
+        CHECK_EQ(out.size(), 5u);
+        CHECK_EQ(out[0].id, std::string("ID_M"));   // fav A-Z
+        CHECK_EQ(out[1].id, std::string("ID_Z"));   // fav A-Z
+        CHECK_EQ(out[2].id, std::string("ID_A1"));  // non-fav default
+        CHECK_EQ(out[3].id, std::string("ID_A2"));
+        CHECK_EQ(out[4].id, std::string("ID_B"));
+    }
+    // FavoritesFirst with empty favorites matches Default order cleanly.
+    {
+        CatalogQuery q;
+        q.filters = catalog_filter::kRecent;
+        q.sort = LibrarySort::FavoritesFirst;
+        auto out = filter_games(catalog, q, {});
+        CHECK_EQ(out.size(), 3u);
+        CHECK_EQ(out[0].id, std::string("ID_A2"));
+        CHECK_EQ(out[1].id, std::string("ID_M"));
+        CHECK_EQ(out[2].id, std::string("ID_Z"));
+    }
+
+    // Home featured selection prioritizes pinned favorites not already in top-5 Jump Back In.
+    {
+        std::vector<Game> home_cat;
+        for (int i = 0; i < 6; ++i) {
+            Game r = game(("R" + std::to_string(i)).c_str(), ("Recent " + std::to_string(i)).c_str(), true);
+            r.recent = true;
+            r.recent_rank = i;
+            home_cat.push_back(r);
+        }
+        Game non_rec_1 = game("N1", "Alpha Game", true);
+        Game non_rec_fav = game("NF", "Zeta Favorite", true);
+        home_cat.push_back(non_rec_1);
+        home_cat.push_back(non_rec_fav);
+        // R0 is in top-5 Jump Back In (excluded from featured boost); R5 is 6th recent & NF is non-recent.
+        const std::unordered_set<GameId> home_favs = {"R0", "R5", "NF"};
+        auto featured = select_home_featured(home_cat, home_favs, 3);
+        CHECK_EQ(featured.size(), 3u);
+        CHECK_EQ(featured[0].id, std::string("R5"));  // "Recent 5" < "Zeta Favorite"
+        CHECK_EQ(featured[1].id, std::string("NF"));
+        CHECK_EQ(featured[2].id, std::string("N1"));
+    }
+
+    // 2D Spatial navigation across Library tabs (Row 0) + filter pills + Favorites + Sort (Row 1).
+    {
+        using namespace library_filter_nav;
+        // Row 0: {kRecent(0), kAll(1), kOwned(5)}
+        auto r = step_library_filter_navigation(kRecent, UiAction::Left, false, true);
+        CHECK_EQ(r.cursor, kRecent);
+        r = step_library_filter_navigation(kRecent, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kAll);
+        r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kOwned);
+        r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kOwned);  // clamped
+        r = step_library_filter_navigation(kAll, UiAction::Up, false, true);
+        CHECK(r.outcome == LibraryFilterNavOutcome::FocusHeader);
+        r = step_library_filter_navigation(kOwned, UiAction::Down, false, true);
+        CHECK_EQ(r.cursor, kFreeToPlay);
+
+        // Row 1: {kGamePass(2), kCloud(3), kFreeToPlay(4), kFavorites(6), kSort(7)}
+        r = step_library_filter_navigation(kFreeToPlay, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kFavorites);
+        r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kSort);
+        r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kSort);  // clamped at Sort
+        r = step_library_filter_navigation(kSort, UiAction::Confirm, false, true);
+        CHECK(r.outcome == LibraryFilterNavOutcome::Activate);
+        r = step_library_filter_navigation(kSort, UiAction::Up, false, true);
+        CHECK_EQ(r.cursor, kOwned);  // col 4 clamps to col 2 on Row 0
+        r = step_library_filter_navigation(kFavorites, UiAction::Down, false, true);
+        CHECK(r.outcome == LibraryFilterNavOutcome::FocusGrid);
+        r = step_library_filter_navigation(kFavorites, UiAction::Down, false, false);
+        CHECK(r.outcome == LibraryFilterNavOutcome::Stay);  // no titles -> stay on Row 1
+    }
+}
+
 int main() {
+    test_favorites_and_library_sort();
     test_stream_hud_formatting_and_frame_deadline();
     test_library_grid_layout();
     test_spatial_navigation();

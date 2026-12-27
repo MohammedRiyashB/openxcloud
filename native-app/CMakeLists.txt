@@ -152,6 +152,7 @@ endif ()
 
 add_library(xc_shared STATIC
     adapters/storage/file/atomic_file.cpp
+    adapters/storage/file/favorites_store.cpp
     adapters/storage/file/file_storage.cpp
     adapters/storage/file/settings_store.cpp
     adapters/storage/file/startup_cache_store.cpp

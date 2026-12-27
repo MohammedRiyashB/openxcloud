@@ -40,6 +40,26 @@ int read_hud_mode(const json &j) {
     return 0;
 }
 
+int read_library_sort(const json &j) {
+    auto it = j.find("library_sort");
+    if (it == j.end()) return 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kLibrarySortCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kLibrarySortCount - 1));
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        for (int i = 0; i < SettingsState::kLibrarySortCount; ++i) {
+            if (v == SettingsState::kLibrarySortCodes[i]) return i;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 void load_settings_text(const std::string &text, SettingsState &state) {
@@ -86,6 +106,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.text_scale = read_toggle_or_int("text_scale");
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
+    state.library_sort = read_library_sort(j);
     state.region = j.value("cloud_region", "");
 }
 
@@ -107,6 +128,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"text_scale", std::clamp(state.text_scale, 0, 1)},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
+                {"library_sort", SettingsState::kLibrarySortCodes[std::clamp(state.library_sort, 0, SettingsState::kLibrarySortCount - 1)]},
                 {"cloud_region", state.region}}
         .dump(2);
 }

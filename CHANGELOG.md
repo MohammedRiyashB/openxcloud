@@ -10,6 +10,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Favorites / pinned games and Library sorting (`Default`, `A-Z`, `Recently added`,
+  `Favorites first`) with atomic `favorites.json` persistence, a `Favorite` / `Favorited`
+  toggle with toast confirmation on Game Detail, a `Favorites` filter pill and `Sort`
+  cycle pill in Library, subtle top-right star badges on favorited cards, and pinned
+  favorite prioritization on the Home lower spotlight shelf.
+- Virtual multi-touch gamepad overlay and shell tap/swipe touch navigation on Android
+  phones and tablets, with slot-0 physical controller merging and automatic hiding when a
+  hardware controller connects or on Android TV devices.
 - Live in-stream Performance overlay (`Off`, `Compact`, `Detailed`) in Settings -> Streaming
   and directly inside the In-Stream Guide drawer, displaying live resolution, FPS, ping,
   bitrate and packet loss (Compact) plus decode latency, jitter, codec, region and backend

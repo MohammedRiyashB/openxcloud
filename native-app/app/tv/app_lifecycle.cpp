@@ -60,6 +60,8 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     if (diagnostics_) diagnostics_->set_wake_callback([this] { wake_ui(); });
     guide_thread_ = std::thread([this] { guide_timer_loop(); });
     settings_.load(storage_);
+    library_.sort = clamp_library_sort(settings_.library_sort);
+    load_favorites_locked();
     auth_.set_preferred_region(settings_.region);
     last_refresh_ms_ = clock_.monotonic_ms();
     sync_controller_settings();

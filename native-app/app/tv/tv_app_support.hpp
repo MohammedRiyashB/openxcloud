@@ -48,6 +48,7 @@ unsigned library_facet_bit(int facet);
 const char *library_facet_slug(int facet);
 const char *library_facet_name(int facet);
 bool library_facet_selected(CatalogFilterMask filters, int facet);
+const char *library_sort_name(LibrarySort sort);
 std::string setting_slug(const std::string &label);
 void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink);
 

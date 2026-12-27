@@ -12,6 +12,18 @@ std::string lower_copy(std::string s) {
     return s;
 }
 
+bool alpha_less(const Game *a, const Game *b) {
+    const std::string la = lower_copy(a->name);
+    const std::string lb = lower_copy(b->name);
+    if (la != lb) return la < lb;
+    return a->id < b->id;
+}
+
+bool default_less(const Game *a, const Game *b, bool recent_mode) {
+    if (recent_mode && a->recent_rank != b->recent_rank) return a->recent_rank < b->recent_rank;
+    return alpha_less(a, b);
+}
+
 }  // namespace
 
 std::string normalize_search(const std::string &s) {
@@ -22,16 +34,18 @@ std::string normalize_search(const std::string &s) {
     return out;
 }
 
-bool matches_filters(const Game &game, CatalogFilterMask filters) {
+bool matches_filters(const Game &game, CatalogFilterMask filters, bool is_favorite) {
     if ((filters & catalog_filter::kRecent) && !game.recent) return false;
     if ((filters & catalog_filter::kGamePass) && !game.entitlement.game_pass) return false;
     if ((filters & catalog_filter::kCloudPlayable) && !game.cloud_playable) return false;
     if ((filters & catalog_filter::kFreeToPlay) && !game.entitlement.free_to_play) return false;
     if ((filters & catalog_filter::kOwned) && !game.entitlement.owned) return false;
+    if ((filters & catalog_filter::kFavorites) && !is_favorite) return false;
     return true;
 }
 
-CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std::string &query) {
+CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std::string &query,
+                                       const std::unordered_set<GameId> &favorites) {
     CatalogFacetCounts counts;
     for (const auto &game : games) {
         if (!matches_query(game, "", query)) continue;
@@ -41,6 +55,7 @@ CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std
         if (game.cloud_playable) counts.cloud_playable++;
         if (game.entitlement.free_to_play) counts.free_to_play++;
         if (game.entitlement.owned) counts.owned++;
+        if (favorites.count(game.id) != 0) counts.favorites++;
     }
     return counts;
 }
@@ -139,21 +154,120 @@ Result<std::vector<Game>> CatalogUseCase::load_home(int recent_limit) {
     return loaded;
 }
 
-std::vector<Game> filter_games(const std::vector<Game> &games, const CatalogQuery &q) {
+std::vector<Game> filter_games(const std::vector<Game> &games, const CatalogQuery &q,
+                               const std::unordered_set<GameId> &favorites) {
+    const CatalogFilterMask effective_filters =
+        q.filters | (q.favorites_only ? catalog_filter::kFavorites : catalog_filter::kAll);
     std::vector<const Game *> selected;
-    for (const auto &g : games)
-        if (matches_filters(g, q.filters) && matches_query(g, "", q.text)) selected.push_back(&g);
-    if (q.filters & catalog_filter::kRecent)
-        std::sort(selected.begin(), selected.end(),
-                  [](const Game *a, const Game *b) { return a->recent_rank < b->recent_rank; });
+    selected.reserve(games.size());
+    for (const auto &g : games) {
+        const bool is_fav = favorites.count(g.id) != 0;
+        if (matches_filters(g, effective_filters, is_fav) && matches_query(g, "", q.text)) {
+            selected.push_back(&g);
+        }
+    }
+    const bool recent_mode = (effective_filters & catalog_filter::kRecent) != 0;
+    const LibrarySort sort = clamp_library_sort(static_cast<int>(q.sort));
+    switch (sort) {
+        case LibrarySort::Default:
+            if (recent_mode) {
+                std::sort(selected.begin(), selected.end(),
+                          [](const Game *a, const Game *b) { return default_less(a, b, true); });
+            } else {
+                std::sort(selected.begin(), selected.end(), alpha_less);
+            }
+            break;
+        case LibrarySort::Alphabetical:
+            std::sort(selected.begin(), selected.end(), alpha_less);
+            break;
+        case LibrarySort::RecentlyAdded:
+            std::sort(selected.begin(), selected.end(), [](const Game *a, const Game *b) {
+                const bool a_known = a->added_rank >= 0;
+                const bool b_known = b->added_rank >= 0;
+                if (a_known != b_known) return a_known;
+                if (a_known && a->added_rank != b->added_rank) return a->added_rank < b->added_rank;
+                return alpha_less(a, b);
+            });
+            break;
+        case LibrarySort::FavoritesFirst:
+            std::sort(selected.begin(), selected.end(), [&](const Game *a, const Game *b) {
+                const bool fa = favorites.count(a->id) != 0;
+                const bool fb = favorites.count(b->id) != 0;
+                if (fa != fb) return fa;
+                if (fa) return alpha_less(a, b);
+                return default_less(a, b, recent_mode);
+            });
+            break;
+    }
     std::vector<Game> out;
     out.reserve(selected.size());
     for (const Game *g : selected) out.push_back(*g);
     return out;
 }
 
-std::vector<Game> CatalogUseCase::query(const std::vector<Game> &games, const CatalogQuery &q) const {
-    return filter_games(games, q);
+std::vector<Game> select_home_featured(const std::vector<Game> &games,
+                                       const std::unordered_set<GameId> &favorites,
+                                       size_t max_count) {
+    std::vector<Game> out;
+    if (max_count == 0) return out;
+    out.reserve(max_count);
+
+    // Collect the top-5 playable recently-played IDs already displayed in Jump Back In.
+    std::vector<const Game *> recents;
+    for (const auto &g : games)
+        if (g.recent && g.cloud_playable) recents.push_back(&g);
+    std::sort(recents.begin(), recents.end(),
+              [](const Game *a, const Game *b) { return default_less(a, b, true); });
+    std::unordered_set<GameId> top_jump_ids;
+    for (size_t i = 0; i < recents.size() && i < 5u; ++i) top_jump_ids.insert(recents[i]->id);
+
+    std::unordered_set<GameId> added;
+    auto push_if_new = [&](const Game &g) {
+        if (out.size() >= max_count) return;
+        if (added.insert(g.id).second) out.push_back(g);
+    };
+
+    // Pin favorited cloud-playable titles not already visible in Jump Back In first (A-Z).
+    if (!favorites.empty()) {
+        std::vector<const Game *> fav_named;
+        std::vector<const Game *> fav_unnamed;
+        for (const auto &g : games) {
+            if (!g.cloud_playable || favorites.count(g.id) == 0 || top_jump_ids.count(g.id) != 0) continue;
+            if (game_has_display_name(g)) fav_named.push_back(&g);
+            else fav_unnamed.push_back(&g);
+        }
+        std::sort(fav_named.begin(), fav_named.end(), alpha_less);
+        std::sort(fav_unnamed.begin(), fav_unnamed.end(), alpha_less);
+        for (const Game *g : fav_named) push_if_new(*g);
+        for (const Game *g : fav_unnamed) push_if_new(*g);
+    }
+
+    for (const auto &g : games) {
+        if (out.size() >= max_count) break;
+        if (g.cloud_playable && !g.recent && game_has_display_name(g)) push_if_new(g);
+    }
+    if (out.size() < max_count) {
+        for (const auto &g : games) {
+            if (out.size() >= max_count) break;
+            if (g.cloud_playable && !g.recent && !game_has_display_name(g)) push_if_new(g);
+        }
+    }
+    if (out.empty()) {
+        for (const auto &g : games) {
+            if (out.size() >= max_count) break;
+            if (g.cloud_playable && favorites.count(g.id) != 0) push_if_new(g);
+        }
+        for (const auto &g : games) {
+            if (out.size() >= max_count) break;
+            if (g.cloud_playable) push_if_new(g);
+        }
+    }
+    return out;
+}
+
+std::vector<Game> CatalogUseCase::query(const std::vector<Game> &games, const CatalogQuery &q,
+                                        const std::unordered_set<GameId> &favorites) const {
+    return filter_games(games, q, favorites);
 }
 
 }  // namespace xs::application

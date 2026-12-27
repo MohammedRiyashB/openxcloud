@@ -24,6 +24,8 @@ std::optional<int> filter_index(const std::string &value) {
     if (value == "cloud" || value == "cloud_gaming" || value == "cloud_playable") return 3;
     if (value == "free_to_play") return 4;
     if (value == "owned") return 5;
+    if (value == "favorites") return 6;
+    if (value == "sort") return 7;
     return std::nullopt;
 }
 

@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <sstream>
 #include <string>
@@ -45,6 +46,7 @@
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/protocol/update/update_client.hpp"
 #include "adapters/input/controller/controller_input_router.hpp"
+#include "adapters/storage/file/favorites_store.hpp"
 #include "adapters/storage/file/file_storage.hpp"
 #include "adapters/storage/file/settings_store.hpp"
 #include "core/application/art_lookahead.hpp"
@@ -221,6 +223,9 @@ private:
     void open_consoles_locked();
     void open_settings_locked();
     void close_settings_locked();
+    void load_favorites_locked();
+    bool toggle_favorite_locked(const GameId &id);
+    void cycle_library_sort_locked();
     void toggle_library_facet_locked(int facet);
     void clear_library_query_locked();
     void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
@@ -437,6 +442,9 @@ private:
     std::vector<Game> recent_titles_;
     std::vector<Game> library_titles_;
     std::vector<Game> all_titles_;
+    std::vector<GameId> favorite_order_;
+    std::unordered_set<GameId> favorites_;
+    uint64_t favorites_version_ = 0;
     std::vector<Console> consoles_;
     screens::PairState pair_state_;
     Screen settings_return_screen_ = Screen::Home;

@@ -19,6 +19,19 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   failures to direct TV `fetch()` and `XMLHttpRequest` while keeping desktop release gating
   strict, and both catalog and Xbox Live auth transport failures surface a compact sanitized
   transport tag and reason (`[tizen:sock=<0|1> via=<path>]`).
+- LG webOS legacy Bluetooth pairing (`bluetooth2`): Luna calls now capture bounded, MAC-redacted
+  stderr for diagnostics, try `luna-send` with fallback to `luna-send-pub` on denial/empty
+  responses, and probe `adapter/getStatus` before showing in-app pairing or scanning. Non-rooted
+  webOS 4.x TVs cleanly fall back to the "Pair in TV Settings" screen with guidance to pair in
+  TV Settings or via USB, and a powered-off adapter reports "Turn on Bluetooth in TV Settings,
+  then scan again." instead of a generic timeout error.
+- Library `Owned` tab and non-Game-Pass / Free-to-Play catalog handling: top-level Library tabs
+  (`Recently played`, `My games`, `Owned`) are now mutually exclusive so selecting `Owned` after
+  `Recently played` no longer yields an empty `kRecent | kOwned` intersection, D-pad navigation
+  follows the two visual rows (tabs above filter pills), `home_catalog()` and `load_home()` keep
+  `xgpuwebf2p` owned/free-to-play games and recents when `xgpuweb` fails, `userPrograms` entries
+  (`F2P`, `FERDINAND`, `BYOG`) populate `free_to_play` and `owned` entitlements, and Home's
+  featured shelf now surfaces up to 6 named playable catalog titles.
 
 ## [1.0.1] - 2026-12-27
 

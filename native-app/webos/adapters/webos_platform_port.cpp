@@ -25,7 +25,9 @@ WebosPlatformPort::WebosPlatformPort(std::string release) {
     caps_.modern_decoder = webos_fluid_motion_supported(ver);
     caps_.supports_fluid_motion = caps_.modern_decoder;
     caps_.supports_rumble = true;
-    caps_.in_app_bluetooth_pairing = webos_bluetooth2_pairing_supported(ver);
+    legacy_bt2_release_ = webos_bluetooth2_pairing_supported(ver);
+    caps_.in_app_bluetooth_pairing = legacy_bt2_release_;
+    bt2_pairing_available_.store(legacy_bt2_release_, std::memory_order_release);
     caps_.list_paired_bluetooth = !ver.empty() && ver[0] >= 4;
     caps_.exclusive_gamepad_hint =
         !ver.empty() && (ver[0] > 8 || (ver[0] == 8 && ver.size() > 1 && ver[1] >= 3));
@@ -35,6 +37,12 @@ WebosPlatformPort::WebosPlatformPort(std::string release) {
     caps_.supports_audio_buffer_query = true;
     caps_.supports_remote_exit_menu = true;
     if (caps_.exclusive_gamepad_hint) LOGI("main", "webOS >= 8.3: cloudgame_active available while streaming");
+}
+
+ports::PlatformCapabilities WebosPlatformPort::capabilities() const {
+    ports::PlatformCapabilities out = caps_;
+    out.in_app_bluetooth_pairing = bt2_pairing_available_.load(std::memory_order_acquire);
+    return out;
 }
 
 bool WebosPlatformPort::is_wifi() const { return detect_link_hint() == LinkHint::Wifi; }
@@ -51,7 +59,22 @@ bool WebosPlatformPort::capture_full_screen(std::vector<uint8_t> &rgba, int &w, 
 
 std::vector<ports::BluetoothDevice> WebosPlatformPort::list_paired_bluetooth(
     const std::vector<std::string> &connected_names) {
-    const std::string raw = luna_send("luna://com.webos.service.bluetooth2/device/getStatus", "{}", 5000);
+    if (legacy_bt2_release_) {
+        const std::string status_raw =
+            luna_send_bt("luna://com.webos.service.bluetooth2/adapter/getStatus", "{}", 1500);
+        const BtAdapterStatus status = parse_bt_adapter_status(status_raw);
+        if (status.state == BtAdapterState::Unavailable) {
+            LOGW("pair", "bluetooth2 unavailable on webOS 4.x; falling back to TV Settings");
+            bt2_pairing_available_.store(false, std::memory_order_release);
+            return {};
+        }
+        bt2_pairing_available_.store(true, std::memory_order_release);
+        if (status.state == BtAdapterState::PoweredOff) {
+            LOGW("pair", "bluetooth2 adapter is powered off");
+            return {};
+        }
+    }
+    const std::string raw = luna_send_bt("luna://com.webos.service.bluetooth2/device/getStatus", "{}", 5000);
     return parse_bt_devices(raw, true, connected_names);
 }
 
@@ -62,25 +85,41 @@ bool WebosPlatformPort::scan_bluetooth(const std::vector<std::string> &connected
     found.clear();
     paired.clear();
     error.clear();
-    const std::string start = luna_send("luna://com.webos.service.bluetooth2/adapter/startDiscovery", "{}", 6000);
+    if (legacy_bt2_release_) {
+        const std::string status_raw =
+            luna_send_bt("luna://com.webos.service.bluetooth2/adapter/getStatus", "{}", 1500);
+        const BtAdapterStatus status = parse_bt_adapter_status(status_raw);
+        if (status.state == BtAdapterState::Unavailable) {
+            bt2_pairing_available_.store(false, std::memory_order_release);
+            error = status.error;
+            return false;
+        }
+        bt2_pairing_available_.store(true, std::memory_order_release);
+        if (status.state == BtAdapterState::PoweredOff) {
+            error = status.error;
+            return false;
+        }
+    }
+    const std::string start =
+        luna_send_bt("luna://com.webos.service.bluetooth2/adapter/startDiscovery", "{}", 6000);
     if (!parse_luna_ok(start, &error)) return false;
     for (int i = 0; i < 10; i++) {
         if (cancelled && cancelled()) break;
         std::this_thread::sleep_for(std::chrono::seconds(1));
-        const std::string out = luna_send("luna://com.webos.service.bluetooth2/device/getStatus", "{}", 5000);
+        const std::string out = luna_send_bt("luna://com.webos.service.bluetooth2/device/getStatus", "{}", 5000);
         auto now_paired = parse_bt_devices(out, true, connected_names);
         auto now_found = parse_bt_devices(out, false, {});
         if (!now_paired.empty() || !paired.empty()) paired = std::move(now_paired);
         if (!now_found.empty()) found = std::move(now_found);
     }
-    luna_send("luna://com.webos.service.bluetooth2/adapter/cancelDiscovery", "{}", 4000);
+    luna_send_bt("luna://com.webos.service.bluetooth2/adapter/cancelDiscovery", "{}", 4000);
     return true;
 }
 
 bool WebosPlatformPort::pair_bluetooth(const std::string &address, std::string &error) {
-    const std::string out = luna_send("luna://com.webos.service.bluetooth2/adapter/pair",
-                                      "{\"address\":\"" + address + "\",\"subscribe\":true}", 20000, 8);
-    LOGD("pair", "pair response: %s", out.substr(0, 300).c_str());
+    const std::string out = luna_send_bt("luna://com.webos.service.bluetooth2/adapter/pair",
+                                         "{\"address\":\"" + address + "\",\"subscribe\":true}", 20000, 8);
+    LOGD("pair", "pair response: %s", sanitize_luna_stderr(out, 240).c_str());
     const bool ok = out.find("endPairing") != std::string::npos && contains_true(out);
     if (!ok)
         error = "The controller did not finish pairing. Make sure it is in pairing mode and try again.";
@@ -88,23 +127,23 @@ bool WebosPlatformPort::pair_bluetooth(const std::string &address, std::string &
 }
 
 bool WebosPlatformPort::connect_bluetooth(const std::string &address, std::string &error) {
-    const std::string out = luna_send("luna://com.webos.service.bluetooth2/hid/connect",
-                                      "{\"address\":\"" + address + "\"}", 12000);
-    LOGD("pair", "hid/connect response: %s", out.substr(0, 160).c_str());
+    const std::string out = luna_send_bt("luna://com.webos.service.bluetooth2/hid/connect",
+                                         "{\"address\":\"" + address + "\"}", 12000);
+    LOGD("pair", "hid/connect response: %s", sanitize_luna_stderr(out, 160).c_str());
     return parse_luna_ok(out, &error);
 }
 
 bool WebosPlatformPort::disconnect_bluetooth(const std::string &address, std::string &error) {
-    const std::string out = luna_send("luna://com.webos.service.bluetooth2/hid/disconnect",
-                                      "{\"address\":\"" + address + "\"}", 10000);
-    LOGD("pair", "hid/disconnect response: %s", out.substr(0, 160).c_str());
+    const std::string out = luna_send_bt("luna://com.webos.service.bluetooth2/hid/disconnect",
+                                         "{\"address\":\"" + address + "\"}", 10000);
+    LOGD("pair", "hid/disconnect response: %s", sanitize_luna_stderr(out, 160).c_str());
     return parse_luna_ok(out, &error);
 }
 
 bool WebosPlatformPort::unpair_bluetooth(const std::string &address, std::string &error) {
-    const std::string out = luna_send("luna://com.webos.service.bluetooth2/adapter/unpair",
-                                      "{\"address\":\"" + address + "\"}", 10000);
-    LOGD("pair", "adapter/unpair response: %s", out.substr(0, 160).c_str());
+    const std::string out = luna_send_bt("luna://com.webos.service.bluetooth2/adapter/unpair",
+                                         "{\"address\":\"" + address + "\"}", 10000);
+    LOGD("pair", "adapter/unpair response: %s", sanitize_luna_stderr(out, 160).c_str());
     return parse_luna_ok(out, &error);
 }
 

@@ -250,8 +250,11 @@ static void test_user_program_cloud_access() {
     CHECK_EQ(titles.size(), 7u);
     CHECK(titles[0].cloud_playable);
     CHECK(titles[1].cloud_playable);
+    CHECK(titles[1].entitlement.free_to_play);
     CHECK(titles[2].cloud_playable);
+    CHECK(titles[2].entitlement.owned);
     CHECK(titles[3].cloud_playable);
+    CHECK(titles[3].entitlement.free_to_play);
     CHECK(!titles[4].cloud_playable);  // unknown account program does not grant cloud access
     CHECK(!titles[5].cloud_playable);  // malformed non-array userPrograms is ignored
     CHECK(!titles[6].cloud_playable);

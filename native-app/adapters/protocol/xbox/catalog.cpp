@@ -145,18 +145,21 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
     game_pass_thread.join();
     owned_thread.join();
     recent_thread.join();
-    if (!game_pass || !*game_pass) {
+    if (game_pass && *game_pass) {
+        data.game_pass_ok = true;
+        data.game_pass = **game_pass;
+    } else {
         data.game_pass_error =
             game_pass ? game_pass->error() : DomainError{"catalog.failed", "Cloud catalog request failed"};
-        return data;
     }
-    data.game_pass_ok = true;
-    data.game_pass = **game_pass;
     if (owned && *owned) {
         data.owned_and_free_ok = true;
         data.owned_and_free = **owned;
     }
     if (recent && *recent) data.recent = (**recent).entries;
+    if (!data.game_pass_ok && data.owned_and_free_ok)
+        LOGW("catalog", "Game Pass catalog unavailable; keeping owned and free-to-play catalog (%zu titles)",
+             data.owned_and_free.size());
     return data;
 }
 

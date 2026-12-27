@@ -129,9 +129,10 @@ Result<std::vector<Game>> CatalogUseCase::load_with_recent(CatalogOffering offer
 
 Result<std::vector<Game>> CatalogUseCase::load_home(int recent_limit) {
     auto data = catalog_.home_catalog(recent_limit);
-    if (!data.game_pass_ok) return Result<std::vector<Game>>::failure(data.game_pass_error);
+    if (!data.game_pass_ok && !data.owned_and_free_ok)
+        return Result<std::vector<Game>>::failure(data.game_pass_error);
     std::vector<std::vector<Game>> scopes;
-    scopes.push_back(std::move(data.game_pass));
+    if (data.game_pass_ok) scopes.push_back(std::move(data.game_pass));
     if (data.owned_and_free_ok) scopes.push_back(std::move(data.owned_and_free));
     auto loaded = merge_games(std::move(scopes));
     mark_recent_entries(loaded, data.recent);

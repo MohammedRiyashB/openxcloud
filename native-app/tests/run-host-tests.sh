@@ -84,6 +84,20 @@ compile evdev-lifecycle -I . -I core -pthread \
     webos/adapters/evdev/gamepad_discovery.cpp
 compile webos-release -I . -I core \
     tests/test_webos_release.cpp
+compile webos-luna -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_webos_luna.cpp \
+    webos/adapters/webos_luna.cpp \
+    core/application/update_check.cpp
+compile catalog -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_catalog.cpp \
+    adapters/protocol/xbox/catalog.cpp \
+    adapters/protocol/xbox/xbox_protocol.cpp \
+    adapters/protocol/xbox/xbox_session_wire.cpp \
+    adapters/protocol/xbox/xbox_input_codec.cpp \
+    adapters/protocol/xbox/xbox_h264.cpp \
+    core/application/catalog_use_case.cpp
 compile webos-ca-bundle -I . -I core \
     tests/test_webos_ca_bundle.cpp
 compile auth -I . -I core -pthread \
@@ -153,6 +167,8 @@ run_test log-queue
 run_test session-teardown
 run_test evdev-lifecycle
 run_test webos-release
+run_test webos-luna
+run_test catalog
 run_test webos-ca-bundle
 run_test tizen
 run_test input

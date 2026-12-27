@@ -149,6 +149,43 @@ static void test_catalog_use_case_with_fake() {
         if (g.id == "G2") CHECK_EQ(g.recent_rank, 0);
         if (g.id == "G1") CHECK_EQ(g.recent_rank, 1);
     }
+
+    // Owned-only account (game_pass fails, owned_and_free succeeds) keeps owned/F2P + recents.
+    struct PartialCatalogPort : fake::CatalogPort {
+        bool fail_gp = false;
+        bool fail_owned = false;
+        ports::HomeCatalogData home_catalog(int) override {
+            ports::HomeCatalogData data;
+            if (fail_gp) {
+                data.game_pass_error = DomainError{"catalog.failed", "denied"};
+            } else {
+                data.game_pass_ok = true;
+                data.game_pass = game_pass;
+            }
+            if (!fail_owned) {
+                data.owned_and_free_ok = true;
+                data.owned_and_free = owned_and_free;
+            }
+            data.recent = recent;
+            return data;
+        }
+    };
+    PartialCatalogPort partial;
+    partial.game_pass = port.game_pass;
+    partial.owned_and_free = port.owned_and_free;
+    partial.recent = port.recent;
+    partial.fail_gp = true;
+    application::CatalogUseCase partial_uc(partial);
+    auto f2p_home = partial_uc.load_home(10);
+    CHECK(f2p_home.ok());
+    CHECK_EQ(f2p_home->size(), 2u);
+    for (const auto &g : *f2p_home) {
+        if (g.id == "G2") CHECK_EQ(g.recent_rank, 0);
+    }
+    // Both offerings failing still returns failure.
+    partial.fail_owned = true;
+    auto both_failed = partial_uc.load_home(10);
+    CHECK(!both_failed.ok());
 }
 
 static void test_filter_games_rebuilds_when_names_arrive() {

@@ -1,6 +1,7 @@
 // webOS platform services implementing ports::PlatformPort for the shared TV shell.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -16,7 +17,7 @@ public:
     explicit WebosPlatformPort(std::string release = {});
 
     const std::string &release() const { return release_; }
-    ports::PlatformCapabilities capabilities() const override { return caps_; }
+    ports::PlatformCapabilities capabilities() const override;
     bool is_wifi() const override;
     bool open_url(const std::string &url) override;
     bool open_update_store() override;
@@ -41,6 +42,8 @@ public:
 private:
     std::string release_;
     ports::PlatformCapabilities caps_;
+    bool legacy_bt2_release_ = false;
+    mutable std::atomic<bool> bt2_pairing_available_{false};
 };
 
 }  // namespace xs::webos

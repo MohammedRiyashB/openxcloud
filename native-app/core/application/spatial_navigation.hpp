@@ -555,4 +555,29 @@ inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiActio
     return out;
 }
 
+// ---- Two-Button Modal / Confirmation Dialog Navigation ---------------------------------------
+
+// Steps focus across a 2-button dialog (index 0 = primary/top/left, index 1 = secondary/bottom/right).
+// Vertical modals map Up -> 0 and Down -> 1 directly, while Left/Right toggle for remote muscle memory.
+// Horizontal dialogs map Left -> 0 and Right -> 1 directly, while Up/Down toggle.
+inline int step_two_button_dialog_focus(int current_focus, UiAction action, bool vertical = true) {
+    const int cur = std::clamp(current_focus, 0, 1);
+    if (vertical) {
+        switch (action) {
+            case UiAction::Up: return 0;
+            case UiAction::Down: return 1;
+            case UiAction::Left:
+            case UiAction::Right: return cur ^ 1;
+            default: return cur;
+        }
+    }
+    switch (action) {
+        case UiAction::Left: return 0;
+        case UiAction::Right: return 1;
+        case UiAction::Up:
+        case UiAction::Down: return cur ^ 1;
+        default: return cur;
+    }
+}
+
 }  // namespace xs::application

@@ -250,19 +250,17 @@ void App::settings_key(UiAction k) {
 
 void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     if (update_dialog_ != screens::update_dialog::kNone) {
-        if (k == UiAction::Left || k == UiAction::Right) {
-            if (screens::update_dialog::two_buttons(update_dialog_)) update_dialog_focus_ ^= 1;
-        } else if (k == UiAction::Back || k == UiAction::Exit) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
             close_update_dialog_locked();
         } else if (k == UiAction::Confirm) {
             activate_update_dialog_locked(lock);
+        } else if (screens::update_dialog::two_buttons(update_dialog_)) {
+            update_dialog_focus_ = application::step_two_button_dialog_focus(update_dialog_focus_, k, true);
         }
         return;
     }
     if (settings_confirm_action_ != 0) {
-        if (k == UiAction::Left || k == UiAction::Right) {
-            settings_dialog_focus_ ^= 1;
-        } else if (k == UiAction::Back || k == UiAction::Exit) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
             settings_confirm_action_ = 0;
             settings_dialog_focus_ = 1;
         } else if (k == UiAction::Confirm) {
@@ -278,6 +276,9 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     restore_defaults();
                 }
             }
+        } else {
+            settings_dialog_focus_ =
+                application::step_two_button_dialog_focus(settings_dialog_focus_, k, true);
         }
         return;
     }

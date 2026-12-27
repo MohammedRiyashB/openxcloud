@@ -212,9 +212,7 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
         return true;
     }
     if (shell_.confirm != screens::kConfirmNone) {
-        if (k == UiAction::Left || k == UiAction::Right) {
-            shell_.dialog_focus ^= 1;
-        } else if (k == UiAction::Back || k == UiAction::Exit) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
             shell_.confirm = screens::kConfirmNone;
             shell_.dialog_focus = 1;
             normalize_shell_focus_locked();
@@ -233,6 +231,8 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
             } else {
                 normalize_shell_focus_locked();
             }
+        } else {
+            shell_.dialog_focus = application::step_two_button_dialog_focus(shell_.dialog_focus, k, true);
         }
         return true;
     }

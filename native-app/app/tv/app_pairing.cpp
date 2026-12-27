@@ -109,9 +109,9 @@ void App::pair_key(UiAction k) {
         return;
     }
     if (pair_state_.confirm_unpair) {
-        if (k == UiAction::Left || k == UiAction::Right) pair_state_.confirm_focus ^= 1;
-        else if (k == UiAction::Back || k == UiAction::Exit) pair_state_.confirm_unpair = false;
-        else if (k == UiAction::Confirm) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            pair_state_.confirm_unpair = false;
+        } else if (k == UiAction::Confirm) {
             if (pair_state_.confirm_focus == 0) {
                 std::string addr, name = pair_state_.confirm_name;
                 for (const auto &d : pair_state_.paired)
@@ -124,6 +124,9 @@ void App::pair_key(UiAction k) {
             } else {
                 pair_state_.confirm_unpair = false;
             }
+        } else {
+            pair_state_.confirm_focus =
+                application::step_two_button_dialog_focus(pair_state_.confirm_focus, k, true);
         }
         return;
     }

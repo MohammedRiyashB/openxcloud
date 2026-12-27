@@ -1471,8 +1471,7 @@ void App::on_key(UiAction k) {
             break;
         case Screen::Streaming: {  // only reached with the in-stream menu open
             if (stream_confirm_ != 0) {
-                if (k == UiAction::Left || k == UiAction::Right) stream_dialog_focus_ ^= 1;
-                else if (k == UiAction::Back || k == UiAction::Exit) {
+                if (k == UiAction::Back || k == UiAction::Exit) {
                     stream_confirm_ = 0;
                     stream_dialog_focus_ = 1;
                 } else if (k == UiAction::Confirm) {
@@ -1492,6 +1491,9 @@ void App::on_key(UiAction k) {
                     } else if (do_it && action == 3) {
                         restart_console(stream_console_id_);
                     }
+                } else {
+                    stream_dialog_focus_ =
+                        application::step_two_button_dialog_focus(stream_dialog_focus_, k, true);
                 }
                 break;
             }
@@ -1666,10 +1668,6 @@ void App::on_key(UiAction k) {
         case Screen::Error: {
             std::unique_lock<std::mutex> lock(m_);
             const bool has_alt = !err_alt_label_.empty();
-            if ((k == UiAction::Left || k == UiAction::Right) && has_alt) {
-                err_focus_ = err_focus_ == 0 ? 1 : 0;
-                break;
-            }
             if (k == UiAction::Confirm) {
                 auto action = has_alt && err_focus_ == 1 ? on_error_alt_ : on_error_ok_;
                 lock.unlock();
@@ -1678,6 +1676,8 @@ void App::on_key(UiAction k) {
                 auto action = on_error_back_;
                 lock.unlock();
                 if (action) action();
+            } else if (has_alt) {
+                err_focus_ = application::step_two_button_dialog_focus(err_focus_, k, true);
             }
             break;
         }

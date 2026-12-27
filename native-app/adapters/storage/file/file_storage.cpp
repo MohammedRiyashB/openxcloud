@@ -30,6 +30,7 @@ Result<void> FileStorage::save(const std::string &key, const std::string &value)
     } catch (...) {
         return Result<void>::failure({"storage.write_failed", "storage.write_failed"});
     }
+    write_generation_.fetch_add(1, std::memory_order_release);
     return Result<void>{};
 }
 
@@ -37,6 +38,7 @@ Result<void> FileStorage::remove(const std::string &key) {
     const std::string path = path_for(key);
     if (path.empty()) return Result<void>::failure({"storage.invalid_key", "storage.invalid_key"});
     if (!remove_file(path)) return Result<void>::failure({"storage.remove_failed", "storage.remove_failed"});
+    write_generation_.fetch_add(1, std::memory_order_release);
     return Result<void>{};
 }
 

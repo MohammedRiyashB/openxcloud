@@ -6,6 +6,7 @@
 
 #include <SDL2/SDL.h>
 #include <emscripten.h>
+#include <rtc/global.hpp>
 #include <unistd.h>
 
 #include <algorithm>
@@ -94,7 +95,8 @@ struct Runtime {
     bool init_failed = false;
     bool boot_splash_hidden = false;
     double started_seconds = 0.0;
-    unsigned frame_count = 0;
+    uint64_t synced_conf_gen = 0;
+    double last_conf_sync_s = 0.0;
 };
 
 Runtime *g_runtime = nullptr;
@@ -452,6 +454,8 @@ void initialize_runtime(Runtime *rt) {
     set_http_debug_proxy_allowed(proxy_allowed);
 
     http::global_init();
+    // Bound libdatachannel's global worker pool so peak concurrency stays inside PTHREAD_POOL_SIZE.
+    rtc::SetThreadPoolSize(2);
     initialize_samsung_tv_identity();
     if (access(kCaBundlePath, R_OK) == 0) {
         rt->ca_bundle = kCaBundlePath;
@@ -580,6 +584,8 @@ void initialize_runtime(Runtime *rt) {
     rt->app->load_home();
     if (rt->diag_enabled) install_js_hooks();
     rt->started_seconds = emscripten_get_now() / 1000.0;
+    rt->synced_conf_gen = 0;
+    rt->last_conf_sync_s = rt->started_seconds;
     rt->ready = true;
     LOGI("main", "OpenXCloud Tizen starting (release %s, debug=%s)", rt->platform->release().c_str(),
          rt->diag_enabled ? "on" : "off");
@@ -641,13 +647,20 @@ void main_loop(void *arg) {
         emscripten_cancel_main_loop();
         return;
     }
-    if (++rt->frame_count % 120 == 0) {
-        EM_ASM({
-            if (!window.__xcConfSyncing) {
+    if (rt->storage) {
+        const uint64_t cur_gen = rt->storage->write_generation();
+        if (cur_gen != rt->synced_conf_gen && (now - rt->last_conf_sync_s) >= 3.0) {
+            const int started = EM_ASM_INT({
+                if (window.__xcConfSyncing) return 0;
                 window.__xcConfSyncing = true;
                 FS.syncfs(false, function() { window.__xcConfSyncing = false; });
+                return 1;
+            });
+            if (started) {
+                rt->synced_conf_gen = cur_gen;
+                rt->last_conf_sync_s = now;
             }
-        });
+        }
     }
 }
 

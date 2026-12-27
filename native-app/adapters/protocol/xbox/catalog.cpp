@@ -121,7 +121,7 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
             {"catalog.failed", detail.empty() ? "Cloud catalog request failed" : detail});
     };
     const auto cancel = http::current_cancel_check();
-    std::thread game_pass_thread([&, cancel] {
+    auto fetch_game_pass = [&] {
         http::CancelScope cancel_scope(cancel);
         try {
             game_pass = list_games(CatalogOffering::GamePass);
@@ -130,8 +130,8 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
         } catch (...) {
             game_pass = failed("Cloud catalog request failed");
         }
-    });
-    std::thread owned_thread([&, cancel] {
+    };
+    auto fetch_owned = [&] {
         http::CancelScope cancel_scope(cancel);
         try {
             owned = list_games(CatalogOffering::OwnedAndFree);
@@ -140,8 +140,8 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
         } catch (...) {
             owned = failed("Cloud catalog request failed");
         }
-    });
-    std::thread recent_thread([&, cancel] {
+    };
+    auto fetch_recent = [&] {
         http::CancelScope cancel_scope(cancel);
         try {
             recent = recently_played(recent_limit);
@@ -150,10 +150,20 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
         } catch (...) {
             recent = Result<RecentlyPlayed>::failure({"catalog.recent", "catalog.recent_failed"});
         }
-    });
+    };
+#if defined(__EMSCRIPTEN__)
+    // Run sequentially on Tizen WASM to avoid nested pthread fan-out against PTHREAD_POOL_SIZE.
+    fetch_game_pass();
+    fetch_owned();
+    fetch_recent();
+#else
+    std::thread game_pass_thread(fetch_game_pass);
+    std::thread owned_thread(fetch_owned);
+    std::thread recent_thread(fetch_recent);
     game_pass_thread.join();
     owned_thread.join();
     recent_thread.join();
+#endif
     if (game_pass && *game_pass) {
         data.game_pass_ok = true;
         data.game_pass = **game_pass;

@@ -1,10 +1,16 @@
 // Host tests for Auth external JSON parsing and profile recovery. Uses a deterministic fake
 // HTTP transport so no network, curl or libdatachannel is required.
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
@@ -82,10 +88,25 @@ struct FakeHttp {
     // Nonzero status makes that login variant fail; Samsung variants carry X-MS-Device-Info.
     long cloud_login_samsung_failure_status = 0;
     long cloud_login_generic_failure_status = 0;
+    // Optional hook invoked during handle() to simulate blocking network I/O on a worker thread.
+    std::function<void(const std::string &url)> on_request;
 
     Response handle(const std::string &method, const std::string &url, const Headers &headers,
-                    const std::string &body) {
+                    const std::string &body);
+};
+
+FakeHttp g_http;
+std::mutex g_http_mutex;
+
+Response FakeHttp::handle(const std::string &method, const std::string &url, const Headers &headers,
+                          const std::string &body) {
+    std::function<void(const std::string &)> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_http_mutex);
         requests.push_back({method, url, body, headers});
+        hook = on_request;
+    }
+    if (hook) hook(url);
         const auto ok = [](const std::string &payload) {
             Response r;
             r.status = 200;
@@ -148,10 +169,7 @@ struct FakeHttp {
         r.status = 404;
         r.body = "{}";
         return r;
-    }
-};
-
-FakeHttp g_http;
+}
 
 const std::string *header_value(const Headers &headers, const char *name) {
     auto it = headers.find(name);
@@ -1151,6 +1169,139 @@ static void test_region_bypass_scoped_accounts_stay_isolated() {
     CHECK(root.files["accounts/bob/tokens.json"] == bob_saved);
 }
 
+static void test_ui_getters_do_not_block_during_http_refresh() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(auth.has_refresh_token());
+    CHECK(!auth.cloud_regions().empty());
+
+    // Trigger a fresh cloud login and block inside the fake HTTP handler so the worker thread
+    // is genuinely mid-request. UI getters/setters must complete immediately without blocking.
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool in_http = false;
+    bool release_http = false;
+
+    g_http.on_request = [&](const std::string &url) {
+        if (url != "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user") return;
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        if (release_http) return;
+        in_http = true;
+        gate_cv.notify_all();
+        gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_http; });
+    };
+
+    auth.set_preferred_region("eus");
+    std::thread worker([&] {
+        try {
+            auth.ensure_session();
+        } catch (...) {
+        }
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        const bool entered = gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return in_http; });
+        CHECK(entered);
+    }
+
+    // Run UI-thread Auth accessors on a timed future so a regression (holding Auth::mutex_
+    // across HTTP) fails cleanly instead of hanging the test runner.
+    auto ui_future = std::async(std::launch::async, [&] {
+        const bool has_tok = auth.has_refresh_token();
+        const auto regions = auth.cloud_regions();
+        const auto selected = auth.selected_cloud_region();
+        const auto console_reg = auth.console_region();
+        const bool avail = auth.cloud_available();
+        const bool unavail = auth.cloud_region_unavailable();
+        auth.set_preferred_region("weu");
+        auth.set_region_bypass("us");
+        (void)selected;
+        (void)console_reg;
+        (void)avail;
+        (void)unavail;
+        return has_tok && !regions.empty();
+    });
+
+    const auto wait_status = ui_future.wait_for(std::chrono::milliseconds(500));
+    CHECK(wait_status == std::future_status::ready);
+    if (wait_status == std::future_status::ready) {
+        CHECK(ui_future.get());
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        release_http = true;
+    }
+    gate_cv.notify_all();
+    worker.join();
+    if (wait_status != std::future_status::ready) {
+        (void)ui_future.get();
+    }
+    g_http.on_request = nullptr;
+}
+
+static void test_sign_out_during_http_refresh_is_not_overwritten() {
+    g_http = FakeHttp{};
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(auth.has_refresh_token());
+
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool in_http = false;
+    bool release_http = false;
+
+    g_http.on_request = [&](const std::string &url) {
+        if (url != "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user") return;
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        if (release_http) return;
+        in_http = true;
+        gate_cv.notify_all();
+        gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_http; });
+    };
+
+    auth.set_preferred_region("eus");
+    std::thread worker([&] {
+        try {
+            auth.ensure_session();
+        } catch (...) {
+        }
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        CHECK(gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return in_http; }));
+    }
+
+    // Sign out concurrently while ensure_session() is mid-HTTP; it must not block and
+    // must not be overwritten when the stale HTTP response returns.
+    auto sign_out_future = std::async(std::launch::async, [&] { auth.sign_out(); });
+    const auto status = sign_out_future.wait_for(std::chrono::milliseconds(500));
+    CHECK(status == std::future_status::ready);
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        release_http = true;
+    }
+    gate_cv.notify_all();
+    worker.join();
+    if (status == std::future_status::ready) sign_out_future.get();
+    else sign_out_future.wait();
+    g_http.on_request = nullptr;
+
+    CHECK(!auth.has_refresh_token());
+    CHECK(!auth.cloud_available());
+    CHECK(storage.files.find("tokens.json") == storage.files.end());
+}
+
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
@@ -1170,6 +1321,8 @@ int main() {
     test_region_bypass_unknown_and_off_send_no_header();
     test_region_bypass_persistence_across_restart();
     test_region_bypass_scoped_accounts_stay_isolated();
+    test_ui_getters_do_not_block_during_http_refresh();
+    test_sign_out_during_http_refresh_is_not_overwritten();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

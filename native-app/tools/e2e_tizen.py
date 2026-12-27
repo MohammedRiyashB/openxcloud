@@ -527,8 +527,9 @@ def find_default_wgt(dist_dir):
 
 
 class _WidgetRequestHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, directory=None, proxy_state=None, **kwargs):
+    def __init__(self, *args, directory=None, proxy_state=None, mock_handler=None, **kwargs):
         self._proxy_state = proxy_state
+        self._mock_handler = mock_handler
         super().__init__(*args, directory=directory, **kwargs)
 
     def end_headers(self):
@@ -548,7 +549,9 @@ class _WidgetRequestHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path != "/__xc_proxy" or self._proxy_state is None:
+        is_mock = (path == "/__xc_mock_proxy" and self._mock_handler is not None)
+        is_live = (path == "/__xc_proxy" and self._proxy_state is not None)
+        if not is_mock and not is_live:
             self._send_json_error(404, "not found")
             return
         try:
@@ -577,23 +580,33 @@ class _WidgetRequestHandler(http.server.SimpleHTTPRequestHandler):
         except (ValueError, TypeError):
             self._send_json_error(400, "invalid body_b64")
             return
-        self._proxy_state.inc_requests()
+        if is_mock:
+            try:
+                upstream_status, resp_bytes = self._mock_handler(method, url, headers, body_bytes)
+            except Exception as exc:
+                self._send_json_error(502, str(exc))
+                return
+        else:
+            self._proxy_state.inc_requests()
+            try:
+                upstream_status, resp_bytes = forward_proxy_request(method, url, headers, body_bytes)
+            except ValueError as exc:
+                self._proxy_state.inc_blocked()
+                self._send_json_error(403, str(exc))
+                return
+            except RuntimeError as exc:
+                self._send_json_error(502, str(exc))
+                return
         try:
-            upstream_status, resp_bytes = forward_proxy_request(method, url, headers, body_bytes)
-        except ValueError as exc:
-            self._proxy_state.inc_blocked()
-            self._send_json_error(403, str(exc))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("X-XC-Status", str(upstream_status))
+            self.send_header("Content-Length", str(len(resp_bytes)))
+            self.end_headers()
+            if resp_bytes:
+                self.wfile.write(resp_bytes)
+        except (BrokenPipeError, ConnectionResetError):
             return
-        except RuntimeError as exc:
-            self._send_json_error(502, str(exc))
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("X-XC-Status", str(upstream_status))
-        self.send_header("Content-Length", str(len(resp_bytes)))
-        self.end_headers()
-        if resp_bytes:
-            self.wfile.write(resp_bytes)
 
     def guess_type(self, path):
         suffix = Path(path.split("?", 1)[0].split("#", 1)[0]).suffix.lower()
@@ -627,10 +640,11 @@ class _ProxyState:
 class WidgetServer:
     """Local 127.0.0.1 HTTP server with strict COOP/COEP headers for WASM pthreads."""
 
-    def __init__(self, directory, port=0, live_auth=False):
+    def __init__(self, directory, port=0, live_auth=False, mock_handler=None):
         self.directory = str(Path(directory).resolve())
         self.requested_port = port
         self.live_auth = bool(live_auth)
+        self.mock_handler = mock_handler
         self.proxy_state = _ProxyState() if self.live_auth else None
         self._server = None
         self._thread = None
@@ -644,12 +658,19 @@ class WidgetServer:
     def proxy_url(self):
         return "/__xc_proxy" if self.live_auth else None
 
+    @property
+    def mock_proxy_url(self):
+        return "/__xc_mock_proxy" if self.mock_handler is not None else None
+
     def start(self):
         directory = self.directory
         proxy_state = self.proxy_state
+        mock_handler = self.mock_handler
 
         def handler(*args, **kwargs):
-            return _WidgetRequestHandler(*args, directory=directory, proxy_state=proxy_state, **kwargs)
+            return _WidgetRequestHandler(
+                *args, directory=directory, proxy_state=proxy_state, mock_handler=mock_handler, **kwargs
+            )
 
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", self.requested_port), handler)
         self.port = self._server.server_address[1]
@@ -1302,6 +1323,474 @@ def _is_tizentvwasm_error(text):
     return "tizentvwasm" in text and ("ReferenceError" in text or "not defined" in text or "TypeError" in text)
 
 
+def _is_worker_error(text):
+    return (
+        "ReferenceError" in text
+        or "window is not defined" in text
+        or "pthread sent an error" in text
+        or "worker.onerror" in text
+    )
+
+
+class _FreezeRegressionMock:
+    """Deterministic offline Xbox API mock for Tizen region-switch and game-launch regressions."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.cloud_login_calls = 0
+        self.cloud_play_calls = 0
+        self.cloud_play_event = threading.Event()
+        self.urls = []
+
+    def seed_entries(self):
+        future_exp = int(time.time()) + 86400
+        tokens = {
+            "msa": {"refresh_token": "mock-refresh-token"},
+            "cloud": {
+                "tokens": [
+                    {
+                        "offering": "xgpuweb",
+                        "gsToken": "mock-cloud-gs",
+                        "baseUri": "https://weu.core.gssv-play-prod.xboxlive.com",
+                        "region": "WestEurope",
+                        "expires": future_exp,
+                    }
+                ]
+            },
+            "xhome": {
+                "gsToken": "mock-xhome-gs",
+                "baseUri": "https://weu.core.gssv-play-prodxhome.xboxlive.com",
+                "region": "WestEurope",
+                "expires": future_exp,
+            },
+            "regions": ["WestEurope", "EastUS", "JapanEast"],
+            "preferred_region": "",
+            "region_bypass": "off",
+        }
+        startup = {
+            "version": 1,
+            "profile": {
+                "gamertag": "MockPlayer",
+                "display_name": "MockPlayer",
+                "real_name": "",
+                "picture_url": "",
+            },
+            "titles": [
+                {
+                    "id": "MOCKGAME0001",
+                    "product_id": "9MOCKGAME0001",
+                    "name": "Mock Cloud Game",
+                    "artwork": "",
+                    "owned": False,
+                    "game_pass": True,
+                    "free_to_play": False,
+                    "early_access": False,
+                    "cloud_playable": True,
+                    "recent": True,
+                    "recent_rank": 0,
+                    "added_rank": 0,
+                    "meta_loaded": True,
+                    "programs": [],
+                    "last_played_epoch": 1700000000,
+                },
+                {
+                    "id": "MOCKGAME0002",
+                    "product_id": "9MOCKGAME0002",
+                    "name": "Mock Retro Classics",
+                    "artwork": "",
+                    "owned": False,
+                    "game_pass": False,
+                    "free_to_play": True,
+                    "early_access": False,
+                    "cloud_playable": True,
+                    "recent": False,
+                    "recent_rank": 1,
+                    "added_rank": 1,
+                    "meta_loaded": True,
+                    "programs": [],
+                    "last_played_epoch": 0,
+                },
+            ],
+            "consoles": [],
+        }
+        return [
+            {
+                "path": "tokens.json",
+                "b64": base64.b64encode(json.dumps(tokens).encode("utf-8")).decode("ascii"),
+            },
+            {
+                "path": "cache/startup.json",
+                "b64": base64.b64encode(json.dumps(startup).encode("utf-8")).decode("ascii"),
+            },
+        ]
+
+    def handle(self, method, url, headers, body_bytes):
+        with self._lock:
+            self.urls.append(f"{method} {url}")
+
+        def ok_json(obj):
+            return 200, json.dumps(obj).encode("utf-8")
+
+        if "login.microsoftonline.com/consumers/oauth2/v2.0/token" in url:
+            return ok_json({"access_token": "mock-msa", "refresh_token": "mock-refresh-token", "expires_in": 3600})
+        if "user.auth.xboxlive.com/user/authenticate" in url:
+            return ok_json({"Token": "mock-user-token"})
+        if "xsts.auth.xboxlive.com/xsts/authorize" in url:
+            return ok_json({
+                "Token": "mock-xsts-token",
+                "DisplayClaims": {"xui": [{"uhs": "mock-uhs", "xid": "2535000000000001", "gtg": "MockPlayer"}]},
+            })
+        if "xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user" in url or \
+                "xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user" in url:
+            # Delay briefly so rapid region-switch clicks overlap with an in-flight Auth refresh.
+            time.sleep(0.25)
+            with self._lock:
+                self.cloud_login_calls += 1
+            return ok_json({
+                "gsToken": "mock-cloud-gs-refreshed",
+                "durationInSeconds": 14400,
+                "offeringSettings": {
+                    "regions": [
+                        {"name": "WestEurope", "baseUri": "https://weu.core.gssv-play-prod.xboxlive.com", "isDefault": True},
+                        {"name": "EastUS", "baseUri": "https://eus.core.gssv-play-prod.xboxlive.com", "isDefault": False},
+                        {"name": "JapanEast", "baseUri": "https://jpe.core.gssv-play-prod.xboxlive.com", "isDefault": False},
+                    ]
+                },
+            })
+        if "xhome.gssv-play-prod.xboxlive.com/v2/login/user" in url:
+            return ok_json({
+                "gsToken": "mock-xhome-gs",
+                "durationInSeconds": 14400,
+                "offeringSettings": {
+                    "regions": [
+                        {"name": "WestEurope", "baseUri": "https://weu.core.gssv-play-prodxhome.xboxlive.com", "isDefault": True},
+                    ]
+                },
+            })
+        if "profile.xboxlive.com/" in url:
+            return ok_json({
+                "profileUsers": [{
+                    "settings": [
+                        {"id": "ModernGamertag", "value": "MockPlayer"},
+                        {"id": "Gamertag", "value": "MockPlayer"},
+                        {"id": "GameDisplayName", "value": "MockPlayer"},
+                    ]
+                }]
+            })
+        if "/v2/titles/mru" in url:
+            return ok_json({"results": [{"titleId": "MOCKGAME0001"}]})
+        if "/v2/titles" in url:
+            return ok_json({
+                "results": [
+                    {
+                        "titleId": "MOCKGAME0001",
+                        "details": {
+                            "productId": "9MOCKGAME0001",
+                            "hasEntitlement": True,
+                            "programs": ["GPULTIMATE"],
+                        },
+                    },
+                    {
+                        "titleId": "MOCKGAME0002",
+                        "details": {
+                            "productId": "9MOCKGAME0002",
+                            "hasEntitlement": True,
+                            "programs": ["F2P"],
+                        },
+                    },
+                ]
+            })
+        if "/v6/servers/home" in url:
+            return ok_json({"results": []})
+        if "/v1/waittime/" in url:
+            return ok_json({"estimatedProvisioningTimeInSeconds": 10})
+        if "/v5/sessions/cloud/play" in url:
+            with self._lock:
+                self.cloud_play_calls += 1
+            self.cloud_play_event.set()
+            return ok_json({"sessionPath": "v5/sessions/cloud/mock-session-1"})
+        if "/v5/sessions/cloud/mock-session-1/state" in url:
+            # Stay provisioning so Back cancellation from Screen::Busy is exercised cleanly.
+            time.sleep(0.2)
+            return ok_json({"state": "WaitingForResources"})
+        if "/v5/sessions/cloud/mock-session-1" in url and method.upper() == "DELETE":
+            return 204, b""
+        return 404, b"{}"
+
+
+def _focus_settings_row(cdp, target_category_id, target_setting_id, deadline, remaining_timeout):
+    """Navigate Settings categories and rows to focus target_setting_id via Tizen remote keys."""
+    cat_order = ["category:audio_video", "category:streaming", "category:input", "category:account"]
+    for _ in range(30):
+        st = _get_diag_state(cdp, timeout=remaining_timeout())
+        if st.get("screen") != "settings":
+            return st
+        focus = st.get("focus") or {}
+        fid = focus.get("id", "")
+        if fid == target_setting_id:
+            return st
+        if focus.get("kind") == "category":
+            if fid == target_category_id:
+                _press_key(cdp, 39, timeout=remaining_timeout(), settle=0.3)
+            elif fid in cat_order and target_category_id in cat_order:
+                key = 40 if cat_order.index(target_category_id) > cat_order.index(fid) else 38
+                _press_key(cdp, key, timeout=remaining_timeout(), settle=0.3)
+            else:
+                _press_key(cdp, 40, timeout=remaining_timeout(), settle=0.3)
+        else:
+            actions = st.get("actions") or []
+            row_ids = [a.get("id") for a in actions if a.get("kind") in ("setting", "action")]
+            if target_setting_id in row_ids:
+                cur_i = row_ids.index(fid) if fid in row_ids else 0
+                tgt_i = row_ids.index(target_setting_id)
+                key = 40 if tgt_i > cur_i else 38
+                _press_key(cdp, key, timeout=remaining_timeout(), settle=0.25)
+            else:
+                _press_key(cdp, 37, timeout=remaining_timeout(), settle=0.3)
+        if time.monotonic() >= deadline:
+            break
+    return _get_diag_state(cdp, timeout=remaining_timeout())
+
+
+def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
+    """Verify rapid Cloud Region switching and cloud game launch do not freeze or throw worker errors."""
+    started = time.monotonic()
+    deadline = started + timeout
+    profile_dir = tempfile.mkdtemp(prefix=f"xc-tizen-reg-{tizen_version}-")
+    mock = _FreezeRegressionMock()
+    checks = []
+    errors = []
+    console_lines = []
+    exceptions = []
+    wasm_aborts = []
+    worker_errors = []
+    proc = None
+    cdp = None
+
+    def record_check(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        if not ok:
+            errors.append(f"{name}: {detail}" if detail else name)
+
+    def remaining_timeout(cap=None):
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f"freeze regression timed out after {timeout}s")
+        return min(rem, cap) if cap is not None else rem
+
+    def on_event(event):
+        level, text = _extract_console_text(event)
+        if level is None:
+            return
+        console_lines.append(f"[{tizen_version}/regression] {level}: {text}")
+        if _is_worker_error(text):
+            worker_errors.append(text[:240])
+        if level == "exception":
+            exceptions.append(text[:240])
+            if _is_wasm_abort(text):
+                wasm_aborts.append(text[:240])
+            return
+        if _is_wasm_abort(text):
+            wasm_aborts.append(text[:240])
+
+    try:
+        with WidgetServer(extract_dir, live_auth=False, mock_handler=mock.handle) as server:
+            target_url = f"{server.base_url}/index.html?xc_debug=1"
+            cmd = [
+                chromium,
+                "--headless=new",
+                "--no-sandbox",
+                "--disable-gpu-sandbox",
+                "--disable-dev-shm-usage",
+                "--enable-unsafe-swiftshader",
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--ignore-gpu-blocklist",
+                "--window-size=1920,1080",
+                "--autoplay-policy=no-user-gesture-required",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-extensions",
+                "--disable-component-update",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+                f"--user-data-dir={profile_dir}",
+                "--remote-debugging-port=0",
+                "about:blank",
+            ]
+            stderr_file = tempfile.TemporaryFile()
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+            ws_url = wait_for_cdp_ws_url(profile_dir, proc, timeout=remaining_timeout(25.0))
+            cdp = CdpClient(ws_url, timeout=remaining_timeout(30.0)).connect()
+            cdp.set_event_handler(on_event)
+            cdp.send("Page.enable", timeout=remaining_timeout())
+            cdp.send("Runtime.enable", timeout=remaining_timeout())
+            cdp.send("Log.enable", timeout=remaining_timeout())
+            cdp.send(
+                "Emulation.setDeviceMetricsOverride",
+                {"width": 1920, "height": 1080, "deviceScaleFactor": 1, "mobile": False},
+                timeout=remaining_timeout(),
+            )
+            cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": build_tizen_shim_js(tizen_version)},
+                     timeout=remaining_timeout())
+            cdp.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {
+                    "source": build_debug_bootstrap_js(
+                        seed_entries=mock.seed_entries(),
+                        proxy_url=server.mock_proxy_url,
+                    )
+                },
+                timeout=remaining_timeout(),
+            )
+            cdp.send("Page.navigate", {"url": target_url}, timeout=remaining_timeout())
+
+            # Wait for seeded Home with titles visible.
+            home_ready = False
+            home_state = {}
+            home_wait_end = min(deadline, time.monotonic() + 25.0)
+            while time.monotonic() < home_wait_end:
+                cdp.pump_events(remaining_timeout(0.3))
+                if wasm_aborts:
+                    break
+                val, exc = cdp.evaluate(
+                    "Boolean(window.__xcDiag && typeof window.__xcDiag.state === 'function')",
+                    timeout=remaining_timeout(5.0),
+                )
+                if exc is None and val is True:
+                    cur = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    if cur.get("screen") == "home" and _count_actions_by_kind(cur, "title") > 0:
+                        home_state = cur
+                        home_ready = True
+                        break
+            record_check(
+                "regression_home_ready",
+                home_ready,
+                f"screen={home_state.get('screen')} titles={_count_actions_by_kind(home_state, 'title')}",
+            )
+
+            if home_ready:
+                # (a) Open Settings -> Streaming -> Cloud region and cycle twice rapidly while
+                # maybe_refresh() hits the mock auth login endpoint (250 ms latency).
+                set_state = _open_screen_via_guide(cdp, "guide:settings", "settings", deadline, remaining_timeout)
+                reg_state = _focus_settings_row(
+                    cdp, "category:streaming", "setting:cloud_region", deadline, remaining_timeout
+                )
+                focused_region = (reg_state.get("focus") or {}).get("id") == "setting:cloud_region"
+                if focused_region:
+                    # Enter edit mode, cycle Right once, wait 150 ms so maybe_refresh() starts
+                    # ensure_session() in flight, then immediately cycle Right a second time.
+                    _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.15)
+                    _press_key(cdp, 39, timeout=remaining_timeout(5.0), settle=0.15)
+                    _press_key(cdp, 39, timeout=remaining_timeout(5.0), settle=0.25)
+                    # Exit edit mode and navigate Down to verify Settings remains responsive.
+                    _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.2)
+                    _press_key(cdp, 40, timeout=remaining_timeout(5.0), settle=0.25)
+                    after_region = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    region_ok = (
+                        after_region.get("screen") == "settings"
+                        and (after_region.get("focus") or {}).get("id") != "setting:cloud_region"
+                    )
+                else:
+                    after_region = reg_state
+                    region_ok = False
+                record_check(
+                    "region_switch_no_freeze",
+                    focused_region and region_ok,
+                    f"focused_region={focused_region} after_focus={(after_region.get('focus') or {}).get('id')} "
+                    f"screen={after_region.get('screen')}",
+                )
+
+                # Close Settings back to Home.
+                for _ in range(4):
+                    st = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    if st.get("screen") == "home" and not _has_modal(st):
+                        break
+                    _press_key(cdp, 10009, timeout=remaining_timeout(5.0), settle=0.4)
+
+                # (b) Inject a virtual gamepad so controller preflight is bypassed, launch a cloud
+                # title, verify /v5/sessions/cloud/play is reached with zero worker/ReferenceError
+                # console errors, and verify Back cleanly cancels back to Home.
+                cdp.evaluate(
+                    "window.__xcDiag.gamepad(0, true, 0, 0, 0, 0, 0, 0, 0, false);",
+                    timeout=remaining_timeout(5.0),
+                )
+                cdp.pump_events(remaining_timeout(0.2))
+                cur = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                # Focus a title on Home if header is focused, then press Enter -> GameDetail -> Enter.
+                if (cur.get("focus") or {}).get("kind") == "nav":
+                    _press_key(cdp, 40, timeout=remaining_timeout(5.0), settle=0.3)
+                _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.5)
+                det = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                if det.get("screen") == "game_detail":
+                    _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.4)
+
+                play_deadline = min(deadline, time.monotonic() + 12.0)
+                saw_busy = False
+                while time.monotonic() < play_deadline:
+                    cdp.pump_events(remaining_timeout(0.25))
+                    st = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    if st.get("screen") == "busy":
+                        saw_busy = True
+                    if mock.cloud_play_event.is_set():
+                        break
+                reached_play = mock.cloud_play_event.is_set()
+                record_check(
+                    "cloud_launch_reaches_session_api",
+                    reached_play,
+                    f"cloud_play_calls={mock.cloud_play_calls} saw_busy={saw_busy}",
+                )
+
+                # Cancel out of Screen::Busy via Back (Return=10009) and confirm clean return to Home.
+                _press_key(cdp, 10009, timeout=remaining_timeout(5.0), settle=0.4)
+                cancel_deadline = min(deadline, time.monotonic() + 10.0)
+                returned_home = False
+                final_state = {}
+                while time.monotonic() < cancel_deadline:
+                    cdp.pump_events(remaining_timeout(0.25))
+                    final_state = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    if final_state.get("screen") == "home" and not final_state.get("busy"):
+                        returned_home = True
+                        break
+                record_check(
+                    "cloud_launch_cancel_returns_home",
+                    returned_home,
+                    f"screen={final_state.get('screen')} busy={final_state.get('busy')}",
+                )
+
+            rem = deadline - time.monotonic()
+            if rem > 0:
+                cdp.pump_events(min(0.3, rem))
+            record_check("regression_zero_worker_errors", not worker_errors,
+                         f"count={len(worker_errors)}" + (f" first={worker_errors[0]}" if worker_errors else ""))
+            record_check("regression_zero_js_exceptions", not exceptions, f"count={len(exceptions)}")
+            record_check("regression_zero_wasm_aborts", not wasm_aborts, f"count={len(wasm_aborts)}")
+    except Exception as exc:
+        errors.append(f"regression_runner_error: {exc}")
+        console_lines.append(f"[{tizen_version}/regression] runner_error: {exc}")
+    finally:
+        if cdp is not None:
+            cdp.close()
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3.0)
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+    return {
+        "checks": checks,
+        "errors": errors,
+        "exceptions": exceptions,
+        "wasm_aborts": wasm_aborts,
+        "worker_errors": worker_errors,
+        "console_lines": console_lines,
+    }
+
+
 def _has_modal(state):
     modal = state.get("modal") if isinstance(state, dict) else None
     return bool(modal) and modal != "none"
@@ -1459,6 +1948,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
             console_lines.append(f"[{tizen_version}/{mode}] {level}: {text}")
         if _is_tizentvwasm_error(text):
             tizentvwasm_errors.append(text[:200])
+        if _is_worker_error(text):
+            exceptions.append(text if not sanitize_output else text[:200])
         if level == "exception":
             exceptions.append(text if not sanitize_output else text[:200])
             if _is_wasm_abort(text):
@@ -1996,6 +2487,21 @@ def main(argv=None):
                         proxy_url=server.proxy_url if mode == "debug" else None,
                         tour=bool(args.tour) and mode == "debug",
                     )
+                    if mode == "debug" and not args.tour and not seed_entries and not args.live_auth:
+                        reg = run_freeze_regression_checks(
+                            chromium=chromium,
+                            extract_dir=extract_dir,
+                            tizen_version=ver,
+                            timeout=args.timeout,
+                        )
+                        result["checks"].extend(reg["checks"])
+                        result["errors"].extend(reg["errors"])
+                        result["exceptions"].extend(reg["exceptions"])
+                        result["exceptions_count"] += len(reg["exceptions"])
+                        result["wasm_aborts"].extend(reg["wasm_aborts"])
+                        result["wasm_aborts_count"] += len(reg["wasm_aborts"])
+                        result["console_lines"].extend(reg["console_lines"])
+                        result["ok"] = (not result["errors"]) and all(c["ok"] for c in result["checks"])
                     all_console.extend(result.pop("console_lines"))
                     runs.append(result)
                     status = "PASS" if result["ok"] else "FAIL"

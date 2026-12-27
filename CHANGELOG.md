@@ -30,6 +30,21 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Guarded TrueType font header/table bounds and caught optional font load failures in `Ui::Ui()`, and bundled `DejaVuSans-Bold.ttf` in Android APKs so corrupt or incompatible OEM fonts in `/system/fonts` cannot abort startup.
 - Preferred the Android `AudioTrack` SDL audio driver ahead of deprecated OpenSL ES on API 30+, allowed HAL period-size changes (`SDL_AUDIO_ALLOW_SAMPLES_CHANGE`), initialized SDL audio once to prevent `AudioDeviceCallback` subsystem thrashing, and guarded `SDLAudioManager` against uncaught `AudioTrack` exceptions.
 - Patched SDL2 Android Java glue (`HIDDeviceManager` API 33+ broadcast receiver flags under `targetSdk 36`, `SDLControllerManager` null guards and mutable motion-range sort copy), disabled TV remote/accelerometer/HIDAPI joystick hints on Android, added `colorMode|layoutDirection|locale` to `android:configChanges`, and made `setOrientationBis()` a no-op on Android TV.
+- Samsung Tizen TV game launch hang: cached network link hint, locale, and timezone offset on
+  the main browser thread in `TizenPlatformPort`, proxied `open_url()` via `MAIN_THREAD_EM_ASM_INT`,
+  and guarded `EmssMediaSink::set_display_area()` so worker threads never dereference `window`
+  and throw `ReferenceError: window is not defined`.
+- Samsung Tizen TV Settings and region-switch freezes: separated `Auth::mutex_` from network
+  refresh serialization (`refresh_mutex_`) so blocking HTTP calls never hold `Auth::mutex_`
+  and UI getters/region selectors never stall the Emscripten browser event loop.
+- Samsung Tizen TV pthread pool exhaustion and main-thread join stalls: reaped finished
+  `update_thread_`, `worker_`, and `startup_bg_thread_` workers immediately on the UI thread,
+  bounded Tizen nested fan-out threads (catalog, startup, artwork, and libdatachannel thread
+  pool), raised `PTHREAD_POOL_SIZE` to 24 with 512 KiB stacks, propagated `cancel_` inside
+  `App::begin_background_join()`, and added a `CancelScope` to `Stream::keepalive_loop()`.
+- Samsung Tizen TV periodic UI stalls from IndexedDB syncing: moved `ArtService`'s ephemeral
+  disk cache out of `/conf` (`IDBFS`) to `/tmp/art-cache` (8 MiB cap in MEMFS) and replaced
+  the unconditional 2-second `FS.syncfs` timer with dirty-gated persistence syncing.
 
 ## [1.4.0] - 2026-12-27
 

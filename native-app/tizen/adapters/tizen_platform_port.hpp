@@ -3,6 +3,7 @@
 
 #if defined(__EMSCRIPTEN__)
 
+#include <atomic>
 #include <string>
 
 #include "core/ports/platform_port.hpp"
@@ -28,6 +29,9 @@ public:
 private:
     std::string release_;
     ports::PlatformCapabilities caps_;
+    std::string system_locale_;
+    int tz_offset_minutes_ = 0;
+    mutable std::atomic<int> link_hint_{0};
 };
 
 }  // namespace xs::tizen

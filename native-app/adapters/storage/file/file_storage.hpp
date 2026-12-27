@@ -1,6 +1,8 @@
 // File-backed StoragePort rooted at an app-private directory.
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -16,10 +18,12 @@ public:
     Result<void> save(const std::string &key, const std::string &value) override;
     Result<void> remove(const std::string &key) override;
     std::string cache_path(const std::string &key) override;
+    uint64_t write_generation() const { return write_generation_.load(std::memory_order_acquire); }
 
 private:
     std::string path_for(const std::string &key) const;
     std::string root_;
+    std::atomic<uint64_t> write_generation_{0};
 };
 
 }  // namespace xs::storage

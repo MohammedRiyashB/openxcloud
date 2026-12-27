@@ -176,6 +176,7 @@ void App::poll_update_check() {
         result = update_result_;
         auto_origin = update_result_auto_;
     }
+    if (update_thread_.joinable()) update_thread_.join();
     update_check_running_ = false;
     if (result.ok()) {
         if (result.available())

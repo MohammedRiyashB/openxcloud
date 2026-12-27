@@ -3,6 +3,7 @@
 #include "tizen/adapters/tizen_platform_port.hpp"
 
 #include <emscripten.h>
+#include <emscripten/threading.h>
 
 #include <SDL2/SDL.h>
 
@@ -29,17 +30,34 @@ static_assert(tizen::kSdlScancodeACBack == SDL_SCANCODE_AC_BACK);
 TizenPlatformPort::TizenPlatformPort() {
     char version[64] = {0};
     EM_ASM({
-        var value = (typeof window.xcGetTizenVersion === "function" && window.xcGetTizenVersion()) || "5.5";
+        var value = (typeof window !== "undefined" && typeof window.xcGetTizenVersion === "function" &&
+                     window.xcGetTizenVersion()) || "5.5";
         stringToUTF8(String(value), $0, $1);
     }, version, static_cast<int>(sizeof version));
     release_ = version;
     caps_ = parse_tizen_capabilities(release_);
+
+    char locale[64] = {0};
+    EM_ASM({
+        var value = (typeof navigator !== "undefined" && navigator.language) ? navigator.language : "en-US";
+        stringToUTF8(String(value), $0, $1);
+    }, locale, static_cast<int>(sizeof locale));
+    system_locale_ = locale[0] ? std::string(locale) : std::string("en-US");
+
+    tz_offset_minutes_ = EM_ASM_INT({
+        return -new Date().getTimezoneOffset();
+    });
+
+    const int hint = EM_ASM_INT({
+        return (typeof window !== "undefined" && typeof window.xcLinkHint === "number") ? window.xcLinkHint : 0;
+    });
+    link_hint_.store(hint, std::memory_order_release);
 }
 
 bool TizenPlatformPort::open_url(const std::string &url) {
     if (url.empty()) return false;
-    return EM_ASM_INT({
-        if (!window.xcOpenUrl) return 0;
+    return MAIN_THREAD_EM_ASM_INT({
+        if (typeof window === "undefined" || typeof window.xcOpenUrl !== "function") return 0;
         return window.xcOpenUrl(UTF8ToString($0)) ? 1 : 0;
     }, url.c_str()) != 0;
 }
@@ -58,24 +76,21 @@ bool TizenPlatformPort::is_stream_menu_key(int scancode, int keycode) const {
 }
 
 std::string TizenPlatformPort::system_locale() const {
-    char locale[64] = {0};
-    EM_ASM({
-        var value = (typeof navigator !== "undefined" && navigator.language) ? navigator.language : "en-US";
-        stringToUTF8(String(value), $0, $1);
-    }, locale, static_cast<int>(sizeof locale));
-    return locale[0] ? std::string(locale) : std::string("en-US");
+    return system_locale_;
 }
 
 int TizenPlatformPort::tz_offset_minutes() const {
-    return EM_ASM_INT({
-        return -new Date().getTimezoneOffset();
-    });
+    return tz_offset_minutes_;
 }
 
 LinkHint TizenPlatformPort::link_hint() const {
-    const int hint = EM_ASM_INT({
-        return (typeof window.xcLinkHint === "number") ? window.xcLinkHint : 0;
-    });
+    int hint = link_hint_.load(std::memory_order_acquire);
+    if (emscripten_is_main_browser_thread()) {
+        hint = EM_ASM_INT({
+            return (typeof window !== "undefined" && typeof window.xcLinkHint === "number") ? window.xcLinkHint : 0;
+        });
+        link_hint_.store(hint, std::memory_order_release);
+    }
     if (hint == 1) return LinkHint::Ethernet;
     if (hint == 2) return LinkHint::Wifi;
     return LinkHint::Unknown;

@@ -1,7 +1,7 @@
 # OpenXCloud developer reference
 
-Native C++17 LG webOS client for Xbox Cloud Gaming and Remote Play. No Chromium:
-libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2 UI.
+Native C++17 smart TV client for Xbox Cloud Gaming and Remote Play. No Chromium:
+libdatachannel WebRTC, hardware H.264 decode, Opus to PCM audio, SDL2 UI.
 
 - App ids: release `io.github.batjeciftci.openxcloud`; preview
   `io.github.batjeciftci.openxcloud.preview` (`OpenXCloud Preview`); binary `bin/xcloud-native`
@@ -43,6 +43,8 @@ boundaries (see [`docs/HEXAGONAL.md`](../docs/HEXAGONAL.md)).
 | `webos/app/` | Release manifest and assets staged into the IPK (public icon path unchanged) |
 | `tizen/` | Samsung Tizen 5.5+ platform group: `main_tizen.cpp`, `CMakeLists.txt`, `toolchain.cmake`, EMSS sink, window/gamepad/platform adapters, compat headers and patches |
 | `tizen/app/` | Tizen WGT manifest (`config.xml`), HTML shell, `platform.js` bridge and icon/logo assets |
+| `android/` | Android & Android TV platform group: `main_android.cpp`, `CMakeLists.txt`, NDK `AMediaCodec` sink, JNI/window/gamepad/platform adapters |
+| `android/app/` | Android manifest (`AndroidManifest.xml`), Java wrapper, icons, banners and assets |
 | `tools/` | Build, packaging, preview, diagnostics and container tooling |
 
 ## Build and test
@@ -135,8 +137,8 @@ cmake --build build/host --target xcloud-native-host
   fixtures for layout smoke checks only; preview mode defaults to the ribbon logo.
 - `tools/dev-preview.sh` wraps incremental preview build, install, launch, optional log pull
   and `--watch`. `tools/containers.sh` provides unified reusable Podman workbenches for
-  `host`, `webos`/`tv` (Beanjar), `tizen-build`, `tizen-e2e` and `tizen-install`;
-  firmware/VM state stays under `.local/`.
+  `host`, `webos`/`tv` (Beanjar), `tizen-build`, `tizen-e2e`, `tizen-install`, `android-build`
+  and `android-e2e`; firmware/VM state stays under `.local/`.
 - `tools/build-tizen.sh` builds `xcloud-tizen` inside `xc-tizen-build:latest` (Samsung
   Emscripten 1.39.4.7 + Tizen Studio Web CLI 5.6) and packages signed
   `dist/OpenXCloud_<version>_tizen.wgt`. `tools/e2e-tizen.sh` (wrapping `tools/e2e_tizen.py`)
@@ -144,7 +146,8 @@ cmake --build build/host --target xcloud-native-host
   API shims (debug hooks, optional-only key registration, non-blank WebGL frame, input
   injection and release-mode debug gating). Both run in GitHub Actions CI and Release
   workflows with cached Docker images and `third_party/install-tizen` deps; release tags
-  attach one package per platform (webOS `.ipk` + Homebrew assets and Tizen `.wgt`).
+  attach one package per platform (webOS `.ipk` + Homebrew assets, Tizen `.wgt`, and Android
+  `.apk` when release signing secrets are configured).
 - `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in diagnostics bridge, including
   `expect`/`log_contains`/`log_absent` assertions and offline `--validate` scenario checks.
   `tools/e2e-beanjar.sh` is the scripted Beanjar preview harness (cold/warm setup, `--fast`

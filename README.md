@@ -11,8 +11,9 @@
   <img alt="Tizen 5.5+" src="https://img.shields.io/badge/Tizen-5.5%2B-0B1115.svg">
   <img alt="Android 5.0+ / Android TV" src="https://img.shields.io/badge/Android%20TV-API%2021%2B-0B1115.svg">
   <img alt="0% telemetry" src="https://img.shields.io/badge/telemetry-0%25-2ea44f.svg">
-  <img alt="webOS IPK under 5 MB" src="https://img.shields.io/badge/webOS%20IPK-%3C%205%20MB-0B1115.svg">
-  <img alt="Tizen WGT ~2.4 MB" src="https://img.shields.io/badge/Tizen%20WGT-~2.4%20MB-0B1115.svg">
+  <img alt="webOS IPK ~4.7 MB" src="https://img.shields.io/badge/webOS%20IPK-~4.7%20MB-0B1115.svg">
+  <img alt="Tizen WGT ~2.7 MB" src="https://img.shields.io/badge/Tizen%20WGT-~2.7%20MB-0B1115.svg">
+  <img alt="Android APK ~33 MB" src="https://img.shields.io/badge/Android%20APK-~33%20MB-0B1115.svg">
 </p>
 
 <p align="center">
@@ -28,24 +29,26 @@
 Most TV streaming clients ship a browser engine to a television with a 1 GHz ARMv7 core and
 call it an app. OpenXCloud skips the browser stack and runs one pure C++17 native engine as
 close to bare metal as each TV OS allows. On **LG webOS**, it ships as an ARMv7 ELF binary
-(**~4.5 MB** IPK, zero Chromium) using SDL2, `libdatachannel` WebRTC, Opus audio, raw Linux
+(**~4.7 MB** IPK, `< 5 MB`, zero Chromium) using SDL2, `libdatachannel` WebRTC, Opus audio, raw Linux
 evdev controllers, and NDL/SS4S hardware H.264 decode. On **Samsung Tizen 5.5+**, the same
-C++17 core, UI, and WebRTC stack compiles to a **~2.4 MB** signed WebAssembly `.wgt` using
+C++17 core, UI, and WebRTC stack compiles to a **~2.7 MB** signed WebAssembly `.wgt` using
 Samsung's EMSS `kLowLatency` hardware decode and Tizen Sockets, with zero React or DOM web
 UI. On **Android TV, Google TV, Fire TV, Nvidia Shield, Sony Bravia, and Android 5.0+**, the
-same C++17 engine compiles natively (`armeabi-v7a`, `arm64-v8a`, `x86_64`) with Android NDK
-`AMediaCodec` hardware H.264 decode, SDL2 GLES2 UI + AAudio/OpenSL ES audio, and a bundled
-Mozilla CA store for 2015+ Android 5-7 TVs. All targets support Xbox Cloud Gaming and Remote
-Play with 0% telemetry.
+same C++17 engine compiles natively (`armeabi-v7a`, `arm64-v8a`, `x86_64`) into a **~33 MB**
+universal signed `.apk` with Android NDK `AMediaCodec` hardware H.264 decode, SDL2 GLES2 UI +
+AAudio/OpenSL ES audio, and a bundled Mozilla CA store for 2015+ Android 5-7 TVs. All targets
+support Xbox Cloud Gaming and Remote Play with 0% telemetry.
 
 > **Status:** Public preview. Verified on real hardware with **LG OLED65G45LW (webOS
 > 11.2.0)**. Legacy **webOS 3.9.3** is container-verified in Beanjar (`ndl-webos4`, 720p30
 > target, diagnostics, and live cloud stream). **Samsung Tizen 5.5 and 6.5** are
 > container-built as signed `.wgt` packages and verified with headless Chromium WASM E2E.
-> **Android TV / Android (`minSdk 21`)** is container-built as a universal signed `.apk`
+> **Android TV / Android (`minSdk 21`)** is now live in `v1.1.0` as a universal signed `.apk`
 > (`armeabi-v7a`, `arm64-v8a`, `x86_64`) and verified on a KVM-accelerated Android TV API 36
-> emulator. Real-TV verification for webOS 3.5-4.10.2, physical Samsung Tizen TVs, and
-> physical Android TV / Sony Bravia hardware remains pending.
+> emulator including live Cloud Gaming stream, live PiP, and Home -> Background -> Resume
+> recovery. Real-TV hardware verification for webOS 3.5-4.10.2, physical Samsung Tizen TVs
+> (beyond early community install/sign-in tests), and physical Android TV / Sony Bravia
+> hardware remains pending.
 
 ## Screenshots
 
@@ -89,9 +92,9 @@ OpenXCloud is an independent, non-commercial project.
 
 | TV platform | Package format | Recommended install | Root required |
 |---|---|---|---|
-| [LG webOS (3.5 to 11.x)](#lg-webos-35-to-11x) | `.ipk` (~4.5 MB ARMv7 ELF) | webOS Homebrew Channel | No |
-| [Samsung Tizen (5.5+, 2020+ TVs)](#samsung-tizen-55-2020-tvs) | `.wgt` (~2.4 MB signed WASM) | `tools/containers.sh tizen-install` or `sdb` / Tizen Studio CLI | No |
-| [Android TV / Google TV / Android (5.0+)](#android-tv-google-tv-and-android-50) | `.apk` (universal 3-ABI native) | `adb install` or sideload on TV / phone | No |
+| [LG webOS (3.5 to 11.x)](#lg-webos-35-to-11x) | `.ipk` (~4.7 MB ARMv7 ELF) | webOS Homebrew Channel | No |
+| [Samsung Tizen (5.5+, 2020+ TVs)](#samsung-tizen-55-2020-tvs) | `.wgt` (~2.7 MB signed WASM) | `tools/containers.sh tizen-install` or `sdb` / Tizen Studio CLI | No |
+| [Android TV / Google TV / Android (5.0+)](#android-tv-google-tv-and-android-50) | `.apk` (~33 MB universal 3-ABI native) | `adb install` or sideload on TV / phone | No |
 
 ### LG webOS (3.5 to 11.x)
 
@@ -181,44 +184,74 @@ tizen install -n OpenXCloud_<version>_tizen.wgt -s <TV_IP>:26101 -- <dir-contain
 
 </details>
 
+<details>
+<summary>Tizen 8 / 9 certificate error (install failed[118, -12]) &amp; no-PC Android Termux install</summary>
+
+Community workflow shared by `u/Ch1zko` (tested on Samsung `UN43DU8000GXZS`, Tizen 9.0):
+
+- Newer Tizen 8 and 9 TVs can reject the pre-signed `.wgt` with `install failed[118, -12]`
+  (`Invalid certificate chain with certificate in signature`) because Samsung requires a
+  certificate bound to the TV's 13-character DUID.
+- Without a PC, you can re-sign and install from an Android phone using Termux and
+  `Apps2Samsung.Cli`:
+  1. Enable Developer Mode on the TV and set **Host PC IP** to your Android phone's LAN IP.
+  2. In Termux, install the .NET runtime (`pkg install dotnet-runtime-10.0`) and download
+     `Apps2Samsung.Cli` plus `OpenXCloud_<version>_tizen.wgt`.
+  3. Run:
+     ```sh
+     ./apps2samsung-cli install OpenXCloud_<version>_tizen.wgt --tv <TV_IP>
+     ```
+     The tool reads the TV's DUID, opens Samsung account sign-in in the browser, generates a
+     matching Public certificate, re-signs the `.wgt`, and installs it.
+
+</details>
+
 ### Android TV, Google TV and Android (5.0+)
 
 > **Note:** Supports Android 5.0 Lollipop (`minSdk 21`) through Android 16 (`targetSdk 36`)
-> across `armeabi-v7a`, `arm64-v8a`, and `x86_64`, including 2015+ Sony Bravia Android TVs,
-> Nvidia Shield TV, Google TV, Fire TV (Fire OS 5+), and Android phones/tablets. Containerized
-> Android TV API 36 emulator E2E is verified; physical Android TV / Bravia hardware validation
-> is pending.
+> across `armeabi-v7a`, `arm64-v8a`, and `x86_64`, including **Sony Bravia, TCL, Philips,
+> Hisense, Xiaomi, Nvidia Shield TV, Chromecast with Google TV, Onn, Fire TV (Fire OS 5+),
+> and generic Android 5.0+ TVs, streaming boxes, tablets, and phones**. Live in `v1.1.0` and
+> verified on a KVM Android TV API 36 emulator (live Cloud Gaming stream, live PiP, and
+> Home -> Background -> Resume recovery); physical Android TV / Sony Bravia hardware
+> validation is pending.
 
-1. Download `OpenXCloud_<version>_android.apk` from
+1. Download `OpenXCloud_<version>_android.apk` (~33 MB universal 3-ABI build) from
    [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) (or build locally
    with `./tools/build-android.sh "$(cat ../VERSION)"`).
-2. Install over `adb` (with Developer Options / USB or Network Debugging enabled on the TV)
-   or sideload directly:
-   ```sh
-   adb connect <TV_IP>:5555
-   adb install -r OpenXCloud_<version>_android.apk
-   ```
+2. Install using either method below:
+   - **Sideload directly on TV or phone (no PC required):** Download the `.apk` using
+     **Downloader**, copy it over a **USB drive**, or open it with a TV file manager (with
+     **Install unknown apps** enabled for that app).
+   - **Install over `adb`** (with Developer Options / USB or Network Debugging enabled):
+     ```sh
+     adb connect <TV_IP>:5555
+     adb install -r OpenXCloud_<version>_android.apk
+     ```
 3. Launch **OpenXCloud** from the Android TV Apps row (Leanback banner) or Android launcher.
+
+Official releases are signed with a persistent release certificate, so future updates install
+cleanly in place without uninstalling.
 
 ## Why OpenXCloud
 
 ### Built like a console app, not a web page
 
 One shared C++17 core (`core/domain`, `core/ports`, `core/application`) and platform-neutral
-TV shell (`app/tv/`) drive both TV platforms behind strict adapter boundaries (see
+TV shell (`app/tv/`) drive all three TV platforms behind strict adapter boundaries (see
 [docs/HEXAGONAL.md](docs/HEXAGONAL.md)).
 
-| Layer | LG webOS (3.5 to 11.x) | Samsung Tizen (5.5+) |
-|---|---|---|
-| **Runtime** | Native ARMv7 ELF binary (`-O2`, zero Chromium) | C++17 WebAssembly via Samsung Emscripten 1.39.4.7 |
-| **UI** | SDL2 native shell (10 languages, floating PiP) | Same SDL2 C++17 shell on WebGL canvas (zero React/DOM web UI) |
-| **Video decode** | Hardware H.264 via NDL/SS4S (`ndl-webos4` 720p30; `ndl-webos5` up to 1080p60) | Hardware H.264 via EMSS (`Mode::kLowLatency`) |
-| **Audio** | Opus decoded off-thread to PCM, NDL/SS4S output | Opus decoded to PCM S16 stereo, EMSS `audio/webm; codecs="pcm"` |
-| **Transport** | `libdatachannel` WebRTC (Cloud Gaming and Remote Play) | `libdatachannel` WebRTC over Tizen Sockets (`ENVIRONMENT_MAY_BE_TIZEN=1`) |
-| **Input** | Raw Linux evdev pads (`/dev/input/eventN`), TV and Magic Remote | HTML5/Emscripten Gamepad API, optional Tizen TV remote keys, Game Mode metadata on 6.5+ |
-| **Storage** | App-private `conf/` directory (`0600` atomic writes) | Emscripten IDBFS mounted at `/conf` (IndexedDB) |
-| **Package size** | ~4.5 MB `.ipk` (under the 5 MB target) | ~2.4 MB signed `.wgt` |
-| **Telemetry** | 0% | 0% |
+| Layer | LG webOS (3.5 to 11.x) | Samsung Tizen (5.5+) | Android & Android TV (5.0+) |
+|---|---|---|---|
+| **Runtime** | Native ARMv7 ELF binary (`-O2`, zero Chromium) | C++17 WebAssembly via Samsung Emscripten 1.39.4.7 | Native 3-ABI ELF (`armeabi-v7a`, `arm64-v8a`, `x86_64`, zero WebView/Chromium) |
+| **UI** | SDL2 native shell (10 languages, floating PiP) | Same SDL2 C++17 shell on WebGL canvas (zero React/DOM web UI) | Same SDL2 GLES2 C++17 shell + sticky immersive & floating PiP |
+| **Video decode** | Hardware H.264 via NDL/SS4S (`ndl-webos4` 720p30; `ndl-webos5` up to 1080p60) | Hardware H.264 via EMSS (`Mode::kLowLatency`) | Hardware H.264 via NDK `AMediaCodec` (staged fallback for legacy & modern decoders) |
+| **Audio** | Opus decoded off-thread to PCM, NDL/SS4S output | Opus decoded to PCM S16 stereo, EMSS `audio/webm; codecs="pcm"` | Opus decoded off-thread to PCM, SDL2 AAudio / OpenSL ES output |
+| **Transport** | `libdatachannel` WebRTC (Cloud Gaming and Remote Play) | `libdatachannel` WebRTC over Tizen Sockets (`ENVIRONMENT_MAY_BE_TIZEN=1`) | `libdatachannel` WebRTC + bundled Mozilla CA store (2015+ Android 5-7 TLS support) |
+| **Input** | Raw Linux evdev pads (`/dev/input/eventN`), TV and Magic Remote | HTML5/Emscripten Gamepad API, optional Tizen TV remote keys, Game Mode metadata on 6.5+ | SDL2 GameController (Bluetooth & USB gamepads), Android TV remote D-pad & Back |
+| **Storage** | App-private `conf/` directory (`0600` atomic writes) | Emscripten IDBFS mounted at `/conf` (IndexedDB) | App-private `files/conf/` directory |
+| **Package size** | ~4.7 MB `.ipk` (under the 5 MB target) | ~2.7 MB signed `.wgt` | ~33 MB universal 3-ABI signed `.apk` (16 KB page-aligned) |
+| **Telemetry** | 0% | 0% | 0% |
 
 ### Engineering highlights
 
@@ -262,15 +295,19 @@ TV shell (`app/tv/`) drive both TV platforms behind strict adapter boundaries (s
 |---|---|---|
 | **LG webOS 5+ / 11.x** | Real-TV verified | Verified on **LG OLED65G45LW (webOS 11.2.0)**; `ndl-webos5`, up to 1080p60, `cloudgame_active` hint on webOS 8.3+ |
 | **LG webOS 3.5-4.x (ARMv7)** | Legacy target (720p30, NDL v1) | Container-verified on **webOS 3.9.3** in Beanjar (`ndl-webos4` video/audio and live cloud stream). Real-TV verification for webOS 3.5-4.10.2 pending. In-app Bluetooth2 pairing on webOS 4.x only; 2017 `m16p` SoC direct NDL audio is disabled by SS4S (`m16plite` or later recommended) |
-| **Samsung Tizen 5.5+ (2020+)** | Preview (`.wgt`, EMSS decode) | Container-built signed `.wgt` and headless Chromium WASM E2E verified for **Tizen 5.5 and 6.5** (Game Mode metadata on 6.5+). Physical Samsung TV hardware validation pending |
+| **Samsung Tizen 5.5+ (2020+)** | Preview (`.wgt`, EMSS decode) | Container-built signed `.wgt` and headless Chromium WASM E2E verified for **Tizen 5.5 and 6.5** (Game Mode metadata on 6.5+). Physical Samsung TV hardware validation pending (beyond early community install/sign-in tests) |
 | **Samsung Tizen 3.0-5.0** | Unsupported | Lacks WASM Player and Tizen Sockets |
-| **Android TV / Google TV / Android (5.0+, API 21+)** | Preview (universal `.apk`, `AMediaCodec`) | Container-built universal `.apk` (`armeabi-v7a`, `arm64-v8a`, `x86_64`, 16 KB page-aligned) verified on KVM Android TV API 36 emulator. Covers Sony Bravia (2015+), Nvidia Shield TV, Google TV, Fire TV, and phones/tablets. Physical Android TV / Bravia hardware validation pending |
+| **Android TV / Google TV / Android (5.0+, API 21+)** | `v1.1.0` (universal `.apk`, `AMediaCodec`) | Container-built universal `.apk` (`armeabi-v7a`, `arm64-v8a`, `x86_64`, 16 KB page-aligned) verified on KVM Android TV API 36 emulator (live Cloud Gaming stream, live PiP, Home -> Background -> Resume recovery). Targets Sony Bravia, TCL, Philips, Hisense, Xiaomi, Nvidia Shield TV, Chromecast with Google TV, Onn, Fire TV (Fire OS 5+), and Android 5.0+ TVs, boxes, tablets, and phones. Physical Android TV / Sony Bravia hardware validation pending |
 
 ## Privacy and network
 
 OpenXCloud has no backend, analytics, telemetry, or crash reporting. Signing out deletes
 saved credentials from the app's private `conf/` directory.
 
+- **OpenXCloud never sees or stores your Microsoft password.** Sign-in uses Microsoft's
+  official OAuth Device Code flow on `microsoft.com/link`, tokens stay strictly local
+  on-device, and all official release binaries are built publicly via GitHub Actions from
+  this repository.
 - Authentication, catalog, artwork, cloud streams, and Remote Play connect directly to
   Microsoft/Xbox endpoints.
 - Remote Play WebRTC uses public STUN servers (Google and Cloudflare).
@@ -334,9 +371,9 @@ preview publishing, and `vX.Y.Z` tags on `main` trigger releases prepared with
 
 ## Contributing
 
-Bug reports, real-TV testing (especially webOS 3.5-4.10.2 and Samsung Tizen 5.5+),
-translations, UI polish, and platform adapters are welcome. Start with
-[CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
+Bug reports, real-TV testing (especially webOS 3.5-4.10.2, Samsung Tizen 5.5+, and Android TV
+/ Google TV / Sony Bravia), translations, UI polish, and platform adapters are welcome. Start
+with [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
 [SECURITY.md](SECURITY.md).
 
 ## Community
@@ -349,9 +386,9 @@ Russian-language overview and installation thread on webOS Forums:
 Questions: [info@batuhanciftci.nl](mailto:info@batuhanciftci.nl).
 
 OpenXCloud is an independent, non-commercial hobby and community project. It is not
-affiliated with, endorsed by, or sponsored by Microsoft/Xbox, LG/webOS, or Samsung/Tizen.
-Compatibility references are nominative only. MIT licence ([LICENSE](LICENSE)); forked from
-[TDGalea/xbStreamTV](https://github.com/TDGalea/xbStreamTV). Third-party notices are in
-[native-app/THIRD_PARTY_NOTICES.md](native-app/THIRD_PARTY_NOTICES.md) and
+affiliated with, endorsed by, or sponsored by Microsoft/Xbox, LG/webOS, Samsung/Tizen, or
+Google/Android. Compatibility references are nominative only. MIT licence ([LICENSE](LICENSE));
+forked from [TDGalea/xbStreamTV](https://github.com/TDGalea/xbStreamTV). Third-party notices
+are in [native-app/THIRD_PARTY_NOTICES.md](native-app/THIRD_PARTY_NOTICES.md) and
 [native-app/licenses/](native-app/licenses/). Release history is in
 [CHANGELOG.md](CHANGELOG.md).

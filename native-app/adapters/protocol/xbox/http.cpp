@@ -172,7 +172,10 @@ Response get(const std::string &url, const Headers &headers, const RequestOption
 
 Response post_json(const std::string &url, const json &body, Headers headers, const RequestOptions &options) {
     headers.emplace("Content-Type", "application/json");
-    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), options);
+    RequestOptions effective = options;
+    if (effective.prefer_system_tls && !effective.fallback_headers.empty())
+        effective.fallback_headers.emplace("Content-Type", "application/json");
+    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), effective);
 }
 
 Response post_form(const std::string &url, const std::map<std::string, std::string> &fields,

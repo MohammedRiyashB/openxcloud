@@ -20,6 +20,8 @@ struct SessionDeleteRequest {
     std::string url;
     std::map<std::string, std::string> headers;
     bool home = true;
+    bool prefer_system_tls = false;
+    std::map<std::string, std::string> fallback_headers;
 };
 
 class SessionTeardown {

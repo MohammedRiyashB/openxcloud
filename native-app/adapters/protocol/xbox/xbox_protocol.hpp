@@ -53,11 +53,43 @@ bool is_cloud_offering_denied(long http_status, const std::string &body);
 // Microsoft web identity (CloudNow xbox-web-www-29.19.17-sdk-10.6.57) for 1440p; default
 // arguments keep the existing web profile byte-for-byte unchanged.
 nlohmann::json make_device_info(const std::string &os_name, int width, int height, bool modern_web = false);
+// Cloud /play settings.osName: "tizen" while Samsung TV identity is active, matching the
+// official Samsung web client regardless of the selected stream profile. Console play unchanged.
+std::string cloud_play_os_name(const std::string &os_name);
 nlohmann::json make_play_body(const std::string &game_id, const std::string &os_name, const std::string &locale,
                               int tz_offset_minutes, bool modern_web = false);
 const char *modern_web_user_agent();
 std::string make_modern_client_session_id();
 std::string make_user_requested_resolution_update_message(const std::string &resolution_alias);
+
+// Samsung TV web client identity (official play.xbox.com auth service minimum native app
+// version). Activated only on a real Samsung Tizen TV runtime; inactive elsewhere.
+inline constexpr const char *kSamsungTvNativeAppVersion = "4.55.962";
+struct SamsungTvIdentity {
+    bool active = false;
+    std::string duid;  // empty when webapis.productinfo.getDuid() is unavailable
+};
+SamsungTvIdentity samsung_tv_identity();
+void set_samsung_tv_identity(bool active, std::string duid);
+
+// GSSV cloud request headers for the preferred platform transport plus the existing native
+// curl headers (never Samsung identity additions) for fallback.
+struct GssvCloudHeaders {
+    Headers headers;
+    Headers native_headers;
+    bool prefer_system_tls = false;
+    void apply(http::RequestOptions &options) const {
+        options.prefer_system_tls = prefer_system_tls;
+        if (prefer_system_tls) options.fallback_headers = native_headers;
+    }
+};
+// Cloud offering /v2/login/user headers: Samsung nativeAppVersion plus dev.hw.id when the
+// TV DUID is available, for Samsung/Tizen WebView requests.
+GssvCloudHeaders make_gssv_cloud_login_headers();
+// GSSV cloud baseUri/session headers. On active Samsung Tizen mode dev.os.name is "tizen"
+// and play_request adds dev.hw.id when the TV DUID is available.
+GssvCloudHeaders make_gssv_cloud_api_headers(const std::string &bearer_token, const std::string &os_name,
+                                             int width, int height, bool modern_web, bool play_request);
 
 // H.264 Annex B access-unit inspection: IDR must be NAL type 5 (SPS type 7 alone is not a
 // keyframe); SPS parsing reports coded dimensions when present.

@@ -10,6 +10,7 @@
 #if defined(__EMSCRIPTEN__)
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/ports/log_port.hpp"
 #include "tizen/adapters/tizen_http_policy.hpp"
 
@@ -36,6 +37,8 @@ static_assert(tizen::kMaxHttpResponseBytes == http::kMaxHttpResponseBytes,
 Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &request) {
     http::RequestOptions options;
     options.cancelled = request.cancelled;
+    options.prefer_system_tls = request.prefer_system_tls;
+    if (request.prefer_system_tls) options.fallback_headers = request.fallback_headers;
     Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
         return Result<ports::HttpResponse>::failure(
@@ -477,16 +480,86 @@ Response request(const std::string &method, const std::string &url, const Header
         res.error = "HTTP request blocked on main thread";
         return res;
     }
-    if (detect_native_tizen_sockets()) {
+    const bool native_sockets = detect_native_tizen_sockets();
+    const bool real_tizen_tv = detect_tizen_tv_fetch_fallback();
+    if (tizen::should_prefer_tizen_webview(options.prefer_system_tls, real_tizen_tv)) {
+        std::string via;
+        Response web = fetch_bridge_request(method, url, headers, body, options,
+                                            /*direct_tizen_fetch=*/true, &via);
+        const bool cancelled = is_cancelled(options);
+        if (web.status > 0) {
+            LOGI("tizen-http", "Samsung WebView %s %s -> %ld", method.c_str(),
+                 tizen::format_tizen_transport_tag(native_sockets, via.empty() ? "fetch" : via).c_str(),
+                 web.status);
+            return web;
+        }
+        const std::string fetch_via = via.empty() ? std::string("fetch") : via;
+        if (tizen::should_fallback_tizen_webview_to_native_curl(web.status, web.error, native_sockets,
+                                                                cancelled)) {
+            bool overflow = false;
+            Response native = native_curl_request(method, url, options.fallback_headers, body, options,
+                                                   &overflow);
+            if (native.status > 0) {
+                LOGI("tizen-http", "Samsung WebView %s failed (%s); native curl fallback %s -> %ld",
+                     method.c_str(),
+                     tizen::format_tizen_transport_tag(native_sockets, fetch_via).c_str(),
+                     tizen::format_tizen_transport_tag(native_sockets, "fetch->curl").c_str(),
+                     native.status);
+                return native;
+            }
+            const std::string combined =
+                web.error.empty() ? native.error
+                                  : (native.error.empty() ? web.error : web.error + "; " + native.error);
+            res = native;
+            res.status = 0;
+            res.error = tizen::format_tizen_transport_error(native_sockets, "fetch->curl", combined);
+            LOGW("tizen-http", "Samsung WebView %s and native curl fallback failed (%s) %.160s",
+                 method.c_str(),
+                 tizen::format_tizen_transport_tag(native_sockets, "fetch->curl").c_str(),
+                 http::sanitize_transport_error(combined).c_str());
+            return res;
+        }
+        if (tizen::should_retry_tizen_tv_fetch(web.status, web.error, native_sockets, real_tizen_tv,
+                                               cancelled)) {
+            std::string fb_via;
+            Response fb = fetch_bridge_request(method, url, options.fallback_headers, body, options,
+                                               /*direct_tizen_fetch=*/true, &fb_via);
+            if (fb.status > 0) {
+                LOGI("tizen-http", "Samsung WebView %s failed (%s); TV fetch fallback %s -> %ld",
+                     method.c_str(),
+                     tizen::format_tizen_transport_tag(native_sockets, fetch_via).c_str(),
+                     tizen::format_tizen_transport_tag(native_sockets,
+                                                       fb_via.empty() ? "fetch" : fb_via)
+                         .c_str(),
+                     fb.status);
+                return fb;
+            }
+            const std::string combined =
+                web.error.empty() ? fb.error : (fb.error.empty() ? web.error : web.error + "; " + fb.error);
+            res = fb;
+            res.status = 0;
+            res.error = tizen::format_tizen_transport_error(native_sockets, "fetch->fetch", combined);
+            return res;
+        }
+        res = web;
+        res.status = 0;
+        if (res.error.empty()) res.error = "Samsung WebView request failed";
+        res.error = tizen::format_tizen_transport_error(native_sockets, fetch_via, res.error);
+        LOGW("tizen-http", "Samsung WebView %s failed (%s) %.160s", method.c_str(),
+             tizen::format_tizen_transport_tag(native_sockets, fetch_via).c_str(),
+             http::sanitize_transport_error(res.error).c_str());
+        return res;
+    }
+    const Headers &direct_headers = options.prefer_system_tls ? options.fallback_headers : headers;
+    if (native_sockets) {
         bool overflow = false;
-        res = native_curl_request(method, url, headers, body, options, &overflow);
+        res = native_curl_request(method, url, direct_headers, body, options, &overflow);
         if (res.status == 0 && !res.error.empty()) {
             LOGW("tizen-http", "Native HTTPS %s failed: %.160s", method.c_str(), res.error.c_str());
             if (tizen::should_fallback_native_curl_to_fetch(
-                    res.status, res.error, overflow, is_cancelled(options),
-                    detect_tizen_tv_fetch_fallback())) {
+                    res.status, res.error, overflow, is_cancelled(options), real_tizen_tv)) {
                 std::string fb_via;
-                Response fb = fetch_bridge_request(method, url, headers, body, options,
+                Response fb = fetch_bridge_request(method, url, direct_headers, body, options,
                                                    /*direct_tizen_fetch=*/true, &fb_via);
                 if (fb.status > 0) {
                     LOGI("tizen-http", "Tizen TV %s fallback %s succeeded (%ld)",
@@ -509,16 +582,18 @@ Response request(const std::string &method, const std::string &url, const Header
     }
     if (g_debug_proxy_allowed.load(std::memory_order_acquire)) {
         std::string via;
-        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/false, &via);
+        res = fetch_bridge_request(method, url, direct_headers, body, options, /*direct_tizen_fetch=*/false,
+                                   &via);
         if (res.status == 0 && !res.error.empty()) {
             LOGW("tizen-http", "Fetch proxy %s failed: %.160s", method.c_str(), res.error.c_str());
             res.error = tizen::format_tizen_transport_error(false, via.empty() ? "proxy" : via, res.error);
         }
         return res;
     }
-    if (detect_tizen_tv_fetch_fallback()) {
+    if (real_tizen_tv) {
         std::string via;
-        res = fetch_bridge_request(method, url, headers, body, options, /*direct_tizen_fetch=*/true, &via);
+        res = fetch_bridge_request(method, url, direct_headers, body, options,
+                                   /*direct_tizen_fetch=*/true, &via);
         if (res.status == 0 && !res.error.empty()) {
             LOGW("tizen-http", "Tizen TV %s %s failed: %.160s",
                  via.c_str(), method.c_str(), res.error.c_str());
@@ -537,7 +612,10 @@ Response get(const std::string &url, const Headers &headers, const RequestOption
 
 Response post_json(const std::string &url, const json &body, Headers headers, const RequestOptions &options) {
     headers.emplace("Content-Type", "application/json");
-    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), options);
+    RequestOptions effective = options;
+    if (effective.prefer_system_tls && !effective.fallback_headers.empty())
+        effective.fallback_headers.emplace("Content-Type", "application/json");
+    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), effective);
 }
 
 Response post_form(const std::string &url, const std::map<std::string, std::string> &fields,
@@ -553,6 +631,10 @@ namespace tizen {
 
 void set_http_debug_proxy_allowed(bool allowed) {
     http::g_debug_proxy_allowed.store(allowed, std::memory_order_release);
+}
+
+void configure_samsung_tv_identity(bool active, std::string duid) {
+    set_samsung_tv_identity(active, std::move(duid));
 }
 
 bool native_sockets_available_here() { return http::detect_native_tizen_sockets(); }

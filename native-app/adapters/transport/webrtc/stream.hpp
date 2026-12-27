@@ -149,7 +149,7 @@ public:
     std::string video_codec_info() const;
 
 private:
-    Headers gssv_headers();
+    GssvCloudHeaders gssv_headers(bool play_request);
     Response api(const std::string &method, const std::string &path, const json &body = nullptr,
                  const Headers &extra = {});
     Response session_api(const std::string &method, const std::string &suffix, const json &body = nullptr,

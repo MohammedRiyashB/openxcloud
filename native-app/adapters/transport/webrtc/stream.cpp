@@ -745,7 +745,10 @@ void Stream::stop() {
         if (!session_path_.empty()) {
             SessionDeleteRequest request;
             request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");
-            request.headers = gssv_headers();
+            GssvCloudHeaders gh = gssv_headers(false);
+            request.headers = std::move(gh.headers);
+            request.prefer_system_tls = gh.prefer_system_tls;
+            if (gh.prefer_system_tls) request.fallback_headers = std::move(gh.native_headers);
             request.home = home_mode_;
             session_path_.clear();
             std::lock_guard<std::mutex> lock(mutex_);

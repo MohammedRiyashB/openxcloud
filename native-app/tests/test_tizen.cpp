@@ -588,6 +588,31 @@ static void test_http_policy() {
         http::sanitize_transport_error("[tizen:sock=0 token=eyJhbGciOiJIUzI1NiJ9] Failed");
     CHECK(spoofed_tag.find("eyJ") == std::string::npos);
     CHECK(spoofed_tag.find("[tizen:") == std::string::npos);
+
+    // Samsung Tizen WebView-first selection and native curl/TV fetch fallback policy.
+    CHECK(should_prefer_tizen_webview(true, true));
+    CHECK(!should_prefer_tizen_webview(true, false));
+    CHECK(!should_prefer_tizen_webview(false, true));
+    CHECK(!should_prefer_tizen_webview(false, false));
+    CHECK(should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", true, false));
+    CHECK(should_fallback_tizen_webview_to_native_curl(0, "timeout", true, false));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(403, "Forbidden", true, false));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, true));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, false));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", false, false));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(
+        0, "HTTP response body exceeds 16 MiB limit", true, false));
+    CHECK(should_retry_tizen_tv_fetch(0, "Failed to fetch", false, true, false));
+    CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", true, true, false));
+    CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", false, false, false));
+    CHECK(!should_retry_tizen_tv_fetch(403, "Forbidden", false, true, false));
+    CHECK(!should_retry_tizen_tv_fetch(0, "cancelled", false, true, true));
+    CHECK(!should_retry_tizen_tv_fetch(0, "HTTP response body exceeds 16 MiB limit", false, true, false));
+    CHECK_EQ(format_tizen_transport_tag(true, "fetch"), std::string("[tizen:sock=1 via=fetch]"));
+    CHECK_EQ(format_tizen_transport_tag(false, "fetch->curl"),
+             std::string("[tizen:sock=0 via=fetch->curl]"));
+    CHECK_EQ(format_tizen_transport_error(false, "fetch->curl", "Failed to fetch"),
+             std::string("[tizen:sock=0 via=fetch->curl] Failed to fetch"));
 }
 
 int main() {

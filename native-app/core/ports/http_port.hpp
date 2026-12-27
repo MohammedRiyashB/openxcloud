@@ -17,6 +17,11 @@ struct HttpRequest {
     HttpHeaders headers;
     std::string body;
     std::function<bool()> cancelled;  // optional abort predicate polled by the HTTP adapter
+    // Opt-in for a platform transport backed by the system TLS stack (Tizen WebView fetch) so a
+    // device client certificate can be presented; ignored by adapters without one.
+    bool prefer_system_tls = false;
+    // Headers for the native/TLS fallback when prefer_system_tls is unavailable or fails.
+    HttpHeaders fallback_headers;
 };
 
 struct HttpResponse {

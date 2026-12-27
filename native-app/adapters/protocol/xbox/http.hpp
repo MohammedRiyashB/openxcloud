@@ -259,6 +259,10 @@ struct RequestOptions {
     long timeout_ms = 30000;
     long connect_timeout_ms = 0;          // 0 = libcurl default bounded by timeout_ms
     std::function<bool()> cancelled;      // optional abort predicate polled by libcurl
+    // Tizen only: try the TV WebView fetch/XHR bridge (system client certificate) before
+    // native libcurl; on transport failure retry native curl with fallback_headers.
+    bool prefer_system_tls = false;
+    Headers fallback_headers;
 };
 
 // Installs a thread-scoped abort predicate for HTTP issued on this thread (auth/catalog/profile

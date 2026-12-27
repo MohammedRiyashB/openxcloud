@@ -40,6 +40,7 @@
 #include "core/application/sign_in_use_case.hpp"
 #include "tizen/adapters/emss_media_sink.hpp"
 #include "tizen/adapters/tizen_gamepad_port.hpp"
+#include "tizen/adapters/tizen_http_policy.hpp"
 #include "tizen/adapters/tizen_platform_port.hpp"
 #include "tizen/adapters/tizen_window.hpp"
 
@@ -291,6 +292,28 @@ void install_js_hooks() {
     })());
 }
 
+void initialize_samsung_tv_identity() {
+    const bool active = EM_ASM_INT({
+        return (typeof window !== "undefined" &&
+                typeof window.xcIsRealTizenTvRuntime === "function" &&
+                window.xcIsRealTizenTvRuntime() === true) ? 1 : 0;
+    }) != 0;
+    if (!active) {
+        LOGI("main", "Samsung TV cloud identity inactive");
+        return;
+    }
+    char duid[256] = {0};
+    EM_ASM({
+        var duid = "";
+        if (typeof window.xcGetSamsungTvDuid === "function") duid = window.xcGetSamsungTvDuid();
+        stringToUTF8(String(duid || ""), $0, $1);
+    }, duid, static_cast<int>(sizeof duid));
+    const std::string duid_value = duid[0] ? std::string(duid) : std::string();
+    tizen::configure_samsung_tv_identity(true, duid_value);
+    LOGI("main", "Samsung TV cloud identity active (%s)",
+         duid_value.empty() ? "DUID unavailable" : "DUID available");
+}
+
 bool debug_mode_requested() {
     const bool from_js = EM_ASM_INT({
         return window.__xcDebugRequested ? 1 : 0;
@@ -429,6 +452,7 @@ void initialize_runtime(Runtime *rt) {
     set_http_debug_proxy_allowed(proxy_allowed);
 
     http::global_init();
+    initialize_samsung_tv_identity();
     if (access(kCaBundlePath, R_OK) == 0) {
         rt->ca_bundle = kCaBundlePath;
         http::set_ca_bundle(rt->ca_bundle);

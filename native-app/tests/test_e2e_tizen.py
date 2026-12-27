@@ -787,6 +787,33 @@ esac
             check(r.returncode == 0 and "TIZEN_TV_DIRECT_FETCH_OK" in r.stdout,
                   f"platform.js Tizen direct fetch check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
 
+            duid_probe = (
+                "global.location = { search: '' };\n"
+                "global.document = { getElementById: () => null };\n"
+                "let tv = true;\n"
+                "global.window = { tizen: {}, xcTizenIsTvUserAgent: () => tv };\n"
+                + platform_js
+                + "\n"
+                "if (global.window.xcIsRealTizenTvRuntime() !== true) process.exit(101);\n"
+                "if (global.window.xcGetSamsungTvDuid() !== '') process.exit(102);\n"
+                "global.window.webapis = { productinfo: { getDuid: () => '  ABC123  ' } };\n"
+                "if (global.window.xcGetSamsungTvDuid() !== 'ABC123') process.exit(103);\n"
+                "global.window.webapis = { productinfo: { getDuid: () => '   ' } };\n"
+                "if (global.window.xcGetSamsungTvDuid() !== '') process.exit(104);\n"
+                "global.window.webapis = { productinfo: { getDuid: () => { throw new Error('no'); } } };\n"
+                "if (global.window.xcGetSamsungTvDuid() !== '') process.exit(105);\n"
+                "global.window.webapis = { productinfo: { getDuid: () => 12345 } };\n"
+                "if (global.window.xcGetSamsungTvDuid() !== '') process.exit(106);\n"
+                "global.window.webapis = { productinfo: { getDuid: () => 'DUID-NO-TV' } };\n"
+                "tv = false;\n"
+                "if (global.window.xcIsRealTizenTvRuntime() !== false) process.exit(107);\n"
+                "if (global.window.xcGetSamsungTvDuid() !== '') process.exit(108);\n"
+                "console.log('SAMSUNG_DUID_HELPER_OK');\n"
+            )
+            r = subprocess.run([node, "-e", duid_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "SAMSUNG_DUID_HELPER_OK" in r.stdout,
+                  f"platform.js Samsung DUID helper check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
             for label, window_expr, code in (
                 ("e2e_shim_headless_ua", "{ tizen: {}, xcTizenIsTvUserAgent: () => false }", 81),
                 ("missing_window_tizen", "{ xcTizenIsTvUserAgent: () => true }", 82),

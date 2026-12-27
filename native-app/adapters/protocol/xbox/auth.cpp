@@ -569,9 +569,27 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
                           std::string &err, bool &denied) {
     denied = false;
     const std::string url = "https://" + offering + ".gssv-play-prod.xboxlive.com/v2/login/user";
-    Headers headers = {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}};
-    if (const char *ip = region_bypass_ip(applied_region_bypass_)) headers["X-Forwarded-For"] = ip;
-    auto h = http::post_json(url, {{"token", xsts_token}, {"offeringId", offering}}, headers);
+    GssvCloudHeaders gh = make_gssv_cloud_login_headers();
+    if (const char *ip = region_bypass_ip(applied_region_bypass_)) {
+        gh.headers["X-Forwarded-For"] = ip;
+        gh.native_headers["X-Forwarded-For"] = ip;
+    }
+    http::RequestOptions options;
+    gh.apply(options);
+    const json payload = {{"token", xsts_token}, {"offeringId", offering}};
+    Response h = http::post_json(url, payload, gh.headers, options);
+    if (h.status >= 400 && gh.prefer_system_tls) {
+        // Samsung identity headers rejected: retry once with the clean generic login headers
+        // over native TLS. Keep the bypass header and the original Samsung response on failure.
+        const http::RequestOptions clean_options;
+        Response clean = http::post_json(url, payload, gh.native_headers, clean_options);
+        if (clean.ok()) {
+            h = std::move(clean);
+        } else {
+            LOGW("auth", "%s Samsung login HTTP %ld; clean retry HTTP %ld", offering.c_str(), h.status,
+                 clean.status);
+        }
+    }
     if (!h.ok()) {
         denied = is_cloud_offering_denied(h.status, h.body);
         err = offering + " login failed (" + std::to_string(h.status) + "): " +

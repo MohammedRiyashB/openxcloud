@@ -130,6 +130,9 @@ def check_index_html():
     assert 'width="1920"' in lower and 'height="1080"' in lower
     assert "background: transparent" in lower
     assert "xcloud-tizen.js" in html and "platform.js" in html
+    webapis_tag = '<script src="$WEBAPIS/webapis/webapis.js"></script>'
+    assert webapis_tag in html, "Samsung Product API script tag required for DUID lookup"
+    assert html.find(webapis_tag) < html.find("platform.js"), "Samsung Product API must load before platform.js"
     assert html.find("platform.js") < html.find("xcloud-tizen.js"), "platform.js must load before the module"
     assert "http://" not in html and "https://" not in html, "no external URLs in index.html"
     assert 'src="xcloud-tizen.js"' in html
@@ -148,8 +151,10 @@ def check_platform_js():
         "xcSetGamepadExclusive",
         "xcOpenUrl",
         "xcExit",
+        "xcGetSamsungTvDuid",
     ):
         assert function in js, f"platform.js missing {function}"
+    assert "webapis.productinfo.getDuid" in js, "platform.js must read the TV DUID from webapis.productinfo"
     assert "registerKeyBatch" in js
     assert "registerKey(" in js, "platform.js needs a per-key registration fallback"
     assert "tvinputdevice" in js

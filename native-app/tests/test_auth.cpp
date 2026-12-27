@@ -13,6 +13,7 @@
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/application/settings.hpp"
+#include "core/ports/log_port.hpp"
 
 using namespace xs;
 
@@ -70,6 +71,17 @@ struct FakeHttp {
     std::string xhome_regions =
         R"([{"name":"weu","baseUri":"https://weu.core.gssv-play-prodxhome.xboxlive.com","isDefault":true}])";
     std::vector<RecordedRequest> requests;
+    struct CloudLoginCall {
+        std::string url;
+        Headers headers;
+        http::RequestOptions options;
+    };
+    std::vector<CloudLoginCall> cloud_login_calls;
+    Headers last_cloud_login_headers;
+    http::RequestOptions last_cloud_login_options;
+    // Nonzero status makes that login variant fail; Samsung variants carry X-MS-Device-Info.
+    long cloud_login_samsung_failure_status = 0;
+    long cloud_login_generic_failure_status = 0;
 
     Response handle(const std::string &method, const std::string &url, const Headers &headers,
                     const std::string &body) {
@@ -101,6 +113,15 @@ struct FakeHttp {
         }
         if (url == "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user" ||
             url == "https://xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user") {
+            const long failure_status = headers.count("X-MS-Device-Info")
+                                            ? cloud_login_samsung_failure_status
+                                            : cloud_login_generic_failure_status;
+            if (failure_status != 0) {
+                Response r;
+                r.status = failure_status;
+                r.body = failure_status == 403 ? R"({"code":"OfferingAccessDenied"})" : "{}";
+                return r;
+            }
             if (cloud_denied) {
                 Response r;
                 r.status = 403;
@@ -173,7 +194,13 @@ json Response::json_body() const {
 }
 namespace http {
 Response request(const std::string &method, const std::string &url, const Headers &headers,
-                 const std::string &body, const RequestOptions &) {
+                 const std::string &body, const RequestOptions &options) {
+    if (url.find(".gssv-play-prod.xboxlive.com/v2/login/user") != std::string::npos &&
+        url.find("xhome.") == std::string::npos) {
+        g_http.last_cloud_login_headers = headers;
+        g_http.last_cloud_login_options = options;
+        g_http.cloud_login_calls.push_back({url, headers, options});
+    }
     return g_http.handle(method, url, headers, body);
 }
 Response post_form(const std::string &url, const std::map<std::string, std::string> &fields,
@@ -187,7 +214,10 @@ Response post_form(const std::string &url, const std::map<std::string, std::stri
 }
 Response post_json(const std::string &url, const json &body, Headers headers, const RequestOptions &options) {
     headers.emplace("Content-Type", "application/json");
-    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), options);
+    RequestOptions effective = options;
+    if (effective.prefer_system_tls && !effective.fallback_headers.empty())
+        effective.fallback_headers.emplace("Content-Type", "application/json");
+    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), effective);
 }
 Response get(const std::string &url, const Headers &headers, const RequestOptions &options) {
     return request("GET", url, headers, {}, options);
@@ -331,6 +361,289 @@ static void test_nonfinite_and_huge_device_code_numbers() {
         CHECK(cancelled);
         CHECK_EQ(seen, 60);
     }
+}
+
+namespace {
+class CaptureLog : public ports::LogPort {
+public:
+    std::vector<std::string> lines;
+    void log(ports::LogLevel, const char *, const std::string &message) override {
+        lines.push_back(message);
+    }
+};
+}  // namespace
+
+static void test_samsung_cloud_login_headers_and_transport() {
+    set_samsung_tv_identity(false, "");
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(g_http.last_cloud_login_headers.count("X-MS-Device-Info") == 0);
+        CHECK(g_http.last_cloud_login_headers.count("Content-Type") == 1);
+        CHECK_EQ(g_http.last_cloud_login_headers.at("x-gssv-client"), std::string("XboxComBrowser"));
+        CHECK(!g_http.last_cloud_login_options.prefer_system_tls);
+        CHECK(g_http.last_cloud_login_options.fallback_headers.empty());
+    }
+    set_samsung_tv_identity(true, "");
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(g_http.last_cloud_login_options.prefer_system_tls);
+        CHECK(g_http.last_cloud_login_headers.count("X-MS-Device-Info") == 1);
+        const json info = json::parse(g_http.last_cloud_login_headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
+        CHECK(!info.contains("dev"));
+        const auto &fb = g_http.last_cloud_login_options.fallback_headers;
+        CHECK(fb.count("X-MS-Device-Info") == 0);
+        CHECK(fb.count("x-gssv-client") == 1);
+        CHECK(fb.count("Content-Type") == 1);
+    }
+    set_samsung_tv_identity(true, "DUID-SECRET-9876");
+    {
+        g_http = FakeHttp{};
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        ports::set_log_port(nullptr);
+        CHECK_EQ(error, std::string());
+        CHECK(g_http.last_cloud_login_options.prefer_system_tls);
+        const json info = json::parse(g_http.last_cloud_login_headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
+        CHECK_EQ(info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-SECRET-9876"));
+        const auto &fb = g_http.last_cloud_login_options.fallback_headers;
+        CHECK(fb.count("X-MS-Device-Info") == 0);
+        CHECK(fb.count("Content-Type") == 1);
+        CHECK_EQ(fb.at("x-gssv-client"), std::string("XboxComBrowser"));
+        bool fallback_has_duid = false;
+        for (const auto &kv : fb)
+            if (kv.second.find("DUID-SECRET-9876") != std::string::npos) fallback_has_duid = true;
+        CHECK(!fallback_has_duid);
+        for (const auto &line : logs.lines) {
+            CHECK(line.find("DUID-SECRET-9876") == std::string::npos);
+            CHECK(line.find("X-MS-Device-Info") == std::string::npos);
+        }
+    }
+    set_samsung_tv_identity(false, "");
+}
+
+static void test_samsung_cloud_login_http_error_fallback() {
+    const std::string xgpu = "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user";
+    const std::string xgpu_f2p = "https://xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user";
+    const auto count_url = [](const std::vector<FakeHttp::CloudLoginCall> &calls, const std::string &url) {
+        size_t n = 0;
+        for (const auto &call : calls)
+            if (call.url == url) n++;
+        return n;
+    };
+
+    // Samsung identity HTTP rejection (400 or 403) falls back once per offering to clean
+    // generic headers over native TLS and succeeds with no DUID or Samsung device info.
+    for (long first_status : {400L, 403L}) {
+        set_samsung_tv_identity(true, "DUID-SECRET-9876");
+        g_http = FakeHttp{};
+        g_http.cloud_login_samsung_failure_status = first_status;
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(auth.cloud_available());
+        CHECK_EQ(count_url(g_http.cloud_login_calls, xgpu), size_t{2});
+        CHECK_EQ(count_url(g_http.cloud_login_calls, xgpu_f2p), size_t{2});
+        for (const auto &call : g_http.cloud_login_calls) {
+            if (call.headers.count("X-MS-Device-Info")) {
+                CHECK(call.options.prefer_system_tls);
+                const json info = json::parse(call.headers.at("X-MS-Device-Info"), nullptr, false);
+                CHECK_EQ(info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-SECRET-9876"));
+                continue;
+            }
+            CHECK(!call.options.prefer_system_tls);
+            CHECK(call.options.fallback_headers.empty());
+            CHECK_EQ(call.headers.at("x-gssv-client"), std::string("XboxComBrowser"));
+            CHECK_EQ(call.headers.at("Cache-Control"), std::string("no-store"));
+            for (const auto &kv : call.headers) {
+                CHECK(kv.first != "X-MS-Device-Info");
+                CHECK(kv.second.find("DUID-SECRET-9876") == std::string::npos);
+            }
+        }
+        for (const std::string &url : {xgpu, xgpu_f2p}) {
+            size_t index = 0;
+            for (const auto &call : g_http.cloud_login_calls) {
+                if (call.url != url) continue;
+                CHECK_EQ(call.headers.count("X-MS-Device-Info"), index == 0 ? size_t{1} : size_t{0});
+                index++;
+            }
+            CHECK_EQ(index, size_t{2});
+        }
+    }
+
+    // Both attempts fail: keep the original Samsung 403 denial classification and retry once.
+    set_samsung_tv_identity(true, "DUID-SECRET-9876");
+    {
+        g_http = FakeHttp{};
+        g_http.cloud_login_samsung_failure_status = 403;
+        g_http.cloud_login_generic_failure_status = 400;
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(!auth.cloud_available());
+        CHECK(auth.cloud_region_unavailable());
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{4});
+        CHECK_EQ(count_url(g_http.cloud_login_calls, xgpu), size_t{2});
+        CHECK_EQ(count_url(g_http.cloud_login_calls, xgpu_f2p), size_t{2});
+    }
+
+    // Inactive Samsung identity: one request per offering, never a retry.
+    set_samsung_tv_identity(false, "");
+    {
+        g_http = FakeHttp{};
+        g_http.cloud_login_generic_failure_status = 400;
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(!auth.cloud_available());
+        CHECK(!auth.cloud_region_unavailable());
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        CHECK_EQ(count_url(g_http.cloud_login_calls, xgpu), size_t{1});
+        CHECK_EQ(count_url(g_http.cloud_login_calls, xgpu_f2p), size_t{1});
+        for (const auto &call : g_http.cloud_login_calls) {
+            CHECK(call.headers.count("X-MS-Device-Info") == 0);
+            CHECK(!call.options.prefer_system_tls);
+            CHECK(call.options.fallback_headers.empty());
+        }
+    }
+}
+
+static void test_samsung_region_bypass_headers() {
+    const std::string us_ip = "143.244.47.65";
+    const auto is_cloud = [](const std::string &url) { return cloud_login_url(url); };
+
+    // Samsung active + bypass: every cloud offering login and its clean native fallback carry
+    // X-Forwarded-For; only the WebView request carries Samsung device info.
+    set_samsung_tv_identity(true, "DUID-SECRET-9876");
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        auth.set_region_bypass("us");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(auth.cloud_available());
+        bool saw_cloud = false;
+        for (const auto &req : g_http.requests) {
+            const std::string *ff = header_value(req.headers, "X-Forwarded-For");
+            if (cloud_login_url(req.url)) {
+                saw_cloud = true;
+                CHECK(ff != nullptr && *ff == us_ip);
+                CHECK_EQ(req.headers.count("X-MS-Device-Info"), size_t{1});
+            } else {
+                CHECK(ff == nullptr);
+                CHECK_EQ(req.headers.count("X-MS-Device-Info"), size_t{0});
+            }
+        }
+        CHECK(saw_cloud);
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        for (const auto &call : g_http.cloud_login_calls) {
+            CHECK(is_cloud(call.url));
+            CHECK(call.options.prefer_system_tls);
+            CHECK_EQ(call.headers.count("X-MS-Device-Info"), size_t{1});
+            const std::string *ff = header_value(call.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == us_ip);
+            const auto &fb = call.options.fallback_headers;
+            const std::string *fb_ff = header_value(fb, "X-Forwarded-For");
+            CHECK(fb_ff != nullptr && *fb_ff == us_ip);
+            CHECK_EQ(fb.count("X-MS-Device-Info"), size_t{0});
+            CHECK_EQ(fb.at("x-gssv-client"), std::string("XboxComBrowser"));
+        }
+    }
+
+    // Samsung rejection retry: the clean native retry drops Samsung headers but keeps bypass.
+    {
+        g_http = FakeHttp{};
+        g_http.cloud_login_samsung_failure_status = 403;
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        auth.set_region_bypass("us");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(auth.cloud_available());
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{4});
+        for (const auto &call : g_http.cloud_login_calls) {
+            const std::string *ff = header_value(call.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == us_ip);
+            if (call.headers.count("X-MS-Device-Info")) {
+                CHECK(call.options.prefer_system_tls);
+                continue;
+            }
+            CHECK(!call.options.prefer_system_tls);
+            CHECK(call.options.fallback_headers.empty());
+            CHECK_EQ(call.headers.at("x-gssv-client"), std::string("XboxComBrowser"));
+            CHECK_EQ(call.headers.at("Cache-Control"), std::string("no-store"));
+        }
+        for (const auto &req : g_http.requests) {
+            if (req.url == "https://xhome.gssv-play-prod.xboxlive.com/v2/login/user") {
+                CHECK(header_value(req.headers, "X-Forwarded-For") == nullptr);
+                CHECK_EQ(req.headers.count("X-MS-Device-Info"), size_t{0});
+            }
+        }
+    }
+
+    // Non-Samsung with bypass keeps the legacy single-request path and bypass header.
+    set_samsung_tv_identity(false, "");
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        auth.set_region_bypass("us");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        for (const auto &call : g_http.cloud_login_calls) {
+            CHECK(!call.options.prefer_system_tls);
+            CHECK(call.options.fallback_headers.empty());
+            CHECK_EQ(call.headers.count("X-MS-Device-Info"), size_t{0});
+            const std::string *ff = header_value(call.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == us_ip);
+        }
+    }
+
+    // Samsung without bypass sends Samsung identity headers but no bypass on either path.
+    set_samsung_tv_identity(true, "DUID-SECRET-9876");
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        for (const auto &call : g_http.cloud_login_calls) {
+            CHECK(call.options.prefer_system_tls);
+            CHECK_EQ(call.headers.count("X-MS-Device-Info"), size_t{1});
+            CHECK(header_value(call.headers, "X-Forwarded-For") == nullptr);
+            CHECK(header_value(call.options.fallback_headers, "X-Forwarded-For") == nullptr);
+            CHECK_EQ(call.options.fallback_headers.count("X-MS-Device-Info"), size_t{0});
+        }
+    }
+    set_samsung_tv_identity(false, "");
 }
 
 static void test_remote_play_only_login_with_numeric_string_duration() {
@@ -841,6 +1154,9 @@ static void test_region_bypass_scoped_accounts_stay_isolated() {
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
+    test_samsung_cloud_login_headers_and_transport();
+    test_samsung_cloud_login_http_error_fallback();
+    test_samsung_region_bypass_headers();
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     test_auth_reload_switches_scoped_accounts();

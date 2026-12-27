@@ -14,16 +14,25 @@ namespace {
 
 using nlohmann::json;
 
-ports::HttpHeaders gssv_headers(const ports::CloudCredential &credential) {
-    Headers raw = make_api_headers(credential.token, "android", 1280, 720);
-    ports::HttpHeaders out(raw.begin(), raw.end());
-    return out;
+GssvCloudHeaders gssv_headers(const ports::CloudCredential &credential) {
+    return make_gssv_cloud_api_headers(credential.token, "android", 1280, 720, false, false);
 }
 
 ports::HttpHeaders xhome_headers(const ports::XhomeCredential &credential) {
     Headers raw = make_api_headers(credential.token, "android", 1280, 720);
     ports::HttpHeaders out(raw.begin(), raw.end());
     return out;
+}
+
+Result<ports::HttpResponse> get(ports::HttpPort &http, const std::string &url,
+                                const GssvCloudHeaders &headers) {
+    ports::HttpRequest request;
+    request.method = "GET";
+    request.url = url;
+    request.headers = headers.headers;
+    request.prefer_system_tls = headers.prefer_system_tls;
+    if (headers.prefer_system_tls) request.fallback_headers = headers.native_headers;
+    return http.send(request);
 }
 
 Result<ports::HttpResponse> get(ports::HttpPort &http, const std::string &url,

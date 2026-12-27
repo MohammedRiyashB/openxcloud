@@ -31,6 +31,8 @@ struct CloudToken {
     std::string base_uri;   // e.g. https://weu.core.gssv-play-prod.xboxlive.com
     std::string region;     // e.g. weu
     double expires = 0;     // unix time
+    // Verified Samsung CSE login served by the TV system TLS stack; false for clean GSSV logins.
+    bool prefer_system_tls = false;
 };
 
 struct XhomeToken {

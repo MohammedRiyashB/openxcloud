@@ -319,9 +319,12 @@
         }
     };
 
-    window.xcFetchBridge = function (requestId, method, url, headersJson, bodyBytes, timeoutMs, complete) {
+    window.xcFetchBridge = function (requestId, method, url, headersJson, bodyBytes, timeoutMs, complete, includeCredentials) {
         var key = String(requestId >>> 0);
         var done = false;
+        var withCredentials = includeCredentials === true;
+        var fetchVia = withCredentials ? 'fetch-mtls' : 'fetch';
+        var xhrVia = withCredentials ? 'xhr-mtls' : 'xhr';
         var controller = (typeof AbortController === 'function') ? new AbortController() : null;
         var timer = null;
         var entry = { controller: controller, xhr: null, timer: null, via: '' };
@@ -368,7 +371,7 @@
             if (entry.xhr) {
                 try { entry.xhr.abort(); } catch (e) {}
             }
-            finish(0, null, 'timeout', entry.via || (proxyUrl ? 'proxy' : 'fetch'));
+            finish(0, null, 'timeout', entry.via || (proxyUrl ? 'proxy' : fetchVia));
         }, waitMs);
         entry.timer = timer;
 
@@ -419,7 +422,7 @@
 
         function runXhrFallback(priorError, viaLabel) {
             if (done) return;
-            var activeVia = viaLabel || 'xhr';
+            var activeVia = viaLabel || xhrVia;
             entry.via = activeVia;
             if (typeof XMLHttpRequest !== 'function') {
                 finish(0, null, priorError || 'XMLHttpRequest unavailable', activeVia);
@@ -437,6 +440,7 @@
                 xhr.open(upperMethod, String(url || ''), true);
                 xhr.responseType = 'arraybuffer';
                 xhr.timeout = remainingMs;
+                if (withCredentials) xhr.withCredentials = true;
                 var headerKeys = Object.keys(rawHeaders);
                 for (var i = 0; i < headerKeys.length; i++) {
                     try {
@@ -505,15 +509,16 @@
         }
 
         if (typeof fetch !== 'function') {
-            runXhrFallback('fetch unavailable', 'xhr');
+            runXhrFallback('fetch unavailable', xhrVia);
             return;
         }
 
-        entry.via = 'fetch';
+        entry.via = fetchVia;
         var init = {
             method: upperMethod,
             headers: rawHeaders
         };
+        if (withCredentials) init.credentials = 'include';
         if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && bodyBytes && bodyBytes.byteLength > 0) {
             init.body = bodyBytes;
         }
@@ -523,20 +528,20 @@
             gotResponse = true;
             var status = resp.status | 0;
             return readBoundedBody(resp, MAX_HTTP_RESPONSE_BYTES, controller).then(function (bytes) {
-                finish(status, bytes, '', 'fetch');
+                finish(status, bytes, '', fetchVia);
             });
         }).catch(function (err) {
             if (done) return;
             if (err && err.name === 'AbortError') {
-                finish(0, null, 'cancelled', 'fetch');
+                finish(0, null, 'cancelled', fetchVia);
                 return;
             }
             var msg = (err && err.message) ? err.message : String(err);
             if (!gotResponse && typeof XMLHttpRequest === 'function') {
-                runXhrFallback(msg, 'fetch->xhr');
+                runXhrFallback(msg, withCredentials ? 'fetch-mtls->xhr-mtls' : 'fetch->xhr');
                 return;
             }
-            finish(0, null, msg, 'fetch');
+            finish(0, null, msg, fetchVia);
         });
     };
 

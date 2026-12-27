@@ -780,12 +780,71 @@ esac
                 "    if (!(captured.init.body instanceof Uint8Array)) process.exit(75);\n"
                 "    if (captured.init.headers['Content-Type'] !== 'application/x-www-form-urlencoded') process.exit(76);\n"
                 "    if (captured.init.headers['Accept'] !== 'application/json') process.exit(77);\n"
+                "    if (captured.init.credentials !== undefined) process.exit(78);\n"
                 "    console.log('TIZEN_TV_DIRECT_FETCH_OK');\n"
                 "  });\n"
             )
             r = subprocess.run([node, "-e", direct_probe], capture_output=True, text=True, timeout=10)
             check(r.returncode == 0 and "TIZEN_TV_DIRECT_FETCH_OK" in r.stdout,
                   f"platform.js Tizen direct fetch check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+            # 14b. Samsung mTLS credentials: includeCredentials=true sets fetch credentials
+            # and XHR withCredentials, while false/omitted keeps non-credentialed behavior.
+            mtls_probe = (
+                "let captured = null;\n"
+                "let xhr = null;\n"
+                "let fetchMode = 'ok';\n"
+                "global.location = { search: '' };\n"
+                "global.document = { getElementById: () => null };\n"
+                "global.window = { tizen: {}, xcTizenIsTvUserAgent: () => true };\n"
+                "global.fetch = (url, init) => {\n"
+                "  captured = { url: url, init: init };\n"
+                "  if (fetchMode === 'typeerror') return Promise.reject(new TypeError('Failed to fetch'));\n"
+                "  return Promise.resolve({\n"
+                "    status: 200,\n"
+                "    headers: { get: () => null },\n"
+                "    arrayBuffer: () => Promise.resolve(new Uint8Array([65, 66]).buffer)\n"
+                "  });\n"
+                "};\n"
+                "global.XMLHttpRequest = function () {\n"
+                "  xhr = this;\n"
+                "  this.headers = {};\n"
+                "  this.withCredentials = undefined;\n"
+                "  this.open = (m, u) => { this.method = m; this.url = u; };\n"
+                "  this.setRequestHeader = (k, v) => { this.headers[k] = v; };\n"
+                "  this.getResponseHeader = () => null;\n"
+                "  this.abort = () => { if (this.onabort) this.onabort(); };\n"
+                "  this.send = () => {\n"
+                "    this.status = 200;\n"
+                "    this.response = new Uint8Array([65, 66]).buffer;\n"
+                "    if (this.onload) this.onload();\n"
+                "  };\n"
+                "};\n"
+                + platform_js
+                + "\n"
+                "global.window.xcFetchBridge(20, 'GET', 'https://samsung-cse.example/v2/titles?mr=1', '{}', null, 5000,\n"
+                "  (status, bytes, err, via) => {\n"
+                "    if (status !== 200 || err || via !== 'fetch-mtls') process.exit(111);\n"
+                "    if (!captured || captured.init.credentials !== 'include') process.exit(112);\n"
+                "    fetchMode = 'typeerror';\n"
+                "    global.window.xcFetchBridge(21, 'GET', 'https://samsung-cse.example/v2/titles?mr=1', '{}', null, 5000,\n"
+                "      (st2, b2, e2, v2) => {\n"
+                "        if (st2 !== 200 || e2 || v2 !== 'fetch-mtls->xhr-mtls') process.exit(113);\n"
+                "        if (!xhr || xhr.withCredentials !== true) process.exit(114);\n"
+                "        fetchMode = 'ok';\n"
+                "        global.window.xcFetchBridge(22, 'GET', 'https://uks.core.gssv-play-prod.xboxlive.com/v2/titles',\n"
+                "          '{}', null, 5000,\n"
+                "          (st3, b3, e3, v3) => {\n"
+                "            if (st3 !== 200 || e3 || v3 !== 'fetch') process.exit(115);\n"
+                "            if (captured.init.credentials !== undefined) process.exit(116);\n"
+                "            console.log('TIZEN_TV_MTLS_CREDENTIALS_OK');\n"
+                "          }, false);\n"
+                "      }, true);\n"
+                "  }, true);\n"
+            )
+            r = subprocess.run([node, "-e", mtls_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "TIZEN_TV_MTLS_CREDENTIALS_OK" in r.stdout,
+                  f"platform.js Tizen mTLS credentials check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
 
             duid_probe = (
                 "global.location = { search: '' };\n"
@@ -895,6 +954,7 @@ esac
                 "    if (status !== 200 || err || via !== 'fetch->xhr' || !bytes || bytes.length !== 2 || bytes[0] !== 123) process.exit(91);\n"
                 "    if (xhrCalls !== 1 || lastXhr.responseType !== 'arraybuffer') process.exit(92);\n"
                 "    if (lastXhr.headers['X-Gssv-Client'] !== 'XboxComBrowser') process.exit(93);\n"
+                "    if (lastXhr.withCredentials !== undefined) process.exit(109);\n"
                 "    xhrMode = 'oversize';\n"
                 "    global.window.xcFetchBridge(11, 'GET', 'https://uks.core.gssv-play-prod.xboxlive.com/v2/titles',\n"
                 "      '{}', null, 5000,\n"

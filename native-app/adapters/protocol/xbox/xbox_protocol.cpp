@@ -20,6 +20,10 @@ using nlohmann::json;
 using xbox_detail::child_object;
 using xbox_detail::string_field;
 
+constexpr const char *kDeviceTypeNotAllowedMessage =
+    "Xbox restricts this title to supported Xbox consoles and certified Samsung TVs. "
+    "Remote Play from your own Xbox still works.";
+
 bool number_field(const json &j, const char *key, double &out) {
     if (!j.is_object()) return false;
     auto it = j.find(key);
@@ -752,6 +756,8 @@ std::string describe_session_failure(const json &state, const std::string &raw) 
     std::string text = "The cloud session failed.";
     if (lower.find("sessionnotfound") != std::string::npos || lower.find("not found") != std::string::npos)
         text = "The cloud session expired before it could start.";
+    else if (lower.find("devicetypenotallowed") != std::string::npos)
+        text = kDeviceTypeNotAllowedMessage;
     else if (lower.find("entitlement") != std::string::npos || lower.find("notavailable") != std::string::npos ||
              lower.find("not available") != std::string::npos)
         text = "This account can't play this title on Xbox Cloud Gaming.";
@@ -764,6 +770,41 @@ std::string describe_session_failure(const json &state, const std::string &raw) 
         detail = "(" + raw.substr(0, 200) + ")";
     }
     if (!detail.empty()) text += "\n\n" + detail;
+    return text;
+}
+
+std::string describe_cloud_failure(long http_status, const json &body, const std::string &raw) {
+    std::string code, message;
+    if (body.is_object()) {
+        const json *d = child_object(body, "errorDetails");
+        if (!d) d = &body;
+        if (d->contains("code")) {
+            const auto &c = (*d)["code"];
+            code = c.is_string() ? c.get<std::string>() : (c.is_null() ? "" : c.dump());
+        }
+        if (d->contains("message")) {
+            const auto &m = (*d)["message"];
+            message = m.is_string() ? m.get<std::string>() : (m.is_null() ? "" : m.dump());
+        }
+    }
+    std::string lower = code + " " + message;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (lower.find("devicetypenotallowed") != std::string::npos) {
+        std::string text = kDeviceTypeNotAllowedMessage;
+        text += "\n\n(DeviceTypeNotAllowed";
+        if (!message.empty()) text += ": " + message;
+        text += ")";
+        return text;
+    }
+    std::string detail;
+    if (!code.empty() || !message.empty()) {
+        detail = "(" + code + (code.empty() || message.empty() ? "" : ": ") + message + ")";
+    } else if (!raw.empty()) {
+        detail = "(" + raw.substr(0, 200) + ")";
+    }
+    std::string text = "Cloud session start failed (" + std::to_string(http_status) + ")";
+    if (!detail.empty()) text += ": " + detail;
     return text;
 }
 
@@ -826,6 +867,27 @@ void set_samsung_tv_identity(bool active, std::string duid) {
     g_samsung_identity.duid = active ? std::move(duid) : std::string();
 }
 
+namespace {
+json make_samsung_tv_device_info(int width, int height, const std::string &duid, bool play_request) {
+    json info = {
+        {"appInfo",
+         {{"env",
+           {{"clientAppId", "www.xbox.com"},
+            {"clientAppType", "browser"},
+            {"nativeAppVersion", kSamsungTvNativeAppVersion},
+            {"httpEnvironment", "prod"},
+            {"sdkInstallId", ""}}}}},
+        {"dev",
+         {{"hw", {{"make", "Samsung"}, {"platformType", "tv"}, {"sdkType", "web"}}},
+          {"os", {{"name", "tizen"}, {"ver", "6.5"}, {"platform", "tizen"}}},
+          {"displayInfo",
+           {{"dimensions", {{"widthInPixels", width}, {"heightInPixels", height}}},
+            {"pixelDensity", {{"dpiX", 1}, {"dpiY", 1}}}}}}}};
+    if (play_request && !duid.empty()) info["dev"]["hw"]["id"] = duid;
+    return info;
+}
+}  // namespace
+
 GssvCloudHeaders make_gssv_cloud_login_headers() {
     GssvCloudHeaders out;
     out.native_headers = {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}};
@@ -833,23 +895,20 @@ GssvCloudHeaders make_gssv_cloud_login_headers() {
     const SamsungTvIdentity identity = samsung_tv_identity();
     if (!identity.active) return out;
     json info = {{"appInfo", {{"env", {{"nativeAppVersion", kSamsungTvNativeAppVersion}}}}}};
-    if (!identity.duid.empty()) info["dev"] = {{"hw", {{"id", identity.duid}}}};
     out.headers["X-MS-Device-Info"] = info.dump();
     out.prefer_system_tls = true;
     return out;
 }
 
 GssvCloudHeaders make_gssv_cloud_api_headers(const std::string &bearer_token, const std::string &os_name,
-                                             int width, int height, bool modern_web, bool play_request) {
+                                             int width, int height, bool modern_web, bool play_request,
+                                             bool samsung_cloud_active) {
     GssvCloudHeaders out;
     out.native_headers = make_api_headers(bearer_token, os_name, width, height, modern_web);
     out.headers = out.native_headers;
     const SamsungTvIdentity identity = samsung_tv_identity();
-    if (!identity.active) return out;
-    json info = make_device_info(os_name, width, height, modern_web);
-    info["dev"]["os"]["name"] = "tizen";
-    if (play_request && !identity.duid.empty()) info["dev"]["hw"]["id"] = identity.duid;
-    out.headers["X-MS-Device-Info"] = info.dump();
+    if (!identity.active || !samsung_cloud_active) return out;
+    out.headers["X-MS-Device-Info"] = make_samsung_tv_device_info(width, height, identity.duid, play_request).dump();
     out.prefer_system_tls = true;
     return out;
 }
@@ -870,12 +929,12 @@ std::string make_user_requested_resolution_update_message(const std::string &res
     return json{{"message", "userRequestedResolutionUpdate"}, {"resolutionAlias", resolution_alias}}.dump();
 }
 
-std::string cloud_play_os_name(const std::string &os_name) {
-    return samsung_tv_identity().active ? std::string("tizen") : os_name;
+std::string cloud_play_os_name(const std::string &os_name, bool samsung_cloud_active) {
+    return (samsung_cloud_active && samsung_tv_identity().active) ? std::string("tizen") : os_name;
 }
 
 json make_play_body(const std::string &title_id, const std::string &os_name, const std::string &locale,
-                    int tz_offset_minutes, bool modern_web) {
+                    int tz_offset_minutes, bool modern_web, bool samsung_cloud_active) {
     return json{{"titleId", title_id},
                 {"systemUpdateGroup", ""},
                 {"clientSessionId", modern_web ? make_modern_client_session_id() : std::string()},
@@ -887,7 +946,7 @@ json make_play_body(const std::string &title_id, const std::string &os_name, con
                   {"useIceConnection", false},
                   {"timezoneOffsetMinutes", tz_offset_minutes},
                   {"sdkType", "web"},
-                  {"osName", cloud_play_os_name(os_name)}}},
+                  {"osName", cloud_play_os_name(os_name, samsung_cloud_active)}}},
                 {"serverId", ""},
                 {"fallbackRegionNames", json::array()}};
 }

@@ -260,8 +260,9 @@ struct RequestOptions {
     long connect_timeout_ms = 0;          // 0 = libcurl default bounded by timeout_ms
     std::function<bool()> cancelled;      // optional abort predicate polled by libcurl
     // Tizen only: try the TV WebView fetch/XHR bridge (system client certificate) before
-    // native libcurl; on transport failure retry native curl with fallback_headers.
+    // native libcurl; on transport failure retry native curl with fallback_headers when allowed.
     bool prefer_system_tls = false;
+    bool allow_native_fallback = true;
     Headers fallback_headers;
 };
 

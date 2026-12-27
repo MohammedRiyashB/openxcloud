@@ -8,6 +8,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Samsung Tizen TVs now present the TV system client certificate on cloud requests, recover
+  quickly when Samsung's restricted cloud endpoints are unavailable instead of stalling, send
+  coherent Samsung TV device info, and explain `DeviceTypeNotAllowed` and cloud streaming
+  time-limit disconnects clearly.
+
 ## [1.4.2] - 2026-12-27
 
 ### Fixed

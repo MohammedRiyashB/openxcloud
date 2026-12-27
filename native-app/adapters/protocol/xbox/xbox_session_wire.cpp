@@ -476,6 +476,8 @@ std::string describe_console_disconnect(const std::string &raw) {
             {"KickForStopCommand", "the stream was stopped."},
             {"KickForBeingIdle", "no controller input for a while."},
             {"KickForServerShutdown", "the Xbox was turned off."},
+            {"KickForOutOfStreamingTime",
+             "your Xbox Cloud Gaming streaming time limit was reached."},
         };
         std::string code = j["reason"];
         for (const auto &[k, text] : known)

@@ -15,7 +15,8 @@ namespace {
 using nlohmann::json;
 
 GssvCloudHeaders gssv_headers(const ports::CloudCredential &credential) {
-    return make_gssv_cloud_api_headers(credential.token, "android", 1280, 720, false, false);
+    return make_gssv_cloud_api_headers(credential.token, "android", 1280, 720, false, false,
+                                       credential.prefer_system_tls);
 }
 
 ports::HttpHeaders xhome_headers(const ports::XhomeCredential &credential) {

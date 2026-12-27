@@ -196,7 +196,7 @@ static void test_samsung_cloud_catalog_transport() {
     set_samsung_tv_identity(true, "DUID-CATALOG-42");
     {
         StubAuth auth;
-        auth.creds = {{CatalogOffering::GamePass, "tok-gp", "https://gp.test", "us", 9999999999.0}};
+        auth.creds = {{CatalogOffering::GamePass, "tok-gp", "https://gp.test", "us", 9999999999.0, true}};
         StubHttp http;
         http.handler = ok_catalog_response;
         XboxCatalogClient client(http, auth);
@@ -208,8 +208,17 @@ static void test_samsung_cloud_catalog_transport() {
             CHECK(request.prefer_system_tls);
             CHECK(request.headers.count("X-MS-Device-Info") == 1);
             const auto info = nlohmann::json::parse(request.headers.at("X-MS-Device-Info"), nullptr, false);
+            CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
             CHECK_EQ(info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+            CHECK_EQ(info["dev"]["os"]["platform"].get<std::string>(), std::string("tizen"));
+            CHECK_EQ(info["dev"]["os"]["ver"].get<std::string>(), std::string("6.5"));
+            CHECK_EQ(info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
+            CHECK_EQ(info["dev"]["hw"]["platformType"].get<std::string>(), std::string("tv"));
             CHECK(!info["dev"]["hw"].contains("id"));
+            const std::string dump = request.headers.at("X-MS-Device-Info");
+            CHECK(dump.find("Apple") == std::string::npos);
+            CHECK(dump.find("desktop") == std::string::npos);
+            CHECK(dump.find("10.15.7") == std::string::npos);
             CHECK(request.fallback_headers.count("X-MS-Device-Info") == 1);
             const auto fallback =
                 nlohmann::json::parse(request.fallback_headers.at("X-MS-Device-Info"), nullptr, false);
@@ -224,6 +233,27 @@ static void test_samsung_cloud_catalog_transport() {
         CHECK(!console_request.prefer_system_tls);
         CHECK(console_request.fallback_headers.empty());
         CHECK_EQ(console_request.headers.at("X-MS-Device-Info").find("tizen"), std::string::npos);
+    }
+    {
+        // Clean fallback credential on an active Samsung TV identity: native transport and
+        // clean GSSV headers, never Samsung device info or WebView mTLS.
+        StubAuth auth;
+        auth.creds = {{CatalogOffering::GamePass, "tok-clean", "https://gp.test", "us", 9999999999.0, false}};
+        StubHttp http;
+        http.handler = ok_catalog_response;
+        XboxCatalogClient client(http, auth);
+        CHECK(client.list_games(CatalogOffering::GamePass).ok());
+        CHECK(client.recently_played(10).ok());
+        CHECK(client.wait_text("GAME").ok());
+        CHECK_EQ(http.requests.size(), size_t{3});
+        for (const auto &request : http.requests) {
+            CHECK(!request.prefer_system_tls);
+            CHECK(request.fallback_headers.empty());
+            CHECK_EQ(request.headers.at("X-MS-Device-Info").find("4.55.962"), std::string::npos);
+            CHECK_EQ(request.headers.at("X-MS-Device-Info").find("tizen"), std::string::npos);
+            CHECK_EQ(request.headers.at("X-MS-Device-Info").find("10.15.7"), std::string::npos);
+            CHECK_EQ(request.headers.at("X-MS-Device-Info").find("Apple"), std::string::npos);
+        }
     }
     set_samsung_tv_identity(false, "");
 }

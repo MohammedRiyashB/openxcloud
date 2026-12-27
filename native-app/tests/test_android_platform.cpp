@@ -3,11 +3,13 @@
 //  - Android TV remote / SDL scancode / KeyEvent input mapping
 //  - MediaCodec Annex-B SPS/PPS CSD extraction, PiP clamping and keyframe/epoch/error recovery
 //  - Debug loopback bridge auto-detection (raw NDJSON + HTTP/1.1 GET /state)
+//  - Virtual touch gamepad layout, multi-touch tracking, auto-visibility & shell swipe gestures
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -17,7 +19,10 @@
 #include "android/adapters/android_debug_bridge.hpp"
 #include "android/adapters/android_input_map.hpp"
 #include "android/adapters/android_platform_info.hpp"
+#include "android/adapters/android_touch_gamepad.hpp"
 #include "android/adapters/mediacodec_media_sink_policy.hpp"
+// Keep run-host-tests.sh untouched (disjoint ownership) by compiling the pure unit here.
+#include "android/adapters/android_touch_gamepad.cpp"
 
 using namespace xs;
 using namespace xs::android;
@@ -438,11 +443,252 @@ static void test_debug_bridge() {
     ::unlink(sock.c_str());
 }
 
+static const TouchControlSpec &find_ctrl(const AndroidTouchGamepad &pad, TouchControlId id) {
+    for (const auto &c : pad.controls()) {
+        if (c.id == id) return c;
+    }
+    fprintf(stderr, "FAIL: missing touch control id %d\n", static_cast<int>(id));
+    g_fail++;
+    return pad.controls()[0];
+}
+
+static void test_touch_gamepad() {
+    AndroidTouchGamepad pad(16.0f / 9.0f);
+
+    // 1. TV-safe default: starts strictly hidden with zero active state.
+    CHECK(pad.visibility() == TouchVisibility::Hidden);
+    CHECK(!pad.is_visible());
+    CHECK(!pad.has_overlay());
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+    CHECK_EQ(pad.current_state().lt, uint16_t{0});
+    CHECK_EQ(pad.current_state().rt, uint16_t{0});
+    CHECK(!pad.consume_guide_request());
+
+    // Physical noise while already hidden must not trigger state change or show overlay.
+    GamepadState noise{};
+    noise.lx = 2000;  // < 25% threshold (8192)
+    CHECK(!is_physical_gamepad_active(noise));
+    CHECK(!pad.on_physical_gamepad_input(noise));
+    CHECK(pad.visibility() == TouchVisibility::Hidden);
+
+    // 2. Layout single-source-of-truth check: circular buttons stay round on 16:9, 20:9 & 4:3.
+    for (float aspect : {16.0f / 9.0f, 20.0f / 9.0f, 4.0f / 3.0f}) {
+        pad.set_aspect(aspect);
+        const int w = static_cast<int>(std::lround(1080.0f * aspect));
+        const int h = 1080;
+        const auto &a_btn = find_ctrl(pad, TouchControlId::A);
+        const TouchPixelRect pr = control_to_pixel_rect(a_btn, w, h);
+        CHECK(std::abs(pr.w - pr.h) <= 2);
+        const auto &ls = find_ctrl(pad, TouchControlId::LeftStick);
+        const auto &rs = find_ctrl(pad, TouchControlId::RightStick);
+        CHECK(ls.cx + ls.rx < 0.45f);
+        CHECK(rs.cx - rs.rx > 0.55f);
+    }
+    pad.set_aspect(16.0f / 9.0f);
+
+    // 3. First touchscreen FingerDown auto-shows overlay and presses targeted control.
+    const auto &btn_a = find_ctrl(pad, TouchControlId::A);
+    const auto &btn_rt = find_ctrl(pad, TouchControlId::RT);
+    const auto &btn_lb = find_ctrl(pad, TouchControlId::LB);
+    const auto &btn_lt = find_ctrl(pad, TouchControlId::LT);
+    const auto &btn_view = find_ctrl(pad, TouchControlId::View);
+    const auto &btn_menu = find_ctrl(pad, TouchControlId::Menu);
+    const auto &btn_guide = find_ctrl(pad, TouchControlId::Guide);
+    const auto &btn_hide = find_ctrl(pad, TouchControlId::HideToggle);
+    const auto &ls = find_ctrl(pad, TouchControlId::LeftStick);
+    const auto &rs = find_ctrl(pad, TouchControlId::RightStick);
+
+    // Simultaneous multi-touch: LeftStick + RightStick + A + RT tracked independently by finger_id.
+    pad.finger_down(1, ls.cx, ls.cy);
+    CHECK(pad.visibility() == TouchVisibility::Visible);
+    CHECK(pad.is_visible());
+    CHECK(pad.has_overlay());
+    CHECK_EQ(pad.current_state().lx, int16_t{0});
+    CHECK_EQ(pad.current_state().ly, int16_t{0});
+
+    // Small wobble inside center deadzone (8%) produces exact zero.
+    pad.finger_motion(1, ls.cx + ls.rx * 0.05f, ls.cy - ls.ry * 0.04f);
+    CHECK_EQ(pad.current_state().lx, int16_t{0});
+    CHECK_EQ(pad.current_state().ly, int16_t{0});
+
+    // Drag left stick far up-right (outside ring): circular clamp, Y up-positive in wire format!
+    pad.finger_motion(1, ls.cx + ls.rx * 2.0f, ls.cy - ls.ry * 2.0f);
+    const GamepadState ls_clamped = pad.current_state();
+    CHECK(ls_clamped.lx > 20000 && ls_clamped.lx < 25000);
+    CHECK(ls_clamped.ly > 20000 && ls_clamped.ly < 25000);
+    const float ls_mag = std::hypot(static_cast<float>(ls_clamped.lx), static_cast<float>(ls_clamped.ly));
+    CHECK(std::fabs(ls_mag - static_cast<float>(PadAxis::kMax)) < 150.0f);
+    const auto visuals_clamped = pad.stick_visuals();
+    CHECK(visuals_clamped[0].active);
+    CHECK(visuals_clamped[0].knob_cx > ls.cx);
+    CHECK(visuals_clamped[0].knob_cy < ls.cy);
+
+    // Add RightStick (finger 2), A button (finger 3), and RT trigger (finger 4) simultaneously.
+    pad.finger_down(2, rs.cx - rs.rx * 1.5f, rs.cy);
+    pad.finger_down(3, btn_a.cx, btn_a.cy);
+    pad.finger_down(4, btn_rt.cx, btn_rt.cy);
+    pad.finger_down(5, btn_lb.cx, btn_lb.cy);
+    pad.finger_down(6, btn_lt.cx, btn_lt.cy);
+    pad.finger_down(7, btn_view.cx, btn_view.cy);
+    pad.finger_down(8, btn_menu.cx, btn_menu.cy);
+
+    const GamepadState multi = pad.current_state();
+    CHECK(multi.lx > 20000);
+    CHECK(multi.ly > 20000);
+    CHECK_EQ(multi.rx, PadAxis::kMin);
+    CHECK_EQ(multi.ry, int16_t{0});
+    CHECK((multi.buttons & GamepadButton::kA) != 0);
+    CHECK((multi.buttons & GamepadButton::kLB) != 0);
+    CHECK((multi.buttons & GamepadButton::kView) != 0);
+    CHECK((multi.buttons & GamepadButton::kMenu) != 0);
+    CHECK_EQ(multi.rt, PadAxis::kTriggerMax);
+    CHECK_EQ(multi.lt, PadAxis::kTriggerMax);
+
+    // Independent release: releasing A leaves sticks & RT & other buttons untouched.
+    pad.finger_up(3, btn_a.cx, btn_a.cy);
+    const GamepadState after_a_up = pad.current_state();
+    CHECK((after_a_up.buttons & GamepadButton::kA) == 0);
+    CHECK((after_a_up.buttons & GamepadButton::kLB) != 0);
+    CHECK_EQ(after_a_up.rt, PadAxis::kTriggerMax);
+    CHECK_EQ(after_a_up.rx, PadAxis::kMin);
+    CHECK(after_a_up.lx > 20000);
+
+    // Release remaining fingers cleanly.
+    pad.finger_up(1, ls.cx, ls.cy);
+    pad.finger_up(2, rs.cx, rs.cy);
+    pad.finger_up(4, btn_rt.cx, btn_rt.cy);
+    pad.finger_up(5, btn_lb.cx, btn_lb.cy);
+    pad.finger_up(6, btn_lt.cx, btn_lt.cy);
+    pad.finger_up(7, btn_view.cx, btn_view.cy);
+    pad.finger_up(8, btn_menu.cx, btn_menu.cy);
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+    CHECK_EQ(pad.current_state().lx, int16_t{0});
+    CHECK_EQ(pad.current_state().rx, int16_t{0});
+    CHECK_EQ(pad.current_state().lt, uint16_t{0});
+    CHECK_EQ(pad.current_state().rt, uint16_t{0});
+
+    // 4. Touch Guide button request fires cleanly on release and consumes once.
+    pad.finger_down(10, btn_guide.cx, btn_guide.cy);
+    CHECK(pad.is_control_pressed(TouchControlId::Guide));
+    CHECK(!pad.consume_guide_request());
+    pad.finger_up(10, btn_guide.cx, btn_guide.cy);
+    CHECK(pad.consume_guide_request());
+    CHECK(!pad.consume_guide_request());
+
+    // 5. Collapse (Hide) toggle -> Collapsed subtle handle -> Show handle restores Visible.
+    pad.finger_down(11, btn_hide.cx, btn_hide.cy);
+    pad.finger_up(11, btn_hide.cx, btn_hide.cy);
+    CHECK(pad.visibility() == TouchVisibility::Collapsed);
+    CHECK(!pad.is_visible());
+    CHECK(pad.has_overlay());
+
+    // Tapping outside the show handle while collapsed does not press controls or expand.
+    pad.finger_down(12, btn_a.cx, btn_a.cy);
+    pad.finger_up(12, btn_a.cx, btn_a.cy);
+    CHECK(pad.visibility() == TouchVisibility::Collapsed);
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+
+    // Tapping the top-center show handle restores Visible mode.
+    const auto &handle = pad.show_handle();
+    pad.finger_down(13, handle.cx, handle.cy);
+    pad.finger_up(13, handle.cx, handle.cy);
+    CHECK(pad.visibility() == TouchVisibility::Visible);
+
+    // 6. Auto-hide on physical gamepad input (button or stick > 25% or trigger > 25%).
+    pad.finger_down(14, btn_a.cx, btn_a.cy);
+    CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+
+    // Stick below 25% does NOT hide controls.
+    GamepadState small_stick{};
+    small_stick.rx = 6000;
+    CHECK(!pad.on_physical_gamepad_input(small_stick));
+    CHECK(pad.is_visible());
+    CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+
+    // Stick > 25% hides controls and releases held touch button immediately.
+    GamepadState real_stick{};
+    real_stick.rx = 12000;
+    CHECK(pad.on_physical_gamepad_input(real_stick));
+    CHECK(pad.visibility() == TouchVisibility::Hidden);
+    CHECK(!pad.has_overlay());
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+
+    // Re-appears immediately on next screen touch.
+    pad.finger_down(15, btn_a.cx, btn_a.cy);
+    CHECK(pad.is_visible());
+    CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+
+    // reset() releases all held buttons/axes (pause/exit safety) without hiding touch mode.
+    pad.reset();
+    CHECK(pad.is_visible());
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+    CHECK_EQ(pad.current_state().lx, int16_t{0});
+    CHECK_EQ(pad.current_state().lt, uint16_t{0});
+
+    // Physical button press also hides controls.
+    GamepadState phys_btn{};
+    phys_btn.buttons = GamepadButton::kB;
+    CHECK(pad.on_physical_gamepad_input(phys_btn));
+    CHECK(pad.visibility() == TouchVisibility::Hidden);
+
+    // 7. Gamepad state merge favors OR buttons and strongest axis/trigger.
+    GamepadState p{};
+    p.buttons = GamepadButton::kB;
+    p.lx = -10000;
+    p.rt = 10000;
+    GamepadState t{};
+    t.buttons = GamepadButton::kA;
+    t.lx = 20000;
+    t.rt = PadAxis::kTriggerMax;
+    const GamepadState merged = merge_gamepad_state(p, t);
+    CHECK_EQ(merged.buttons, static_cast<uint16_t>(GamepadButton::kA | GamepadButton::kB));
+    CHECK_EQ(merged.lx, int16_t{20000});
+    CHECK_EQ(merged.rt, PadAxis::kTriggerMax);
+
+    // 8. Logical coordinate mapping across 16:9 and pillarboxed 20:9 phone displays.
+    int lx = 0, ly = 0;
+    CHECK(map_touch_to_logical(0.5f, 0.5f, 1920, 1080, 1920, 1080, lx, ly));
+    CHECK_EQ(lx, 960);
+    CHECK_EQ(ly, 540);
+    // On 2400x1080, logical 1920x1080 is centered with 240px pillarbox on each side.
+    CHECK(map_touch_to_logical(0.1f, 0.5f, 2400, 1080, 1920, 1080, lx, ly));
+    CHECK_EQ(lx, 0);
+    CHECK_EQ(ly, 540);
+    CHECK(map_touch_to_logical(0.9f, 0.5f, 2400, 1080, 1920, 1080, lx, ly));
+    CHECK_EQ(lx, 1919);
+    CHECK_EQ(ly, 540);
+
+    // 9. Shell touch swipe gesture thresholds (60px threshold, tap vs swipe separation).
+    ShellTouchGesture gesture;
+    gesture.on_down(1, 500, 500);
+    CHECK(gesture.on_motion(1, 520, 525).kind == ShellGestureKind::None);
+    const auto tap = gesture.on_up(1, 520, 525);
+    CHECK(tap.kind == ShellGestureKind::Tap);
+    CHECK_EQ(tap.x, 520);
+    CHECK_EQ(tap.y, 525);
+
+    gesture.on_down(2, 500, 500);
+    CHECK(gesture.on_motion(2, 505, 460).kind == ShellGestureKind::None);  // 40px < 60px
+    CHECK(gesture.on_motion(2, 505, 430).kind == ShellGestureKind::SwipeUp);  // 70px >= 60px
+    CHECK(gesture.on_motion(2, 505, 360).kind == ShellGestureKind::SwipeUp);  // step scroll again!
+    CHECK(gesture.on_up(2, 505, 360).kind == ShellGestureKind::None);  // no accidental tap after swipe
+
+    gesture.on_down(3, 500, 500);
+    CHECK(gesture.on_motion(3, 580, 500).kind == ShellGestureKind::SwipeRight);
+    CHECK(gesture.on_up(3, 580, 500).kind == ShellGestureKind::None);
+
+    gesture.on_down(4, 500, 500);
+    CHECK(gesture.on_motion(4, 420, 500).kind == ShellGestureKind::SwipeLeft);
+    gesture.reset();
+    CHECK(!gesture.active());
+}
+
 int main() {
     test_platform_info();
     test_input_map();
     test_mediacodec_policy();
     test_debug_bridge();
+    test_touch_gamepad();
     printf("android-platform: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

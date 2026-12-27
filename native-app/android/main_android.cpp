@@ -8,9 +8,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,8 @@
 #include "android/adapters/android_gamepad_port.hpp"
 #include "android/adapters/android_jni_bridge.hpp"
 #include "android/adapters/android_platform_port.hpp"
+#include "android/adapters/android_touch_gamepad.hpp"
+#include "android/adapters/android_touch_overlay.hpp"
 #include "android/adapters/android_window.hpp"
 #include "android/adapters/mediacodec_media_sink.hpp"
 #include "core/application/catalog_use_case.hpp"
@@ -105,6 +109,90 @@ std::string read_file_bytes(const std::string &path) {
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
     std::fclose(f);
     return out;
+}
+
+struct PendingTouchEvent {
+    Uint32 type = 0;
+    TouchFingerId finger_id = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct TouchEventBridge {
+    std::mutex mutex;
+    std::vector<PendingTouchEvent> queue;
+    std::atomic<bool> reset_pending{false};
+    std::atomic<bool> render_reset_pending{false};
+    std::atomic<bool> menu_check_pending{false};
+
+    void push_touch(const SDL_TouchFingerEvent &tf) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (queue.size() < 64) {
+            queue.push_back({tf.type, static_cast<TouchFingerId>(tf.fingerId), tf.x, tf.y});
+        }
+    }
+
+    std::vector<PendingTouchEvent> drain() {
+        std::vector<PendingTouchEvent> out;
+        std::lock_guard<std::mutex> lock(mutex);
+        out.swap(queue);
+        return out;
+    }
+};
+
+// SDL event filter may run on the Android Java UI thread; only record data under a tiny mutex
+// and flip atomics. Returning 1 keeps events in SDL's queue so SDL_WaitEventTimeout wakes up.
+int SDLCALL android_touch_event_filter(void *userdata, SDL_Event *event) {
+    if (!userdata || !event) return 1;
+    auto *bridge = static_cast<TouchEventBridge *>(userdata);
+    switch (event->type) {
+        case SDL_FINGERDOWN:
+        case SDL_FINGERMOTION:
+        case SDL_FINGERUP:
+            bridge->push_touch(event->tfinger);
+            break;
+        case SDL_APP_WILLENTERBACKGROUND:
+        case SDL_APP_DIDENTERBACKGROUND:
+            bridge->reset_pending.store(true, std::memory_order_release);
+            break;
+        case SDL_RENDER_DEVICE_RESET:
+        case SDL_RENDER_TARGETS_RESET:
+            bridge->render_reset_pending.store(true, std::memory_order_release);
+            break;
+        case SDL_KEYDOWN:
+            if (event->key.keysym.scancode == SDL_SCANCODE_MENU ||
+                event->key.keysym.scancode == SDL_SCANCODE_APPLICATION ||
+                event->key.keysym.scancode == SDL_SCANCODE_AC_HOME ||
+                event->key.keysym.sym == SDLK_MENU) {
+                bridge->menu_check_pending.store(true, std::memory_order_release);
+            }
+            break;
+        default:
+            break;
+    }
+    return 1;
+}
+
+void push_key_tap(SDL_Scancode scancode, SDL_Keycode keycode) {
+    SDL_Event down{};
+    down.type = SDL_KEYDOWN;
+    down.key.state = SDL_PRESSED;
+    down.key.keysym.scancode = scancode;
+    down.key.keysym.sym = keycode;
+    SDL_PushEvent(&down);
+
+    SDL_Event up{};
+    up.type = SDL_KEYUP;
+    up.key.state = SDL_RELEASED;
+    up.key.keysym.scancode = scancode;
+    up.key.keysym.sym = keycode;
+    SDL_PushEvent(&up);
+}
+
+void push_wake_event() {
+    SDL_Event wake{};
+    wake.type = SDL_USEREVENT;
+    SDL_PushEvent(&wake);
 }
 
 }  // namespace
@@ -259,6 +347,63 @@ int main(int argc, char *argv[]) {
 
             audio::BootChimePlayer boot_chime;
             AndroidGamepadPort gamepads;
+            AndroidTouchGamepad touch_gamepad;
+            AndroidTouchOverlay touch_overlay;
+            ShellTouchGesture shell_gesture;
+            TouchEventBridge touch_bridge;
+
+            std::atomic<bool> in_streaming{false};
+            bool menu_may_be_open = false;
+            bool last_drawn_overlay = false;
+            bool force_overlay_redraw = false;
+            bool hint_redraw_pending = false;
+            double stream_enter_s = 0.0;
+            uint64_t last_drawn_rev = 0;
+
+            auto sync_touch_aspect = [&window, &touch_gamepad]() {
+                int out_w = 0;
+                int out_h = 0;
+                SDL_GetRendererOutputSize(window.renderer(), &out_w, &out_h);
+                if (out_w > 0 && out_h > 0) {
+                    touch_gamepad.set_aspect(static_cast<float>(out_w) / static_cast<float>(out_h));
+                }
+            };
+            sync_touch_aspect();
+
+            gamepads.set_touch_state_provider([&touch_gamepad, &in_streaming]() -> TouchSnapshot {
+                if (!in_streaming.load(std::memory_order_acquire)) return {};
+                return touch_gamepad.snapshot();
+            });
+            gamepads.set_physical_input_callback(
+                [&touch_gamepad, &force_overlay_redraw](const GamepadState &raw) {
+                    if (touch_gamepad.on_physical_gamepad_input(raw)) {
+                        force_overlay_redraw = true;
+                        push_wake_event();
+                    }
+                });
+
+            window.set_streaming_change_callback(
+                [&in_streaming, &touch_gamepad, &shell_gesture, &menu_may_be_open, &last_drawn_overlay,
+                 &force_overlay_redraw, &hint_redraw_pending, &stream_enter_s, &last_drawn_rev](bool active) {
+                    const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
+                    if (prev == active) return;
+                    touch_gamepad.reset();
+                    shell_gesture.reset();
+                    menu_may_be_open = false;
+                    force_overlay_redraw = false;
+                    if (active) {
+                        hint_redraw_pending = true;
+                        stream_enter_s = -1.0;
+                        last_drawn_overlay = false;
+                        last_drawn_rev = UINT64_MAX;
+                    } else {
+                        hint_redraw_pending = false;
+                        last_drawn_overlay = false;
+                    }
+                });
+
+            SDL_SetEventFilter(android_touch_event_filter, &touch_bridge);
+
             App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                     session_use_case, stream_adapter, storage, clock, window, http_client, artwork_client, sink,
                     update_client, *ui, diagnostics.get(), virtual_input.get(), platform_port.release(),
@@ -300,6 +445,98 @@ int main(int argc, char *argv[]) {
                 }
             }
 
+            auto process_touch_events = [&](bool query_menu_now) {
+                if (touch_bridge.reset_pending.exchange(false, std::memory_order_acq_rel)) {
+                    touch_gamepad.reset();
+                    shell_gesture.reset();
+                    force_overlay_redraw = true;
+                }
+                if (touch_bridge.render_reset_pending.exchange(false, std::memory_order_acq_rel)) {
+                    sync_touch_aspect();
+                    force_overlay_redraw = true;
+                }
+                const bool menu_check =
+                    touch_bridge.menu_check_pending.exchange(false, std::memory_order_acq_rel);
+
+                const auto events = touch_bridge.drain();
+                if (events.empty() && !query_menu_now && !menu_check) return false;
+
+                const bool streaming = in_streaming.load(std::memory_order_acquire);
+                bool menu_open = false;
+                if (streaming) {
+                    const auto st = app.build_diagnostics_state();
+                    menu_open = st.stream.menu_open;
+                    if (menu_may_be_open && !menu_open) {
+                        // Guide overlay just closed; redraw touch controls on top of the cleared plane.
+                        force_overlay_redraw = true;
+                        last_drawn_rev = UINT64_MAX;
+                    }
+                    menu_may_be_open = menu_open;
+                }
+
+                if (events.empty()) return false;
+                sync_touch_aspect();
+
+                bool touch_state_changed = false;
+                const uint64_t rev_before = touch_gamepad.revision();
+                int out_w = 0;
+                int out_h = 0;
+                SDL_GetRendererOutputSize(window.renderer(), &out_w, &out_h);
+
+                for (const auto &ev : events) {
+                    if (streaming && !menu_open) {
+                        shell_gesture.reset();
+                        if (ev.type == SDL_FINGERDOWN) {
+                            touch_gamepad.finger_down(ev.finger_id, ev.x, ev.y);
+                        } else if (ev.type == SDL_FINGERMOTION) {
+                            touch_gamepad.finger_motion(ev.finger_id, ev.x, ev.y);
+                        } else if (ev.type == SDL_FINGERUP) {
+                            touch_gamepad.finger_up(ev.finger_id, ev.x, ev.y);
+                        }
+                        if (touch_gamepad.consume_guide_request()) {
+                            touch_gamepad.reset();
+                            menu_may_be_open = true;
+                            last_drawn_overlay = false;
+                            push_key_tap(SDL_SCANCODE_MENU, SDLK_MENU);
+                            push_wake_event();
+                        }
+                    } else {
+                        touch_gamepad.reset();
+                        int lx = 0;
+                        int ly = 0;
+                        if (!map_touch_to_logical(ev.x, ev.y, out_w, out_h, ui->width(), ui->height(), lx, ly)) {
+                            continue;
+                        }
+                        if (ev.type == SDL_FINGERDOWN) {
+                            shell_gesture.on_down(ev.finger_id, lx, ly);
+                        } else if (ev.type == SDL_FINGERMOTION) {
+                            const auto g = shell_gesture.on_motion(ev.finger_id, lx, ly);
+                            if (g.kind == ShellGestureKind::SwipeUp) {
+                                push_key_tap(SDL_SCANCODE_DOWN, SDLK_DOWN);
+                                push_wake_event();
+                            } else if (g.kind == ShellGestureKind::SwipeDown) {
+                                push_key_tap(SDL_SCANCODE_UP, SDLK_UP);
+                                push_wake_event();
+                            } else if (g.kind == ShellGestureKind::SwipeLeft) {
+                                push_key_tap(SDL_SCANCODE_RIGHT, SDLK_RIGHT);
+                                push_wake_event();
+                            } else if (g.kind == ShellGestureKind::SwipeRight) {
+                                push_key_tap(SDL_SCANCODE_LEFT, SDLK_LEFT);
+                                push_wake_event();
+                            }
+                        } else if (ev.type == SDL_FINGERUP) {
+                            const auto g = shell_gesture.on_up(ev.finger_id, lx, ly);
+                            if (g.kind == ShellGestureKind::Tap) {
+                                app.click_pointer_logical(g.x, g.y);
+                                push_wake_event();
+                            }
+                        }
+                    }
+                }
+                touch_state_changed = (touch_gamepad.revision() != rev_before);
+                return touch_state_changed;
+            };
+
             app.start_gamepads();
             app.load_home();
             const auto t0 = std::chrono::steady_clock::now();
@@ -307,7 +544,42 @@ int main(int argc, char *argv[]) {
                 const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 if (!app.tick(t)) break;
                 boot_chime.poll();
+
+                const bool streaming = in_streaming.load(std::memory_order_acquire);
+                if (streaming && stream_enter_s < 0.0) {
+                    stream_enter_s = t;
+                }
+                const bool touch_changed = process_touch_events(streaming && menu_may_be_open);
+                if (touch_changed && streaming) {
+                    gamepads.poll();
+                }
+
+                if (streaming && !menu_may_be_open) {
+                    if (hint_redraw_pending && stream_enter_s >= 0.0 && (t - stream_enter_s) >= 6.15) {
+                        hint_redraw_pending = false;
+                        if (touch_gamepad.has_overlay()) {
+                            force_overlay_redraw = true;
+                        }
+                    }
+                    const bool has_overlay = touch_gamepad.has_overlay();
+                    const uint64_t rev = touch_gamepad.revision();
+                    if (has_overlay && (force_overlay_redraw || !last_drawn_overlay || rev != last_drawn_rev)) {
+                        touch_overlay.clear_transparent(window.renderer());
+                        touch_overlay.render(window.renderer(), touch_gamepad);
+                        SDL_RenderPresent(window.renderer());
+                        last_drawn_overlay = true;
+                        last_drawn_rev = rev;
+                        force_overlay_redraw = false;
+                    } else if (!has_overlay && last_drawn_overlay) {
+                        touch_overlay.clear_transparent(window.renderer());
+                        SDL_RenderPresent(window.renderer());
+                        last_drawn_overlay = false;
+                        last_drawn_rev = rev;
+                        force_overlay_redraw = false;
+                    }
+                }
             }
+            SDL_SetEventFilter(nullptr, nullptr);
             boot_chime.stop();
             app.shutdown();
             app_ptr = nullptr;

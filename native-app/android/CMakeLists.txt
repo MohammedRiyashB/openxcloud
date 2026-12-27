@@ -6,6 +6,8 @@ add_library(xc_platform_android STATIC
     adapters/android_jni_bridge.cpp
     adapters/android_platform_info.cpp
     adapters/android_platform_port.cpp
+    adapters/android_touch_gamepad.cpp
+    adapters/android_touch_overlay.cpp
     adapters/android_window.cpp
     adapters/mediacodec_media_sink.cpp
     adapters/mediacodec_media_sink_policy.cpp)

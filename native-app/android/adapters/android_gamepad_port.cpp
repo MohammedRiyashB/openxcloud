@@ -57,11 +57,25 @@ void AndroidGamepadPort::stop() {
         slot.playstation = false;
         slot.last_state = {};
     }
+    slot0_virtual_present_ = false;
+    last_merged_slot0_ = {};
     callback_ = nullptr;
+    touch_provider_ = nullptr;
+    physical_input_cb_ = nullptr;
     if (subsystem_init_) {
         SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
         subsystem_init_ = false;
     }
+}
+
+void AndroidGamepadPort::set_touch_state_provider(TouchStateProvider provider) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    touch_provider_ = std::move(provider);
+}
+
+void AndroidGamepadPort::set_physical_input_callback(PhysicalInputCallback cb) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    physical_input_cb_ = std::move(cb);
 }
 
 void AndroidGamepadPort::set_deadzone(int percent) {
@@ -94,24 +108,79 @@ void AndroidGamepadPort::poll() {
     };
     std::vector<Update> updates;
     EventCallback cb_copy;
+    TouchStateProvider touch_copy;
+    PhysicalInputCallback physical_cb_copy;
+    bool physical_active = false;
+    GamepadState physical_active_state{};
+    bool slot0_phys_present = false;
+    GamepadState slot0_phys_state{};
+    std::string slot0_phys_name;
+    bool slot0_phys_ps = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!started_ || !subsystem_init_) return;
-        SDL_GameControllerUpdate();
+        if (!started_) return;
         cb_copy = callback_;
-        sync_devices_locked(cb_copy);
+        touch_copy = touch_provider_;
+        physical_cb_copy = physical_input_cb_;
+        if (subsystem_init_) {
+            SDL_GameControllerUpdate();
+            sync_devices_locked(cb_copy);
 
-        const int dz = deadzone_.load(std::memory_order_acquire);
-        for (int i = 0; i < kMaxPads; ++i) {
-            auto &slot = slots_[static_cast<size_t>(i)];
-            if (!slot.controller || !slot.present) continue;
-            const GamepadState next = read_controller(slot.controller, dz);
-            if (!gamepad_equal(next, slot.last_state)) {
-                slot.last_state = next;
-                updates.push_back({i, next, true, slot.name, slot.playstation});
+            const int dz = deadzone_.load(std::memory_order_acquire);
+            for (int i = 0; i < kMaxPads; ++i) {
+                auto &slot = slots_[static_cast<size_t>(i)];
+                if (!slot.controller || !slot.present) continue;
+                const GamepadState next = read_controller(slot.controller, dz);
+                if (is_physical_gamepad_active(next) && !physical_active) {
+                    physical_active = true;
+                    physical_active_state = next;
+                }
+                if (!gamepad_equal(next, slot.last_state)) {
+                    slot.last_state = next;
+                    if (i > 0) {
+                        updates.push_back({i, next, true, slot.name, slot.playstation});
+                    }
+                }
             }
         }
+        const auto &slot0 = slots_[0];
+        if (slot0.controller && slot0.present) {
+            slot0_phys_present = true;
+            slot0_phys_state = slot0.last_state;
+            slot0_phys_name = slot0.name;
+            slot0_phys_ps = slot0.playstation;
+        }
     }
+
+    // Notify touch auto-hide outside mutex_ before sampling virtual touch state.
+    if (physical_active && physical_cb_copy) {
+        physical_cb_copy(physical_active_state);
+    }
+
+    const TouchSnapshot touch = touch_copy ? touch_copy() : TouchSnapshot{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!started_) return;
+        if (slot0_phys_present) {
+            const GamepadState merged = merge_gamepad_state(slot0_phys_state, touch.state);
+            if (slot0_virtual_present_ || !gamepad_equal(merged, last_merged_slot0_)) {
+                updates.push_back({0, merged, true, slot0_phys_name, slot0_phys_ps});
+                last_merged_slot0_ = merged;
+                slot0_virtual_present_ = false;
+            }
+        } else if (touch.visible) {
+            if (!slot0_virtual_present_ || !gamepad_equal(touch.state, last_merged_slot0_)) {
+                updates.push_back({0, touch.state, true, "Touch Controls", false});
+                last_merged_slot0_ = touch.state;
+                slot0_virtual_present_ = true;
+            }
+        } else if (slot0_virtual_present_) {
+            updates.push_back({0, GamepadState{}, false, "Touch Controls", false});
+            last_merged_slot0_ = {};
+            slot0_virtual_present_ = false;
+        }
+    }
+
     if (!cb_copy) return;
     for (const auto &u : updates) {
         cb_copy(u.index, u.state, u.present, u.name, u.playstation);
@@ -133,6 +202,10 @@ void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
             const bool old_ps = slot.playstation;
             slot.name.clear();
             slot.playstation = false;
+            if (i == 0) {
+                last_merged_slot0_ = {};
+                slot0_virtual_present_ = false;
+            }
             if (cb) cb(i, GamepadState{}, false, old_name, old_ps);
         }
     }
@@ -170,6 +243,10 @@ void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
         slot.playstation = is_playstation_controller(ctrl, slot.name);
         slot.present = true;
         slot.last_state = read_controller(ctrl, deadzone_.load(std::memory_order_acquire));
+        if (free_slot == 0) {
+            last_merged_slot0_ = slot.last_state;
+            slot0_virtual_present_ = false;
+        }
         LOGI("input", "Android gamepad %d connected: %s (ps=%s)", free_slot, slot.name.c_str(),
              slot.playstation ? "yes" : "no");
         if (cb) cb(free_slot, slot.last_state, true, slot.name, slot.playstation);

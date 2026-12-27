@@ -5,9 +5,11 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <string>
 
+#include "android/adapters/android_touch_gamepad.hpp"
 #include "core/ports/platform_port.hpp"
 
 namespace xs::android {
@@ -15,6 +17,9 @@ namespace xs::android {
 class AndroidGamepadPort : public ports::GamepadBackendPort {
 public:
     static constexpr int kMaxPads = 4;
+
+    using TouchStateProvider = std::function<TouchSnapshot()>;
+    using PhysicalInputCallback = std::function<void(const GamepadState &raw)>;
 
     AndroidGamepadPort() = default;
     ~AndroidGamepadPort() override { stop(); }
@@ -27,6 +32,11 @@ public:
     void set_deadzone(int percent) override;
     void set_rumble(int index, const RumbleState &rumble) override;
     void poll() override;
+
+    // Optional virtual touch gamepad source merged cleanly into slot 0 while active.
+    void set_touch_state_provider(TouchStateProvider provider);
+    // Called outside internal locks whenever a physical controller reports real input.
+    void set_physical_input_callback(PhysicalInputCallback cb);
 
 private:
     struct Slot {
@@ -45,6 +55,10 @@ private:
     std::mutex mutex_;
     std::array<Slot, kMaxPads> slots_{};
     EventCallback callback_;
+    TouchStateProvider touch_provider_;
+    PhysicalInputCallback physical_input_cb_;
+    GamepadState last_merged_slot0_{};
+    bool slot0_virtual_present_ = false;
     std::atomic<int> deadzone_{0};
     bool started_ = false;
     bool subsystem_init_ = false;

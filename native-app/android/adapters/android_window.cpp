@@ -14,6 +14,10 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    // Android touch input is handled explicitly via SDL_FINGER* events for both gameplay
+    // virtual controls and shell tap/swipe navigation.
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
@@ -60,7 +64,13 @@ void AndroidWindow::close() {
     window_ = nullptr;
 }
 
-void AndroidWindow::set_gamepad_exclusive(bool enabled) { (void)enabled; }
+void AndroidWindow::set_gamepad_exclusive(bool enabled) {
+    if (streaming_cb_) streaming_cb_(enabled);
+}
+
+void AndroidWindow::set_streaming_change_callback(std::function<void(bool)> cb) {
+    streaming_cb_ = std::move(cb);
+}
 
 void AndroidWindow::pump_events() { SDL_PumpEvents(); }
 

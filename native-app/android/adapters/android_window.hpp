@@ -3,6 +3,8 @@
 
 #include <SDL2/SDL.h>
 
+#include <functional>
+
 #include "core/ports/window_port.hpp"
 
 namespace xs::android {
@@ -20,12 +22,16 @@ public:
     void set_gamepad_exclusive(bool enabled) override;
     void pump_events() override;
 
+    // Notified by the shared TV shell whenever the app enters or leaves Screen::Streaming.
+    void set_streaming_change_callback(std::function<void(bool)> cb);
+
     SDL_Window *window() const { return window_; }
     SDL_Renderer *renderer() const { return renderer_; }
 
 private:
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
+    std::function<void(bool)> streaming_cb_;
 };
 
 }  // namespace xs::android

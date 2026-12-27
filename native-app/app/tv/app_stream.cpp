@@ -345,6 +345,10 @@ void App::switch_account(std::string target_id) {
         }
     }
     LOGI("main", "Switching active household account to %s", target_id.c_str());
+    if (defer_ui_worker_transition([this, target_id = std::move(target_id)]() mutable {
+            switch_account(std::move(target_id));
+        }))
+        return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] {
@@ -397,6 +401,7 @@ void App::start_add_account() {
         }
     }
     LOGI("main", "Starting Add account flow");
+    if (defer_ui_worker_transition([this] { start_add_account(); })) return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] {
@@ -453,6 +458,7 @@ void App::cancel_add_account() {
 }
 
 void App::finish_add_account_cancel() {
+    if (defer_ui_worker_transition([this] { finish_add_account_cancel(); })) return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] { finish_worker(); },
@@ -604,6 +610,7 @@ void App::sign_out() {
         }
     }
     LOGI("main", "Signing out");
+    if (defer_ui_worker_transition([this] { sign_out(); })) return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] {

@@ -9,7 +9,7 @@ void App::draw(App::Screen screen, double t) {
         load_home();  // no token any more -> sign-in screen
         return;
     }
-    if (after_cancel_ && job_finished_) {
+    if (after_cancel_ && worker_.finished()) {
         after_cancel_ = false;
         if (add_account_active_.load(std::memory_order_acquire)) {
             finish_add_account_cancel();

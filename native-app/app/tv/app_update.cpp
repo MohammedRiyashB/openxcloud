@@ -211,7 +211,7 @@ void App::maybe_auto_update_check() {
         gate.already_attempted = auto_update_attempted_;
         gate.check_in_flight = update_check_running_.load();
         gate.home_screen = screen_ == Screen::Home;
-        gate.home_idle = job_finished_.load() && !after_cancel_;
+        gate.home_idle = worker_.finished() && !after_cancel_;
         gate.modal_or_overlay =
             shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
         gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy ||

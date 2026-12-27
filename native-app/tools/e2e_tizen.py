@@ -2008,11 +2008,13 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
 
         called_run_ok = False
         called_run_ms = None
+        called_run_reason = "timeout"
         called_run_started = time.monotonic()
         called_run_deadline = min(deadline, called_run_started + 10.0)
         while time.monotonic() < called_run_deadline:
             cdp.pump_events(remaining_timeout(0.1))
             if wasm_aborts:
+                called_run_reason = "wasm_abort"
                 break
             val, exc = cdp.evaluate(
                 "Boolean((typeof calledRun !== 'undefined' && calledRun === true) || "
@@ -2021,12 +2023,13 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
             )
             if exc is None and val is True:
                 called_run_ok = True
+                called_run_reason = "ready"
                 called_run_ms = int((time.monotonic() - called_run_started) * 1000)
                 break
         record_check(
             "startup_called_run_prompt",
             called_run_ok and called_run_ms is not None and called_run_ms <= 10000,
-            f"called_run={called_run_ok} elapsed_ms={called_run_ms}",
+            f"called_run={called_run_ok} elapsed_ms={called_run_ms} reason={called_run_reason}",
         )
 
         if mode == "debug":

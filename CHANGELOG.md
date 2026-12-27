@@ -12,7 +12,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 - Samsung Tizen 5.5 TVs now start with a 64 MiB initial WebAssembly memory, a 256 MiB growth
   cap, a 4-worker pthread pool, and one artwork worker instead of 24 boot Workers and 128 MiB
-  memory, avoiding black-screen startup exits on entry-level 2020 models (Refs #90).
+  memory, targeting entry-level Tizen 5.5 black-screen startup exits (pending physical Samsung
+  TV confirmation) (Refs #90).
 
 ## [1.4.3] - 2026-12-27
 

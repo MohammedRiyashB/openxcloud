@@ -84,6 +84,7 @@ void App::return_to_settings() {
         screen_ = Screen::Settings;
         settings_confirm_action_ = 0;
         settings_dialog_focus_ = 1;
+        settings_editing_ = false;
         close_update_dialog_locked();
         shell_.header_focused = false;
         return;
@@ -162,6 +163,7 @@ void App::restore_defaults() {
     settings_category_ = screens::kGroupAudioVideo;
     settings_focus_ = 0;
     settings_category_focus_ = false;
+    settings_editing_ = false;
     refresh_settings_rows();
     sync_settings_selection_locked();
     if (coop_before != (settings_.local_coop != 0) && stream_) {
@@ -188,6 +190,28 @@ void App::apply_cycle_settings_locked(int dir) {
         toasts_.push("coop_restart", i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
                      clock_.monotonic_ms(), 10000);
     }
+}
+
+void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
+    if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
+    const std::string label = settings_rows_[static_cast<size_t>(settings_focus_)].label;
+    if (label == "Controllers") {
+        lock.unlock();
+        open_controllers();
+        return;
+    }
+    if (label == "Check for updates") {
+        lock.unlock();
+        start_manual_update_check();
+        return;
+    }
+    if (label == "Sign out") {
+        settings_confirm_action_ = 1;
+        settings_dialog_focus_ = 1;
+        return;
+    }
+    settings_confirm_action_ = 2;
+    settings_dialog_focus_ = 1;
 }
 
 void App::settings_key(UiAction k) {
@@ -228,108 +252,51 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
         }
         return;
     }
-    if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu) {
-        settings_.save(storage_);
-        LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, coop %d, region %s",
-             Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
-             Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
-             Settings::kResolutions[std::clamp(settings_.resolution, 0, Settings::kResolutionCount - 1)],
-             settings_.fps_label(platform_.capabilities().modern_decoder).c_str(),
-             Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
-             Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)], settings_.prefer_ipv6,
-             settings_.local_coop, settings_.region.empty() ? "auto" : settings_.region.c_str());
-        if (session_overlay_ && stream_ && (k == UiAction::Back || k == UiAction::Exit)) {
-            lock.unlock();
-            resume_session();
-            return;
-        }
-        close_settings_locked();
-        return;
-    }
-    if (settings_rows_.empty()) return;
-    sync_settings_selection_locked();
-    const auto &rows = settings_rows_;
 
-    if (k == UiAction::PageUp || k == UiAction::PageDown) {
-        settings_category_ = next_setting_group_locked(settings_category_, k == UiAction::PageDown ? 1 : -1);
-        settings_category_focus_ = false;
-        const int first = first_row_in_group_locked(settings_category_);
-        if (first >= 0) settings_focus_ = first;
-        return;
-    }
-    if (settings_category_focus_) {
-        if (k == UiAction::Up || k == UiAction::Down) {
-            settings_category_ = next_setting_group_locked(settings_category_, k == UiAction::Down ? 1 : -1);
-            const int first = first_row_in_group_locked(settings_category_);
-            if (first >= 0) settings_focus_ = first;
-        } else if (k == UiAction::Confirm || k == UiAction::Right) {
-            settings_category_focus_ = false;
-            const int first = first_row_in_group_locked(settings_category_);
-            if (first >= 0) settings_focus_ = first;
-        }
-        return;
-    }
-    const int first = first_row_in_group_locked(settings_category_);
-    int last_in_group = first;
-    for (int i = 0; i < static_cast<int>(rows.size()); i++)
-        if (rows[static_cast<size_t>(i)].group == settings_category_) last_in_group = i;
-    settings_focus_ = std::clamp(settings_focus_, std::max(0, first), std::max(0, last_in_group));
-    const bool is_action = rows[static_cast<size_t>(settings_focus_)].action;
-    if (k == UiAction::Up) {
-        if (settings_focus_ <= first) {
-            settings_category_focus_ = true;
-        } else {
-            settings_focus_--;
-            while (settings_focus_ > first && rows[static_cast<size_t>(settings_focus_)].group != settings_category_)
-                settings_focus_--;
-        }
-        return;
-    }
-    if (k == UiAction::Down) {
-        if (settings_focus_ < last_in_group) {
-            settings_focus_++;
-            while (settings_focus_ < last_in_group &&
-                   rows[static_cast<size_t>(settings_focus_)].group != settings_category_)
-                settings_focus_++;
-        }
-        return;
-    }
-    if (k == UiAction::Left || k == UiAction::Right) {
-        if (is_action) {
-            if (k == UiAction::Left) {
-                settings_category_focus_ = true;
-            } else {
-                // Right on an action row activates it (same as Confirm).
-                k = UiAction::Confirm;
+    if (!settings_rows_.empty()) sync_settings_selection_locked();
+    std::vector<application::SettingsRowMeta> meta;
+    meta.reserve(settings_rows_.size());
+    for (const auto &row : settings_rows_) meta.push_back({row.group, row.action, row.toggle});
+
+    application::SettingsNavState nav{settings_category_, settings_focus_, settings_category_focus_,
+                                      settings_editing_};
+    const auto outcome =
+        application::step_settings_navigation(nav, meta, screens::kSettingCategories, k);
+    settings_category_ = nav.category;
+    settings_focus_ = nav.focus;
+    settings_category_focus_ = nav.category_focus;
+    settings_editing_ = nav.editing;
+
+    switch (outcome) {
+        case application::SettingsNavOutcome::CloseSettings:
+            settings_.save(storage_);
+            LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, coop %d, region %s",
+                 Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
+                 Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
+                 Settings::kResolutions[std::clamp(settings_.resolution, 0, Settings::kResolutionCount - 1)],
+                 settings_.fps_label(platform_.capabilities().modern_decoder).c_str(),
+                 Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
+                 Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)], settings_.prefer_ipv6,
+                 settings_.local_coop, settings_.region.empty() ? "auto" : settings_.region.c_str());
+            if (session_overlay_ && stream_ && (k == UiAction::Back || k == UiAction::Exit)) {
+                lock.unlock();
+                resume_session();
+                return;
             }
-        } else {
-            apply_cycle_settings_locked(k == UiAction::Right ? 1 : -1);
+            close_settings_locked();
             return;
-        }
-    }
-    if (k == UiAction::Confirm) {
-        if (is_action) {
-            const std::string label = rows[static_cast<size_t>(settings_focus_)].label;
-            if (label == "Controllers") {
-                lock.unlock();
-                open_controllers();
-                return;
-            }
-            if (label == "Check for updates") {
-                lock.unlock();
-                start_manual_update_check();
-                return;
-            }
-            if (label == "Sign out") {
-                settings_confirm_action_ = 1;
-                settings_dialog_focus_ = 1;
-                return;
-            }
-            settings_confirm_action_ = 2;
-            settings_dialog_focus_ = 1;
-        } else {
+        case application::SettingsNavOutcome::CyclePrev:
+            apply_cycle_settings_locked(-1);
+            return;
+        case application::SettingsNavOutcome::CycleNext:
+        case application::SettingsNavOutcome::ToggleImmediate:
             apply_cycle_settings_locked(1);
-        }
+            return;
+        case application::SettingsNavOutcome::TriggerAction:
+            activate_settings_action_locked(lock);
+            return;
+        case application::SettingsNavOutcome::None:
+            return;
     }
 }
 

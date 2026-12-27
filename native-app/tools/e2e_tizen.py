@@ -1351,7 +1351,17 @@ def _navigate_header_and_open(cdp, target_nav_id, target_screen, deadline, remai
 
 
 def _open_screen_via_guide(cdp, target_focus_id, target_screen, deadline, remaining_timeout):
-    """Open Guide overlay with Info key (457) and activate target_focus_id using real remote keys."""
+    """Open Guide overlay with Info key (457) and activate target_focus_id using 2D remote keys."""
+    dock_order = ["guide:controllers", "guide:settings", "guide:sign_out", "guide:quit"]
+    list_order = [
+        "guide:profile",
+        "guide:play",
+        "guide:home",
+        "guide:library",
+        "guide:consoles",
+        "guide:recent",
+        "guide:search",
+    ]
     for _ in range(24):
         st = _get_diag_state(cdp, timeout=remaining_timeout())
         if st.get("screen") == target_screen and not _has_modal(st):
@@ -1362,6 +1372,15 @@ def _open_screen_via_guide(cdp, target_focus_id, target_screen, deadline, remain
         focus_id = (st.get("focus") or {}).get("id", "")
         if focus_id == target_focus_id:
             _press_key(cdp, 13, timeout=remaining_timeout(), settle=0.75)
+        elif focus_id in dock_order:
+            if target_focus_id in dock_order:
+                key = 39 if dock_order.index(target_focus_id) > dock_order.index(focus_id) else 37
+                _press_key(cdp, key, timeout=remaining_timeout(), settle=0.35)
+            else:
+                _press_key(cdp, 38, timeout=remaining_timeout(), settle=0.35)
+        elif focus_id in list_order and target_focus_id in list_order:
+            key = 40 if list_order.index(target_focus_id) > list_order.index(focus_id) else 38
+            _press_key(cdp, key, timeout=remaining_timeout(), settle=0.35)
         else:
             _press_key(cdp, 40, timeout=remaining_timeout(), settle=0.35)
         if time.monotonic() >= deadline:

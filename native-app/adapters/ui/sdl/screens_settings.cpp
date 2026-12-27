@@ -33,20 +33,30 @@ Icon setting_group_icon(int group) {
 }
 
 void draw_stepper_slider(Ui &ui, int x, int y, int w, int h, float norm, const std::string &value,
-                         bool focused) {
+                         bool focused, bool editing) {
     const float p = std::clamp(norm, 0.0f, 1.0f);
     const int label_w = 124;
-    const int track_w = std::max(80, w - label_w - 14);
-    const int track_h = kSettingsSliderH;
+    const int arrow_pad = editing ? 24 : 0;
+    const int track_x = x + arrow_pad;
+    const int track_w = std::max(72, w - label_w - 14 - arrow_pad * 2);
+    const int track_h = editing ? kSettingsSliderH + 2 : kSettingsSliderH;
     const int track_y = y + (h - track_h) / 2;
-    ui.progress_bar(x, track_y, track_w, track_h, p, Color{255, 255, 255, 36},
-                    focused ? kAccentCtaHover : kAccentCta);
-    const int knob = kSettingsSliderThumb;
-    const int kx = x + static_cast<int>(std::lround(track_w * p)) - knob / 2;
+    if (editing) {
+        ui.icon(Icon::ChevronLeft, x + 10, y + h / 2, 18, kAccentHighlight);
+        ui.icon(Icon::ChevronRight, track_x + track_w + 14, y + h / 2, 18, kAccentHighlight);
+    }
+    ui.progress_bar(track_x, track_y, track_w, track_h, p,
+                    editing ? Color{255, 255, 255, 64} : Color{255, 255, 255, 36},
+                    editing ? kAccentHighlight : (focused ? kAccentCtaHover : kAccentCta));
+    const int knob = editing ? kSettingsSliderThumb + 4 : kSettingsSliderThumb;
+    const int kx = std::clamp(track_x + static_cast<int>(std::lround(track_w * p)) - knob / 2,
+                              track_x, track_x + track_w - knob);
     const int ky = y + (h - knob) / 2;
-    ui.rounded(std::clamp(kx, x, x + track_w - knob), ky, knob, knob, knob / 2, kText);
+    ui.rounded(kx, ky, knob, knob, knob / 2, kText);
+    if (editing) ui.rounded_outline(kx, ky, knob, knob, knob / 2, 2, kAccentCta);
     fit_text_raw(ui, value, x + w, vcenter(ui, y, h, kTypeCaption, Weight::Bold), kTypeCaption, 14,
-                 label_w, focused ? kText : kTextSoft, Weight::Bold, Align::Right);
+                 label_w, editing ? kAccentHighlight : (focused ? kText : kTextSoft), Weight::Bold,
+                 Align::Right);
 }
 
 }  // namespace
@@ -144,12 +154,14 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     for (const auto &item : layout) {
         const SettingRow &row = rows[static_cast<size_t>(item.index)];
         const bool focused = !v.category_focus && v.focus == item.index;
+        const bool editing_row = focused && v.editing && !row.action && !row.toggle;
         const bool hov =
             interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
         const bool danger = row.label == "Sign out";
 
         ui.rounded(list_x, item.y, list_w, item.h, 20, focused || hov ? kSurfaceRaised : kCard);
-        ui.rounded_outline(list_x, item.y, list_w, item.h, 20, 1, kHairline);
+        ui.rounded_outline(list_x, item.y, list_w, item.h, 20, 1,
+                           editing_row ? alpha(kAccentHighlight, 160) : kHairline);
 
         const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
         draw_text_lines(ui, item.label_lines, list_x + 28, item.y + (item.h - label_h) / 2, kTypeTitle, 4,
@@ -163,20 +175,32 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             const int idx = std::clamp(row.value_index, 0, count - 1);
             const float norm = static_cast<float>(idx) / static_cast<float>(count - 1);
             draw_stepper_slider(ui, list_x + list_w - 328, cy - 18, 300, 36, norm, T(row.value.c_str()),
-                                focused);
+                                focused, editing_row);
         } else {
             const std::string val = row.value.empty() ? std::string(T("Open")) : std::string(T(row.value.c_str()));
-            const int cw = std::clamp(ui.measure_raw(val, kTypeCaption, Weight::Bold) + 40, 116, 220);
+            const int arrow_room = editing_row ? 44 : 0;
+            const int cw = std::clamp(ui.measure_raw(val, kTypeCaption, Weight::Bold) + 40 + arrow_room,
+                                      116 + arrow_room, 260);
             const int chip_x = list_x + list_w - 28 - cw;
             const int chip_y = cy - 22;
             const Color chip_bg =
-                focused ? (danger ? kDanger : kAccentCta) : (hov ? kGlassButtonHover : kGlassButton);
+                editing_row ? kAccentCta
+                            : (focused ? (danger ? kDanger : kAccentCta)
+                                       : (hov ? kGlassButtonHover : kGlassButton));
             ui.rounded(chip_x, chip_y, cw, 44, kRadiusPill, chip_bg);
+            if (editing_row) {
+                ui.rounded_outline(chip_x, chip_y, cw, 44, kRadiusPill, 2, kAccentHighlight);
+                ui.icon(Icon::ChevronLeft, chip_x + 18, cy, 18, kText);
+                ui.icon(Icon::ChevronRight, chip_x + cw - 18, cy, 18, kText);
+            }
             fit_text_raw(ui, val, chip_x + cw / 2, vcenter(ui, chip_y, 44, kTypeCaption, Weight::Bold),
-                         kTypeCaption, 14, cw - 20, kText, Weight::Bold, Align::Center);
+                         kTypeCaption, 14, cw - 20 - arrow_room, kText, Weight::Bold, Align::Center);
         }
 
-        if (focused) ds::focus_ring(ui, list_x, item.y, list_w, item.h, 20, 1.0f, kFocusRing);
+        if (focused) {
+            ds::focus_ring(ui, list_x, item.y, list_w, item.h, 20, 1.0f,
+                           editing_row ? kAccentHighlight : kFocusRing);
+        }
     }
 
     // 4. Right-side contextual Help Card [1444, 156, 424, 384] r=24 (#17191B), strictly above PiP.

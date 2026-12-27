@@ -268,6 +268,7 @@ struct SettingsState {
     int focus = 0;           // global row index
     int category = kGroupAudioVideo;
     bool category_focus = false;
+    bool editing = false;    // inline value edit mode on multi-value / slider rows
     int confirm_action = 0;  // 0 none, 1 sign out, 2 restore defaults
     int dialog_focus = 1;
     bool pip = false;

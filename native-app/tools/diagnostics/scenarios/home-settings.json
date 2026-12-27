@@ -12,6 +12,8 @@
     {"wait_idle": true},
     {"checkpoint": "02-settings"},
     {"act": "back"},
+    {"wait_state": {"screen": "settings", "focus.id": "category:audio_video"}},
+    {"act": "back"},
     {"wait_screen": "home"},
     {"wait_idle": true},
     {"checkpoint": "03-home-return"}

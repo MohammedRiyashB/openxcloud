@@ -2,7 +2,9 @@
 // Zero SDL or OS headers; host-testable.
 #pragma once
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -72,7 +74,7 @@ inline LaunchProgress evaluate_launch_progress(bool is_remote_play, std::string_
         out.progress = progress;
     };
     if (is_remote_play) {
-        if (has("session ready"))
+        if (has("session ready") || has("negotiating"))
             set(4, 0.92f);
         else if (has("connecting to session"))
             set(3, 0.72f);
@@ -86,21 +88,85 @@ inline LaunchProgress evaluate_launch_progress(bool is_remote_play, std::string_
     } else {
         if (has("session ready") || has("negotiating"))
             set(5, 0.90f);
-        else if (has("connecting to session"))
+        else if (has("connecting to session") || has("connecting stream"))
             set(4, 0.72f);
-        else if (has("starting cloud session") || has("provisioning"))
+        else if (has("provisioning"))
             set(3, 0.48f);
-        else if (has("connecting stream"))
-            set(4, 0.72f);
         else if (has("waiting in queue") || has("queued") || has("in queue") ||
                  has("waiting for a cloud server"))
             set(2, 0.28f);
+        else if (has("starting cloud session"))
+            set(2, 0.22f);
         else
             set(1, 0.16f);
-        out.is_queued = out.step_index == 2;
+        out.is_queued = has("waiting in queue") || has("queued") || has("in queue") ||
+                        has("waiting for a cloud server");
     }
     if (has("cancelling") || has("canceling")) out.is_cancelling = true;
     return out;
+}
+
+// Strictly monotonic, frame-smoothed progress tracker for Screen::Busy launch sessions.
+// Reset only when a new Busy session starts; displayed progress can never move backwards.
+struct LaunchProgressTracker {
+    float high_water = 0.0f;
+    float displayed = 0.0f;
+    double last_t = -1.0;
+    bool active = false;
+
+    void reset() {
+        high_water = 0.0f;
+        displayed = 0.0f;
+        last_t = -1.0;
+        active = false;
+    }
+
+    float sample(const LaunchProgress &raw, double t, bool fluid) {
+        const float target = std::clamp(raw.progress, 0.06f, 0.98f);
+        if (!active) {
+            active = true;
+            high_water = target;
+            displayed = target;
+            last_t = t;
+            return displayed;
+        }
+        if (target > high_water) high_water = target;
+        const float creep_cap = std::min(0.96f, high_water + 0.08f);
+        if (!fluid || t <= 0.0 || last_t < 0.0) {
+            displayed = std::max(displayed, high_water);
+            last_t = t;
+            return std::clamp(displayed, 0.06f, 0.98f);
+        }
+        const double dt = std::clamp(t - last_t, 0.0, 0.25);
+        last_t = t;
+        if (displayed < high_water) {
+            const float alpha = 1.0f - std::exp(-static_cast<float>(dt) * 6.0f);
+            const float next = displayed + (high_water - displayed) * alpha;
+            displayed = (high_water - next < 0.002f) ? high_water : std::max(displayed, next);
+        } else if (!raw.is_cancelling && displayed < creep_cap) {
+            displayed = std::min(creep_cap, displayed + static_cast<float>(dt) * 0.008f);
+        }
+        return std::clamp(displayed, 0.06f, 0.98f);
+    }
+};
+
+// One-directional left-to-right sweep segment [start, end] in [0, 1] for non-launch Busy bars.
+struct IndeterminateSweepSegment {
+    float start = 0.0f;
+    float end = 0.34f;
+};
+
+inline IndeterminateSweepSegment evaluate_indeterminate_sweep(double t, bool fluid) {
+    constexpr float kWidth = 0.34f;
+    if (!fluid) return {0.28f, 0.28f + kWidth};
+    constexpr double kPeriodS = 1.5;
+    const double phase = std::fmod(std::max(0.0, t) + 0.35, kPeriodS) / kPeriodS;
+    const float u = static_cast<float>(phase);
+    const float eased = u * u * (3.0f - 2.0f * u);
+    const float raw_start = -kWidth + (1.0f + kWidth) * eased;
+    const float start = std::clamp(raw_start, 0.0f, 1.0f);
+    const float end = std::clamp(raw_start + kWidth, 0.0f, 1.0f);
+    return {start, std::max(start, end)};
 }
 
 // Pure transition helper for the mid-stream controller-disconnected overlay draw state.
@@ -141,7 +207,7 @@ struct ControllerPreflightState {
     enum class TargetKind { None, Cloud, Console };
 
     bool open = false;
-    int focus = 0;  // 0 = Connect controller, 1 = Connect later, 2 = Close (X)
+    int focus = 0;  // 0 = Continue anyway, 1 = Cancel, 2 = Close (X)
     TargetKind target_kind = TargetKind::None;
 
     // Returns true when the modal opened (launch deferred); false when launch can proceed now.
@@ -164,15 +230,24 @@ struct ControllerPreflightState {
         return true;
     }
 
-    void move_focus(int dir) {
-        if (!open || dir == 0) return;
-        if (dir > 0) {
-            if (focus == 2) focus = 0;
-            else focus = 1;
-        } else {
+    void move_focus_2d(int dx, int dy) {
+        if (!open) return;
+        if (dy < 0) {
             if (focus == 1) focus = 0;
             else focus = 2;
+        } else if (dy > 0) {
+            if (focus == 2) focus = 0;
+            else focus = 1;
+        } else if (dx > 0) {
+            focus = 2;
+        } else if (dx < 0) {
+            if (focus == 2) focus = 0;
         }
+    }
+
+    void move_focus(int dir) {
+        if (!open || dir == 0) return;
+        move_focus_2d(0, dir);
     }
 
     void close() {

@@ -1209,6 +1209,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         busy_show_log_ = show_log;
         run_error_show_log_ = error_show_log;
         busy_meta_.apply_for_run(launch_meta);
+        launch_progress_.reset();
         if (launch_meta && !launch_meta->hero_product_id.empty()) art_hash_valid_ = false;
         if (!busy_title.empty()) {
             busy_title_ = busy_title;
@@ -1343,11 +1344,13 @@ void App::on_key(UiAction k) {
             if (stream_social_view_.tab_bar_focused) {
                 std::lock_guard<std::mutex> lock(m_);
                 if (k == UiAction::Left || k == UiAction::Right) {
-                    const int dir = k == UiAction::Right ? 1 : -1;
-                    switch_stream_menu_tab_locked(
-                        (stream_menu_tab_ + dir + screens::guide_tab::kCount) % screens::guide_tab::kCount);
+                    const int next_tab = std::clamp(
+                        stream_menu_tab_ + (k == UiAction::Right ? 1 : -1), 0,
+                        screens::guide_tab::kCount - 1);
+                    if (next_tab != stream_menu_tab_) switch_stream_menu_tab_locked(next_tab);
                 } else if (k == UiAction::Down || k == UiAction::Confirm) {
                     stream_social_view_.tab_bar_focused = false;
+                    if (stream_menu_tab_ == screens::guide_tab::kPrimary) menu_focus_ = 0;
                 }
                 mark_stream_dirty();
                 break;
@@ -1368,6 +1371,9 @@ void App::on_key(UiAction k) {
                 } else if (k == UiAction::Down) {
                     stream_social_view_.scroll =
                         application::clamp_social_scroll(stream_social_view_.scroll + 1, total, visible);
+                } else if (k == UiAction::Right) {
+                    menu_open_ = false;
+                    refresh_input_live_locked();
                 }
                 mark_stream_dirty();
                 break;
@@ -1390,8 +1396,14 @@ void App::on_key(UiAction k) {
                 }
             } else if (k == UiAction::Left && menu_focus_ >= dock_base) {
                 if (menu_focus_ > dock_base) menu_focus_--;
-            } else if (k == UiAction::Right && menu_focus_ >= dock_base) {
-                if (menu_focus_ < dock_last) menu_focus_++;
+            } else if (k == UiAction::Right) {
+                if (menu_focus_ >= dock_base) {
+                    if (menu_focus_ < dock_last) menu_focus_++;
+                } else {
+                    std::lock_guard<std::mutex> lock(m_);
+                    menu_open_ = false;
+                    refresh_input_live_locked();
+                }
             } else if (k == UiAction::Confirm) {
                 if (menu_focus_ >= dock_base && menu_focus_ <= dock_last) {
                     const int dock_idx = menu_focus_ - dock_base;

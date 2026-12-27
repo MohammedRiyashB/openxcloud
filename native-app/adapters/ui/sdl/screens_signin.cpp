@@ -149,8 +149,8 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
             fit_text_raw(ui, translated_detail, CX, 532, kTypeTitle, 18, W - 320, muted_color(ui),
                          Weight::Regular, Align::Center);
         }
-        const float p = fluid ? static_cast<float>(0.20 + 0.65 * (0.5 + 0.5 * std::sin(t * 1.4))) : 0.45f;
-        ui.comet_progress_bar(CX - 340, 608, 680, 12, p);
+        const ui::IndeterminateSweepSegment seg = ui::evaluate_indeterminate_sweep(t, fluid);
+        ui.indeterminate_comet_bar(CX - 340, 608, 680, 12, seg.start, seg.end);
         return;
     }
 

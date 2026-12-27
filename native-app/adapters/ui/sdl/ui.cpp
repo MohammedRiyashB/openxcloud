@@ -1306,6 +1306,24 @@ void Ui::comet_progress_bar(int x, int y, int w, int h, float progress01) {
     radial_wash(lead_x - 36, cy - 11, 56, 22, 0.58f, 0.50f, 0.46f, 0.46f, Color{255, 255, 255, 240});
 }
 
+void Ui::indeterminate_comet_bar(int x, int y, int w, int h, float start01, float end01) {
+    if (w <= 0 || h <= 0) return;
+    const int r = h / 2;
+    rounded(x, y, w, h, r, Color{255, 255, 255, 51});
+    const float s = xds_clamp01(start01);
+    const float e = std::max(s, xds_clamp01(end01));
+    const int sx = x + static_cast<int>(std::lround(static_cast<float>(w) * s));
+    const int ex = x + static_cast<int>(std::lround(static_cast<float>(w) * e));
+    const int seg_w = std::min(x + w - sx, ex - sx);
+    if (seg_w >= h) {
+        rounded(sx, y, seg_w, h, r, Color{255, 255, 255, 255});
+        const int cy = y + h / 2;
+        const uint8_t glow_a = static_cast<uint8_t>(std::min(195, seg_w * 3));
+        radial_wash(ex - 56, cy - 20, 112, 40, 0.50f, 0.50f, 0.48f, 0.48f,
+                    Color{255, 255, 255, glow_a});
+    }
+}
+
 SDL_Texture *Ui::gradient_texture(Color a, Color b, bool horizontal) {
     GradKey key{rgba32(a), rgba32(b), horizontal};
     if (auto it = gradients_.find(key); it != gradients_.end()) return it->second;

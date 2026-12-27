@@ -319,7 +319,7 @@ void App::draw(App::Screen screen, double t) {
             ctx.guide_focused = true;
             const ui::LaunchProgress progress =
                 ui::evaluate_launch_progress(ctx.is_remote_play, title, detail, ctx.queue_detail);
-            ctx.progress = progress.progress;
+            ctx.progress = launch_progress_.sample(progress, t, ctx.fluid);
             ctx.step_index = progress.step_index;
             ctx.step_count = progress.step_count;
             const bool has_ctx = ctx.hero_art || !ctx.display_name.empty() || !ctx.queue_detail.empty() ||
@@ -369,6 +369,7 @@ void App::draw(App::Screen screen, double t) {
             sv.focus = settings_focus_;
             sv.category = settings_category_;
             sv.category_focus = settings_category_focus_;
+            sv.editing = settings_editing_ && !settings_category_focus_;
             sv.confirm_action = settings_confirm_action_;
             sv.dialog_focus = settings_dialog_focus_;
             sv.pip = pip_active;

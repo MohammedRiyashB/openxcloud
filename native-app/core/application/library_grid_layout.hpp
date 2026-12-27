@@ -132,6 +132,18 @@ struct LibraryGridLayout {
         return std::clamp(scroll, 0, max_s);
     }
 
+    // Visual-row Left/Right navigation clamped strictly within the current visual row.
+    int horizontal_focus(int focus_index, int direction) const {
+        if (rows.empty() || item_count <= 0) return -1;
+        const int idx = std::clamp(focus_index, 0, item_count - 1);
+        const int cur_row = item_visual_row[static_cast<size_t>(idx)];
+        const LibraryGridRow &row = rows[static_cast<size_t>(cur_row)];
+        const int row_end = row.start_index + row.count - 1;
+        if (direction < 0) return idx > row.start_index ? idx - 1 : idx;
+        if (direction > 0) return idx < row_end ? idx + 1 : idx;
+        return idx;
+    }
+
     // Visual-row Up/Down navigation across group boundaries.
     // Returns -1 when moving Up from visual row 0 (caller moves focus to filters/search).
     int vertical_focus(int focus_index, int direction) const {

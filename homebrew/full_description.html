@@ -7,17 +7,15 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.0.3</h2>
-  <h3>Changed</h3>
+  <h2>What is new in 1.1.0</h2>
+  <h3>Added</h3>
   <ul>
-    <li>2D spatial TV remote and controller navigation across all shell screens: Settings moves <code>Left</code> from any row straight to the left category sidebar, <code>Confirm</code> flips boolean toggles immediately and toggles inline edit mode (with active slider/arrow highlight) on multi-value and slider rows, <code>Right</code> on action rows never accidentally activates them, <code>Up</code> on row 0 stays clamped, <code>Back</code> cleanly unwinds edit mode -&gt; category sidebar -&gt; close, and <code>LB</code>/<code>RB</code> switches categories directly while pointer clicks continue to activate or cycle rows without entering edit mode.</li>
-    <li>Guide drawer separates vertical list navigation from the bottom 4-icon horizontal dock (<code>Left</code>/<code>Right</code> clamped on dock, <code>Up</code> returns to <code>Search</code>, <code>Down</code> from <code>Search</code> enters the dock, <code>Right</code> on vertical lists closes Guide, <code>Up</code> from <code>Profile</code> enters the tab bar, <code>Down</code> from the tab bar enters the first list item, and <code>LB</code>/<code>RB</code> switches Guide tabs).</li>
-    <li>Top shell navigation adds instant <code>LB</code>/<code>RB</code> switching across <code>Home</code>, <code>Library</code>, <code>Search</code>, and <code>Consoles</code> from any shell screen (including inside Library&#x27;s grid, filters, and Search keyboard) plus spatially aligned <code>Up</code> transitions into the top header bar.</li>
-    <li>Library and Search 6-column grids clamp <code>Left</code>/<code>Right</code> strictly at row edges, the Search on-screen keyboard exits cleanly on <code>Up</code> (back to the search capsule) and <code>Down</code> (to the first search result), and the Controller Preflight modal separates vertical (<code>1 -&gt; 0 -&gt; X</code>) and horizontal (<code>0/1 -&gt; X</code>, <code>X -&gt; 0</code>) movement.</li>
+    <li>Native Android and Android TV (5.0+ / API 21-36) universal APK port (<code>armeabi-v7a</code>, <code>arm64-v8a</code>, <code>x86_64</code>, 16 KB page-aligned) with hardware H.264 decoding (<code>AMediaCodec</code>), AAudio (API 27+) / OpenSL ES (API 21-26) audio, Bluetooth/USB controller support, adaptive launcher icon and Leanback TV banner, bundled Mozilla CA store and DejaVu Sans font, live Picture-in-Picture, sticky immersive fullscreen, and <code>SDL_RENDER_DEVICE_RESET</code> texture recovery.</li>
+    <li><code>BuildConfig.DEBUG</code>-gated loopback diagnostics bridge and containerized KVM-accelerated Android TV API 36 emulator E2E runner (<code>tools/e2e-android.sh</code>); physical Android TV hardware validation remains pending.</li>
   </ul>
   <h3>Fixed</h3>
   <ul>
-    <li>Cloud and Remote Play launch progress bar is now strictly monotonic with smooth easing across all stages and no longer jumps backwards on intermediate or reordered status updates (<code>evaluate_launch_progress()</code> orders <code>&quot;Starting cloud session&quot;</code> ahead of queue/provisioning stages, and <code>job_connect_cloud()</code> no longer emits a premature <code>&quot;Connecting stream&quot;</code> before session creation). The non-launch Busy screen used for profile and sign-in loading replaces the sine-wave ping-pong bar with a one-way left-to-right indeterminate comet sweep.</li>
+    <li>Safe WebRTC stream callback teardown (<code>Stream::stop()</code>) resets and releases libdatachannel handles while stream mutexes are still alive, fixing a Bionic FORTIFY abort on stream exit.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

@@ -8,22 +8,25 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### Added
 
-- Android and Android TV / Google TV support (`minSdk 21` / Android 5.0 Lollipop through
-  Android 16, universal signed `.apk` for `armeabi-v7a`, `arm64-v8a`, and `x86_64`, 16 KB
-  page-aligned for Android 15/16) on the shared C++17 core, UI, and WebRTC stack:
-  - Hardware H.264 decoding via Android NDK `AMediaCodec` rendering to a dedicated
-    `SurfaceView` layered behind a translucent SDL2 GLES2 UI surface (with PiP positioning),
-    and 48 kHz stereo PCM audio output via SDL2 AAudio (API 27+) / OpenSL ES (API 21-26).
-  - Multi-controller `SDL_GameController` support with radial deadzone, PlayStation/Xbox
-    prompt glyph detection, rumble feedback, and Android TV remote D-pad/Back/Menu mapping.
-  - Bundled Mozilla CA store (`ca-certificates.crt`) for legacy Android 5-7 TLS
-    compatibility, bundled DejaVu Sans fallback font, adaptive launcher icon, and 320x180
-    Android TV Leanback banner.
-  - Strictly `BuildConfig.DEBUG`-gated loopback diagnostics bridge (`127.0.0.1:19847`) and
-    containerized KVM-accelerated Android TV API 36 emulator E2E runner (`tools/e2e-android.sh`);
-    physical Android TV / Bravia hardware validation remains pending.
+- Native Android and Android TV (5.0+ / API 21-36) universal APK port (`armeabi-v7a`,
+  `arm64-v8a`, `x86_64`, 16 KB page-aligned) with hardware H.264 decoding (`AMediaCodec`),
+  AAudio (API 27+) / OpenSL ES (API 21-26) audio, Bluetooth/USB controller support, adaptive
+  launcher icon and Leanback TV banner, bundled Mozilla CA store and DejaVu Sans font,
+  live Picture-in-Picture, sticky immersive fullscreen, and `SDL_RENDER_DEVICE_RESET`
+  texture recovery.
+- `BuildConfig.DEBUG`-gated loopback diagnostics bridge and containerized KVM-accelerated
+  Android TV API 36 emulator E2E runner (`tools/e2e-android.sh`); physical Android TV
+  hardware validation remains pending.
+
+### Fixed
+
+- Safe WebRTC stream callback teardown (`Stream::stop()`) resets and releases
+  libdatachannel handles while stream mutexes are still alive, fixing a Bionic FORTIFY
+  abort on stream exit.
 
 ## [1.0.3] - 2026-12-27
 
@@ -903,7 +906,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/batjeciftci/openxcloud/compare/v1.0.3...v1.1.0
 [1.0.3]: https://github.com/batjeciftci/openxcloud/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/batjeciftci/openxcloud/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/batjeciftci/openxcloud/compare/v1.0.0...v1.0.1

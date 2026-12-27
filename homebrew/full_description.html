@@ -7,10 +7,16 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.3.0</h2>
+  <h2>What is new in 1.4.0</h2>
   <h3>Added</h3>
   <ul>
-    <li>Settings -&gt; Streaming <code>Bypass region lock</code> option (<code>Off</code>, <code>Brazil</code>, <code>Japan</code>, <code>Korea</code>, <code>Poland</code>, <code>United States</code>) that sends a fixed country IP in <code>X-Forwarded-For</code> only on Xbox Cloud Gaming offering login requests, so accounts in unsupported regions can unlock cloud gaming without a VPN. Default is Off and it does not affect Remote Play, sign-in, profile, catalog, artwork, or update requests. Use at your own risk, like a VPN.</li>
+    <li>Persisted <code>Aspect ratio</code> setting (<code>Fit (16:9)</code> default, <code>Stretch</code>) in Settings -&gt; Audio &amp; video, applied live without restarting the stream. On Android phones and tablets with ultrawide (19.5:9 / 20:9 / 21:9) or 4:3 displays, <code>Fit (16:9)</code> centers the video surface with pure black bars while <code>Stretch</code> fills the display edge-to-edge; Picture-in-Picture always preserves exact 16:9 logical coordinates.</li>
+    <li>Samsung Tizen TV cloud identity: cloud offering login, catalog and session API requests on a real Samsung TV use the Tizen WebView fetch/XHR transport with the official <code>X-MS-Device-Info</code> <code>nativeAppVersion</code> (<code>4.55.962</code>), Tizen <code>os.name</code>, and <code>dev.hw.id</code> from <code>webapis.productinfo.getDuid()</code> when available, so the TV&#x27;s system client certificate can be presented. Native libcurl fallback stays available without Samsung headers and Remote Play is unchanged.</li>
+  </ul>
+  <h3>Fixed</h3>
+  <ul>
+    <li>Android fullscreen video no longer stretches 16:9 streams across ultrawide phones or 4:3 tablets by default, re-applies surface layout automatically on orientation, foldable and split-screen resizes, and clears the full physical GLES2 overlay surface to transparent outside the 1920x1080 logical viewport during fullscreen streaming.</li>
+    <li>Top-bar account chip, Guide drawer profile row and Profile overlay now query real Xbox Live own presence (<code>userpresence.xboxlive.com</code>) asynchronously on Home load, account switch and overlay open instead of hardcoding a green <code>Online</code> state, accurately rendering <code>Online</code>, <code>Away</code>, <code>Appear offline</code>, <code>Offline</code>, or neutral <code>Signed in</code> (no status dot) when presence is unknown or unavailable.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

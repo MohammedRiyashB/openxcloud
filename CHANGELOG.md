@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-27
+
 ### Added
 
 - Persisted `Aspect ratio` setting (`Fit (16:9)` default, `Stretch`) in Settings -> Audio &
@@ -973,7 +975,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/batjeciftci/openxcloud/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/batjeciftci/openxcloud/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/batjeciftci/openxcloud/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/batjeciftci/openxcloud/compare/v1.0.3...v1.1.0

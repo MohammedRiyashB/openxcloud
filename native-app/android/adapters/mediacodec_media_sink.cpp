@@ -29,7 +29,8 @@ int64_t steady_now_us() {
 
 MediaCodecMediaSink::MediaCodecMediaSink(ports::AudioDecoderPort &audio, int api_level)
     : audio_(audio), api_level_(api_level) {
-    jni::set_video_surface_callback([this](bool ready) { on_surface_changed(ready); });
+    jni::set_video_surface_callback(
+        [this](bool ready, uint64_t generation) { on_surface_changed(ready, generation); });
 }
 
 MediaCodecMediaSink::~MediaCodecMediaSink() {
@@ -37,14 +38,26 @@ MediaCodecMediaSink::~MediaCodecMediaSink() {
     close();
 }
 
-void MediaCodecMediaSink::on_surface_changed(bool ready) {
+void MediaCodecMediaSink::on_surface_changed(bool ready, uint64_t generation) {
     if (!ready) {
         std::lock_guard<std::mutex> codec_lock(codec_mutex_);
         stop_decoder_locked();
-        video_flowing_.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        policy_.set_surface_ready(false);
+        return;
+    }
+    std::lock_guard<std::mutex> codec_lock(codec_mutex_);
+    const bool replaced = (codec_ != nullptr && generation != configured_surface_gen_);
+    if (replaced) {
+        LOGI("video", "Android video surface replaced while running; rebinding MediaCodec");
+        stop_decoder_locked();
     }
     std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-    policy_.set_surface_ready(ready);
+    if (replaced) {
+        policy_.note_surface_replaced();
+    } else {
+        policy_.set_surface_ready(true);
+    }
 }
 
 void MediaCodecMediaSink::set_video_info(int width, int height, int fps) {
@@ -73,14 +86,13 @@ void MediaCodecMediaSink::set_feed_epoch(uint64_t epoch) {
 }
 
 void MediaCodecMediaSink::set_background(bool bg) {
-    {
-        std::lock_guard<std::mutex> lock(policy_mutex_);
-        policy_.set_background(bg);
-    }
     if (bg) {
         {
-            std::lock_guard<std::mutex> lock(codec_mutex_);
-            if (codec_) AMediaCodec_flush(codec_);
+            std::lock_guard<std::mutex> codec_lock(codec_mutex_);
+            stop_decoder_locked();
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            policy_.set_background(true);
+            policy_.note_decoder_unconfigured();
         }
         std::lock_guard<std::mutex> audio_lock(audio_mutex_);
         if (audio_dev_ != 0) {
@@ -88,6 +100,10 @@ void MediaCodecMediaSink::set_background(bool bg) {
             SDL_ClearQueuedAudio(audio_dev_);
         }
     } else {
+        {
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            policy_.set_background(false);
+        }
         std::lock_guard<std::mutex> audio_lock(audio_mutex_);
         if (audio_dev_ != 0) {
             SDL_PauseAudioDevice(audio_dev_, 0);
@@ -100,6 +116,10 @@ void MediaCodecMediaSink::set_display_area(int x, int y, int w, int h) { jni::se
 bool MediaCodecMediaSink::take_pip_failure() { return pip_failed_.exchange(false, std::memory_order_acq_rel); }
 
 bool MediaCodecMediaSink::take_keyframe_request() {
+    if (output_error_.exchange(false, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        handle_decoder_error_locked("dequeueOutputBuffer");
+    }
     std::lock_guard<std::mutex> lock(policy_mutex_);
     return policy_.take_keyframe_request();
 }
@@ -193,11 +213,15 @@ void MediaCodecMediaSink::stop_decoder_locked() {
         AMediaCodec_delete(codec_);
         codec_ = nullptr;
     }
+    configured_surface_gen_ = 0;
+    output_error_.store(false, std::memory_order_release);
+    video_flowing_.store(false, std::memory_order_release);
 }
 
 bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
     stop_decoder_locked();
-    ANativeWindow *window = jni::acquire_video_window();
+    uint64_t surface_gen = 0;
+    ANativeWindow *window = jni::acquire_video_window(&surface_gen);
     if (!window) {
         LOGW("video", "MediaCodec configure deferred: video surface unavailable");
         return false;
@@ -241,6 +265,8 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
     }
 
     codec_ = codec;
+    configured_surface_gen_ = surface_gen;
+    output_error_.store(false, std::memory_order_release);
     stop_output_.store(false, std::memory_order_release);
     output_thread_ = std::thread([this, codec] { output_loop(codec); });
     LOGI("video", "AMediaCodec H.264 decoder started (%dx%d@%d)", video_width_, video_height_, video_fps_);
@@ -254,7 +280,10 @@ void MediaCodecMediaSink::output_loop(AMediaCodec *codec) {
         if (idx >= 0) {
             const bool render = info.size > 0;
             AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(idx), render);
-            if (render) video_flowing_.store(true, std::memory_order_release);
+            if (render && !video_flowing_.exchange(true, std::memory_order_acq_rel)) {
+                std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+                policy_.note_video_success();
+            }
         } else if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
             AMediaFormat *out_fmt = AMediaCodec_getOutputFormat(codec);
             if (out_fmt) {
@@ -267,7 +296,11 @@ void MediaCodecMediaSink::output_loop(AMediaCodec *codec) {
         } else if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER || idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
             continue;
         } else {
-            LOGW("video", "AMediaCodec_dequeueOutputBuffer error %zd", idx);
+            if (!stop_output_.load(std::memory_order_acquire)) {
+                LOGW("video", "AMediaCodec_dequeueOutputBuffer error %zd", idx);
+                video_flowing_.store(false, std::memory_order_release);
+                output_error_.store(true, std::memory_order_release);
+            }
             break;
         }
     }
@@ -276,7 +309,6 @@ void MediaCodecMediaSink::output_loop(AMediaCodec *codec) {
 void MediaCodecMediaSink::handle_decoder_error_locked(const char *where) {
     LOGW("video", "MediaCodec error in %s; resetting decoder", where);
     stop_decoder_locked();
-    video_flowing_.store(false, std::memory_order_release);
     bool now_fatal = false;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
@@ -291,6 +323,12 @@ void MediaCodecMediaSink::handle_decoder_error_locked(const char *where) {
 bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts,
                                       uint64_t feed_epoch) {
     if (!data || size == 0 || failed_.load(std::memory_order_acquire)) return false;
+
+    if (output_error_.exchange(false, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        handle_decoder_error_locked("dequeueOutputBuffer");
+        if (failed_.load(std::memory_order_acquire)) return false;
+    }
 
     const auto *bytes = reinterpret_cast<const uint8_t *>(data);
     const H264Csd frame_csd = extract_h264_csd(bytes, size);
@@ -308,13 +346,19 @@ bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool k
 
     return timed_debug_call(video_feed_timing_, [&]() -> bool {
         std::lock_guard<std::mutex> lock(codec_mutex_);
-        if (offer.decision == MediaCodecVideoDecision::NeedConfigure || !codec_) {
+        if (output_error_.exchange(false, std::memory_order_acq_rel)) {
+            handle_decoder_error_locked("dequeueOutputBuffer");
+            return false;
+        }
+        if (offer.decision == MediaCodecVideoDecision::NeedConfigure) {
             if (!configure_decoder_locked(frame_csd)) {
                 handle_decoder_error_locked("configure");
                 return false;
             }
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);
             policy_.note_decoder_configured(frame_csd);
+        } else if (!codec_) {
+            return false;
         }
 
         const ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec_, kDequeueInputTimeoutUs);
@@ -338,11 +382,6 @@ bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool k
             handle_decoder_error_locked("queueInputBuffer");
             return false;
         }
-        {
-            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-            policy_.note_video_success();
-        }
-        video_flowing_.store(true, std::memory_order_release);
         return true;
     });
 }

@@ -86,6 +86,30 @@ bool is_http_prefix(const std::string &buf) {
            buf.rfind("OPTIONS ", 0) == 0;
 }
 
+std::string trim_ascii(const std::string &s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) {
+        --end;
+    }
+    return s.substr(start, end - start);
+}
+
+std::string inject_cmd_field(const std::string &body, const char *cmd) {
+    const std::string trimmed = trim_ascii(body);
+    if (trimmed.empty()) return std::string("{\"cmd\":\"") + cmd + "\"}";
+    if (trimmed.find("\"cmd\"") != std::string::npos) return trimmed;
+    if (trimmed.front() == '{' && trimmed.back() == '}') {
+        const std::string inner = trim_ascii(trimmed.substr(1, trimmed.size() - 2));
+        if (inner.empty()) return std::string("{\"cmd\":\"") + cmd + "\"}";
+        return std::string("{\"cmd\":\"") + cmd + "\"," + inner + "}";
+    }
+    return trimmed;
+}
+
 }  // namespace
 
 AndroidDebugBridge::AndroidDebugBridge(std::string unix_socket_path, uint16_t port)
@@ -123,7 +147,7 @@ bool AndroidDebugBridge::start(std::string *error) {
         return false;
     }
 
-    listen_fd_ = fd;
+    listen_fd_.store(fd, std::memory_order_release);
     running_.store(true, std::memory_order_release);
     server_thread_ = std::thread([this] { serve_loop(); });
     return true;
@@ -131,17 +155,17 @@ bool AndroidDebugBridge::start(std::string *error) {
 
 void AndroidDebugBridge::stop() {
     running_.store(false, std::memory_order_release);
-    if (listen_fd_ >= 0) {
-        ::shutdown(listen_fd_, SHUT_RDWR);
-        ::close(listen_fd_);
-        listen_fd_ = -1;
+    const int fd = listen_fd_.exchange(-1, std::memory_order_acq_rel);
+    if (fd >= 0) {
+        ::shutdown(fd, SHUT_RDWR);
+        ::close(fd);
     }
     if (server_thread_.joinable()) server_thread_.join();
 }
 
 void AndroidDebugBridge::serve_loop() {
     while (running_.load(std::memory_order_acquire)) {
-        const int fd = listen_fd_;
+        const int fd = listen_fd_.load(std::memory_order_acquire);
         if (fd < 0) break;
         pollfd pfd{fd, POLLIN, 0};
         const int pr = ::poll(&pfd, 1, 100);
@@ -214,7 +238,7 @@ std::string AndroidDebugBridge::relay_ndjson(const std::string &request_line) {
 void AndroidDebugBridge::handle_client(int client_fd) {
     std::string buf;
     char chunk[4096];
-    while (buf.size() < kMaxRequestBytes) {
+    while (true) {
         const ssize_t n = ::recv(client_fd, chunk, sizeof(chunk), 0);
         if (n < 0) {
             if (errno == EINTR) continue;
@@ -222,6 +246,16 @@ void AndroidDebugBridge::handle_client(int client_fd) {
         }
         if (n == 0) break;
         buf.append(chunk, static_cast<size_t>(n));
+        if (buf.size() > kMaxRequestBytes) {
+            if (is_http_prefix(buf)) {
+                send_all(client_fd, http_response(413, "Payload Too Large",
+                                                  "{\"ok\":false,\"error\":\"frame_too_large\"}"));
+            } else {
+                send_all(client_fd,
+                         "{\"id\":0,\"ok\":false,\"error\":\"frame_too_large\",\"message\":\"request too large\"}\n");
+            }
+            return;
+        }
 
         if (!is_http_prefix(buf)) {
             // Raw LocalDiagnostics NDJSON line protocol (supports multiple lines per connection).
@@ -247,6 +281,7 @@ void AndroidDebugBridge::handle_client(int client_fd) {
         std::string req_line;
         std::getline(hss, req_line);
         if (!req_line.empty() && req_line.back() == '\r') req_line.pop_back();
+        const size_t body_start = hdr_end + 4;
         std::string hline;
         while (std::getline(hss, hline)) {
             if (!hline.empty() && hline.back() == '\r') hline.pop_back();
@@ -255,14 +290,13 @@ void AndroidDebugBridge::handle_client(int client_fd) {
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (lower.rfind("content-length:", 0) == 0) {
                 content_length = static_cast<size_t>(std::strtoull(lower.c_str() + 15, nullptr, 10));
-                if (content_length > kMaxRequestBytes) {
+                if (content_length > kMaxRequestBytes || body_start + content_length > kMaxRequestBytes) {
                     send_all(client_fd, http_response(413, "Payload Too Large",
                                                       "{\"ok\":false,\"error\":\"frame_too_large\"}"));
                     return;
                 }
             }
         }
-        const size_t body_start = hdr_end + 4;
         if (buf.size() - body_start < content_length) continue;
 
         std::istringstream rl(req_line);
@@ -304,21 +338,13 @@ void AndroidDebugBridge::handle_client(int client_fd) {
         } else if (method == "POST" && (path == "/rpc" || path == "/")) {
             cmd_json = body;
         } else if (method == "POST" && (path == "/act" || path == "/ui/act")) {
-            if (!body.empty() && body.find("\"cmd\"") == std::string::npos && body.front() == '{') {
-                cmd_json = "{\"cmd\":\"act\"," + body.substr(1);
-            } else {
-                cmd_json = body;
-            }
+            cmd_json = inject_cmd_field(body, "act");
         } else if (method == "POST" && path == "/panic") {
             cmd_json = "{\"id\":0,\"cmd\":\"panic\"}";
         } else if (method == "POST" && path == "/resume") {
             cmd_json = "{\"id\":0,\"cmd\":\"resume\"}";
         } else if (method == "POST" && path == "/marker") {
-            if (!body.empty() && body.find("\"cmd\"") == std::string::npos && body.front() == '{') {
-                cmd_json = "{\"cmd\":\"marker\"," + body.substr(1);
-            } else {
-                cmd_json = body;
-            }
+            cmd_json = inject_cmd_field(body, "marker");
         } else {
             send_all(client_fd, http_response(404, "Not Found", "{\"ok\":false,\"error\":\"not_found\"}"));
             return;

@@ -59,7 +59,7 @@ public:
     FeedTimingStats audio_buffer_query_timing() const override;
 
 private:
-    void on_surface_changed(bool ready);
+    void on_surface_changed(bool ready, uint64_t generation);
     bool configure_decoder_locked(const H264Csd &csd);
     void stop_decoder_locked();
     void output_loop(AMediaCodec *codec);
@@ -76,8 +76,10 @@ private:
 
     std::mutex codec_mutex_;
     AMediaCodec *codec_ = nullptr;
+    uint64_t configured_surface_gen_ = 0;
     std::thread output_thread_;
     std::atomic<bool> stop_output_{false};
+    std::atomic<bool> output_error_{false};
     int video_width_ = 1920;
     int video_height_ = 1080;
     int video_fps_ = 60;

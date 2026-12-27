@@ -7,8 +7,11 @@ libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2 UI.
   `io.github.batjeciftci.openxcloud.preview` (`OpenXCloud Preview`); binary `bin/xcloud-native`
 - Version: tracked in [`../VERSION`](../VERSION); `1.0.0` is the first stable release
 - Targets: webOS 3.5+ ARMv7 (legacy NDL v1 via `ndl-webos4`, 720p30 target), webOS 5+/11.x
-  (`ndl-webos5`, up to 1080p60), and Samsung Tizen 5.5+ WASM (`.wgt`, EMSS hardware decode,
-  Game Mode metadata on 6.5+; container-verified, real Samsung TV pending)
+  (`ndl-webos5`, up to 1080p60), Samsung Tizen 5.5+ WASM (`.wgt`, EMSS hardware decode,
+  Game Mode metadata on 6.5+; container-verified, real Samsung TV pending), and Android &
+  Android TV (`minSdk 21` / Android 5.0+ through Android 16, universal 3-ABI `.apk` with
+  NDK `AMediaCodec` H.264 sink; container KVM Android TV E2E-verified, physical Android TV
+  pending)
 - Licence: MIT, forked from TDGalea/xbStreamTV; notices in
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and `licenses/`
 
@@ -81,6 +84,12 @@ cmake --build build/host --target xcloud-native-host
   curl, OpenSSL and SS4S modules resolve from `../lib`.
 - `tools/make-ipk.sh` writes BusyBox-compatible ar/tar/gzip, derives package metadata from
   staged `appinfo.json`, and ships `conf/` as `root:5000` mode `1770`.
+- **Android release signing (`.github/workflows/release.yml`):** official tagged releases
+  never sign with an ephemeral key (which breaks in-place Android upgrades). Configure all
+  four GitHub repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASS`) to sign and attach `OpenXCloud_<version>_android.apk`;
+  when unset, `release.yml` logs a warning and skips the Android APK attachment so webOS and
+  Tizen release artifacts still publish cleanly.
 - `.local/` holds private notes, VM state and captures; never commit it.
 
 ## Preview builds and channels

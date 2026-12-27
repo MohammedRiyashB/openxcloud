@@ -33,7 +33,7 @@ private:
 
     std::string unix_socket_path_;
     uint16_t port_ = kDebugDiagnosticsPort;
-    int listen_fd_ = -1;
+    std::atomic<int> listen_fd_{-1};
     std::atomic<bool> running_{false};
     std::thread server_thread_;
 };

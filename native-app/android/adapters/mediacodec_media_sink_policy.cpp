@@ -179,10 +179,16 @@ void MediaCodecSinkPolicy::set_surface_ready(bool ready) {
     }
 }
 
+void MediaCodecSinkPolicy::note_surface_replaced() {
+    surface_ready_ = true;
+    decoder_configured_ = false;
+    await_keyframe_ = true;
+    arm_keyframe_request();
+}
+
 void MediaCodecSinkPolicy::note_decoder_configured(const H264Csd &csd) {
     decoder_configured_ = true;
     active_csd_ = csd;
-    consecutive_errors_ = 0;
 }
 
 void MediaCodecSinkPolicy::note_decoder_unconfigured() {

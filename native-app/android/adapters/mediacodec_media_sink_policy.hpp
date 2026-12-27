@@ -66,6 +66,7 @@ public:
     void set_background(bool background);
     void set_video_info(int width, int height, int fps);
     void set_surface_ready(bool ready);
+    void note_surface_replaced();
 
     void note_decoder_configured(const H264Csd &csd);
     void note_decoder_unconfigured();

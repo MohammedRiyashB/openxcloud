@@ -247,18 +247,46 @@ static void test_mediacodec_policy() {
     CHECK(p.offer_video(4, false, 5500, {}).decision == MediaCodecVideoDecision::DropGate);
     CHECK(p.offer_video(4, true, 5500, csd2).decision == MediaCodecVideoDecision::Accept);
 
-    // Background drops frames and requests keyframe on resume.
+    // Surface replacement without surfaceDestroyed forces decoder reconfigure + keyframe request.
+    p.note_surface_replaced();
+    CHECK(p.surface_ready());
+    CHECK(!p.decoder_configured());
+    CHECK(p.awaiting_keyframe());
+    CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(4, false, 6000, {}).decision == MediaCodecVideoDecision::DropGate);
+    CHECK(p.offer_video(4, true, 6500, csd2).decision == MediaCodecVideoDecision::NeedConfigure);
+    p.note_decoder_configured(csd2);
+
+    // Background stop + unconfigure drops frames and reconfigures cleanly on resume.
     p.set_background(true);
+    p.note_decoder_unconfigured();
+    CHECK(!p.decoder_configured());
     CHECK(p.offer_video(4, true, 7000, csd2).decision == MediaCodecVideoDecision::DropBackground);
     CHECK(!p.take_keyframe_request());
     p.set_background(false);
     CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(4, false, 7500, {}).decision == MediaCodecVideoDecision::DropGate);
+    CHECK(p.offer_video(4, true, 8000, csd2).decision == MediaCodecVideoDecision::NeedConfigure);
+    p.note_decoder_configured(csd2);
 
-    // Bounded decoder error recovery reaches fatal after kMaxConsecutiveErrors.
+    // Transient output-error recovery resets consecutive errors only after a rendered frame.
+    CHECK(p.note_decoder_error());
+    CHECK_EQ(p.consecutive_errors(), 1);
+    CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(4, true, 9000, csd2).decision == MediaCodecVideoDecision::NeedConfigure);
+    p.note_decoder_configured(csd2);
+    CHECK_EQ(p.consecutive_errors(), 1);
+    p.note_video_success();
+    CHECK_EQ(p.consecutive_errors(), 0);
+
+    // Repeated output errors across reconfigures without rendered frames reach fatal cleanly.
     for (int i = 0; i < MediaCodecSinkPolicy::kMaxConsecutiveErrors - 1; ++i) {
         CHECK(p.note_decoder_error());
         CHECK(!p.fatal());
         CHECK(p.take_keyframe_request());
+        CHECK(p.offer_video(4, true, static_cast<uint32_t>(10000 + i * 1500), csd2).decision ==
+              MediaCodecVideoDecision::NeedConfigure);
+        p.note_decoder_configured(csd2);
     }
     CHECK(!p.note_decoder_error());
     CHECK(p.fatal());
@@ -276,14 +304,21 @@ static std::string tcp_exchange(uint16_t port, const std::string &payload) {
         ::close(fd);
         return {};
     }
-    ::send(fd, payload.data(), payload.size(), 0);
+    size_t sent = 0;
+    while (sent < payload.size()) {
+        const ssize_t w = ::send(fd, payload.data() + sent, payload.size() - sent, 0);
+        if (w <= 0) break;
+        sent += static_cast<size_t>(w);
+    }
+    const bool is_http = payload.rfind("GET ", 0) == 0 || payload.rfind("POST ", 0) == 0 ||
+                         payload.rfind("HEAD ", 0) == 0 || payload.rfind("OPTIONS ", 0) == 0;
     std::string out;
     char buf[4096];
     while (true) {
         const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
         if (n <= 0) break;
         out.append(buf, static_cast<size_t>(n));
-        if (payload.rfind("GET ", 0) != 0 && out.find('\n') != std::string::npos) break;
+        if (!is_http && out.find('\n') != std::string::npos) break;
     }
     ::close(fd);
     return out;
@@ -336,6 +371,39 @@ static void test_debug_bridge() {
     CHECK(http_state.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
     CHECK(http_state.find("\"screen\":\"home\"") != std::string::npos);
     CHECK(http_state.find("\"ok\":true") != std::string::npos);
+
+    // 4. POST /act and POST /marker with empty {} bodies produce valid JSON (no trailing comma).
+    auto post_with_pump = [&](const std::string &req) {
+        std::atomic<bool> req_done{false};
+        std::string resp;
+        std::thread t([&] {
+            resp = tcp_exchange(port, req);
+            req_done.store(true);
+        });
+        while (!req_done.load()) {
+            diag.poll();
+            usleep(5000);
+        }
+        t.join();
+        return resp;
+    };
+
+    const std::string empty_act =
+        post_with_pump("POST /act HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(empty_act.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
+    CHECK(empty_act.find("\"invalid_json\"") == std::string::npos);
+
+    const std::string ws_marker =
+        post_with_pump("POST /marker HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n{   }");
+    CHECK(ws_marker.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
+    CHECK(ws_marker.find("\"invalid_json\"") == std::string::npos);
+
+    // 5. Oversized HTTP request returns 413 Payload Too Large.
+    const std::string big_hdr = "GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: " +
+                                std::string(17000, 'a') + "\r\n\r\n";
+    const std::string too_large = tcp_exchange(port, big_hdr);
+    CHECK(too_large.rfind("HTTP/1.1 413 Payload Too Large\r\n", 0) == 0);
+    CHECK(too_large.find("\"frame_too_large\"") != std::string::npos);
 
     bridge.stop();
     diag.stop();

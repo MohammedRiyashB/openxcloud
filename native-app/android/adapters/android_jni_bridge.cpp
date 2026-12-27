@@ -22,7 +22,8 @@ jclass g_activity_class = nullptr;
 
 std::mutex g_surface_mutex;
 ANativeWindow *g_video_window = nullptr;
-std::function<void(bool)> g_surface_cb;
+uint64_t g_surface_gen = 0;
+std::function<void(bool, uint64_t)> g_surface_cb;
 
 class ScopedJniEnv {
 public:
@@ -160,28 +161,29 @@ bool init() {
     return get_activity_class(env) != nullptr;
 }
 
-ANativeWindow *acquire_video_window() {
+ANativeWindow *acquire_video_window(uint64_t *generation_out) {
     std::lock_guard<std::mutex> lock(g_surface_mutex);
-    if (!g_video_window) return nullptr;
+    if (!g_video_window) {
+        if (generation_out) *generation_out = 0;
+        return nullptr;
+    }
     ANativeWindow_acquire(g_video_window);
+    if (generation_out) *generation_out = g_surface_gen;
     return g_video_window;
 }
 
-void set_video_surface_callback(std::function<void(bool ready)> cb) {
+void set_video_surface_callback(std::function<void(bool ready, uint64_t generation)> cb) {
     bool ready = false;
+    uint64_t gen = 0;
+    std::function<void(bool, uint64_t)> copy;
     {
         std::lock_guard<std::mutex> lock(g_surface_mutex);
         g_surface_cb = std::move(cb);
         ready = g_video_window != nullptr;
+        gen = g_surface_gen;
+        if (ready) copy = g_surface_cb;
     }
-    if (ready) {
-        std::function<void(bool)> copy;
-        {
-            std::lock_guard<std::mutex> lock(g_surface_mutex);
-            copy = g_surface_cb;
-        }
-        if (copy) copy(true);
-    }
+    if (ready && copy) copy(true, gen);
 }
 
 void set_video_rect(int x, int y, int w, int h) {
@@ -248,16 +250,29 @@ Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface(J
                                                                                jobject surface) {
     ANativeWindow *next = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     ANativeWindow *prev = nullptr;
-    std::function<void(bool)> cb;
+    uint64_t gen = 0;
+    bool changed = false;
+    std::function<void(bool, uint64_t)> cb;
     {
         std::lock_guard<std::mutex> lock(xs::android::jni::g_surface_mutex);
         prev = xs::android::jni::g_video_window;
-        xs::android::jni::g_video_window = next;
+        if (next != prev) {
+            ++xs::android::jni::g_surface_gen;
+            xs::android::jni::g_video_window = next;
+            changed = true;
+        }
+        gen = xs::android::jni::g_surface_gen;
         cb = xs::android::jni::g_surface_cb;
     }
-    if (prev) ANativeWindow_release(prev);
-    LOGI("video", "Android video surface %s", next ? "ready" : "destroyed");
-    if (cb) cb(next != nullptr);
+    // When next == prev, prev holds the existing reference and next is the extra ref acquired above.
+    if (changed) {
+        if (prev) ANativeWindow_release(prev);
+        LOGI("video", "Android video surface %s (gen=%llu)", next ? "ready" : "destroyed",
+             static_cast<unsigned long long>(gen));
+    } else if (next) {
+        ANativeWindow_release(next);
+    }
+    if (cb) cb(next != nullptr, gen);
 }
 
 #endif  // defined(__ANDROID__)

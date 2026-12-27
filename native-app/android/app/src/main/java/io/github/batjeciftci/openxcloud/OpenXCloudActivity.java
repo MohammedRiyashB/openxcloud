@@ -174,10 +174,15 @@ public class OpenXCloudActivity extends SDLActivity {
         if (!needsCopy) return;
 
         AssetManager am = getAssets();
+        boolean allOk = true;
         for (String rel : assets) {
-            copyAsset(am, rel, new File(filesDir, rel));
+            if (!copyAsset(am, rel, new File(filesDir, rel))) {
+                allOk = false;
+            }
         }
-        writeStamp(stampFile, stamp);
+        if (allOk) {
+            writeStamp(stampFile, stamp);
+        }
     }
 
     private static boolean stampMatches(File stampFile, String expected) {
@@ -201,10 +206,11 @@ public class OpenXCloudActivity extends SDLActivity {
         }
     }
 
-    private static void copyAsset(AssetManager am, String assetPath, File dst) {
+    private static boolean copyAsset(AssetManager am, String assetPath, File dst) {
         File parent = dst.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
+        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
+            Log.w(TAG, "Unable to create directory for asset " + assetPath);
+            return false;
         }
         File tmp = new File(dst.getPath() + ".tmp");
         try (InputStream in = am.open(assetPath);
@@ -217,11 +223,17 @@ public class OpenXCloudActivity extends SDLActivity {
             out.getFD().sync();
             if (!tmp.renameTo(dst)) {
                 dst.delete();
-                tmp.renameTo(dst);
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete();
+                    Log.w(TAG, "Unable to install extracted asset " + assetPath);
+                    return false;
+                }
             }
+            return true;
         } catch (IOException e) {
             tmp.delete();
             Log.w(TAG, "Unable to extract asset " + assetPath + ": " + e.getMessage());
+            return false;
         }
     }
 

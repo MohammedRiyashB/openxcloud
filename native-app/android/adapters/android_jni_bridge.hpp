@@ -1,6 +1,7 @@
 // Thread-safe JNI bridge to OpenXCloudActivity and video ANativeWindow lifecycle.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -15,10 +16,11 @@ bool init();
 
 #if defined(__ANDROID__)
 // Returns an acquired ANativeWindow* (caller must call ANativeWindow_release), or nullptr.
-ANativeWindow *acquire_video_window();
+// When non-null, generation_out receives the monotonic surface generation token.
+ANativeWindow *acquire_video_window(uint64_t *generation_out = nullptr);
 #endif
 
-void set_video_surface_callback(std::function<void(bool ready)> cb);
+void set_video_surface_callback(std::function<void(bool ready, uint64_t generation)> cb);
 void set_video_rect(int x, int y, int w, int h);
 
 std::string get_files_dir();

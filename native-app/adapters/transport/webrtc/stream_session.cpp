@@ -156,11 +156,13 @@ void Stream::post_late_ice_candidates(int64_t now_ms) {
 }
 
 GssvCloudHeaders Stream::gssv_headers(bool play_request) {
-    const std::string token = home_mode_ ? auth_.xhome_credential().token : auth_.cloud_credential().token;
     if (!home_mode_) {
-        return make_gssv_cloud_api_headers(token, options_.os_name, options_.width, options_.height,
-                                           options_.modern_web_profile, play_request);
+        const ports::CloudCredential credential = auth_.cloud_credential();
+        return make_gssv_cloud_api_headers(credential.token, options_.os_name, options_.width,
+                                           options_.height, options_.modern_web_profile, play_request,
+                                           credential.prefer_system_tls);
     }
+    const std::string token = auth_.xhome_credential().token;
     GssvCloudHeaders out;
     out.headers = make_api_headers(token, options_.os_name, options_.width, options_.height,
                                    options_.modern_web_profile);
@@ -295,23 +297,24 @@ void Stream::start_console(const std::string &server_id) {
 void Stream::start(const std::string &title_id) {
     check_cancel();
     home_mode_ = false;
-    base_ = trim_trailing_slashes(auth_.cloud_credential().base_uri);
+    const ports::CloudCredential credential = auth_.cloud_credential();
+    base_ = trim_trailing_slashes(credential.base_uri);
     status("Starting cloud session");
     json body = make_play_body(title_id, options_.os_name, options_.locale, options_.tz_offset_minutes,
-                               options_.modern_web_profile);
+                               options_.modern_web_profile, credential.prefer_system_tls);
     Response r = api("POST", endpoints::kCloudPlay, body);
     check_cancel();
     if (!r.ok() && options_.modern_web_profile && r.status >= 400 && r.status < 500) {
         LOGW("stream", "Cloud /play rejected 1440p profile (HTTP %ld); retrying with 1080p", r.status);
         fallback_to_1080p();
         body = make_play_body(title_id, options_.os_name, options_.locale, options_.tz_offset_minutes,
-                              options_.modern_web_profile);
+                              options_.modern_web_profile, credential.prefer_system_tls);
         r = api("POST", endpoints::kCloudPlay, body);
         check_cancel();
     }
     if (!r.ok()) {
-        throw std::runtime_error("Cloud session start failed (" + std::to_string(r.status) + "): " +
-                                 (r.error.empty() ? r.body.substr(0, 300) : r.error));
+        const std::string raw = r.error.empty() ? r.body : r.error;
+        throw std::runtime_error(describe_cloud_failure(r.status, r.json_body(), raw));
     }
     json res = r.json_body();
     session_path_ = parse_session_path(res);

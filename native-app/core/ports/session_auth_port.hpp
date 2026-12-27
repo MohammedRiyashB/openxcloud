@@ -15,6 +15,8 @@ struct CloudCredential {
     std::string base_uri;
     std::string region;
     double expires = 0;
+    // True when the credential targets a cloud endpoint that requires the platform system TLS stack.
+    bool prefer_system_tls = false;
 };
 
 struct XhomeCredential {

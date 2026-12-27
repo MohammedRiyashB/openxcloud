@@ -35,6 +35,8 @@ void apply_display_catalog_metadata(const nlohmann::json &product, Game &game);
 std::string format_wait_time(const nlohmann::json &body);
 std::string queue_detail(const nlohmann::json &state);
 std::string describe_session_failure(const nlohmann::json &state, const std::string &raw);
+// Cloud /play HTTP failure -> user-facing text (DeviceTypeNotAllowed gets an explicit explanation).
+std::string describe_cloud_failure(long http_status, const nlohmann::json &body, const std::string &raw);
 std::string describe_console_disconnect(const std::string &raw);
 
 // Xbox auth (XSTS) failure classification. Wire XErr values and HTTP/transport errors map to
@@ -53,11 +55,12 @@ bool is_cloud_offering_denied(long http_status, const std::string &body);
 // Microsoft web identity (CloudNow xbox-web-www-29.19.17-sdk-10.6.57) for 1440p; default
 // arguments keep the existing web profile byte-for-byte unchanged.
 nlohmann::json make_device_info(const std::string &os_name, int width, int height, bool modern_web = false);
-// Cloud /play settings.osName: "tizen" while Samsung TV identity is active, matching the
+// Cloud /play settings.osName: "tizen" while Samsung cloud mode is active, matching the
 // official Samsung web client regardless of the selected stream profile. Console play unchanged.
-std::string cloud_play_os_name(const std::string &os_name);
+std::string cloud_play_os_name(const std::string &os_name, bool samsung_cloud_active = true);
 nlohmann::json make_play_body(const std::string &game_id, const std::string &os_name, const std::string &locale,
-                              int tz_offset_minutes, bool modern_web = false);
+                              int tz_offset_minutes, bool modern_web = false,
+                              bool samsung_cloud_active = true);
 const char *modern_web_user_agent();
 std::string make_modern_client_session_id();
 std::string make_user_requested_resolution_update_message(const std::string &resolution_alias);
@@ -65,6 +68,9 @@ std::string make_user_requested_resolution_update_message(const std::string &res
 // Samsung TV web client identity (official play.xbox.com auth service minimum native app
 // version). Activated only on a real Samsung Tizen TV runtime; inactive elsewhere.
 inline constexpr const char *kSamsungTvNativeAppVersion = "4.55.962";
+inline constexpr const char *kSamsungTvUserAgent =
+    "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "85.0.4183.93/6.5 TV Safari/537.36";
 struct SamsungTvIdentity {
     bool active = false;
     std::string duid;  // empty when webapis.productinfo.getDuid() is unavailable
@@ -83,13 +89,14 @@ struct GssvCloudHeaders {
         if (prefer_system_tls) options.fallback_headers = native_headers;
     }
 };
-// Cloud offering /v2/login/user headers: Samsung nativeAppVersion plus dev.hw.id when the
-// TV DUID is available, for Samsung/Tizen WebView requests.
+// Cloud offering /v2/login/user headers: Samsung nativeAppVersion for Samsung/Tizen WebView requests.
 GssvCloudHeaders make_gssv_cloud_login_headers();
-// GSSV cloud baseUri/session headers. On active Samsung Tizen mode dev.os.name is "tizen"
-// and play_request adds dev.hw.id when the TV DUID is available.
+// GSSV cloud baseUri/session headers. Samsung Tizen device info and system TLS are used only
+// when Samsung identity is active and the credential's Samsung CSE probe is verified; play_request
+// adds dev.hw.id when the TV DUID is available.
 GssvCloudHeaders make_gssv_cloud_api_headers(const std::string &bearer_token, const std::string &os_name,
-                                             int width, int height, bool modern_web, bool play_request);
+                                             int width, int height, bool modern_web, bool play_request,
+                                             bool samsung_cloud_active);
 
 // H.264 Annex B access-unit inspection: IDR must be NAL type 5 (SPS type 7 alone is not a
 // keyframe); SPS parsing reports coded dimensions when present.

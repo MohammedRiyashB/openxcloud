@@ -128,10 +128,12 @@ inline bool should_prefer_tizen_webview(bool prefer_system_tls, bool real_tizen_
 }
 
 // After a WebView transport failure, retry native curl with non-Samsung fallback headers only
-// when native sockets exist and the failure is not cancellation or the 16 MiB response cap.
+// when native sockets exist, the caller allows native fallback, and the failure is not
+// cancellation or the 16 MiB response cap.
 inline bool should_fallback_tizen_webview_to_native_curl(long status, std::string_view error,
-                                                         bool native_sockets, bool cancelled) {
-    if (status != 0 || cancelled || !native_sockets) return false;
+                                                         bool native_sockets, bool cancelled,
+                                                         bool allow_native_fallback) {
+    if (!allow_native_fallback || status != 0 || cancelled || !native_sockets) return false;
     if (ascii_iequals(error, "cancelled")) return false;
     return error.find("exceeds 16 MiB limit") == std::string_view::npos;
 }

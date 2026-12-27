@@ -594,14 +594,15 @@ static void test_http_policy() {
     CHECK(!should_prefer_tizen_webview(true, false));
     CHECK(!should_prefer_tizen_webview(false, true));
     CHECK(!should_prefer_tizen_webview(false, false));
-    CHECK(should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", true, false));
-    CHECK(should_fallback_tizen_webview_to_native_curl(0, "timeout", true, false));
-    CHECK(!should_fallback_tizen_webview_to_native_curl(403, "Forbidden", true, false));
-    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, true));
-    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, false));
-    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", false, false));
+    CHECK(should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", true, false, true));
+    CHECK(should_fallback_tizen_webview_to_native_curl(0, "timeout", true, false, true));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(403, "Forbidden", true, false, true));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, true, true));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "cancelled", true, false, true));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", false, false, true));
+    CHECK(!should_fallback_tizen_webview_to_native_curl(0, "Failed to fetch", true, false, false));
     CHECK(!should_fallback_tizen_webview_to_native_curl(
-        0, "HTTP response body exceeds 16 MiB limit", true, false));
+        0, "HTTP response body exceeds 16 MiB limit", true, false, true));
     CHECK(should_retry_tizen_tv_fetch(0, "Failed to fetch", false, true, false));
     CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", true, true, false));
     CHECK(!should_retry_tizen_tv_fetch(0, "Failed to fetch", false, false, false));

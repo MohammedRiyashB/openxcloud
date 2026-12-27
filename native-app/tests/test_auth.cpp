@@ -82,12 +82,23 @@ struct FakeHttp {
         Headers headers;
         http::RequestOptions options;
     };
+    struct CloudProbeCall {
+        std::string url;
+        Headers headers;
+        http::RequestOptions options;
+    };
     std::vector<CloudLoginCall> cloud_login_calls;
+    std::vector<CloudProbeCall> cloud_probe_calls;
     Headers last_cloud_login_headers;
     http::RequestOptions last_cloud_login_options;
     // Nonzero status makes that login variant fail; Samsung variants carry X-MS-Device-Info.
     long cloud_login_samsung_failure_status = 0;
     long cloud_login_generic_failure_status = 0;
+    // Samsung CSE probe target/result for Samsung identity logins.
+    bool samsung_login_returns_cse = false;
+    std::string samsung_cse_base_uri = "https://weu.core.gssv-play-prod.xboxlive.com";
+    long samsung_cse_probe_status = 404;
+    std::string samsung_cse_probe_error = "Failed to fetch";
     // Optional hook invoked during handle() to simulate blocking network I/O on a worker thread.
     std::function<void(const std::string &url)> on_request;
 
@@ -149,9 +160,20 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                 r.body = R"({"code":"OfferingAccessDenied"})";
                 return r;
             }
+            const std::string base_uri =
+                (headers.count("X-MS-Device-Info") && samsung_login_returns_cse)
+                    ? samsung_cse_base_uri
+                    : std::string("https://weu.core.gssv-play-prod.xboxlive.com");
             return ok(R"({"gsToken":"cloud-gs","durationInSeconds":)" + cloud_duration +
-                      R"(,"offeringSettings":{"regions":[
-                          {"name":"weu","baseUri":"https://weu.core.gssv-play-prod.xboxlive.com","isDefault":true}]}})");
+                      R"(,"offeringSettings":{"regions":[{"name":"weu","baseUri":")" +
+                      base_uri + R"(","isDefault":true}]}})");
+        }
+        if (url.find("/v2/titles?mr=1") != std::string::npos) {
+            Response r;
+            r.status = samsung_cse_probe_status;
+            if (r.status == 0) r.error = samsung_cse_probe_error;
+            else r.body = "{}";
+            return r;
         }
         if (url == "https://xhome.gssv-play-prod.xboxlive.com/v2/login/user") {
             return ok(R"({"gsToken":"xhome-gs","durationInSeconds":)" + xhome_duration +
@@ -179,6 +201,10 @@ const std::string *header_value(const Headers &headers, const char *name) {
 bool cloud_login_url(const std::string &url) {
     return url == "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user" ||
            url == "https://xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user";
+}
+
+bool cloud_cse_probe_url(const std::string &url) {
+    return url.find("/v2/titles?mr=1") != std::string::npos;
 }
 
 bool has_forwarded_header() {
@@ -218,6 +244,8 @@ Response request(const std::string &method, const std::string &url, const Header
         g_http.last_cloud_login_headers = headers;
         g_http.last_cloud_login_options = options;
         g_http.cloud_login_calls.push_back({url, headers, options});
+    } else if (cloud_cse_probe_url(url)) {
+        g_http.cloud_probe_calls.push_back({url, headers, options});
     }
     return g_http.handle(method, url, headers, body);
 }
@@ -438,7 +466,8 @@ static void test_samsung_cloud_login_headers_and_transport() {
         CHECK(g_http.last_cloud_login_options.prefer_system_tls);
         const json info = json::parse(g_http.last_cloud_login_headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
-        CHECK_EQ(info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-SECRET-9876"));
+        CHECK(!info.contains("dev"));
+        CHECK_EQ(info.size(), size_t{1});
         const auto &fb = g_http.last_cloud_login_options.fallback_headers;
         CHECK(fb.count("X-MS-Device-Info") == 0);
         CHECK(fb.count("Content-Type") == 1);
@@ -483,7 +512,8 @@ static void test_samsung_cloud_login_http_error_fallback() {
             if (call.headers.count("X-MS-Device-Info")) {
                 CHECK(call.options.prefer_system_tls);
                 const json info = json::parse(call.headers.at("X-MS-Device-Info"), nullptr, false);
-                CHECK_EQ(info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-SECRET-9876"));
+                CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
+                CHECK(!info.contains("dev"));
                 continue;
             }
             CHECK(!call.options.prefer_system_tls);
@@ -569,6 +599,9 @@ static void test_samsung_region_bypass_headers() {
             if (cloud_login_url(req.url)) {
                 saw_cloud = true;
                 CHECK(ff != nullptr && *ff == us_ip);
+                CHECK_EQ(req.headers.count("X-MS-Device-Info"), size_t{1});
+            } else if (cloud_cse_probe_url(req.url)) {
+                CHECK(ff == nullptr);
                 CHECK_EQ(req.headers.count("X-MS-Device-Info"), size_t{1});
             } else {
                 CHECK(ff == nullptr);
@@ -660,6 +693,146 @@ static void test_samsung_region_bypass_headers() {
             CHECK(header_value(call.options.fallback_headers, "X-Forwarded-For") == nullptr);
             CHECK_EQ(call.options.fallback_headers.count("X-MS-Device-Info"), size_t{0});
         }
+    }
+    set_samsung_tv_identity(false, "");
+}
+
+static void test_samsung_cse_probe_and_clean_fallback() {
+    const std::string samsung_base = "https://samsung-cse.core.gssv-play-prod.xboxlive.com";
+    const std::string clean_base = "https://weu.core.gssv-play-prod.xboxlive.com";
+
+    // A real HTTP response (including 404) from the Samsung CSE host keeps the Samsung baseUri
+    // and marks the credential as verified for system TLS.
+    for (long probe_status : {200L, 404L}) {
+        set_samsung_tv_identity(true, "DUID-PROBE-1");
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = samsung_base;
+        g_http.samsung_cse_probe_status = probe_status;
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(auth.cloud_available());
+        CHECK_EQ(auth.cloud().base_uri, samsung_base);
+        CHECK(auth.cloud().prefer_system_tls);
+        CHECK(storage.files["tokens.json"].find("\"prefer_system_tls\": true") != std::string::npos);
+        CHECK_EQ(g_http.cloud_probe_calls.size(), size_t{2});
+        for (const auto &probe : g_http.cloud_probe_calls) {
+            CHECK_EQ(probe.url, samsung_base + "/v2/titles?mr=1");
+            CHECK(probe.options.prefer_system_tls);
+            CHECK(!probe.options.allow_native_fallback);
+            CHECK_EQ(probe.options.timeout_ms, 8000L);
+            CHECK_EQ(probe.options.connect_timeout_ms, 5000L);
+            CHECK_EQ(probe.headers.count("X-MS-Device-Info"), size_t{1});
+            const json info = json::parse(probe.headers.at("X-MS-Device-Info"), nullptr, false);
+            CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
+            CHECK_EQ(info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+            CHECK_EQ(info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
+        }
+        XboxAuthClient client(auth);
+        const auto creds = client.cloud_credentials();
+        CHECK_EQ(creds.size(), size_t{2});
+        for (const auto &cred : creds) {
+            CHECK_EQ(cred.base_uri, samsung_base);
+            CHECK(cred.prefer_system_tls);
+        }
+    }
+
+    // Transport failure (0) or mTLS edge denial (401/403) retries the offering login once with
+    // clean headers, preserving the region bypass, and exposes clean credentials.
+    for (long probe_status : {0L, 401L, 403L}) {
+        set_samsung_tv_identity(true, "DUID-PROBE-2");
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = samsung_base;
+        g_http.samsung_cse_probe_status = probe_status;
+        g_http.samsung_cse_probe_error = "Failed to fetch";
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        auth.set_region_bypass("us");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(auth.cloud_available());
+        CHECK_EQ(auth.cloud().base_uri, clean_base);
+        CHECK(!auth.cloud().prefer_system_tls);
+        CHECK(storage.files["tokens.json"].find("\"prefer_system_tls\": false") != std::string::npos);
+        CHECK_EQ(g_http.cloud_probe_calls.size(), size_t{2});
+        for (const auto &probe : g_http.cloud_probe_calls) {
+            CHECK(probe.options.prefer_system_tls);
+            CHECK(!probe.options.allow_native_fallback);
+        }
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{4});
+        for (const auto &call : g_http.cloud_login_calls) {
+            const std::string *ff = header_value(call.headers, "X-Forwarded-For");
+            CHECK(ff != nullptr && *ff == "143.244.47.65");
+            if (call.headers.count("X-MS-Device-Info")) {
+                CHECK(call.options.prefer_system_tls);
+            } else {
+                CHECK(!call.options.prefer_system_tls);
+                CHECK(call.options.fallback_headers.empty());
+            }
+        }
+        XboxAuthClient client(auth);
+        const auto creds = client.cloud_credentials();
+        CHECK_EQ(creds.size(), size_t{2});
+        for (const auto &cred : creds) {
+            CHECK_EQ(cred.base_uri, clean_base);
+            CHECK(!cred.prefer_system_tls);
+        }
+
+        // Sign-out clears the fallback state and persisted credentials.
+        auth.sign_out();
+        CHECK(!auth.has_refresh_token());
+        CHECK(!auth.cloud_available());
+        CHECK(storage.files.find("tokens.json") == storage.files.end());
+
+        // A fresh sign-in re-runs the probe and can verify Samsung system TLS again.
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = samsung_base;
+        g_http.samsung_cse_probe_status = 200;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(auth.cloud().base_uri, samsung_base);
+        CHECK(auth.cloud().prefer_system_tls);
+    }
+
+    // Account switch does not leak the previous account's verified Samsung state.
+    set_samsung_tv_identity(true, "DUID-PROBE-3");
+    {
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = samsung_base;
+        g_http.samsung_cse_probe_status = 200;
+        fake::StoragePort root;
+        storage::ScopedStoragePort scoped(root, "alice");
+        Auth auth(scoped, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK(auth.cloud().prefer_system_tls);
+
+        scoped.set_account_id("bob");
+        auth.reload();
+        CHECK(!auth.has_refresh_token());
+        CHECK(!auth.cloud_available());
+
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = samsung_base;
+        g_http.samsung_cse_probe_status = 403;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(auth.cloud().base_uri, clean_base);
+        CHECK(!auth.cloud().prefer_system_tls);
+
+        scoped.set_account_id("alice");
+        auth.reload();
+        CHECK(auth.cloud_available());
+        CHECK_EQ(auth.cloud().base_uri, samsung_base);
+        CHECK(auth.cloud().prefer_system_tls);
     }
     set_samsung_tv_identity(false, "");
 }
@@ -1308,6 +1481,7 @@ int main() {
     test_samsung_cloud_login_headers_and_transport();
     test_samsung_cloud_login_http_error_fallback();
     test_samsung_region_bypass_headers();
+    test_samsung_cse_probe_and_clean_fallback();
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     test_auth_reload_switches_scoped_accounts();

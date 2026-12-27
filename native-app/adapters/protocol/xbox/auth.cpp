@@ -156,6 +156,76 @@ int json_seconds_int(const json &j, const char *key, int fallback, int min_value
                                        static_cast<double>(max_value)));
 }
 
+bool parse_offering_login_response(const Response &h, const std::string &offering,
+                                   const std::string &preferred_region,
+                                   std::vector<std::string> &regions_out, CloudToken &out,
+                                   std::string &err) {
+    const json body = h.json_body();
+    if (!body.is_object()) {
+        err = offering + " login: response is not JSON";
+        return false;
+    }
+    const std::string gs = json_string(body, "gsToken");
+    const json *regions = nullptr;
+    if (auto settings = body.find("offeringSettings");
+        settings != body.end() && settings->is_object()) {
+        if (auto list = settings->find("regions"); list != settings->end() && list->is_array())
+            regions = &*list;
+    }
+    std::string base, region;
+    if (regions) {
+        std::string pref_base, pref_name;
+        for (const auto &r : *regions) {
+            if (!r.is_object()) continue;
+            const std::string bu = json_string(r, "baseUri");
+            if (bu.empty()) continue;
+            const std::string name = json_string(r, "name");
+            if (!name.empty() &&
+                std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
+                regions_out.push_back(name);
+            if (!preferred_region.empty() && name == preferred_region) {
+                pref_base = bu;
+                pref_name = name;
+            }
+            if (region.empty() || json_bool(r, "isDefault")) {
+                base = bu;
+                region = name;
+                if (json_bool(r, "isDefault")) break;
+            }
+        }
+        // The default loop may break early; finish collecting region names for the picker.
+        for (const auto &r : *regions) {
+            if (!r.is_object()) continue;
+            const std::string name = json_string(r, "name");
+            if (!name.empty() &&
+                std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
+                regions_out.push_back(name);
+        }
+        if (!pref_base.empty()) {
+            base = pref_base;
+            region = pref_name;
+            LOGI("auth", "Preferred xCloud region %s selected", region.c_str());
+        }
+    }
+    if (gs.empty() || base.empty()) {
+        err = offering + " login: missing gsToken or region baseUri";
+        return false;
+    }
+    out.offering = offering;
+    out.gs_token = gs;
+    out.base_uri = trim_slash(base);
+    out.region = region;
+    out.expires = now() + json_seconds(body, "durationInSeconds", 0);
+    out.prefer_system_tls = false;
+    return true;
+}
+
+// A real HTTP response from the Samsung CSE host proves TLS/mTLS reached the service; 0 is a
+// transport failure and 401/403 are mTLS edge denials.
+bool samsung_cse_probe_reachable(long status) {
+    return status >= 200 && status < 500 && status != 401 && status != 403;
+}
+
 }  // namespace
 
 Auth::Auth(ports::StoragePort &storage, std::string token_key)
@@ -186,6 +256,7 @@ void Auth::load_locked() {
                 if (!t.is_object()) continue;
                 CloudToken ct{json_string(t, "offering"), json_string(t, "gsToken"), json_string(t, "baseUri"),
                               json_string(t, "region"), json_seconds(t, "expires")};
+                ct.prefer_system_tls = json_bool(t, "prefer_system_tls");
                 if (!ct.gs_token.empty()) cloud_.push_back(std::move(ct));
             }
         }
@@ -211,8 +282,12 @@ void Auth::load_locked() {
 void Auth::save_locked() {
     json j = {{"msa", {{"refresh_token", refresh_token_}}}, {"cloud", {{"tokens", json::array()}}}};
     for (const auto &c : cloud_) {
-        j["cloud"]["tokens"].push_back({{"offering", c.offering}, {"gsToken", c.gs_token},
-                                        {"baseUri", c.base_uri}, {"region", c.region}, {"expires", c.expires}});
+        j["cloud"]["tokens"].push_back({{"offering", c.offering},
+                                        {"gsToken", c.gs_token},
+                                        {"baseUri", c.base_uri},
+                                        {"region", c.region},
+                                        {"expires", c.expires},
+                                        {"prefer_system_tls", c.prefer_system_tls}});
     }
     if (!xhome_.gs_token.empty()) {
         j["xhome"] = {{"gsToken", xhome_.gs_token}, {"baseUri", xhome_.base_uri},
@@ -606,13 +681,15 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     gh.apply(options);
     const json payload = {{"token", xsts_token}, {"offeringId", offering}};
     Response h = http::post_json(url, payload, gh.headers, options);
-    if (h.status >= 400 && gh.prefer_system_tls) {
+    bool samsung_attempt = gh.prefer_system_tls;
+    if (h.status >= 400 && samsung_attempt) {
         // Samsung identity headers rejected: retry once with the clean generic login headers
         // over native TLS. Keep the bypass header and the original Samsung response on failure.
         const http::RequestOptions clean_options;
         Response clean = http::post_json(url, payload, gh.native_headers, clean_options);
         if (clean.ok()) {
             h = std::move(clean);
+            samsung_attempt = false;
         } else {
             LOGW("auth", "%s Samsung login HTTP %ld; clean retry HTTP %ld", offering.c_str(), h.status,
                  clean.status);
@@ -625,63 +702,50 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
         LOGW("auth", "%s", err.c_str());
         return false;
     }
-    const json body = h.json_body();
-    if (!body.is_object()) {
-        err = offering + " login: response is not JSON";
+    CloudToken token;
+    if (!parse_offering_login_response(h, offering, preferred_region, regions_out, token, err)) {
+        LOGW("auth", "%s", err.c_str());
         return false;
     }
-    const std::string gs = json_string(body, "gsToken");
-    const json *regions = nullptr;
-    if (auto settings = body.find("offeringSettings");
-        settings != body.end() && settings->is_object()) {
-        if (auto list = settings->find("regions"); list != settings->end() && list->is_array())
-            regions = &*list;
-    }
-    std::string base, region;
-    if (regions) {
-        std::string pref_base, pref_name;
-        for (const auto &r : *regions) {
-            if (!r.is_object()) continue;
-            const std::string bu = json_string(r, "baseUri");
-            if (bu.empty()) continue;
-            const std::string name = json_string(r, "name");
-            if (!name.empty() &&
-                std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
-                regions_out.push_back(name);
-            if (!preferred_region.empty() && name == preferred_region) {
-                pref_base = bu;
-                pref_name = name;
+    if (samsung_attempt) {
+        GssvCloudHeaders probe_headers = make_gssv_cloud_api_headers(
+            token.gs_token, "tizen", 1920, 1080, false, false, true);
+        http::RequestOptions probe_options;
+        probe_options.timeout_ms = 8000;
+        probe_options.connect_timeout_ms = 5000;
+        probe_headers.apply(probe_options);
+        probe_options.prefer_system_tls = true;
+        probe_options.allow_native_fallback = false;
+        Response probe =
+            http::get(token.base_uri + "/v2/titles?mr=1", probe_headers.headers, probe_options);
+        if (samsung_cse_probe_reachable(probe.status)) {
+            token.prefer_system_tls = true;
+            LOGI("auth", "%s Samsung CSE verified over system TLS (HTTP %ld)", offering.c_str(), probe.status);
+        } else {
+            LOGW("auth", "%s Samsung CSE unavailable over system TLS (HTTP %ld); retrying clean GSSV login",
+                 offering.c_str(), probe.status);
+            const http::RequestOptions clean_options;
+            Response clean = http::post_json(url, payload, gh.native_headers, clean_options);
+            if (!clean.ok()) {
+                denied = is_cloud_offering_denied(clean.status, clean.body);
+                err = offering + " login fallback failed (" + std::to_string(clean.status) + "): " +
+                      (clean.error.empty() ? clean.body.substr(0, 200) : clean.error);
+                LOGW("auth", "%s", err.c_str());
+                return false;
             }
-            if (region.empty() || json_bool(r, "isDefault")) {
-                base = bu;
-                region = name;
-                if (json_bool(r, "isDefault")) break;
+            CloudToken clean_token;
+            if (!parse_offering_login_response(clean, offering, preferred_region, regions_out, clean_token,
+                                               err)) {
+                LOGW("auth", "%s", err.c_str());
+                return false;
             }
-        }
-        // The default loop may break early; finish collecting region names for the picker.
-        for (const auto &r : *regions) {
-            if (!r.is_object()) continue;
-            const std::string name = json_string(r, "name");
-            if (!name.empty() &&
-                std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
-                regions_out.push_back(name);
-        }
-        if (!pref_base.empty()) {
-            base = pref_base;
-            region = pref_name;
-            LOGI("auth", "Preferred xCloud region %s selected", region.c_str());
+            clean_token.prefer_system_tls = false;
+            token = std::move(clean_token);
+            LOGI("auth", "%s adopted clean GSSV login after Samsung CSE probe failure", offering.c_str());
         }
     }
-    if (gs.empty() || base.empty()) {
-        err = offering + " login: missing gsToken or region baseUri";
-        return false;
-    }
-    out.offering = offering;
-    out.gs_token = gs;
-    out.base_uri = trim_slash(base);
-    out.region = region;
-    out.expires = now() + json_seconds(body, "durationInSeconds", 0);
-    LOGI("auth", "xCloud offering %s region %s (%s)", offering.c_str(), region.c_str(), out.base_uri.c_str());
+    out = std::move(token);
+    LOGI("auth", "xCloud offering %s region %s (%s)", offering.c_str(), out.region.c_str(), out.base_uri.c_str());
     return true;
 }
 
@@ -1175,14 +1239,16 @@ CatalogOffering offering_for(const std::string &wire) {
 std::vector<ports::CloudCredential> XboxAuthClient::cloud_credentials() {
     std::vector<ports::CloudCredential> out;
     for (const auto &token : auth_.cloud_tokens()) {
-        out.push_back({offering_for(token.offering), token.gs_token, token.base_uri, token.region, token.expires});
+        out.push_back({offering_for(token.offering), token.gs_token, token.base_uri, token.region, token.expires,
+                       token.prefer_system_tls});
     }
     return out;
 }
 
 ports::CloudCredential XboxAuthClient::cloud_credential() {
     const CloudToken &token = auth_.cloud();
-    return {offering_for(token.offering), token.gs_token, token.base_uri, token.region, token.expires};
+    return {offering_for(token.offering), token.gs_token, token.base_uri, token.region, token.expires,
+            token.prefer_system_tls};
 }
 
 ports::XhomeCredential XboxAuthClient::xhome_credential() {

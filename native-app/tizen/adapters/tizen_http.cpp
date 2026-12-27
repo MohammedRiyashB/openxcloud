@@ -258,7 +258,8 @@ void abort_in_js(uint32_t request_id) {
 }
 
 void start_in_js(uint32_t request_id, const std::string &method, const std::string &url,
-                 const std::string &headers_json, const std::string &body, long timeout_ms) {
+                 const std::string &headers_json, const std::string &body, long timeout_ms,
+                 bool include_credentials) {
     char *method_p = dup_cstr(method);
     char *url_p = dup_cstr(url);
     char *headers_p = dup_cstr(headers_json);
@@ -296,6 +297,7 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
         var bPtr = $4;
         var bLen = $5 | 0;
         var tMs = $6 | 0;
+        var withCredentials = ($7 | 0) !== 0;
         var methodStr = "";
         var urlStr = "";
         var headersStr = "{}";
@@ -369,11 +371,11 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
             return;
         }
         try {
-            window.xcFetchBridge(reqId, methodStr, urlStr, headersStr, bodyCopy, tMs, complete);
+            window.xcFetchBridge(reqId, methodStr, urlStr, headersStr, bodyCopy, tMs, complete, withCredentials);
         } catch (e) {
             complete(0, null, e && e.message ? e.message : String(e), "none");
         }
-    }, request_id, method_p, url_p, headers_p, body_p, body_len, timeout_i);
+    }, request_id, method_p, url_p, headers_p, body_p, body_len, timeout_i, include_credentials ? 1 : 0);
 }
 
 // Runs the JS fetch bridge on the browser main thread. Debug proxy requests keep full
@@ -416,7 +418,8 @@ Response fetch_bridge_request(const std::string &method, const std::string &url,
     }
 
     const long timeout_ms = options.timeout_ms > 0 ? options.timeout_ms : 30000L;
-    start_in_js(id, method, url, headers_json, body, timeout_ms);
+    const bool include_credentials = options.prefer_system_tls && direct_tizen_fetch;
+    start_in_js(id, method, url, headers_json, body, timeout_ms, include_credentials);
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     std::unique_lock<std::mutex> lock(entry->mutex);
@@ -494,8 +497,8 @@ Response request(const std::string &method, const std::string &url, const Header
             return web;
         }
         const std::string fetch_via = via.empty() ? std::string("fetch") : via;
-        if (tizen::should_fallback_tizen_webview_to_native_curl(web.status, web.error, native_sockets,
-                                                                cancelled)) {
+        if (tizen::should_fallback_tizen_webview_to_native_curl(
+                web.status, web.error, native_sockets, cancelled, options.allow_native_fallback)) {
             bool overflow = false;
             Response native = native_curl_request(method, url, options.fallback_headers, body, options,
                                                    &overflow);

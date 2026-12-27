@@ -132,6 +132,132 @@ std::string join_limited(const std::vector<std::string> &items, size_t max_items
     return out;
 }
 
+namespace {
+
+constexpr uint32_t kConsoleLanHostPriorityBase = 2130706431u;
+constexpr uint32_t kConsolePublicHostPriorityBase = 2122260223u;
+constexpr uint32_t kConsolePriorityStep = 1000u;
+constexpr uint32_t kTeredoDecodedPrimaryPriority = 1850000000u;
+constexpr uint32_t kTeredoDecodedSecondaryPriority = 1849000000u;
+constexpr uint32_t kDemotedTeredoIpv6Priority = 1000000u;
+
+bool is_rfc1918_ipv4(const in_addr &addr) {
+    const uint32_t ip = ntohl(addr.s_addr);
+    return (ip & 0xFF000000u) == 0x0A000000u || (ip & 0xFFF00000u) == 0xAC100000u ||
+           (ip & 0xFFFF0000u) == 0xC0A80000u;
+}
+
+bool is_ula_ipv6(const in6_addr &addr) {
+    return (addr.s6_addr[0] & 0xFEu) == 0xFCu;
+}
+
+bool is_teredo_ipv6_addr(const in6_addr &addr) {
+    const uint8_t *b = addr.s6_addr;
+    return b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00;
+}
+
+bool parse_decimal_u32_exact(const std::string &s, uint32_t &out) {
+    if (s.empty()) return false;
+    uint64_t value = 0;
+    for (char c : s) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        const unsigned digit = static_cast<unsigned>(c - '0');
+        if (value > (0xFFFFFFFFull - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    out = static_cast<uint32_t>(value);
+    return true;
+}
+
+struct ParsedCandidateInfo {
+    bool valid = false;
+    uint32_t priority = 0;
+    std::string canonical_key;
+    std::string type;
+    bool is_ipv4 = false;
+    bool is_ipv6 = false;
+    bool is_private_lan = false;
+    bool is_teredo = false;
+};
+
+ParsedCandidateInfo parse_candidate_info(const std::string &cand) {
+    ParsedCandidateInfo info;
+    if (cand.empty() || cand.find('\0') != std::string::npos) return info;
+    std::istringstream iss(cand);
+    std::vector<std::string> parts;
+    for (std::string tok; iss >> tok;) parts.push_back(std::move(tok));
+    if (parts.size() < 6) return info;
+    if (!parse_decimal_u32_exact(parts[3], info.priority)) return info;
+
+    const std::string &ip = parts[4];
+    const std::string &port = parts[5];
+    in_addr v4{};
+    in6_addr v6{};
+    if (inet_pton(AF_INET, ip.c_str(), &v4) == 1) {
+        char norm[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &v4, norm, sizeof(norm));
+        info.is_ipv4 = true;
+        info.is_private_lan = is_rfc1918_ipv4(v4);
+        info.canonical_key = std::string(norm) + ":" + port;
+    } else if (inet_pton(AF_INET6, ip.c_str(), &v6) == 1) {
+        char norm[INET6_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET6, &v6, norm, sizeof(norm));
+        info.is_ipv6 = true;
+        info.is_private_lan = is_ula_ipv6(v6);
+        info.is_teredo = is_teredo_ipv6_addr(v6);
+        info.canonical_key = "[" + std::string(norm) + "]:" + port;
+    } else {
+        std::string lower_ip = ip;
+        for (char &c : lower_ip) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        info.canonical_key = lower_ip + ":" + port;
+    }
+
+    for (size_t i = 6; i + 1 < parts.size(); ++i) {
+        if (parts[i] == "typ") {
+            std::string t = parts[i + 1];
+            for (char &c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            info.type = std::move(t);
+            break;
+        }
+    }
+    info.valid = !info.canonical_key.empty();
+    return info;
+}
+
+const char *sanitized_candidate_type(const std::string &type) {
+    if (type == "host") return "host";
+    if (type == "srflx") return "srflx";
+    if (type == "prflx") return "prflx";
+    if (type == "relay") return "relay";
+    return "unknown";
+}
+
+int xhome_candidate_tier(const ParsedCandidateInfo &info, bool prefer_ipv6) {
+    if (!info.valid) return 6;
+    if (!prefer_ipv6) {
+        if (info.is_teredo) return 5;
+        if (info.type == "host") {
+            if (info.is_private_lan && info.is_ipv4) return 0;
+            if (info.is_private_lan && info.is_ipv6) return 1;
+            return 2;
+        }
+        if (info.type == "srflx" || info.type == "prflx") return 3;
+        if (info.type == "relay") return 4;
+        return 6;
+    }
+    if (info.type == "host") {
+        if (info.is_private_lan && info.is_ipv6) return 0;
+        if (info.is_private_lan && info.is_ipv4) return 1;
+        if (info.is_ipv6) return 2;
+        return 3;
+    }
+    if (info.type == "srflx" || info.type == "prflx") return 4;
+    if (info.type == "relay") return 5;
+    return 6;
+}
+
+}  // namespace
+
 std::vector<std::string> teredo_candidates(const std::string &cand) {
     std::vector<std::string> parts;
     size_t pos = 0, next;
@@ -143,8 +269,8 @@ std::vector<std::string> teredo_candidates(const std::string &cand) {
     if (parts.size() <= 4 || parts[4].find('\0') != std::string::npos) return {};
     in6_addr a6{};
     if (inet_pton(AF_INET6, parts[4].c_str(), &a6) != 1) return {};
+    if (!is_teredo_ipv6_addr(a6)) return {};
     const uint8_t *b = a6.s6_addr;
-    if (!(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00)) return {};
     in_addr a4{};
     uint8_t client[4] = {static_cast<uint8_t>(~b[12]), static_cast<uint8_t>(~b[13]),
                          static_cast<uint8_t>(~b[14]), static_cast<uint8_t>(~b[15])};
@@ -152,8 +278,10 @@ std::vector<std::string> teredo_candidates(const std::string &cand) {
     char ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &a4, ip, sizeof(ip));
     unsigned port = (static_cast<unsigned>(b[10]) << 8 | b[11]) ^ 0xffff;
-    return {std::string("candidate:10 1 UDP 1 ") + ip + " 9002 typ host",
-            std::string("candidate:11 1 UDP 1 ") + ip + " " + std::to_string(port) + " typ host"};
+    return {std::string("candidate:10 1 UDP ") + std::to_string(kTeredoDecodedPrimaryPriority) + " " + ip +
+                " 9002 typ host",
+            std::string("candidate:11 1 UDP ") + std::to_string(kTeredoDecodedSecondaryPriority) + " " + ip + " " +
+                std::to_string(port) + " typ host"};
 }
 
 // Exchange responses are usually a JSON string inside exchangeResponse, sometimes the object/array
@@ -579,12 +707,19 @@ std::vector<std::string> console_server_candidates(const json &configuration) {
     static constexpr unsigned kDefaultPort = 9002;
     std::set<std::string> seen;
     unsigned foundation = 12;
-    auto add_port = [&](const std::string &ip, long long port) {
+    uint32_t lan_index = 0;
+    uint32_t public_index = 0;
+    auto add_port = [&](const std::string &ip, long long port, bool private_lan) {
         if (port <= 0 || port > 65535) return false;
         const std::string key = ip + ":" + std::to_string(port);
         if (!seen.insert(key).second) return false;
-        out.push_back("candidate:" + std::to_string(foundation) + " 1 UDP 1 " + ip + " " +
-                      std::to_string(port) + " typ host");
+        const uint32_t base = private_lan ? kConsoleLanHostPriorityBase : kConsolePublicHostPriorityBase;
+        uint32_t &index = private_lan ? lan_index : public_index;
+        const uint32_t offset = index * kConsolePriorityStep;
+        const uint32_t priority = base > offset + 1u ? base - offset : 1u;
+        index++;
+        out.push_back("candidate:" + std::to_string(foundation) + " 1 UDP " + std::to_string(priority) + " " + ip +
+                      " " + std::to_string(port) + " typ host");
         foundation++;
         return true;
     };
@@ -597,6 +732,7 @@ std::vector<std::string> console_server_candidates(const json &configuration) {
         in6_addr v6{};
         const bool is_v4 = inet_pton(AF_INET, ip.c_str(), &v4) == 1;
         if (!is_v4 && inet_pton(AF_INET6, ip.c_str(), &v6) != 1) continue;
+        const bool private_lan = is_v4 ? is_rfc1918_ipv4(v4) : is_ula_ipv6(v6);
         long long port = 0;
         auto port_it = details.find(field.port);
         if (port_it != details.end()) {
@@ -621,8 +757,8 @@ std::vector<std::string> console_server_candidates(const json &configuration) {
                 }
             }
         }
-        add_port(ip, port);
-        if (port != static_cast<long long>(kDefaultPort)) add_port(ip, kDefaultPort);
+        add_port(ip, port, private_lan);
+        if (port != static_cast<long long>(kDefaultPort)) add_port(ip, kDefaultPort, private_lan);
     }
     return out;
 }
@@ -747,6 +883,91 @@ std::vector<RemoteCandidate> parse_remote_candidates(const json &remote) {
     return out;
 }
 
+
+std::vector<RemoteCandidate> order_xhome_remote_candidates(
+    const std::vector<RemoteCandidate> &ice_candidates,
+    const std::vector<std::string> &console_candidates, bool prefer_ipv6) {
+    struct Entry {
+        RemoteCandidate rc;
+        ParsedCandidateInfo info;
+        int tier = 6;
+    };
+    std::vector<Entry> entries;
+    entries.reserve(ice_candidates.size() * 2 + console_candidates.size());
+
+    auto push_candidate = [&](std::string cand, std::string mid) {
+        if (cand.empty()) return;
+        if (cand.rfind("a=", 0) == 0) cand = cand.substr(2);
+        if (mid.empty()) mid = "0";
+        ParsedCandidateInfo info = parse_candidate_info(cand);
+        if (!prefer_ipv6 && info.valid && info.is_teredo && info.priority > kDemotedTeredoIpv6Priority) {
+            cand = candidate_with_priority(cand, kDemotedTeredoIpv6Priority);
+            info.priority = kDemotedTeredoIpv6Priority;
+        }
+        const int tier = xhome_candidate_tier(info, prefer_ipv6);
+        if (info.valid) {
+            for (auto &existing : entries) {
+                if (existing.info.valid && existing.info.canonical_key == info.canonical_key) {
+                    if (info.priority > existing.info.priority) {
+                        existing.rc = {std::move(cand), std::move(mid)};
+                        existing.info = std::move(info);
+                        existing.tier = tier;
+                    }
+                    return;
+                }
+            }
+        } else {
+            for (const auto &existing : entries) {
+                if (existing.rc.candidate == cand && existing.rc.mid == mid) return;
+            }
+        }
+        entries.push_back({{std::move(cand), std::move(mid)}, std::move(info), tier});
+    };
+
+    for (const auto &cand : console_candidates) push_candidate(cand, "0");
+    for (const auto &rc : ice_candidates) {
+        for (const auto &expanded : teredo_candidates(rc.candidate)) push_candidate(expanded, rc.mid);
+        push_candidate(rc.candidate, rc.mid);
+    }
+
+    std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        if (a.tier != b.tier) return a.tier < b.tier;
+        return a.info.priority > b.info.priority;
+    });
+
+    std::vector<RemoteCandidate> out;
+    out.reserve(entries.size());
+    for (auto &e : entries) out.push_back(std::move(e.rc));
+    return out;
+}
+
+SelectedCandidatePairInfo classify_selected_candidate_pair(const std::string &local_candidate,
+                                                           const std::string &remote_candidate) {
+    SelectedCandidatePairInfo out;
+    const ParsedCandidateInfo local = parse_candidate_info(local_candidate);
+    const ParsedCandidateInfo remote = parse_candidate_info(remote_candidate);
+    if (!local.valid || !remote.valid) return out;
+
+    out.valid = true;
+    const bool same_family = (local.is_ipv4 && remote.is_ipv4) || (local.is_ipv6 && remote.is_ipv6);
+    out.direct_lan = same_family && local.type == "host" && remote.type == "host" && local.is_private_lan &&
+                     remote.is_private_lan && !local.is_teredo && !remote.is_teredo;
+
+    const char *family_label = "unknown";
+    if (local.is_ipv4 && remote.is_ipv4) {
+        family_label = out.direct_lan ? "IPv4 LAN" : "IPv4";
+    } else if (local.is_ipv6 && remote.is_ipv6) {
+        if (local.is_teredo || remote.is_teredo) family_label = "IPv6 Teredo";
+        else if (out.direct_lan) family_label = "IPv6 LAN";
+        else family_label = "IPv6";
+    } else if ((local.is_ipv4 || local.is_ipv6) && (remote.is_ipv4 || remote.is_ipv6)) {
+        family_label = "mixed";
+    }
+
+    out.summary = std::string(sanitized_candidate_type(local.type)) + " -> " +
+                  sanitized_candidate_type(remote.type) + " (" + family_label + ")";
+    return out;
+}
 
 std::string make_local_candidate_json(const std::string &candidate, const std::string &mid, int mid_index,
                                       const std::string &ufrag) {

@@ -417,9 +417,37 @@ void Stream::fetch_configuration() {
          server_v2 && !options_.allow_modern_input ? " (legacy: Local co-op enabled)" : "");
 }
 
+void Stream::update_selected_candidate_pair(const std::shared_ptr<rtc::PeerConnection> &pc) {
+    if (!pc) return;
+    rtc::Candidate local, remote;
+    try {
+        if (!pc->getSelectedCandidatePair(&local, &remote)) return;
+    } catch (...) {
+        return;
+    }
+    const SelectedCandidatePairInfo pair =
+        classify_selected_candidate_pair(local.candidate(), remote.candidate());
+    if (!pair.valid) return;
+    is_direct_lan_.store(pair.direct_lan, std::memory_order_release);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(ice_mutex_);
+        if (selected_pair_summary_ != pair.summary) {
+            selected_pair_summary_ = pair.summary;
+            changed = true;
+        }
+    }
+    if (changed) LOGI("webrtc", "ICE selected pair: %s", pair.summary.c_str());
+}
+
 void Stream::setup_peer() {
     audio_depacketizer_ = std::make_shared<rtc::OpusRtpDepacketizer>();
     start_media_worker();
+    is_direct_lan_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(ice_mutex_);
+        selected_pair_summary_.clear();
+    }
     rtc::Configuration config;
     config.disableAutoNegotiation = true;  // we create the offer once, after adding everything
     // STUN is required to gather server-reflexive candidates for NAT traversal (Remote Play
@@ -463,7 +491,15 @@ void Stream::setup_peer() {
         if (notify) cv_.notify_all();
     });
 
-    pc_->onStateChange([this](rtc::PeerConnection::State s) {
+    std::weak_ptr<rtc::PeerConnection> weak_pc = pc_;
+    pc_->onIceStateChange([this, weak_pc](rtc::PeerConnection::IceState s) {
+        if (s == rtc::PeerConnection::IceState::Connected ||
+            s == rtc::PeerConnection::IceState::Completed) {
+            update_selected_candidate_pair(weak_pc.lock());
+        }
+    });
+
+    pc_->onStateChange([this, weak_pc](rtc::PeerConnection::State s) {
         const char *name = s == rtc::PeerConnection::State::New         ? "New"
                            : s == rtc::PeerConnection::State::Connecting ? "Connecting"
                            : s == rtc::PeerConnection::State::Connected  ? "Connected"
@@ -472,6 +508,7 @@ void Stream::setup_peer() {
                            : s == rtc::PeerConnection::State::Closed     ? "Closed"
                                                                          : "Other";
         LOGI("webrtc", "Peer connection: %s", name);
+        if (s == rtc::PeerConnection::State::Connected) update_selected_candidate_pair(weak_pc.lock());
         if (s == rtc::PeerConnection::State::Failed || s == rtc::PeerConnection::State::Closed)
             end(EndReason::ConnectionLost);
     });
@@ -739,43 +776,36 @@ void Stream::negotiate() {
     json remote;
     if (ice_post.ok()) remote = parse_exchange_payload(ice_post.json_body());
     if (remote == nullptr) remote = poll_exchange(endpoints::kIce, 30);
-    struct RemoteIce {
-        std::string candidate, mid;
-    };
-    std::vector<RemoteIce> to_add;
-    for (const auto &rc : parse_remote_candidates(remote)) {
-        LOGI("webrtc", "Remote ICE: %s", rc.candidate.c_str());
-        remote_eps.push_back(candidate_endpoint(rc.candidate));
-        if (home_mode_) {
-            for (const auto &t : teredo_candidates(rc.candidate)) {
-                to_add.push_back({t, rc.mid});
-                remote_eps.push_back(candidate_endpoint(t));
-                LOGI("webrtc", "Expanded Teredo candidate -> %s", t.c_str());
-            }
-        }
-        to_add.push_back({rc.candidate, rc.mid});
-    }
+    const std::vector<RemoteCandidate> parsed_remote = parse_remote_candidates(remote);
+    std::vector<RemoteCandidate> to_add;
     if (home_mode_) {
-        for (const auto &candidate : console_candidates_) {
-            to_add.push_back({candidate, "0"});
-            remote_eps.push_back(candidate_endpoint(candidate));
+        for (const auto &rc : parsed_remote) LOGI("webrtc", "Remote ICE: %s", rc.candidate.c_str());
+        for (const auto &candidate : console_candidates_)
             LOGI("webrtc", "Remote Play serverDetails candidate -> %s", candidate.c_str());
+        to_add = order_xhome_remote_candidates(parsed_remote, console_candidates_, options_.prefer_ipv6);
+        for (const auto &c : to_add) remote_eps.push_back(candidate_endpoint(c.candidate));
+    } else {
+        for (const auto &rc : parsed_remote) {
+            LOGI("webrtc", "Remote ICE: %s", rc.candidate.c_str());
+            remote_eps.push_back(candidate_endpoint(rc.candidate));
+            to_add.push_back(rc);
         }
-    }
-    if (options_.prefer_ipv6 && to_add.size() > 1) {
-        bool has_v6 = false, has_v4 = false;
-        for (const auto &c : to_add) (candidate_is_ipv6(c.candidate) ? has_v6 : has_v4) = true;
-        if (has_v6 && has_v4) {
-            std::stable_sort(to_add.begin(), to_add.end(), [](const RemoteIce &a, const RemoteIce &b) {
-                return candidate_is_ipv6(a.candidate) && !candidate_is_ipv6(b.candidate);
-            });
-            // Keep every candidate reachable, but rank IPv6 pairs above IPv4 pairs.
-            uint32_t priority = 2130706431u;
-            for (auto &c : to_add) {
-                c.candidate = candidate_with_priority(c.candidate, priority);
-                priority = priority > 1000000u ? priority - 1000000u : 1u;
+        if (options_.prefer_ipv6 && to_add.size() > 1) {
+            bool has_v6 = false, has_v4 = false;
+            for (const auto &c : to_add) (candidate_is_ipv6(c.candidate) ? has_v6 : has_v4) = true;
+            if (has_v6 && has_v4) {
+                std::stable_sort(to_add.begin(), to_add.end(),
+                                 [](const RemoteCandidate &a, const RemoteCandidate &b) {
+                                     return candidate_is_ipv6(a.candidate) && !candidate_is_ipv6(b.candidate);
+                                 });
+                // Keep every candidate reachable, but rank IPv6 pairs above IPv4 pairs.
+                uint32_t priority = 2130706431u;
+                for (auto &c : to_add) {
+                    c.candidate = candidate_with_priority(c.candidate, priority);
+                    priority = priority > 1000000u ? priority - 1000000u : 1u;
+                }
+                LOGI("webrtc", "Prefer IPv6: reordered %zu remote candidates", to_add.size());
             }
-            LOGI("webrtc", "Prefer IPv6: reordered %zu remote candidates", to_add.size());
         }
     }
     size_t added = 0;

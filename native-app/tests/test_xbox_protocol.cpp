@@ -2,6 +2,7 @@
 // Build/run: tests/run-host-tests.sh (no TV, network, SDL, curl or libdatachannel needed).
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -931,6 +932,14 @@ static uint32_t read_u32(const std::vector<uint8_t> &b, size_t off) {
            (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24);
 }
 
+static uint32_t candidate_priority(const std::string &candidate) {
+    std::istringstream iss(candidate);
+    std::string f0, f1, f2;
+    uint32_t prio = 0;
+    if (!(iss >> f0 >> f1 >> f2 >> prio)) return 0;
+    return prio;
+}
+
 static void test_remote_play_console_server_candidates() {
     const json configuration = {
         {"keepAlivePulseInSeconds", 300},
@@ -943,8 +952,8 @@ static void test_remote_play_console_server_candidates() {
           {"ipV6Port", 0}}}};
     const auto candidates = console_server_candidates(configuration);
     CHECK_EQ(candidates.size(), 2u);
-    CHECK_EQ(candidates[0], std::string("candidate:12 1 UDP 1 203.0.113.7 51234 typ host"));
-    CHECK_EQ(candidates[1], std::string("candidate:13 1 UDP 1 203.0.113.7 9002 typ host"));
+    CHECK_EQ(candidates[0], std::string("candidate:12 1 UDP 2122260223 203.0.113.7 51234 typ host"));
+    CHECK_EQ(candidates[1], std::string("candidate:13 1 UDP 2122259223 203.0.113.7 9002 typ host"));
 
     const json dual = {
         {"serverDetails",
@@ -956,8 +965,22 @@ static void test_remote_play_console_server_candidates() {
           {"ipV6Port", "9002"}}}};
     const auto dual_candidates = console_server_candidates(dual);
     CHECK_EQ(dual_candidates.size(), 2u);
-    CHECK_EQ(dual_candidates[0], std::string("candidate:12 1 UDP 1 192.168.1.50 9002 typ host"));
-    CHECK_EQ(dual_candidates[1], std::string("candidate:13 1 UDP 1 2001:db8::10 9002 typ host"));
+    CHECK_EQ(dual_candidates[0], std::string("candidate:12 1 UDP 2130706431 192.168.1.50 9002 typ host"));
+    CHECK_EQ(dual_candidates[1], std::string("candidate:13 1 UDP 2122260223 2001:db8::10 9002 typ host"));
+
+    // RFC1918 and ULA LAN host priorities rank above public console hosts, Teredo-decoded IPv4,
+    // typ srflx (~1.69e9), and typ relay (~16.7M-41.8M).
+    const json lan_ula = {
+        {"serverDetails",
+         {{"ipAddress", "10.0.0.42"},
+          {"port", 5050},
+          {"ipV6Address", "fd12:3456::5"},
+          {"ipV6Port", 9002}}}};
+    const auto lan_ula_candidates = console_server_candidates(lan_ula);
+    CHECK_EQ(lan_ula_candidates.size(), 3u);
+    CHECK_EQ(candidate_priority(lan_ula_candidates[0]), 2130706431u);
+    CHECK_EQ(candidate_priority(lan_ula_candidates[1]), 2130705431u);
+    CHECK_EQ(candidate_priority(lan_ula_candidates[2]), 2130704431u);
 
     CHECK(console_server_candidates(json::object()).empty());
     CHECK(console_server_candidates(json{{"serverDetails", "bad"}}).empty());
@@ -968,7 +991,7 @@ static void test_remote_play_console_server_candidates() {
         {"serverDetails", {{"ipV4Address", "192.168.1.50"}, {"ipV4Port", 1e300}}}};
     const auto default_port = console_server_candidates(huge_float_port);
     CHECK_EQ(default_port.size(), 1u);
-    CHECK_EQ(default_port[0], std::string("candidate:12 1 UDP 1 192.168.1.50 9002 typ host"));
+    CHECK_EQ(default_port[0], std::string("candidate:12 1 UDP 2130706431 192.168.1.50 9002 typ host"));
 
     std::string nul_ip = "192.168.1.50";
     nul_ip.push_back('\0');
@@ -988,8 +1011,114 @@ static void test_remote_play_console_server_candidates() {
     const auto teredo =
         teredo_candidates("candidate:1 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host");
     CHECK_EQ(teredo.size(), 2u);
-    CHECK_EQ(teredo[0], std::string("candidate:10 1 UDP 1 192.0.2.45 9002 typ host"));
-    CHECK_EQ(teredo[1], std::string("candidate:11 1 UDP 1 192.0.2.45 40000 typ host"));
+    CHECK_EQ(teredo[0], std::string("candidate:10 1 UDP 1850000000 192.0.2.45 9002 typ host"));
+    CHECK_EQ(teredo[1], std::string("candidate:11 1 UDP 1849000000 192.0.2.45 40000 typ host"));
+
+    // Strict RFC 8445 priority hierarchy: LAN host > public host > Teredo IPv4 > srflx > relay.
+    const uint32_t lan_prio = candidate_priority(dual_candidates[0]);
+    const uint32_t pub_prio = candidate_priority(candidates[0]);
+    const uint32_t teredo_prio_0 = candidate_priority(teredo[0]);
+    const uint32_t teredo_prio_1 = candidate_priority(teredo[1]);
+    constexpr uint32_t kTypicalSrflxPrio = 1694498815u;
+    constexpr uint32_t kTypicalRelayPrio = 41885439u;
+    CHECK(lan_prio > pub_prio);
+    CHECK(pub_prio > teredo_prio_0);
+    CHECK(teredo_prio_0 > teredo_prio_1);
+    CHECK(teredo_prio_1 > kTypicalSrflxPrio);
+    CHECK(kTypicalSrflxPrio > kTypicalRelayPrio);
+
+    // order_xhome_remote_candidates: LAN IPv4 host first, Teredo IPv6 demoted when prefer_ipv6=false,
+    // IPv6 priority preserved when prefer_ipv6=true, and IP:port deduplicated keeping highest priority.
+    const std::vector<RemoteCandidate> ice_cands = {
+        {"candidate:1 1 UDP 41885439 198.51.100.10 50000 typ relay", "0"},
+        {"candidate:2 1 UDP 1694498815 198.51.100.20 50001 typ srflx", "0"},
+        {"candidate:3 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host", "0"},
+        {"candidate:4 1 UDP 2122260223 192.168.1.50 9002 typ host", "0"},  // lower-prio duplicate of LAN console
+        {"candidate:5 1 UDP 1 192.168.1.51 9002 typ host", "0"},           // low-prio entry shadowed by higher one
+        {"candidate:6 1 UDP 2122260223 192.168.1.51 9002 typ host", "0"},
+    };
+    const std::vector<std::string> console_cands = {
+        "candidate:12 1 UDP 2130706431 192.168.1.50 9002 typ host",
+    };
+
+    const auto ordered_v4 = order_xhome_remote_candidates(ice_cands, console_cands, false);
+    // Expected unique endpoints: 192.168.1.50:9002, 192.168.1.51:9002, 192.0.2.45:9002,
+    // 192.0.2.45:40000, 198.51.100.20:50001 (srflx), 198.51.100.10:50000 (relay), raw Teredo IPv6.
+    CHECK_EQ(ordered_v4.size(), 7u);
+    CHECK_EQ(candidate_endpoint(ordered_v4[0].candidate), std::string("192.168.1.50:9002/host"));
+    CHECK_EQ(candidate_priority(ordered_v4[0].candidate), 2130706431u);  // highest prio kept on dedup
+    CHECK_EQ(candidate_endpoint(ordered_v4[1].candidate), std::string("192.168.1.51:9002/host"));
+    CHECK_EQ(candidate_priority(ordered_v4[1].candidate), 2122260223u);  // priority-1 duplicate replaced
+    CHECK_EQ(candidate_endpoint(ordered_v4[2].candidate), std::string("192.0.2.45:9002/host"));
+    CHECK_EQ(candidate_priority(ordered_v4[2].candidate), 1850000000u);
+    CHECK_EQ(candidate_endpoint(ordered_v4[3].candidate), std::string("192.0.2.45:40000/host"));
+    CHECK_EQ(candidate_priority(ordered_v4[3].candidate), 1849000000u);
+    CHECK_EQ(candidate_endpoint(ordered_v4[4].candidate), std::string("198.51.100.20:50001/srflx"));
+    CHECK_EQ(candidate_endpoint(ordered_v4[5].candidate), std::string("198.51.100.10:50000/relay"));
+    CHECK(ordered_v4[6].candidate.find("2001:0000:4136:e378:8000:63bf:3fff:fdd2") != std::string::npos);
+    CHECK_EQ(candidate_priority(ordered_v4[6].candidate), 1000000u);
+    CHECK(candidate_priority(ordered_v4[6].candidate) < kTypicalRelayPrio);
+
+    // When prefer_ipv6=true, raw Teredo IPv6 retains its original priority (not demoted to 1000000).
+    const auto ordered_v6 = order_xhome_remote_candidates(ice_cands, console_cands, true);
+    CHECK_EQ(ordered_v6.size(), 7u);
+    bool found_teredo_v6 = false;
+    for (const auto &rc : ordered_v6) {
+        if (rc.candidate.find("2001:0000:4136:e378:8000:63bf:3fff:fdd2") != std::string::npos) {
+            found_teredo_v6 = true;
+            CHECK_EQ(candidate_priority(rc.candidate), 2130706431u);
+        }
+    }
+    CHECK(found_teredo_v6);
+
+    // Canonical IPv6 dedup collapses expanded vs compressed representations, keeping higher priority.
+    const std::vector<RemoteCandidate> v6_dups = {
+        {"candidate:1 1 UDP 100 fd00:0000:0000:0000::5 9002 typ host", "0"},
+        {"candidate:2 1 UDP 2130706431 fd00::5 9002 typ host", "0"},
+    };
+    const auto dedup_v6 = order_xhome_remote_candidates(v6_dups, {}, false);
+    CHECK_EQ(dedup_v6.size(), 1u);
+    CHECK_EQ(candidate_priority(dedup_v6[0].candidate), 2130706431u);
+
+    // Selected ICE candidate pair classification: sanitized summary (no IPs) + direct_lan detection.
+    {
+        const auto lan4 = classify_selected_candidate_pair(
+            "candidate:1 1 UDP 2114977535 192.168.1.10 54321 typ host",
+            "candidate:12 1 UDP 2130706431 192.168.1.50 9002 typ host");
+        CHECK(lan4.valid);
+        CHECK(lan4.direct_lan);
+        CHECK_EQ(lan4.summary, std::string("host -> host (IPv4 LAN)"));
+        CHECK(lan4.summary.find("192.168") == std::string::npos);
+
+        const auto lan6 = classify_selected_candidate_pair(
+            "candidate:1 1 UDP 2116026111 fd00::1 54321 typ host",
+            "candidate:12 1 UDP 2130706431 fd00::2 9002 typ host");
+        CHECK(lan6.valid);
+        CHECK(lan6.direct_lan);
+        CHECK_EQ(lan6.summary, std::string("host -> host (IPv6 LAN)"));
+
+        const auto relay4 = classify_selected_candidate_pair(
+            "candidate:1 1 UDP 2114977535 192.168.1.10 54321 typ host",
+            "candidate:9 1 UDP 41885439 198.51.100.10 50000 typ relay");
+        CHECK(relay4.valid);
+        CHECK(!relay4.direct_lan);
+        CHECK_EQ(relay4.summary, std::string("host -> relay (IPv4)"));
+        CHECK(relay4.summary.find("198.51") == std::string::npos);
+
+        const auto teredo6 = classify_selected_candidate_pair(
+            "candidate:1 1 UDP 2116026111 2001:db8::1 54321 typ host",
+            "candidate:3 1 UDP 1000000 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host");
+        CHECK(teredo6.valid);
+        CHECK(!teredo6.direct_lan);
+        CHECK_EQ(teredo6.summary, std::string("host -> host (IPv6 Teredo)"));
+
+        const auto pub4 = classify_selected_candidate_pair(
+            "candidate:1 1 UDP 1694498815 203.0.113.5 54321 typ srflx",
+            "candidate:2 1 UDP 2122260223 203.0.113.7 9002 typ host");
+        CHECK(pub4.valid);
+        CHECK(!pub4.direct_lan);
+        CHECK_EQ(pub4.summary, std::string("srflx -> host (IPv4)"));
+    }
 
     const json pref = json::parse(make_video_preference_message(1920, 1080, 60));
     CHECK_EQ(pref.value("message", ""), std::string("VideoPreference"));

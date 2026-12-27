@@ -269,6 +269,18 @@ struct RemoteCandidate {
     std::string mid;
 };
 std::vector<RemoteCandidate> parse_remote_candidates(const nlohmann::json &remote);
+// Orders and deduplicates xHome remote candidates (LAN host first, demoting raw Teredo IPv6
+// when prefer_ipv6 is false, keeping the highest priority per canonical IP:port).
+std::vector<RemoteCandidate> order_xhome_remote_candidates(
+    const std::vector<RemoteCandidate> &ice_candidates,
+    const std::vector<std::string> &console_candidates, bool prefer_ipv6);
+struct SelectedCandidatePairInfo {
+    bool valid = false;
+    bool direct_lan = false;
+    std::string summary;  // sanitized type + family label (never includes raw IP addresses)
+};
+SelectedCandidatePairInfo classify_selected_candidate_pair(const std::string &local_candidate,
+                                                           const std::string &remote_candidate);
 std::string make_local_candidate_json(const std::string &candidate, const std::string &mid, int mid_index,
                                       const std::string &ufrag);
 nlohmann::json make_ice_candidates_body(const std::vector<std::string> &candidates_json);

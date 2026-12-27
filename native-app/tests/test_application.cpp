@@ -24,6 +24,7 @@
 #include "core/application/stream_hud.hpp"
 #include "core/application/library_grid_layout.hpp"
 #include "core/application/media_policy.hpp"
+#include "core/application/network_policy.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/spatial_navigation.hpp"
@@ -2655,7 +2656,39 @@ static void test_two_button_dialog_focus() {
     CHECK_EQ(step_two_button_dialog_focus(1, UiAction::Exit, false), 1);
 }
 
+static void test_effective_recovery_rtt() {
+    using namespace application;
+
+    // Direct LAN + legacy ordered SCTP input: Delayed-SACK 224 ms SRTT must not saturate
+    // RtpRecovery wait to 180 ms; it caps cleanly at LAN cadence.
+    const int lan_legacy_224 = effective_recovery_rtt_ms(224, true, false);
+    CHECK_EQ(lan_legacy_224, kDirectLanLegacyRecoveryRttCapMs);
+    const RecoveryTiming lan_timing = recovery_timing(lan_legacy_224, 0);
+    CHECK_EQ(lan_timing.max_wait_ms, 55u);
+    CHECK_EQ(lan_timing.nack_retry_ms, 20u);
+    CHECK(lan_timing.max_wait_ms < 180u);
+
+    // Genuine low LAN RTT passes through below the cap untouched.
+    CHECK_EQ(effective_recovery_rtt_ms(4, true, false), 4);
+    CHECK_EQ(recovery_max_wait_ms(effective_recovery_rtt_ms(4, true, false)), 45u);
+    CHECK_EQ(effective_recovery_rtt_ms(20, true, false), 20);
+    // Unknown / non-positive RTT stays unchanged.
+    CHECK_EQ(effective_recovery_rtt_ms(-1, true, false), -1);
+    CHECK_EQ(effective_recovery_rtt_ms(0, true, false), 0);
+
+    // Non-LAN (relay / srflx / WAN) paths keep full RTT scaling so high-RTT recovery still works.
+    CHECK_EQ(effective_recovery_rtt_ms(224, false, false), 224);
+    CHECK_EQ(recovery_max_wait_ms(effective_recovery_rtt_ms(224, false, false)), 180u);
+    CHECK_EQ(effective_recovery_rtt_ms(60, false, false), 60);
+    CHECK_EQ(recovery_max_wait_ms(effective_recovery_rtt_ms(60, false, false)), 135u);
+
+    // Unreliable V2 input keeps full RTT scaling even on direct LAN.
+    CHECK_EQ(effective_recovery_rtt_ms(224, true, true), 224);
+    CHECK_EQ(effective_recovery_rtt_ms(224, false, true), 224);
+}
+
 int main() {
+    test_effective_recovery_rtt();
     test_two_button_dialog_focus();
     test_aspect_ratio_persistence_and_i18n();
     test_guide_chord_and_stream_menu();

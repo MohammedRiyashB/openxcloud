@@ -201,6 +201,7 @@ private:
     void arm_cap_send();
     bool send_bitrate_cap_locked();
     void sample_rtt();
+    void update_selected_candidate_pair(const std::shared_ptr<rtc::PeerConnection> &pc);
     std::shared_ptr<RtpRecovery> recovery_shared() const;
     std::shared_ptr<RtpReceivePipeline> video_pipeline_shared() const;
     void stop_video_pipeline();
@@ -275,8 +276,10 @@ private:
     std::vector<LocalIce> local_ice_;
     std::vector<std::string> posted_ice_keys_;
     std::string ice_ufrag_;
+    std::string selected_pair_summary_;
     bool ice_trickle_enabled_ = false;
     int ice_late_attempts_ = 0;
+    std::atomic<bool> is_direct_lan_{false};
     std::atomic<int64_t> ice_retry_after_ms_{0};
     std::atomic<bool> ice_candidate_seen_{false};
     std::atomic<bool> ice_late_pending_{false};

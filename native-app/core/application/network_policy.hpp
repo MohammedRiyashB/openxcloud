@@ -36,6 +36,17 @@ inline unsigned recovery_nack_retry_ms(int rtt_ms) {
     return static_cast<unsigned>(rtt);
 }
 
+// On a verified direct LAN (host -> host RFC1918/ULA) pair using legacy ordered SCTP input,
+// sparse 2 Hz keepalive DATA->SACK can trigger RFC 4960's 200 ms Delayed SACK timer in
+// usrsctp spinfo_srtt. Cap the RTT fed into RtpRecovery so Delayed SACK never stalls LAN
+// packet recovery to 180 ms, while keeping WAN/relay/unreliable-input scaling unchanged.
+inline constexpr int kDirectLanLegacyRecoveryRttCapMs = 20;
+
+inline int effective_recovery_rtt_ms(int raw_sctp_rtt_ms, bool direct_lan, bool unreliable_input) {
+    if (raw_sctp_rtt_ms <= 0 || !direct_lan || unreliable_input) return raw_sctp_rtt_ms;
+    return std::min(raw_sctp_rtt_ms, kDirectLanLegacyRecoveryRttCapMs);
+}
+
 // Retries are bounded closer to WebRTC (official allows up to 100); the max_wait window still
 // bounds recovery latency and the default cap stays at 10 NACKs.
 inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_nacks = 10) {

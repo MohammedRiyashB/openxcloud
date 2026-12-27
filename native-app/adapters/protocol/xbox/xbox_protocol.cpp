@@ -696,11 +696,6 @@ std::string queue_detail(const json &state) {
         }
     }
     if (ok_pos && pos > 0) parts.push_back("queue position " + std::to_string(static_cast<int>(pos)));
-    bool ok_rem = false;
-    double rem = find({"remainingPlaytimeInSeconds"}, ok_rem);
-    if (ok_rem && rem > 0) {
-        parts.push_back("playtime remaining " + std::to_string(static_cast<int>(std::ceil(rem / 60.0))) + " min");
-    }
     std::string out;
     for (const auto &p : parts) {
         if (!out.empty()) out += " \xC2\xB7 ";

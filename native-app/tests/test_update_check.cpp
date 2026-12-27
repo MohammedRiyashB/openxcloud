@@ -556,6 +556,10 @@ static void test_settings_backward_compat() {
         CHECK_EQ(back.hud, 2);
         storage::load_settings_text(R"({"hud": 99})", back);
         CHECK_EQ(back.hud, 2);
+        storage::load_settings_text(R"({"hud": 5000000000})", back);
+        CHECK_EQ(back.hud, 2);
+        storage::load_settings_text(R"({"hud": -5000000000})", back);
+        CHECK_EQ(back.hud, 0);
         storage::load_settings_text(R"({"hud": "detailed"})", back);
         CHECK_EQ(back.hud, 2);
         storage::load_settings_text(R"({"hud": "compact"})", back);

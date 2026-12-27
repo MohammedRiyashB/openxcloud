@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -22,7 +23,14 @@ int read_hud_mode(const json &j) {
     auto it = j.find("hud");
     if (it == j.end()) return 0;
     if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
-    if (it->is_number_integer()) return std::clamp(it->get<int>(), 0, SettingsState::kHudModeCount - 1);
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kHudModeCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kHudModeCount - 1));
+    }
     if (it->is_string()) {
         const std::string v = lower_ascii(it->get<std::string>());
         if (v == "detailed" || v == "2") return 2;

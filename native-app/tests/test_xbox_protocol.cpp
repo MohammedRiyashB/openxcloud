@@ -384,10 +384,11 @@ static void test_wait_time_and_queue() {
                                {"remainingPlaytimeInSeconds", 3600}});
     CHECK(d.find("about 1 min") != std::string::npos);
     CHECK(d.find("queue position 3") != std::string::npos);
-    CHECK(d.find("playtime remaining 60 min") != std::string::npos);
+    CHECK(d.find("playtime remaining") == std::string::npos);
     CHECK_EQ(queue_detail(json{{"state", "WaitingForResources"}}), std::string(""));
 
-    // Session state polling captures waitTime / waitingTimes during both Queued and Provisioning phases.
+    // Session state polling captures waitTime / waitingTimes during both Queued and Provisioning phases,
+    // while a non-queued Provisioning state with ONLY remainingPlaytimeInSeconds emits empty queue_detail.
     {
         const json queued_state = {{"state", "WaitingForResources"},
                                    {"waitingTimes", {{"estimatedTotalWaitTimeInSeconds", 120}}}};
@@ -400,6 +401,13 @@ static void test_wait_time_and_queue() {
         const SessionStatus ps = parse_session_status(prov_state, prov_state.dump());
         CHECK(ps.phase == SessionPhase::Starting);
         CHECK(ps.queue_detail.find("about 45 s") != std::string::npos);
+
+        const json playtime_only = {{"state", "Provisioning"},
+                                    {"waitingTimes", {{"remainingPlaytimeInSeconds", 3600}}}};
+        const SessionStatus pto = parse_session_status(playtime_only, playtime_only.dump());
+        CHECK(pto.phase == SessionPhase::Starting);
+        CHECK(pto.queue_detail.empty());
+        CHECK_EQ(pto.remaining_playtime_seconds, 3600);
     }
 
     // Remaining playtime bounds: finite values clamp to INT_MAX; invalid/negative/NaN yield 0.

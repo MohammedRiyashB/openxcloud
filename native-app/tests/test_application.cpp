@@ -2204,15 +2204,39 @@ static void test_stream_hud_formatting_and_frame_deadline() {
         CHECK(m.value.find("example") == std::string::npos);
     }
 
-    // Rolling 1-second sampler computes recent_fps and recent_bitrate_kbps from deltas cleanly.
+    // Rolling 1-second sampler computes recent_fps and recent_bitrate_kbps from deltas cleanly,
+    // keeping unsampled state distinct from a genuine 0.0 fps / 0.0 kbps stall.
     StreamHudSampler sampler;
+    CHECK(!sampler.has_sample);
     sampler.update(1000, 100, 1000000);
-    CHECK_EQ(sampler.recent_fps, 0.0);
+    CHECK(!sampler.has_sample);
+    CHECK(sampler.recent_fps < 0.0);
+    CHECK(sampler.recent_bitrate_kbps < 0.0);
+    // Before first rolling window completes, HUD falls back cleanly to lifetime average.
+    const StreamHudView pre_window =
+        format_stream_hud(stats, 10.0, sampler.recent_fps, 1, sampler.recent_bitrate_kbps);
+    CHECK_EQ(pre_window.primary[0].value, std::string("1080p 60 fps"));
+    CHECK_EQ(pre_window.primary[2].value, std::string("12.0 Mbps"));
+
     sampler.update(1100, 106, 1100000);  // < 250ms: ignored
-    CHECK_EQ(sampler.recent_fps, 0.0);
+    CHECK(!sampler.has_sample);
     sampler.update(2000, 160, 2500000);  // +60 frames, +1.5 MB over 1.0 s -> 60 fps, 12000 kbps
+    CHECK(sampler.has_sample);
     CHECK(std::fabs(sampler.recent_fps - 60.0) < 0.01);
     CHECK(std::fabs(sampler.recent_bitrate_kbps - 12000.0) < 1.0);
+
+    // Genuine stream stall: 0 frames and 0 bytes over a completed 1.0 s window renders 0 fps / 0.0 Mbps
+    // instead of masking the stall with lifetime averages or bitrate cap fallback.
+    sampler.update(3000, 160, 2500000);
+    CHECK(sampler.has_sample);
+    CHECK_EQ(sampler.recent_fps, 0.0);
+    CHECK_EQ(sampler.recent_bitrate_kbps, 0.0);
+    const StreamHudView stalled =
+        format_stream_hud(stats, 30.0, sampler.recent_fps, 1, sampler.recent_bitrate_kbps);
+    CHECK_EQ(stalled.primary[0].value, std::string("1080p 0 fps"));
+    CHECK(stalled.primary[0].severity == HudSeverity::Critical);
+    CHECK_EQ(stalled.primary[2].value, std::string("0.0 Mbps"));
+    CHECK(stalled.primary[2].severity == HudSeverity::Warning);
 
     // Frame policy HUD deadline: dormant when HUD off, 1000 ms periodic when HUD on.
     CHECK_EQ(hud_next_deadline_ms(false, 5000, 4500), int64_t(-1));

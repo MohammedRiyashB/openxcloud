@@ -32,23 +32,22 @@ struct StreamHudView {
 
 // Rolling 1-second FPS and bitrate estimator from cumulative transport counters.
 struct StreamHudSampler {
-    bool has_sample = false;
+    bool has_baseline = false;
+    bool has_sample = false;  // true once a real >=250 ms rolling window completed
     int64_t last_ms = 0;
     uint64_t last_frames = 0;
     uint64_t last_bytes = 0;
-    double recent_fps = 0.0;
-    double recent_bitrate_kbps = 0.0;
+    double recent_fps = -1.0;          // <0 until first rolling window completes; >=0.0 once sampled
+    double recent_bitrate_kbps = -1.0; // <0 until first rolling window completes; >=0.0 once sampled
 
     void reset() { *this = StreamHudSampler{}; }
 
     void update(int64_t now_ms, uint64_t video_frames, uint64_t video_bytes) {
-        if (!has_sample) {
-            has_sample = true;
+        if (!has_baseline) {
+            has_baseline = true;
             last_ms = now_ms;
             last_frames = video_frames;
             last_bytes = video_bytes;
-            recent_fps = 0.0;
-            recent_bitrate_kbps = 0.0;
             return;
         }
         const int64_t dt_ms = now_ms - last_ms;
@@ -58,6 +57,7 @@ struct StreamHudSampler {
         const uint64_t db = video_bytes >= last_bytes ? (video_bytes - last_bytes) : 0;
         recent_fps = static_cast<double>(df) / dt_s;
         recent_bitrate_kbps = (static_cast<double>(db) * 8.0) / (dt_s * 1000.0);
+        has_sample = true;
         last_ms = now_ms;
         last_frames = video_frames;
         last_bytes = video_bytes;
@@ -83,8 +83,9 @@ inline std::string sanitize_hud_label(const std::string &raw, size_t max_len, bo
     return clean;
 }
 
-inline std::string format_kbps_as_mbps(double kbps) {
-    if (!std::isfinite(kbps) || kbps <= 0.0) return "--";
+inline std::string format_kbps_as_mbps(double kbps, bool allow_zero = false) {
+    if (!std::isfinite(kbps) || kbps < 0.0 || (!allow_zero && kbps <= 0.0)) return "--";
+    if (kbps == 0.0) return "0.0 Mbps";
     const double tenths_d = std::round(kbps / 100.0);
     const uint32_t tenths = tenths_d < 1.0 ? 1u : static_cast<uint32_t>(std::min(tenths_d, 9999.0));
     return fixed1(tenths) + " Mbps";
@@ -98,24 +99,27 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
     if (mode <= 0) return view;
     view.mode = mode >= 2 ? 2 : 1;
 
-    // 1. Resolution + live FPS (e.g. "1080p 60 fps").
+    // 1. Resolution + live FPS (e.g. "1080p 60 fps"); genuine 0.0 rolling sample stays 0 fps.
     const uint32_t height = (stats.delivered_resolution_valid && stats.delivered_height > 0)
                                 ? stats.delivered_height
                                 : stats.requested_height;
-    double fps = (std::isfinite(recent_fps) && recent_fps > 0.0) ? recent_fps : 0.0;
-    if (fps <= 0.0 && std::isfinite(elapsed_s) && elapsed_s > 0.0 && stats.video_frames > 0) {
+    const bool has_recent_fps = std::isfinite(recent_fps) && recent_fps >= 0.0;
+    double fps = has_recent_fps ? recent_fps : -1.0;
+    if (!has_recent_fps && std::isfinite(elapsed_s) && elapsed_s > 0.0 && stats.video_frames > 0) {
         fps = static_cast<double>(stats.video_frames) / elapsed_s;
     }
     std::string res_fps;
     if (height > 0) res_fps = std::to_string(height) + "p ";
-    if (fps > 0.0) {
+    if (fps >= 0.0) {
         const long rounded = std::lround(std::min(fps, 240.0));
         res_fps += std::to_string(rounded) + " fps";
     } else {
         res_fps += "-- fps";
     }
-    const HudSeverity fps_sev = fps <= 0.0 ? HudSeverity::Neutral
-                                           : (fps >= 24.0 ? HudSeverity::Healthy : HudSeverity::Warning);
+    const HudSeverity fps_sev = fps < 0.0 ? HudSeverity::Neutral
+                                          : (fps >= 24.0 ? HudSeverity::Healthy
+                                                         : (fps > 0.0 ? HudSeverity::Warning
+                                                                      : HudSeverity::Critical));
     view.primary.push_back({"", std::move(res_fps), fps_sev});
 
     // 2. PING (SCTP data-channel SRTT).
@@ -131,7 +135,8 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
     // 3. BR (live bitrate Mbps from rolling delta or elapsed bytes, with effective_cap_kbps fallback).
     double kbps = -1.0;
     bool live_bitrate = false;
-    if (std::isfinite(recent_bitrate_kbps) && recent_bitrate_kbps > 0.0) {
+    const bool has_recent_bitrate = std::isfinite(recent_bitrate_kbps) && recent_bitrate_kbps >= 0.0;
+    if (has_recent_bitrate) {
         kbps = recent_bitrate_kbps;
         live_bitrate = true;
     } else if (std::isfinite(elapsed_s) && elapsed_s > 0.0 && stats.video_bytes > 0) {
@@ -140,8 +145,9 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
     } else if (stats.effective_cap_kbps > 0) {
         kbps = static_cast<double>(stats.effective_cap_kbps);
     }
-    view.primary.push_back({"BR", hud_detail::format_kbps_as_mbps(kbps),
-                            live_bitrate ? HudSeverity::Healthy : HudSeverity::Neutral});
+    const HudSeverity br_sev = !live_bitrate ? HudSeverity::Neutral
+                                             : (kbps > 0.0 ? HudSeverity::Healthy : HudSeverity::Warning);
+    view.primary.push_back({"BR", hud_detail::format_kbps_as_mbps(kbps, has_recent_bitrate), br_sev});
 
     // 4. LOSS (window.loss_permille formatted as %, amber/red when > 1%).
     const WindowMetrics &w = stats.window;

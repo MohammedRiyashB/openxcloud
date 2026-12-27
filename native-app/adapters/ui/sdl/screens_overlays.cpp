@@ -238,24 +238,28 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
             ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
             const Color ico_col = rows[i].danger ? kDanger : kText;
             ui.icon(rows[i].icon, card_x + 34, iy + ih / 2, 26, ico_col);
-            const int right_reserve = rows[i].control == RowControl::HudCycle
-                                          ? 172
-                                          : (rows[i].control == RowControl::Toggle ? 160 : 108);
-            const int text_max = card_w - right_reserve;
+            std::string mode_label;
+            int chip_w = 0;
+            if (rows[i].control == RowControl::HudCycle) {
+                mode_label = T(xs::SettingsState::kHudModes[clamped_hud]);
+                chip_w = std::clamp(ui.measure_raw(mode_label, kTypeCaption, Weight::Bold) + 28, 86, 132);
+            }
+            const int text_max =
+                rows[i].control == RowControl::HudCycle
+                    ? std::max(80, card_w - 64 - 16 - chip_w - 12)
+                    : card_w - (rows[i].control == RowControl::Toggle ? 160 : 108);
             fit_text(ui, T(rows[i].label), card_x + 64,
                      vcenter(ui, iy, ih, kTypeBody, Weight::Bold), kTypeBody, 16, text_max, kText,
                      Weight::Bold);
             if (rows[i].control == RowControl::Toggle) {
                 draw_toggle(ui, card_x + card_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
             } else if (rows[i].control == RowControl::HudCycle) {
-                const std::string mode_label = T(xs::SettingsState::kHudModes[clamped_hud]);
-                const int pw = std::clamp(ui.measure_raw(mode_label, kTypeCaption, Weight::Bold) + 28, 86, 132);
-                const int px_chip = card_x + card_w - 16 - pw;
+                const int px_chip = card_x + card_w - 16 - chip_w;
                 const int py_chip = iy + (ih - 36) / 2;
                 const Color chip_bg = clamped_hud > 0 ? kAccentCta : kGlassButton;
-                ui.rounded(px_chip, py_chip, pw, 36, kRadiusPill, chip_bg);
-                fit_text_raw(ui, mode_label, px_chip + pw / 2,
-                             vcenter(ui, py_chip, 36, kTypeCaption, Weight::Bold), kTypeCaption, 13, pw - 16,
+                ui.rounded(px_chip, py_chip, chip_w, 36, kRadiusPill, chip_bg);
+                fit_text_raw(ui, mode_label, px_chip + chip_w / 2,
+                             vcenter(ui, py_chip, 36, kTypeCaption, Weight::Bold), kTypeCaption, 13, chip_w - 16,
                              kText, Weight::Bold, Align::Center);
             } else {
                 ui.icon(Icon::ChevronRight, card_x + card_w - 28, iy + ih / 2, 20, muted_color(ui));

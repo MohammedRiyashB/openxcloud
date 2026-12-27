@@ -841,6 +841,8 @@ StreamOptions App::make_stream_options(bool console) {
                 const size_t pos = text.find(separator);
                 if (pos != std::string::npos && pos + separator.size() < text.size())
                     busy_meta_.queue_detail = text.substr(pos + separator.size());
+                else
+                    busy_meta_.queue_detail.clear();
             } else {
                 busy_meta_.queue_detail.clear();
                 busy_title_ = text.empty() ? "Connecting stream" : text;

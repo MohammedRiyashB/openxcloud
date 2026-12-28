@@ -66,6 +66,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     ui_.glyph(ui::Glyph::Triangle, 0, 0, 1, ui::Color{0, 0, 0, 0});
     sink_.set_wake_callback([this] { on_session_wake(); });
     if (diagnostics_) diagnostics_->set_wake_callback([this] { wake_ui(); });
+    guide_thread_done_.store(false, std::memory_order_release);
     guide_thread_ = std::thread([this] { guide_timer_loop(); });
     settings_.load(storage_);
     library_.sort = clamp_library_sort(settings_.library_sort);
@@ -100,6 +101,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     stream_adapter_.set_stream_observer([this](Stream *stream) { on_stream_created(stream); });
     art_.start();
     art_decode_stop_ = false;
+    art_decode_thread_done_.store(false, std::memory_order_release);
     art_decode_thread_ = std::thread([this] { art_decode_loop(); });
 }
 
@@ -180,6 +182,7 @@ void App::reset_guide_detectors() {
 }
 
 void App::guide_timer_loop() {
+    ThreadDoneGuard done{guide_thread_done_};
     std::unique_lock<std::mutex> lock(guide_mutex_);
     auto next_deadline = [&]() -> int64_t {
         int64_t best = guide_hold_.next_deadline_ms();
@@ -220,13 +223,14 @@ void App::guide_timer_loop() {
     }
 }
 
-void App::stop_guide_timer() {
+bool App::stop_guide_timer() {
     {
         std::lock_guard<std::mutex> lock(guide_mutex_);
         guide_stop_ = true;
     }
     guide_cv_.notify_all();
-    if (guide_thread_.joinable()) guide_thread_.join();
+    return join_or_detach_thread(guide_thread_, nonblocking_wait_,
+                                 guide_thread_done_.load(std::memory_order_acquire));
 }
 
 void App::open_stream_menu() {
@@ -1249,8 +1253,23 @@ void App::shutdown() {
     }
     stop_boot_chime();
     gamepads_.stop();
-    stop_guide_timer();
-    stop_social_worker();
+    if (stop_guide_timer()) detached = true;
+    if (stop_social_worker()) detached = true;
+    update_port_.cancel();
+    if (join_or_detach_thread(update_thread_, nonblocking_wait_,
+                              update_thread_done_.load(std::memory_order_acquire))) {
+        detached = true;
+    }
+    if (join_or_detach_thread(browser_thread_, nonblocking_wait_,
+                              browser_thread_done_.load(std::memory_order_acquire))) {
+        detached = true;
+    }
+    if (stop_art_decoder()) detached = true;
+    if (detached) {
+        // Keep App and referenced services alive while detached helper threads finish on Tizen.
+        detached_teardown_ = true;
+        return;
+    }
     background_writes_.drain();
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -1265,15 +1284,11 @@ void App::shutdown() {
         }
         if (!staging_id.empty()) storage::AccountRosterStore::purge_account_files(storage_, staging_id);
     }
-    update_port_.cancel();
-    if (update_thread_.joinable()) update_thread_.join();
-    if (browser_thread_.joinable()) browser_thread_.join();
     stop_stream();
     stream_adapter_.shutdown_teardown();
     stream_adapter_.set_stream_observer({});
     sink_.set_wake_callback({});
     if (diagnostics_) diagnostics_->set_wake_callback({});
-    stop_art_decoder();
 }
 
 bool App::handle_sdl_event(const SDL_Event &e) {
@@ -1930,8 +1945,6 @@ void App::maybe_refresh() {
         if (!cancelled && (catalog_error.empty() || consoles_ok || region_refresh)) {
             if (!catalog_error.empty())
                 LOGW("main", "Cloud catalog refresh failed; keeping Remote Play consoles: %s", catalog_error.c_str());
-            const char *cloud_notice =
-                application::remote_play_only_notice(cloud_available, cloud_region_unavailable, !titles.empty());
             std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
             std::lock_guard<std::mutex> lock(m_);
             if (!startup_background_cancelled(epoch) &&
@@ -1940,12 +1953,21 @@ void App::maybe_refresh() {
                     if (cloud_available && catalog_error.empty()) {
                         set_titles(titles);
                         toasts_.dismiss("cloud_unavailable");
+                        cloud_unavailable_notice_shown_ = false;
                     } else if (screen_ == Screen::Home && !cloud_available) {
                         const bool had_cloud_titles = !all_titles_.empty();
                         set_titles(titles);  // titles is empty: drop stale cloud rows
-                        if (had_cloud_titles && cloud_notice)
-                            toasts_.push("cloud_unavailable", i18n::tr(cloud_notice),
-                                         clock_.monotonic_ms(), 10000);
+                        if (application::should_show_cloud_unavailable_notice(
+                                cloud_available, had_cloud_titles,
+                                region_refresh ? false : cloud_unavailable_notice_shown_)) {
+                            const char *msg = application::cloud_unavailable_notice_for_home(
+                                cloud_available, cloud_region_unavailable, !titles.empty(), had_cloud_titles);
+                            if (msg) {
+                                toasts_.push("cloud_unavailable", i18n::tr(msg),
+                                             clock_.monotonic_ms(), 10000);
+                                cloud_unavailable_notice_shown_ = true;
+                            }
+                        }
                     } else if (region_refresh && sign_in_.cloud_region_unavailable()) {
                         set_titles({});
                     }

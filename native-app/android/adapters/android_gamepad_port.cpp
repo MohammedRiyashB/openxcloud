@@ -29,34 +29,43 @@ uint16_t motor_from_percent(uint8_t pct) {
 }  // namespace
 
 void AndroidGamepadPort::start(EventCallback cb) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback_ = std::move(cb);
-    if (!subsystem_init_) {
-        if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) == 0) {
-            subsystem_init_ = true;
-            int added = 0;
-            int updated = 0;
-            int failed = 0;
-            for (const char *mapping : android_controller_mapping_overrides()) {
-                const int rc = SDL_GameControllerAddMapping(mapping);
-                if (rc > 0) {
-                    ++added;
-                } else if (rc == 0) {
-                    ++updated;
-                } else {
-                    ++failed;
-                    LOGW("input", "SDL_GameControllerAddMapping failed: %s", SDL_GetError());
+    std::vector<PendingEvent> pending;
+    EventCallback cb_copy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback_ = std::move(cb);
+        cb_copy = callback_;
+        if (!subsystem_init_) {
+            if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) == 0) {
+                subsystem_init_ = true;
+                int added = 0;
+                int updated = 0;
+                int failed = 0;
+                for (const char *mapping : android_controller_mapping_overrides()) {
+                    const int rc = SDL_GameControllerAddMapping(mapping);
+                    if (rc > 0) {
+                        ++added;
+                    } else if (rc == 0) {
+                        ++updated;
+                    } else {
+                        ++failed;
+                        LOGW("input", "SDL_GameControllerAddMapping failed: %s", SDL_GetError());
+                    }
                 }
+                LOGI("input", "Android SDL controller overrides registered: added=%d updated=%d failed=%d", added,
+                     updated, failed);
+                SDL_GameControllerEventState(SDL_ENABLE);
+            } else {
+                LOGW("input", "SDL_INIT_GAMECONTROLLER failed: %s", SDL_GetError());
             }
-            LOGI("input", "Android SDL controller overrides registered: added=%d updated=%d failed=%d", added, updated,
-                 failed);
-            SDL_GameControllerEventState(SDL_ENABLE);
-        } else {
-            LOGW("input", "SDL_INIT_GAMECONTROLLER failed: %s", SDL_GetError());
         }
+        started_ = true;
+        sync_devices_locked(pending);
     }
-    started_ = true;
-    sync_devices_locked(callback_);
+    if (!cb_copy) return;
+    for (const auto &ev : pending) {
+        cb_copy(ev.index, ev.state, ev.present, ev.name, ev.playstation);
+    }
 }
 
 void AndroidGamepadPort::stop() {
@@ -115,14 +124,7 @@ void AndroidGamepadPort::set_rumble(int index, const RumbleState &rumble) {
 }
 
 void AndroidGamepadPort::poll() {
-    struct Update {
-        int index = 0;
-        GamepadState state{};
-        bool present = false;
-        std::string name;
-        bool playstation = false;
-    };
-    std::vector<Update> updates;
+    std::vector<PendingEvent> updates;
     EventCallback cb_copy;
     TouchStateProvider touch_copy;
     PhysicalInputCallback physical_cb_copy;
@@ -140,7 +142,7 @@ void AndroidGamepadPort::poll() {
         physical_cb_copy = physical_input_cb_;
         if (subsystem_init_) {
             SDL_GameControllerUpdate();
-            sync_devices_locked(cb_copy);
+            sync_devices_locked(updates);
 
             const int dz = deadzone_.load(std::memory_order_acquire);
             for (int i = 0; i < kMaxPads; ++i) {
@@ -203,7 +205,7 @@ void AndroidGamepadPort::poll() {
     }
 }
 
-void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
+void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events) {
     // Drop detached controllers first.
     for (int i = 0; i < kMaxPads; ++i) {
         auto &slot = slots_[static_cast<size_t>(i)];
@@ -214,7 +216,7 @@ void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
             slot.instance_id = -1;
             slot.present = false;
             slot.last_state = {};
-            const std::string old_name = slot.name;
+            std::string old_name = std::move(slot.name);
             const bool old_ps = slot.playstation;
             slot.name.clear();
             slot.playstation = false;
@@ -222,7 +224,7 @@ void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
                 last_merged_slot0_ = {};
                 slot0_virtual_present_ = false;
             }
-            if (cb) cb(i, GamepadState{}, false, old_name, old_ps);
+            events.push_back({i, GamepadState{}, false, std::move(old_name), old_ps});
         }
     }
 
@@ -265,7 +267,7 @@ void AndroidGamepadPort::sync_devices_locked(EventCallback &cb) {
         }
         LOGI("input", "Android gamepad %d connected: %s (ps=%s)", free_slot, slot.name.c_str(),
              slot.playstation ? "yes" : "no");
-        if (cb) cb(free_slot, slot.last_state, true, slot.name, slot.playstation);
+        events.push_back({free_slot, slot.last_state, true, slot.name, slot.playstation});
     }
 }
 

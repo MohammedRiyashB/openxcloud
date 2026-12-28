@@ -39,6 +39,8 @@ int g_video_open_calls = 0;
 int g_video_close_calls = 0;
 int g_video_latency_queries = 0;
 int g_ndl_audio_buffered_calls = 0;
+int g_ndl_audio_buffered_rc = -1;
+unsigned int g_ndl_audio_buffered_bytes = 0;
 int g_audio_feed_calls = 0;
 std::function<void()> g_on_video_feed;
 std::function<void()> g_on_audio_feed;
@@ -113,10 +115,11 @@ void SS4S_PlayerSetWaitAudioVideoReady(SS4S_Player *, bool) { Ss4sCallGuard guar
 }
 
 namespace xs {
-int ndl_audio_buffered(unsigned int *) {
+int ndl_audio_buffered(unsigned int *remain) {
     Ss4sCallGuard guard;
     g_ndl_audio_buffered_calls++;
-    return -1;
+    if (remain) *remain = g_ndl_audio_buffered_bytes;
+    return g_ndl_audio_buffered_rc;
 }
 int ndl_video_set_area(int, int, int, int) {
     Ss4sCallGuard guard;
@@ -529,6 +532,73 @@ int main() {
         g_on_video_feed = nullptr;
         check(close_done.load(), "close completes after video feed releases");
         check(!g_ss4s_overlapped.load(), "video feed never overlaps close");
+    }
+    g_video_open_ok = g_video_feed_ok = false;
+    g_audio_open_ok = g_audio_feed_ok = false;
+
+    // Truthful return values: dropped or failed video/audio feeds must report false.
+    {
+        SS4S_Player *player = reinterpret_cast<SS4S_Player *>(g_fake_player);
+        FakeDecoder truth_decoder;
+        xs::Ss4sSink sink(player, truth_decoder);
+
+        g_video_open_ok = g_video_feed_ok = false;
+        check(!sink.video_frame(frame, 0, false, 0, 0),
+              "pre-open delta frame reports dropped");
+        check(!sink.video_frame(frame, 0, true, 0, 0),
+              "video decoder open failure reports false");
+        check(sink.fed() == 0, "failed open does not increment video fed count");
+
+        g_video_open_ok = true;
+        g_video_feed_ok = false;
+        check(!sink.video_frame(frame, 0, true, 0, 0),
+              "video feed error reports false");
+        check(sink.fed() == 0 && sink.errors() == 1,
+              "video feed error increments errors without counting fed");
+        check(!sink.video_frame(frame, 0, false, 0, 0),
+              "delta dropped while awaiting keyframe reports false");
+
+        g_video_feed_ok = true;
+        check(sink.video_frame(frame, 0, true, 0, 0),
+              "successful keyframe feed reports true");
+        check(sink.fed() == 1, "successful keyframe feed increments fed");
+
+        // Audio: open failure, persistent audio_failed_, no-PCM decode, trim drop and feed error.
+        g_audio_open_ok = false;
+        truth_decoder.emit_pcm = true;
+        check(!sink.audio_packet(frame, 0, 0, 0),
+              "audio open failure reports false");
+        check(!sink.audio_packet(frame, 0, 0, 0),
+              "subsequent audio packet after open failure reports false");
+        sink.close();
+
+        g_audio_open_ok = true;
+        g_audio_feed_ok = true;
+        truth_decoder.emit_pcm = false;
+        check(!sink.audio_packet(frame, 0, 0, 0),
+              "audio packet producing no PCM reports false");
+
+        truth_decoder.emit_pcm = true;
+        sink.set_audio_target_ms(1);
+        g_ndl_audio_buffered_rc = 0;
+        g_ndl_audio_buffered_bytes = 100000;
+        check(!sink.audio_packet(frame, 0, 0, 0),
+              "audio packet dropped by buffer trim reports false");
+        check(sink.audio_dropped() == 2,
+              "audio buffer trim drop increments dropped sample count");
+
+        g_ndl_audio_buffered_rc = -1;
+        g_ndl_audio_buffered_bytes = 0;
+        g_audio_feed_ok = false;
+        check(!sink.audio_packet(frame, 0, 0, 0),
+              "audio feed error reports false");
+        check(sink.audio_feed_errors() == 1,
+              "audio feed error increments audio_feed_errors");
+
+        g_audio_feed_ok = true;
+        check(sink.audio_packet(frame, 0, 0, 0),
+              "successful audio feed reports true");
+        sink.close();
     }
     g_video_open_ok = g_video_feed_ok = false;
     g_audio_open_ok = g_audio_feed_ok = false;

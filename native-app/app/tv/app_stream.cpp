@@ -698,6 +698,7 @@ void App::clear_account_state_locked() {
     err_focus_ = 0;
     on_error_alt_ = nullptr;
     toasts_.clear();
+    cloud_unavailable_notice_shown_ = false;
     {
         std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
         startup_pending_ = {};
@@ -725,8 +726,13 @@ void App::apply_pending_home_refresh() {
         publish_home_locked(p, titles, consoles, false, nullptr);
         startup_refreshing_ = false;
         toasts_.dismiss("home_refresh");
-        if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
-        else toasts_.dismiss("cloud_unavailable");
+        if (notice) {
+            toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
+            cloud_unavailable_notice_shown_ = true;
+        } else {
+            toasts_.dismiss("cloud_unavailable");
+            cloud_unavailable_notice_shown_ = false;
+        }
     }
     wake_ui();
     LOGI("main", "Startup: warm refresh published (%zu titles, %zu consoles)", titles.size(), consoles.size());
@@ -1341,7 +1347,10 @@ void App::job_home() {
                 startup_refresh_deferred_.store(false, std::memory_order_release);
                 startup_refresh_started_ = startup_started;
                 startup_refresh_cached_picture_url_ = cached_profile.picture_url;
-                if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
+                if (notice) {
+                    toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
+                    cloud_unavailable_notice_shown_ = true;
+                }
                 toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
             }
             wake_ui();
@@ -1576,13 +1585,16 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
         LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
     LOGI("main", "Cloud catalog: %zu titles, %zu recent, %zu consoles", titles.size(), recent_count,
          consoles.size());
-    const char *notice = application::remote_play_only_notice(
-        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), titles.empty());
+    const char *notice = application::cloud_unavailable_notice_for_home(
+        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), !titles.empty(), false);
     {
         std::lock_guard<std::mutex> lock(m_);
         if (job_cancelled()) throw Stream::Cancelled();
         publish_home_locked(p, titles, consoles, true, nullptr);
-        if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
+        if (notice) {
+            toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
+            cloud_unavailable_notice_shown_ = true;
+        }
     }
     wake_ui();
     if (!save_startup_cache(p, titles, consoles, job_epoch, false) && job_cancelled())
@@ -2016,7 +2028,9 @@ void App::sync_accessibility_locked() {
 void App::start_social_worker_locked() {
     if (!social_ || social_thread_.joinable()) return;
     social_stop_ = false;
+    social_thread_done_.store(false, std::memory_order_release);
     social_thread_ = std::thread([this] {
+        ThreadDoneGuard done{social_thread_done_};
         for (;;) {
             SocialJob job;
             {
@@ -2146,7 +2160,7 @@ void App::refresh_social_recency_locked() {
     mark_ui_dirty();
 }
 
-void App::stop_social_worker() {
+bool App::stop_social_worker() {
     social_cancel_.store(true, std::memory_order_release);
     social_epoch_.fetch_add(1, std::memory_order_acq_rel);
     {
@@ -2155,7 +2169,8 @@ void App::stop_social_worker() {
         social_jobs_.clear();
     }
     social_cv_.notify_all();
-    if (social_thread_.joinable()) social_thread_.join();
+    return join_or_detach_thread(social_thread_, nonblocking_wait_,
+                                 social_thread_done_.load(std::memory_order_acquire));
 }
 
 void App::maybe_fetch_achievements_locked() {

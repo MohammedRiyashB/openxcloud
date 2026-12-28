@@ -554,6 +554,18 @@ static void test_auth_error_messages_and_remote_play_only() {
              std::string("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."));
     CHECK_EQ(std::string(remote_play_only_notice(false, false, false)),
              std::string("Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready."));
+    CHECK(should_show_cloud_unavailable_notice(false, false, false));
+    CHECK(!should_show_cloud_unavailable_notice(false, false, true));
+    CHECK(should_show_cloud_unavailable_notice(false, true, true));
+    CHECK(!should_show_cloud_unavailable_notice(true, false, false));
+    CHECK(cloud_unavailable_notice_for_home(true, false, false, false) == nullptr);
+    CHECK(cloud_unavailable_notice_for_home(false, true, true, false) == nullptr);
+    CHECK_EQ(std::string(cloud_unavailable_notice_for_home(false, true, false, false)),
+             std::string("Xbox Cloud Gaming isn't available in your region. Try Settings -> Bypass region lock."));
+    CHECK_EQ(std::string(cloud_unavailable_notice_for_home(false, true, false, true)),
+             std::string("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."));
+    CHECK_EQ(std::string(cloud_unavailable_notice_for_home(false, false, false, false)),
+             std::string("Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready."));
     CHECK(startup_catalog_failure_degradable(true));
     CHECK(!startup_catalog_failure_degradable(false));
 
@@ -2944,6 +2956,42 @@ static void test_tizen_ui_worker_deferral() {
         worker.finish();
         CHECK(worker.finished());
         CHECK(!worker.joinable());
+    }
+
+    // join_or_detach_thread: nonblocking detaches live helper threads instead of blocking shutdown.
+    {
+        std::atomic<bool> gate{false};
+        std::atomic<bool> done{false};
+        std::atomic<bool> entered{false};
+        std::thread live([&] {
+            tv::app_detail::ThreadDoneGuard guard{done};
+            entered.store(true, std::memory_order_release);
+            while (!gate.load(std::memory_order_acquire)) std::this_thread::yield();
+        });
+        while (!entered.load(std::memory_order_acquire)) std::this_thread::yield();
+        CHECK(tv::app_detail::join_or_detach_thread(live, true, done.load(std::memory_order_acquire)));
+        CHECK(!live.joinable());
+        gate.store(true, std::memory_order_release);
+        while (!done.load(std::memory_order_acquire)) std::this_thread::yield();
+
+        // Nonblocking joins cleanly once the thread marked itself done.
+        std::atomic<bool> done2{false};
+        std::thread finished([&] {
+            tv::app_detail::ThreadDoneGuard guard{done2};
+        });
+        while (!done2.load(std::memory_order_acquire)) std::this_thread::yield();
+        CHECK(!tv::app_detail::join_or_detach_thread(finished, true, done2.load(std::memory_order_acquire)));
+        CHECK(!finished.joinable());
+
+        // Blocking mode always joins and returns false.
+        std::atomic<bool> done3{false};
+        std::thread blocking_t([&] {
+            tv::app_detail::ThreadDoneGuard guard{done3};
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        });
+        CHECK(!tv::app_detail::join_or_detach_thread(blocking_t, false, false));
+        CHECK(!blocking_t.joinable());
+        CHECK(done3.load(std::memory_order_acquire));
     }
 }
 

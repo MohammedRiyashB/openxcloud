@@ -33,10 +33,15 @@ std::string format_android_release(const AndroidDeviceInfo &info) {
 std::vector<AndroidEglAttempt> android_egl_attempts() {
     return {
         {"rgba8888-transparent", 8, 8, 8, 8, 0, 0, 2, 0, true, false},
+        {"rgba8888-transparent-fallback", 0, 0, 0, 8, 0, 0, 2, 0, true, true},
         {"rgba8888-opaque", 8, 8, 8, 8, 0, 0, 2, 0, false, false},
         {"rgb888", 8, 8, 8, 0, 0, 0, 2, 0, false, false},
         {"sdl-default", 0, 0, 0, 0, 0, 0, 2, 0, false, true},
     };
+}
+
+bool android_egl_attempt_is_opaque(const AndroidEglAttempt &attempt) {
+    return !attempt.allow_transparency || attempt.alpha_size == 0;
 }
 
 AndroidStartupHints android_startup_hints(int api_level) {

@@ -8,6 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "android/adapters/android_touch_gamepad.hpp"
 #include "core/ports/platform_port.hpp"
@@ -48,7 +49,15 @@ private:
         GamepadState last_state{};
     };
 
-    void sync_devices_locked(EventCallback &cb);
+    struct PendingEvent {
+        int index = 0;
+        GamepadState state{};
+        bool present = false;
+        std::string name;
+        bool playstation = false;
+    };
+
+    void sync_devices_locked(std::vector<PendingEvent> &events);
     static GamepadState read_controller(SDL_GameController *ctrl, int deadzone_percent);
     static bool is_playstation_controller(SDL_GameController *ctrl, const std::string &name);
 

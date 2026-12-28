@@ -1025,7 +1025,7 @@ static void test_touch_event_queue() {
 
 static void test_egl_attempts_and_startup_hints() {
     const auto attempts = android_egl_attempts();
-    CHECK_EQ(attempts.size(), size_t{4});
+    CHECK_EQ(attempts.size(), size_t{5});
 
     // Attempt 0: RGBA8888, depth=0, stencil=0, GLES 2.0, allow transparency.
     CHECK_EQ(attempts[0].red_size, 8);
@@ -1038,37 +1038,67 @@ static void test_egl_attempts_and_startup_hints() {
     CHECK_EQ(attempts[0].gles_minor, 0);
     CHECK(attempts[0].allow_transparency);
     CHECK(!attempts[0].reset_attributes);
+    CHECK(!android_egl_attempt_is_opaque(attempts[0]));
 
-    // Attempt 1: RGBA8888, depth=0, stencil=0, GLES 2.0, opaque EGL hint.
-    CHECK_EQ(attempts[1].red_size, 8);
-    CHECK_EQ(attempts[1].green_size, 8);
-    CHECK_EQ(attempts[1].blue_size, 8);
+    // Attempt 1: reset RGB defaults while keeping alpha=8 and transparency before opaque fallbacks.
+    CHECK_EQ(std::string(attempts[1].label), std::string("rgba8888-transparent-fallback"));
     CHECK_EQ(attempts[1].alpha_size, 8);
     CHECK_EQ(attempts[1].depth_size, 0);
     CHECK_EQ(attempts[1].stencil_size, 0);
     CHECK_EQ(attempts[1].gles_major, 2);
     CHECK_EQ(attempts[1].gles_minor, 0);
-    CHECK(!attempts[1].allow_transparency);
-    CHECK(!attempts[1].reset_attributes);
+    CHECK(attempts[1].allow_transparency);
+    CHECK(attempts[1].reset_attributes);
+    CHECK(!android_egl_attempt_is_opaque(attempts[1]));
 
-    // Attempt 2: RGB888 (alpha=0), depth=0, stencil=0, GLES 2.0.
+    // Attempt 2: RGBA8888, depth=0, stencil=0, GLES 2.0, opaque EGL hint.
     CHECK_EQ(attempts[2].red_size, 8);
     CHECK_EQ(attempts[2].green_size, 8);
     CHECK_EQ(attempts[2].blue_size, 8);
-    CHECK_EQ(attempts[2].alpha_size, 0);
+    CHECK_EQ(attempts[2].alpha_size, 8);
     CHECK_EQ(attempts[2].depth_size, 0);
     CHECK_EQ(attempts[2].stencil_size, 0);
     CHECK_EQ(attempts[2].gles_major, 2);
     CHECK_EQ(attempts[2].gles_minor, 0);
     CHECK(!attempts[2].allow_transparency);
     CHECK(!attempts[2].reset_attributes);
+    CHECK(android_egl_attempt_is_opaque(attempts[2]));
 
-    // Attempt 3: SDL_GL_ResetAttributes(), depth=0, stencil=0, GLES 2.0.
-    CHECK(attempts[3].reset_attributes);
+    // Attempt 3: RGB888 (alpha=0), depth=0, stencil=0, GLES 2.0.
+    CHECK_EQ(attempts[3].red_size, 8);
+    CHECK_EQ(attempts[3].green_size, 8);
+    CHECK_EQ(attempts[3].blue_size, 8);
+    CHECK_EQ(attempts[3].alpha_size, 0);
     CHECK_EQ(attempts[3].depth_size, 0);
     CHECK_EQ(attempts[3].stencil_size, 0);
     CHECK_EQ(attempts[3].gles_major, 2);
     CHECK_EQ(attempts[3].gles_minor, 0);
+    CHECK(!attempts[3].allow_transparency);
+    CHECK(!attempts[3].reset_attributes);
+    CHECK(android_egl_attempt_is_opaque(attempts[3]));
+
+    // Attempt 4: SDL_GL_ResetAttributes(), depth=0, stencil=0, GLES 2.0.
+    CHECK(attempts[4].reset_attributes);
+    CHECK_EQ(attempts[4].depth_size, 0);
+    CHECK_EQ(attempts[4].stencil_size, 0);
+    CHECK_EQ(attempts[4].gles_major, 2);
+    CHECK_EQ(attempts[4].gles_minor, 0);
+    CHECK(android_egl_attempt_is_opaque(attempts[4]));
+
+    // All transparent attempts must strictly precede the first opaque fallback.
+    bool seen_opaque = false;
+    int transparent_count = 0;
+    for (const auto &a : attempts) {
+        if (android_egl_attempt_is_opaque(a)) {
+            seen_opaque = true;
+        } else {
+            CHECK(!seen_opaque);
+            ++transparent_count;
+        }
+    }
+    CHECK(transparent_count >= 2);
+    CHECK(android_egl_attempt_is_opaque({"no-alpha", 8, 8, 8, 0, 0, 0, 2, 0, true, false}));
+    CHECK(android_egl_attempt_is_opaque({"hint-opaque", 8, 8, 8, 8, 0, 0, 2, 0, false, false}));
 
     // Startup hints policy: TV remote, accelerometer and HIDAPI disabled on all API levels;
     // API >= 30 selects non-openslES first-choice ("android" AudioTrack).

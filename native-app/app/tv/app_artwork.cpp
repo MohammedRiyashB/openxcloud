@@ -5,6 +5,7 @@
 namespace xs::tv::app_detail {
 
 void App::art_decode_loop() {
+    ThreadDoneGuard done{art_decode_thread_done_};
     for (;;) {
         ImageResult job;
         {
@@ -51,18 +52,22 @@ void App::art_decode_loop() {
     }
 }
 
-void App::stop_art_decoder() {
+bool App::stop_art_decoder() {
     {
         std::lock_guard<std::mutex> lock(art_decode_mutex_);
         art_decode_stop_ = true;
     }
     art_decode_cv_.notify_all();
-    if (art_decode_thread_.joinable()) art_decode_thread_.join();
+    if (join_or_detach_thread(art_decode_thread_, nonblocking_wait_,
+                              art_decode_thread_done_.load(std::memory_order_acquire))) {
+        return true;
+    }
     std::lock_guard<std::mutex> lock(art_decode_mutex_);
     for (const auto &job : art_decode_in_) art_.release_image(job.key);
     for (const auto &dec : art_decode_out_) art_.release_image(dec.key);
     art_decode_in_.clear();
     art_decode_out_.clear();
+    return false;
 }
 
 SDL_Texture *App::art_texture(const std::string &product_id, bool hero) const {

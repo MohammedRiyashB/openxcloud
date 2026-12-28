@@ -92,7 +92,9 @@ void App::start_update_check(bool automatic) {
     }
     update_result_pending_.store(false, std::memory_order_release);
     LOGI("main", "Update check started (%s)", automatic ? "automatic" : "manual");
+    update_thread_done_.store(false, std::memory_order_release);
     update_thread_ = std::thread([this, automatic] {
+        ThreadDoneGuard done{update_thread_done_};
         application::UpdateCheckResult result;
         try {
             result = application::check_for_update(update_port_, current_version_, update_channel());
@@ -242,7 +244,9 @@ void App::activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
         if (browser_thread_.joinable()) browser_thread_.join();
         browser_running_.store(true, std::memory_order_release);
         browser_result_pending_.store(false, std::memory_order_release);
+        browser_thread_done_.store(false, std::memory_order_release);
         browser_thread_ = std::thread([this, url, try_store] {
+            ThreadDoneGuard done{browser_thread_done_};
             bool ok = false;
             if (try_store) ok = platform_.open_update_store();
             if (!ok) ok = platform_.open_url(url);

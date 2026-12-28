@@ -44,6 +44,7 @@ uint16_t pad_button(SDL_Scancode sc) {
         case SDL_SCANCODE_KP_ENTER:
         case SDL_SCANCODE_WEBOS_GREEN: return GamepadButton::kA;
         case SDL_SCANCODE_WEBOS_BACK:
+        case SDL_SCANCODE_AC_BACK:
         case SDL_SCANCODE_ESCAPE:
         case SDL_SCANCODE_WEBOS_RED: return GamepadButton::kB;
         case SDL_SCANCODE_WEBOS_BLUE: return GamepadButton::kX;

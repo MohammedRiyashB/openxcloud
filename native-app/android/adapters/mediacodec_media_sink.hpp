@@ -94,6 +94,7 @@ private:
     bool audio_paused_ = true;
     bool audio_fade_pending_ = true;
     bool audio_subsystem_init_ = false;
+    uint32_t audio_device_buffer_bytes_ = 0;  // SDL_AudioSpec.size of the open device
     std::atomic<int> audio_target_ms_{40};
     std::atomic<uint64_t> audio_feed_errors_{0};
     std::atomic<uint64_t> audio_dropped_{0};

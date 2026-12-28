@@ -475,16 +475,60 @@ static void test_mediacodec_policy() {
     CHECK(classify_audio_queue(600 * 192, 200) == AudioQueueDecision::DropIncoming);
     CHECK(classify_audio_queue(601 * 192, 200) == AudioQueueDecision::ClearAndQueue);
 
-    // Prefill: paused device starts only once min(target, 40 ms) of PCM is queued.
+    // Prefill: paused device starts only once min(target, 100 ms) of PCM is queued.
     CHECK_EQ(audio_prefill_bytes(20), uint32_t{20 * 192});
     CHECK_EQ(audio_prefill_bytes(40), uint32_t{40 * 192});
-    CHECK_EQ(audio_prefill_bytes(200), uint32_t{40 * 192});
+    CHECK_EQ(audio_prefill_bytes(60), uint32_t{60 * 192});
+    CHECK_EQ(audio_prefill_bytes(80), uint32_t{80 * 192});
+    CHECK_EQ(audio_prefill_bytes(100), uint32_t{100 * 192});
+    CHECK_EQ(audio_prefill_bytes(200), uint32_t{100 * 192});
+    CHECK(!audio_prefill_reached(60 * 192 - 1, 60));
+    CHECK(audio_prefill_reached(60 * 192, 60));
+    CHECK(!audio_prefill_reached(40 * 192, 100));
     CHECK(!audio_prefill_reached(0, 40));
     CHECK(!audio_prefill_reached(40 * 192 - 1, 40));
     CHECK(audio_prefill_reached(40 * 192, 40));
     CHECK(audio_prefill_reached(20 * 192, 20));
     CHECK(!audio_prefill_reached(20 * 192 - 1, 20));
     CHECK(!audio_prefill_reached(1000, 40, 0, 2));
+
+    // HDMI-sized SDL device buffers (have.size): prefill sits one 20 ms Opus frame above the device
+    // buffer, so the SDL callback never zero-pads, and 0 < prefill < drop < clear always holds.
+    {
+        const uint32_t hdmi80 = 80 * 192;    // 15360 B
+        const uint32_t hdmi120 = 120 * 192;  // 23040 B
+        CHECK_EQ(audio_prefill_bytes(40, 48000, 2, hdmi80), uint32_t{100 * 192});
+        CHECK_EQ(audio_prefill_bytes(40, 48000, 2, hdmi120), uint32_t{140 * 192});
+        CHECK(!audio_prefill_reached(40 * 192, 40, 48000, 2, hdmi80));
+        CHECK(!audio_prefill_reached(100 * 192 - 1, 40, 48000, 2, hdmi80));
+        CHECK(audio_prefill_reached(100 * 192, 40, 48000, 2, hdmi80));
+        CHECK(!audio_prefill_reached(120 * 192, 40, 48000, 2, hdmi120));
+        CHECK(audio_prefill_reached(140 * 192, 40, 48000, 2, hdmi120));
+        // A small device buffer never lowers the user's prefill target.
+        CHECK_EQ(audio_prefill_bytes(100, 48000, 2, 480 * 4), uint32_t{100 * 192});
+        for (const uint32_t dev : {0u, 1920u, hdmi80, hdmi120, 1000000u}) {
+            for (const int ms : {20, 40, 60, 80, 100, 200}) {
+                const auto th = audio_queue_thresholds(ms, 48000, 2, dev);
+                CHECK(th.prefill_bytes > 0);
+                CHECK(th.prefill_bytes < th.drop_watermark_bytes);
+                CHECK(th.drop_watermark_bytes < th.clear_backlog_bytes);
+            }
+        }
+        // PCM queued up to the prefill point must not be dropped or cleared.
+        CHECK(classify_audio_queue(140 * 192, 40, 48000, 2, hdmi120) == AudioQueueDecision::Queue);
+        CHECK(classify_audio_queue(220 * 192, 40, 48000, 2, hdmi120) == AudioQueueDecision::Queue);
+        CHECK(classify_audio_queue(221 * 192, 40, 48000, 2, hdmi120) == AudioQueueDecision::DropIncoming);
+        CHECK(classify_audio_queue(341 * 192, 40, 48000, 2, hdmi120) == AudioQueueDecision::ClearAndQueue);
+        // Huge/broken device buffer is capped at 300 ms + one 20 ms frame without overflow.
+        const auto huge = audio_queue_thresholds(40, 48000, 2, 1000000);
+        CHECK_EQ(huge.prefill_bytes, uint32_t{320 * 192});
+        CHECK_EQ(huge.drop_watermark_bytes, uint32_t{400 * 192});
+        CHECK_EQ(huge.clear_backlog_bytes, uint32_t{520 * 192});
+        const auto max_dev = audio_queue_thresholds(200, 48000, 2, 0xFFFFFFFFu);
+        CHECK_EQ(max_dev.prefill_bytes, uint32_t{320 * 192});
+        CHECK_EQ(max_dev.drop_watermark_bytes, uint32_t{400 * 192});
+        CHECK_EQ(max_dev.clear_backlog_bytes, uint32_t{600 * 192});
+    }
 
     // Fade-in: first frame silent, linear ramp, frames past the ramp untouched.
     {

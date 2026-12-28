@@ -513,7 +513,9 @@ bool MediaCodecMediaSink::ensure_audio_open_locked() {
     // SDL opens devices paused; audio_packet() unpauses after the prefill threshold is queued.
     audio_paused_ = true;
     audio_fade_pending_ = true;
-    LOGI("audio", "Android SDL audio opened (%d Hz, %d ch, driver=%s)", have.freq, static_cast<int>(have.channels),
+    audio_device_buffer_bytes_ = have.size;
+    LOGI("audio", "Android SDL audio opened (%d Hz, %d ch, samples=%u, buf=%u B, driver=%s)", have.freq,
+         static_cast<int>(have.channels), static_cast<unsigned>(have.samples), static_cast<unsigned>(have.size),
          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?");
     return true;
 }
@@ -525,6 +527,7 @@ void MediaCodecMediaSink::close_audio_locked() {
         SDL_CloseAudioDevice(audio_dev_);
         audio_dev_ = 0;
     }
+    audio_device_buffer_bytes_ = 0;
     if (audio_subsystem_init_) {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         audio_subsystem_init_ = false;
@@ -581,7 +584,8 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
             const uint32_t queued = static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_));
             const AudioQueueDecision decision = classify_audio_queue(
                 queued, audio_target_ms_.load(std::memory_order_acquire),
-                ports::AudioDecoderPort::kSampleRate, ports::AudioDecoderPort::kChannels);
+                ports::AudioDecoderPort::kSampleRate, ports::AudioDecoderPort::kChannels,
+                audio_device_buffer_bytes_);
             if (decision == AudioQueueDecision::DropIncoming) {
                 audio_dropped_.fetch_add(static_cast<uint64_t>(samples_per_channel), std::memory_order_relaxed);
                 audio_fade_pending_ = true;
@@ -611,7 +615,7 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
                 audio_prefill_reached(static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_)),
                                       audio_target_ms_.load(std::memory_order_acquire),
                                       ports::AudioDecoderPort::kSampleRate,
-                                      ports::AudioDecoderPort::kChannels)) {
+                                      ports::AudioDecoderPort::kChannels, audio_device_buffer_bytes_)) {
                 SDL_PauseAudioDevice(audio_dev_, 0);
                 audio_paused_ = false;
             }

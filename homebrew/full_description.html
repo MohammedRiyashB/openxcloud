@@ -7,14 +7,15 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.4.4</h2>
+  <h2>What is new in 1.4.5</h2>
+  <h3>Added</h3>
+  <ul>
+    <li>Dedicated in-app Language setting in Settings (with native language names and live UI text cache refresh), separated from Stream language with clean migration of legacy settings (PR #97).</li>
+  </ul>
   <h3>Fixed</h3>
   <ul>
-    <li>Samsung Tizen 5.5 TVs now start with a 64 MiB initial WebAssembly memory, a 256 MiB growth cap, a 4-worker pthread pool, and one artwork worker instead of 24 boot Workers and 128 MiB memory, targeting entry-level Tizen 5.5 black-screen startup exits (pending physical Samsung TV confirmation) (Refs #90).</li>
-    <li>Samsung Tizen 9.0 cloud launch cancellation and TLS: per-thread POSIX TSD keeps cancellation scopes and CURL handles isolated across Workers under Emscripten fastcomp, and legacy saved Samsung CSE cloud tokens default to system TLS (pending physical Samsung Tizen 9.0 TV hardware confirmation).</li>
-    <li>Samsung Tizen 9.0 WebRTC startup: libdatachannel, libjuice, and usrsctp Emscripten fixes avoid unsupported FIONBIO/SIOCGIFMTU/getifaddrs calls, use Tizen UDP interrupt sockets and default-route source-address discovery, and guard the shared RNG against collapsed thread-local races (pending physical Samsung Tizen 9.0 TV hardware confirmation).</li>
-    <li>Tizen third-party patches now reapply and rebuild automatically when patch files change, and cached Android OpenSSL builds rebuild when the pinned OpenSSL version changes.</li>
-    <li>Android TV SDL2 Java startup hardening (PR #95): cache empty manifest environment metadata, guard USB/Bluetooth HID initialization exceptions, and null-guard haptic InputDevice enumeration.</li>
+    <li>Samsung Tizen 5.5 (Chromium 69 ARM32) compatibility: replaced all 64-bit <code>std::atomic</code> fields in Tizen-reachable code with <code>AtomicU64</code>/<code>AtomicI64</code> backed by Emscripten&#x27;s spinlock-emulated 64-bit atomics on fastcomp, lowered Binaryen&#x27;s single <code>i64.atomic.store32</code> fold from prebuilt <code>libcurl-mt.bc</code>&#x27;s <code>Curl_resolv_timeout</code>, and added a hard <code>wasm-dis</code> build gate in <code>build-tizen.sh</code> enforcing zero <code>i64.atomic.*</code> opcodes in <code>xcloud-tizen.wasm</code> (pending physical Samsung Tizen 5.5 UE65TU7090UXRU hardware confirmation) (Refs #90).</li>
+    <li>Android and WebRTC audio/video resilience: honor the Android audio target buffer (including 20 ms) without whole-queue burst clears, recover from backward RTP timestamp discontinuities, enable Opus in-band FEC decoding, reset Opus on Android background resume, reopen audio on device removal, and re-arm keyframe recovery on MediaCodec input-full drops (physical device validation pending) (PR #98).</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

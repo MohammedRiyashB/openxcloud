@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-28
+
+### Added
+
+- Dedicated in-app Language setting in Settings (with native language names and live UI
+  text cache refresh), separated from Stream language with clean migration of legacy
+  settings (PR #97).
+
 ### Fixed
 
 - Samsung Tizen 5.5 (Chromium 69 ARM32) compatibility: replaced all 64-bit `std::atomic` fields
@@ -16,6 +24,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   `libcurl-mt.bc`'s `Curl_resolv_timeout`, and added a hard `wasm-dis` build gate in
   `build-tizen.sh` enforcing zero `i64.atomic.*` opcodes in `xcloud-tizen.wasm` (pending physical
   Samsung Tizen 5.5 UE65TU7090UXRU hardware confirmation) (Refs #90).
+- Android and WebRTC audio/video resilience: honor the Android audio target buffer (including
+  20 ms) without whole-queue burst clears, recover from backward RTP timestamp discontinuities,
+  enable Opus in-band FEC decoding, reset Opus on Android background resume, reopen audio on
+  device removal, and re-arm keyframe recovery on MediaCodec input-full drops (physical device
+  validation pending) (PR #98).
 
 ## [1.4.4] - 2026-12-28
 
@@ -1074,7 +1087,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.4...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.5...HEAD
+[1.4.5]: https://github.com/batjeciftci/openxcloud/compare/v1.4.4...v1.4.5
 [1.4.4]: https://github.com/batjeciftci/openxcloud/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/batjeciftci/openxcloud/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/batjeciftci/openxcloud/compare/v1.4.1...v1.4.2

@@ -104,6 +104,24 @@ private:
     std::function<void()> pending_after_worker_;
 };
 
+// RAII guard marking a background thread finished even if it exits early or throws.
+struct ThreadDoneGuard {
+    std::atomic<bool> &flag;
+    ~ThreadDoneGuard() { flag.store(true, std::memory_order_release); }
+};
+
+// Joins a thread when blocking is allowed or the worker already marked itself done;
+// otherwise detaches it and returns true so shutdown skips freeing state it may still touch.
+inline bool join_or_detach_thread(std::thread &thread, bool nonblocking, bool done) {
+    if (!thread.joinable()) return false;
+    if (!nonblocking || done) {
+        thread.join();
+        return false;
+    }
+    thread.detach();
+    return true;
+}
+
 // Runs a deferred UI transition only once the worker and the startup background thread are
 // both reaped, keeping the browser event loop free for pending Worker "loaded" messages.
 inline void run_deferred_ui_transition_if_idle(AppWorker &worker, bool startup_reaped) {

@@ -153,7 +153,7 @@ public:
         std::vector<uint8_t> rgba;
     };
     void art_decode_loop();
-    void stop_art_decoder();
+    bool stop_art_decoder();
     void start_gamepads();
     void drain_pad_ui();
     void shutdown();
@@ -198,10 +198,10 @@ private:
     void note_guide_hold_input();
     void reset_guide_detectors();
     void guide_timer_loop();
-    void stop_guide_timer();
+    bool stop_guide_timer();
     void open_stream_menu();
     void start_social_worker_locked();
-    void stop_social_worker();
+    bool stop_social_worker();
     void maybe_fetch_achievements_locked();
     void maybe_fetch_friends_locked();
     void maybe_fetch_playtime_locked(const Game &game);
@@ -436,6 +436,8 @@ private:
     std::atomic<bool> ui_wake_pending_{false};
     std::thread update_thread_;
     std::thread browser_thread_;
+    std::atomic<bool> update_thread_done_{true};
+    std::atomic<bool> browser_thread_done_{true};
     std::atomic<bool> browser_running_{false};
     std::atomic<bool> browser_result_pending_{false};
     bool browser_result_ = false;
@@ -553,6 +555,7 @@ private:
     int64_t last_hud_draw_ms_ = 0;
     int drawn_hud_mode_ = 0;
     bool region_refresh_pending_ = false;
+    bool cloud_unavailable_notice_shown_ = false;
     std::chrono::steady_clock::time_point last_stats_{};
     int64_t last_refresh_ms_ = 0;
     Settings settings_;
@@ -563,6 +566,7 @@ private:
     SDL_Texture *prev_hero_tex_ = nullptr;
     SDL_Texture *cur_hero_tex_ = nullptr;
     std::thread art_decode_thread_;
+    std::atomic<bool> art_decode_thread_done_{true};
     std::mutex art_decode_mutex_;
     std::condition_variable art_decode_cv_;
     std::deque<ImageResult> art_decode_in_;
@@ -607,6 +611,7 @@ private:
         std::string game_id;
     };
     std::thread social_thread_;
+    std::atomic<bool> social_thread_done_{true};
     std::mutex social_mutex_;
     std::condition_variable social_cv_;
     std::deque<SocialJob> social_jobs_;
@@ -637,6 +642,7 @@ private:
     std::mutex guide_mutex_;
     std::condition_variable guide_cv_;
     std::thread guide_thread_;
+    std::atomic<bool> guide_thread_done_{true};
     bool guide_stop_ = false;
     std::atomic<int> layout_atomic_{0};
     bool cloudgame_on_ = false;

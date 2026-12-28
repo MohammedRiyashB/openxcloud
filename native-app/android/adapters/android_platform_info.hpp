@@ -47,6 +47,7 @@ std::string format_android_release(const AndroidDeviceInfo &info);
 
 // Ordered GLES2 EGL fallback ladder for AndroidWindow::open().
 std::vector<AndroidEglAttempt> android_egl_attempts();
+bool android_egl_attempt_is_opaque(const AndroidEglAttempt &attempt);
 
 // Pure SDL startup hint policy for the given Android API level.
 AndroidStartupHints android_startup_hints(int api_level);

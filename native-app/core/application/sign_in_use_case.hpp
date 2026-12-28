@@ -33,6 +33,24 @@ inline const char *remote_play_only_notice(bool cloud_available, bool cloud_regi
                : "Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready.";
 }
 
+// One-shot gate for the Home cloud-unavailable toast so periodic refreshes do not re-spam an
+// already-empty catalog while still notifying once on initial empty load or when titles drop.
+inline bool should_show_cloud_unavailable_notice(bool cloud_available, bool had_cloud_titles,
+                                                 bool notice_shown) {
+    if (cloud_available) return false;
+    return had_cloud_titles || !notice_shown;
+}
+
+// Home notice text: points to Bypass region lock when region lock leaves the initial catalog empty.
+inline const char *cloud_unavailable_notice_for_home(bool cloud_available, bool cloud_region_unavailable,
+                                                     bool has_titles, bool had_cloud_titles) {
+    if (cloud_available || has_titles) return nullptr;
+    if (cloud_region_unavailable && !had_cloud_titles) {
+        return "Xbox Cloud Gaming isn't available in your region. Try Settings -> Bypass region lock.";
+    }
+    return remote_play_only_notice(cloud_available, cloud_region_unavailable, has_titles);
+}
+
 // A transient cloud catalog failure can degrade to linked consoles instead of failing startup.
 inline bool startup_catalog_failure_degradable(bool has_consoles) {
     return has_consoles;

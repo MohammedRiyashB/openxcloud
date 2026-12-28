@@ -25,10 +25,14 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
     const auto attempts = android_egl_attempts();
     std::string last_err = "no Android EGL attempts configured";
     const char *selected_tier = "unknown";
+    const AndroidEglAttempt *selected_attempt = nullptr;
 
     for (const auto &attempt : attempts) {
         if (attempt.reset_attributes) {
             SDL_GL_ResetAttributes();
+            if (attempt.alpha_size > 0) {
+                SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, attempt.alpha_size);
+            }
         } else {
             SDL_GL_SetAttribute(SDL_GL_RED_SIZE, attempt.red_size);
             SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, attempt.green_size);
@@ -63,6 +67,7 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
             continue;
         }
         selected_tier = attempt.label;
+        selected_attempt = &attempt;
         break;
     }
 
@@ -82,6 +87,13 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
     SDL_GetWindowSize(window_, &win_w, &win_h);
     LOGI("main", "Android renderer %s (tier=%s), output %dx%d, window %dx%d",
          info.name ? info.name : "?", selected_tier, out_w, out_h, win_w, win_h);
+    if (selected_attempt && android_egl_attempt_is_opaque(*selected_attempt)) {
+        LOGW("main",
+             "Android EGL fell back to opaque tier=%s (alpha=%d, allow_transparency=%d); "
+             "hardware video surface behind SDL may be hidden",
+             selected_attempt->label, selected_attempt->alpha_size,
+             selected_attempt->allow_transparency ? 1 : 0);
+    }
     return Result<void>{};
 }
 

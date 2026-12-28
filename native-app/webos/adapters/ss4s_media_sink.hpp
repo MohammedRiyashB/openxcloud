@@ -105,7 +105,7 @@ public:
         if (!opened_.load(std::memory_order_acquire)) {
             if (!keyframe) {
                 need_keyframe_ = true;
-                return true;
+                return false;
             }
             // Sink SS4S player and NDL calls share one hardware lock because bundled NDL
             // cross-stream feed/reload concurrency is not proven safe.
@@ -151,7 +151,7 @@ public:
             }
             if (open_failed) {
                 if (failed_wake) notify_wake();
-                return true;
+                return false;
             }
         }
         if (area_pending_.exchange(false)) {
@@ -174,7 +174,7 @@ public:
                      rc);
             }
         }
-        if (await_keyframe_.load() && !keyframe) return true;
+        if (await_keyframe_.load() && !keyframe) return false;
         if (!feed_epoch_current(feed_epoch)) return false;
         int flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
         if (keyframe) flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
@@ -204,7 +204,7 @@ public:
             await_keyframe_ = true;
         }
         if (errors_ <= 10) LOGW("video", "Feed result %d (frame %llu)", static_cast<int>(rc), (unsigned long long) fed_);
-        return true;
+        return false;
     }
 
     // Opus -> PCM here (NDL v1 on webOS 3.5-4 takes PCM/AAC/AC3, not Opus), then to the TV's audio.
@@ -212,17 +212,18 @@ public:
                       uint64_t feed_epoch) override {
         if (!feed_epoch_current(feed_epoch)) return false;
         if (background_.load(std::memory_order_acquire)) return false;
-        if (audio_failed_.load(std::memory_order_acquire)) return true;
+        if (audio_failed_.load(std::memory_order_acquire)) return false;
         if (audio_reset_pending_.load(std::memory_order_acquire) ||
             !audio_opened_.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
             if (audio_reset_pending_.exchange(false, std::memory_order_acq_rel)) audio_.reset();
             if (background_.load(std::memory_order_acquire)) return false;
-            if (audio_failed_.load(std::memory_order_acquire)) return true;
-            if (!open_audio_if_needed_locked()) return true;
+            if (audio_failed_.load(std::memory_order_acquire)) return false;
+            if (!open_audio_if_needed_locked()) return false;
         }
         bool accepted = true;
-        audio_.decode(data, size, rtp_ts, [this, feed_epoch, &accepted](const int16_t *pcm, int samples) {
+        bool fed_any = false;
+        audio_.decode(data, size, rtp_ts, [this, feed_epoch, &accepted, &fed_any](const int16_t *pcm, int samples) {
             if (!feed_epoch_current(feed_epoch) || background_.load()) {
                 accepted = false;
                 return;
@@ -262,12 +263,13 @@ public:
             }
             if (rc == SS4S_AUDIO_FEED_OK) {
                 audio_fed_ += samples;
+                fed_any = true;
             } else if (rc == SS4S_AUDIO_FEED_ERROR) {
                 if (audio_feed_errors_++ < 10) LOGW("audio", "Feed result %d", static_cast<int>(rc));
             }
             // NOT_READY (combined NDL pipeline still loading) and OVERFLOW are transient: drop this block.
         });
-        return accepted;
+        return accepted && fed_any;
     }
 
     // After the stream has stopped (no more callbacks): close the decoders and reset for a reconnect.

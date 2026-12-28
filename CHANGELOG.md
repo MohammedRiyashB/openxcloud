@@ -8,6 +8,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
+### Added
+
+- Photo-friendly, PII-free Diagnostics Info dialog and fatal exception fallbacks across webOS, Tizen, and Android: added pure C++17 diagnostic card formatting and PII redaction (stripping tokens, XBL3.0 headers, URL userinfo, emails, IPv4/IPv6, MAC addresses, and sensitive key=value fields), an in-app Settings -> Diagnostics modal with 9-locale translations and last fatal error capture (cleared on sign-out/account switch), a Tizen Chromium 69 ES5 HTML fatal-error overlay gated to abort/WASM/pre-boot failures with clean Back/Close dismissal, and enriched Android startup AlertDialog plus chained UncaughtExceptionHandler previous-crash diagnostics dialog (pending physical LG webOS, Samsung Tizen, and Android/Android TV verification) (PR #108).
+
 ## [1.4.8] - 2026-12-28
 
 ### Fixed
@@ -1124,7 +1130,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.8...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/batjeciftci/openxcloud/compare/v1.4.8...v1.5.0
 [1.4.8]: https://github.com/batjeciftci/openxcloud/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/batjeciftci/openxcloud/compare/v1.4.6...v1.4.7
 [1.4.6]: https://github.com/batjeciftci/openxcloud/compare/v1.4.5...v1.4.6

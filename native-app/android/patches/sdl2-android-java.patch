@@ -1,42 +1,275 @@
 # Android 14+ (API 33+/34+) and Android TV defensive fixes for SDL2 2.30.12 Java glue:
 # 1. HIDDeviceManager: pass Context.RECEIVER_EXPORTED / RECEIVER_NOT_EXPORTED on API >= 33
-#    to prevent SecurityException under targetSdk 36.
-# 2. SDLControllerManager: null-guard InputDevice, getName(), getJoystickDescriptor() and copy
-#    getMotionRanges() before Collections.sort() so TV remote/virtual devices never NPE or pass
-#    NULL across JNI to nativeAddJoystick().
-# 3. SDLAudioManager: guard getMinBufferSize() <= 0 and catch RuntimeException on AudioTrack
+#    to prevent SecurityException under targetSdk 36; catch Exception around USB/Bluetooth
+#    initialization so OEM Android TV service quirks never crash Activity startup.
+# 2. SDLActivity: return true when ApplicationInfo.metaData is null so SDL latches
+#    bHasEnvironmentVariables on the first check instead of calling PackageManager on
+#    every SDL_getenv during startup (null metadata means no SDL_ENV.* entries).
+# 3. SDLControllerManager: null-guard InputDevice, getName(), getJoystickDescriptor() and
+#    copy getMotionRanges() before Collections.sort() so TV remote/virtual devices never
+#    NPE or pass NULL across JNI to nativeAddJoystick(); null-guard InputDevice and
+#    getName() in SDLHapticHandler.pollHapticDevices() for hot-unplug.
+# 4. SDLAudioManager: guard getMinBufferSize() <= 0 and catch RuntimeException on AudioTrack
 #    creation/play so audio HAL failures return null instead of leaving a pending JNI exception.
 # Applied to staged SDL2 Java copies by tools/build-android.sh (third_party/sdl2 stays clean).
-diff --git a/org/libsdl/app/HIDDeviceManager.java b/org/libsdl/app/HIDDeviceManager.java
 --- a/org/libsdl/app/HIDDeviceManager.java
 +++ b/org/libsdl/app/HIDDeviceManager.java
-@@ -193,7 +193,11 @@
-         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
-         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
-         filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
+@@ -140,63 +140,71 @@
+     }
+
+     private void initializeUSB() {
+-        mUsbManager = (UsbManager)mContext.getSystemService(Context.USB_SERVICE);
+-        if (mUsbManager == null) {
+-            return;
+-        }
++        try {
++            mUsbManager = (UsbManager)mContext.getSystemService(Context.USB_SERVICE);
++            if (mUsbManager == null) {
++                return;
++            }
+
+-        /*
+-        // Logging
+-        for (UsbDevice device : mUsbManager.getDeviceList().values()) {
+-            Log.i(TAG,"Path: " + device.getDeviceName());
+-            Log.i(TAG,"Manufacturer: " + device.getManufacturerName());
+-            Log.i(TAG,"Product: " + device.getProductName());
+-            Log.i(TAG,"ID: " + device.getDeviceId());
+-            Log.i(TAG,"Class: " + device.getDeviceClass());
+-            Log.i(TAG,"Protocol: " + device.getDeviceProtocol());
+-            Log.i(TAG,"Vendor ID " + device.getVendorId());
+-            Log.i(TAG,"Product ID: " + device.getProductId());
+-            Log.i(TAG,"Interface count: " + device.getInterfaceCount());
+-            Log.i(TAG,"---------------------------------------");
++            /*
++            // Logging
++            for (UsbDevice device : mUsbManager.getDeviceList().values()) {
++                Log.i(TAG,"Path: " + device.getDeviceName());
++                Log.i(TAG,"Manufacturer: " + device.getManufacturerName());
++                Log.i(TAG,"Product: " + device.getProductName());
++                Log.i(TAG,"ID: " + device.getDeviceId());
++                Log.i(TAG,"Class: " + device.getDeviceClass());
++                Log.i(TAG,"Protocol: " + device.getDeviceProtocol());
++                Log.i(TAG,"Vendor ID " + device.getVendorId());
++                Log.i(TAG,"Product ID " + device.getProductId());
++                Log.i(TAG,"Interface count: " + device.getInterfaceCount());
++                Log.i(TAG,"---------------------------------------");
+
+-            // Get interface details
+-            for (int index = 0; index < device.getInterfaceCount(); index++) {
+-                UsbInterface mUsbInterface = device.getInterface(index);
+-                Log.i(TAG,"  *****     *****");
+-                Log.i(TAG,"  Interface index: " + index);
+-                Log.i(TAG,"  Interface ID: " + mUsbInterface.getId());
+-                Log.i(TAG,"  Interface class: " + mUsbInterface.getInterfaceClass());
+-                Log.i(TAG,"  Interface subclass: " + mUsbInterface.getInterfaceSubclass());
+-                Log.i(TAG,"  Interface protocol: " + mUsbInterface.getInterfaceProtocol());
+-                Log.i(TAG,"  Endpoint count: " + mUsbInterface.getEndpointCount());
++                // Get interface details
++                for (int index = 0; index < device.getInterfaceCount(); index++) {
++                    UsbInterface mUsbInterface = device.getInterface(index);
++                    Log.i(TAG,"  *****     *****");
++                    Log.i(TAG,"  Interface index: " + index);
++                    Log.i(TAG,"  Interface ID: " + mUsbInterface.getId());
++                    Log.i(TAG,"  Interface class: " + mUsbInterface.getInterfaceClass());
++                    Log.i(TAG,"  Interface subclass: " + mUsbInterface.getInterfaceSubclass());
++                    Log.i(TAG,"  Interface protocol: " + mUsbInterface.getInterfaceProtocol());
++                    Log.i(TAG,"  Endpoint count: " + mUsbInterface.getEndpointCount());
+
+-                // Get endpoint details
+-                for (int epi = 0; epi < mUsbInterface.getEndpointCount(); epi++)
+-                {
+-                    UsbEndpoint mEndpoint = mUsbInterface.getEndpoint(epi);
+-                    Log.i(TAG,"    ++++   ++++   ++++");
+-                    Log.i(TAG,"    Endpoint index: " + epi);
+-                    Log.i(TAG,"    Attributes: " + mEndpoint.getAttributes());
+-                    Log.i(TAG,"    Direction: " + mEndpoint.getDirection());
+-                    Log.i(TAG,"    Number: " + mEndpoint.getEndpointNumber());
+-                    Log.i(TAG,"    Interval: " + mEndpoint.getInterval());
+-                    Log.i(TAG,"    Packet size: " + mEndpoint.getMaxPacketSize());
+-                    Log.i(TAG,"    Type: " + mEndpoint.getType());
++                    // Get endpoint details
++                    for (int epi = 0; epi < mUsbInterface.getEndpointCount(); epi++)
++                    {
++                        UsbEndpoint mEndpoint = mUsbInterface.getEndpoint(epi);
++                        Log.i(TAG,"    ++++   ++++   ++++");
++                        Log.i(TAG,"    Endpoint index: " + epi);
++                        Log.i(TAG,"    Attributes: " + mEndpoint.getAttributes());
++                        Log.i(TAG,"    Direction: " + mEndpoint.getDirection());
++                        Log.i(TAG,"    Number: " + mEndpoint.getEndpointNumber());
++                        Log.i(TAG,"    Interval: " + mEndpoint.getInterval());
++                        Log.i(TAG,"    Packet size: " + mEndpoint.getMaxPacketSize());
++                        Log.i(TAG,"    Type: " + mEndpoint.getType());
++                    }
+                 }
+             }
+-        }
+-        Log.i(TAG," No more devices connected.");
+-        */
++            Log.i(TAG," No more devices connected.");
++            */
+
+-        // Register for USB broadcasts and permission completions
+-        IntentFilter filter = new IntentFilter();
+-        filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+-        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+-        filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
 -        mContext.registerReceiver(mUsbBroadcast, filter);
-+        if (Build.VERSION.SDK_INT >= 33 /* Android 13.0 (T) */) {
-+            mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_EXPORTED);
-+        } else {
-+            mContext.registerReceiver(mUsbBroadcast, filter);
-+        }
++            // Register for USB broadcasts and permission completions
++            IntentFilter filter = new IntentFilter();
++            filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
++            filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
++            filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
++            if (Build.VERSION.SDK_INT >= 33 /* Android 13.0 (T) */) {
++                mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_EXPORTED);
++            } else {
++                mContext.registerReceiver(mUsbBroadcast, filter);
++            }
 
-         for (UsbDevice usbDevice : mUsbManager.getDeviceList().values()) {
-             handleUsbDeviceAttached(usbDevice);
-@@ -404,7 +408,11 @@
-         IntentFilter filter = new IntentFilter();
-         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
-         filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+-        for (UsbDevice usbDevice : mUsbManager.getDeviceList().values()) {
+-            handleUsbDeviceAttached(usbDevice);
++            for (UsbDevice usbDevice : mUsbManager.getDeviceList().values()) {
++                handleUsbDeviceAttached(usbDevice);
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize USB", e);
+         }
+     }
+
+@@ -358,65 +366,73 @@
+     }
+
+     private void initializeBluetooth() {
+-        Log.d(TAG, "Initializing Bluetooth");
++        try {
++            Log.d(TAG, "Initializing Bluetooth");
+
+-        if (Build.VERSION.SDK_INT >= 31 /* Android 12  */ &&
+-            mContext.getPackageManager().checkPermission(android.Manifest.permission.BLUETOOTH_CONNECT, mContext.getPackageName()) != PackageManager.PERMISSION_GRANTED) {
+-            Log.d(TAG, "Couldn't initialize Bluetooth, missing android.permission.BLUETOOTH_CONNECT");
+-            return;
+-        }
++            if (Build.VERSION.SDK_INT >= 31 /* Android 12  */ &&
++                mContext.getPackageManager().checkPermission(android.Manifest.permission.BLUETOOTH_CONNECT, mContext.getPackageName()) != PackageManager.PERMISSION_GRANTED) {
++                Log.d(TAG, "Couldn't initialize Bluetooth, missing android.permission.BLUETOOTH_CONNECT");
++                return;
++            }
+
+-        if (Build.VERSION.SDK_INT <= 30 /* Android 11.0 (R) */ &&
+-            mContext.getPackageManager().checkPermission(android.Manifest.permission.BLUETOOTH, mContext.getPackageName()) != PackageManager.PERMISSION_GRANTED) {
+-            Log.d(TAG, "Couldn't initialize Bluetooth, missing android.permission.BLUETOOTH");
+-            return;
+-        }
++            if (Build.VERSION.SDK_INT <= 30 /* Android 11.0 (R) */ &&
++                mContext.getPackageManager().checkPermission(android.Manifest.permission.BLUETOOTH, mContext.getPackageName()) != PackageManager.PERMISSION_GRANTED) {
++                Log.d(TAG, "Couldn't initialize Bluetooth, missing android.permission.BLUETOOTH");
++                return;
++            }
+
+-        if (!mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) || (Build.VERSION.SDK_INT < 18 /* Android 4.3 (JELLY_BEAN_MR2) */)) {
+-            Log.d(TAG, "Couldn't initialize Bluetooth, this version of Android does not support Bluetooth LE");
+-            return;
+-        }
++            if (!mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) || (Build.VERSION.SDK_INT < 18 /* Android 4.3 (JELLY_BEAN_MR2) */)) {
++                Log.d(TAG, "Couldn't initialize Bluetooth, this version of Android does not support Bluetooth LE");
++                return;
++            }
+
+-        // Find bonded bluetooth controllers and create SteamControllers for them
+-        mBluetoothManager = (BluetoothManager)mContext.getSystemService(Context.BLUETOOTH_SERVICE);
+-        if (mBluetoothManager == null) {
+-            // This device doesn't support Bluetooth.
+-            return;
+-        }
++            // Find bonded bluetooth controllers and create SteamControllers for them
++            mBluetoothManager = (BluetoothManager)mContext.getSystemService(Context.BLUETOOTH_SERVICE);
++            if (mBluetoothManager == null) {
++                // This device doesn't support Bluetooth.
++                return;
++            }
+
+-        BluetoothAdapter btAdapter = mBluetoothManager.getAdapter();
+-        if (btAdapter == null) {
+-            // This device has Bluetooth support in the codebase, but has no available adapters.
+-            return;
+-        }
++            BluetoothAdapter btAdapter = mBluetoothManager.getAdapter();
++            if (btAdapter == null) {
++                // This device has Bluetooth support in the codebase, but has no available adapters.
++                return;
++            }
+
+-        // Get our bonded devices.
+-        for (BluetoothDevice device : btAdapter.getBondedDevices()) {
++            // Get our bonded devices.
++            for (BluetoothDevice device : btAdapter.getBondedDevices()) {
+
+-            Log.d(TAG, "Bluetooth device available: " + device);
+-            if (isSteamController(device)) {
+-                connectBluetoothDevice(device);
++                Log.d(TAG, "Bluetooth device available: " + device);
++                if (isSteamController(device)) {
++                    connectBluetoothDevice(device);
++                }
++
+             }
+
+-        }
++            // NOTE: These don't work on Chromebooks, to my undying dismay.
++            IntentFilter filter = new IntentFilter();
++            filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
++            filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
++            if (Build.VERSION.SDK_INT >= 33 /* Android 13.0 (T) */) {
++                mContext.registerReceiver(mBluetoothBroadcast, filter, Context.RECEIVER_NOT_EXPORTED);
++            } else {
++                mContext.registerReceiver(mBluetoothBroadcast, filter);
++            }
+
+-        // NOTE: These don't work on Chromebooks, to my undying dismay.
+-        IntentFilter filter = new IntentFilter();
+-        filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+-        filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
 -        mContext.registerReceiver(mBluetoothBroadcast, filter);
-+        if (Build.VERSION.SDK_INT >= 33 /* Android 13.0 (T) */) {
-+            mContext.registerReceiver(mBluetoothBroadcast, filter, Context.RECEIVER_NOT_EXPORTED);
-+        } else {
-+            mContext.registerReceiver(mBluetoothBroadcast, filter);
-+        }
++            if (mIsChromebook) {
++                mHandler = new Handler(Looper.getMainLooper());
++                mLastBluetoothDevices = new ArrayList<BluetoothDevice>();
 
-         if (mIsChromebook) {
-             mHandler = new Handler(Looper.getMainLooper());
-diff --git a/org/libsdl/app/SDLControllerManager.java b/org/libsdl/app/SDLControllerManager.java
+-        if (mIsChromebook) {
+-            mHandler = new Handler(Looper.getMainLooper());
+-            mLastBluetoothDevices = new ArrayList<BluetoothDevice>();
+-
+-            // final HIDDeviceManager finalThis = this;
+-            // mHandler.postDelayed(new Runnable() {
+-            //     @Override
+-            //     public void run() {
+-            //         finalThis.chromebookConnectionHandler();
+-            //     }
+-            // }, 5000);
++                // final HIDDeviceManager finalThis = this;
++                // mHandler.postDelayed(new Runnable() {
++                //     @Override
++                //     public void run() {
++                //         finalThis.chromebookConnectionHandler();
++                //     }
++                // }, 5000);
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize Bluetooth", e);
+         }
+     }
+
+--- a/org/libsdl/app/SDLActivity.java
++++ b/org/libsdl/app/SDLActivity.java
+@@ -1217,7 +1217,8 @@
+             ApplicationInfo applicationInfo = getContext().getPackageManager().getApplicationInfo(getContext().getPackageName(), PackageManager.GET_META_DATA);
+             Bundle bundle = applicationInfo.metaData;
+             if (bundle == null) {
+-                return false;
++                /* No SDL_ENV.* entries; report initialized so JNI latches and stops calling PackageManager. */
++                return true;
+             }
+             String prefix = "SDL_ENV.";
+             final int trimLength = prefix.length();
 --- a/org/libsdl/app/SDLControllerManager.java
 +++ b/org/libsdl/app/SDLControllerManager.java
 @@ -214,14 +214,22 @@
@@ -65,7 +298,24 @@ diff --git a/org/libsdl/app/SDLControllerManager.java b/org/libsdl/app/SDLContro
                      Collections.sort(ranges, new RangeComparator());
                      for (InputDevice.MotionRange range : ranges) {
                          if ((range.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
-diff --git a/org/libsdl/app/SDLAudioManager.java b/org/libsdl/app/SDLAudioManager.java
+@@ -545,12 +553,16 @@
+             SDLHaptic haptic = getHaptic(deviceIds[i]);
+             if (haptic == null) {
+                 InputDevice device = InputDevice.getDevice(deviceIds[i]);
++                if (device == null) {
++                    continue;
++                }
+                 Vibrator vib = device.getVibrator();
+                 if (vib != null) {
+                     if (vib.hasVibrator()) {
+                         haptic = new SDLHaptic();
+                         haptic.device_id = deviceIds[i];
+-                        haptic.name = device.getName();
++                        String name = device.getName();
++                        haptic.name = (name != null) ? name : "";
+                         haptic.vib = vib;
+                         mHaptics.add(haptic);
+                         SDLControllerManager.nativeAddHaptic(haptic.device_id, haptic.name);
 --- a/org/libsdl/app/SDLAudioManager.java
 +++ b/org/libsdl/app/SDLAudioManager.java
 @@ -220,6 +220,10 @@

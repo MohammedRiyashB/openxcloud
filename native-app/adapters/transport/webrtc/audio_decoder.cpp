@@ -30,33 +30,50 @@ void AudioDecoder::reset() {
 }
 
 void AudioDecoder::decode(const std::byte *data, size_t size, uint32_t rtp_ts, const Output &out) {
+    if (!data || size == 0) return;
     const auto *bytes = reinterpret_cast<const unsigned char *>(data);
     int frame = opus_packet_get_nb_samples(bytes, static_cast<opus_int32>(size), kSampleRate);
     if (frame <= 0) frame = 960;
 
-    // RTP timestamps advance by samples (48 kHz clock). A forward jump means lost packets:
-    // conceal up to 100 ms of them with Opus PLC so playback stays continuous.
+    // RTP timestamps advance by samples (48 kHz clock). Small backward jumps are dropped as
+    // late/duplicate packets; large backward jumps reset decoder state and rebase instead of
+    // dropping audio forever. Forward gaps conceal up to 100 ms using PLC for earlier frames
+    // and in-band FEC from this packet for the final missing frame right before it.
     if (have_ts_) {
-        auto gap = static_cast<int32_t>(rtp_ts - next_ts_);
-        if (gap < 0) return;  // late or duplicate packet: already concealed / played
-        int missing = std::min(gap, kSampleRate / 10);
-        while (missing >= frame) {
-            int n = opus_decode(dec_, nullptr, 0, pcm_.data(), frame, 0);
-            if (n <= 0) break;
-            concealed_ += n;
-            out(pcm_.data(), n);
-            missing -= n;
+        const auto gap = static_cast<int32_t>(rtp_ts - next_ts_);
+        if (gap < 0) {
+            if (gap >= -kMaxReorderSamples) return;
+            LOGW("audio", "RTP timestamp jumped backward (%d samples); resetting Opus decoder", gap);
+            opus_decoder_ctl(dec_, OPUS_RESET_STATE);
+            have_ts_ = false;
+        } else if (gap > 0) {
+            int missing = std::min(gap, kMaxPlcSamples);
+            while (missing >= frame * 2) {
+                const int n = opus_decode(dec_, nullptr, 0, pcm_.data(), frame, 0);
+                if (n <= 0) break;
+                concealed_ += static_cast<uint64_t>(n);
+                out(pcm_.data(), n);
+                missing -= n;
+            }
+            if (missing >= frame) {
+                int n = opus_decode(dec_, bytes, static_cast<opus_int32>(size), pcm_.data(), frame, 1);
+                if (n <= 0) n = opus_decode(dec_, nullptr, 0, pcm_.data(), frame, 0);
+                if (n > 0) {
+                    concealed_ += static_cast<uint64_t>(n);
+                    out(pcm_.data(), n);
+                }
+            }
         }
     }
     have_ts_ = true;
     next_ts_ = rtp_ts + static_cast<uint32_t>(frame);
 
-    int n = opus_decode(dec_, bytes, static_cast<opus_int32>(size), pcm_.data(), kMaxFrame, 0);
+    const int n = opus_decode(dec_, bytes, static_cast<opus_int32>(size), pcm_.data(), kMaxFrame, 0);
     if (n < 0) {
         if (errors_++ < 5) LOGW("audio", "opus_decode: %s", opus_strerror(n));
         return;
     }
-    decoded_ += n;
+    decoded_ += static_cast<uint64_t>(n);
     out(pcm_.data(), n);
 }
 

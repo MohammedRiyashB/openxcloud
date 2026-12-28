@@ -122,6 +122,7 @@ struct TouchEventBridge {
     std::atomic<bool> foreground_resume_pending{false};
     std::atomic<bool> render_reset_pending{false};
     std::atomic<bool> menu_check_pending{false};
+    std::atomic<uint32_t> audio_device_removed_id{0};
 
     void push_touch(const SDL_TouchFingerEvent &tf) {
         TouchEventKind kind = TouchEventKind::Down;
@@ -175,6 +176,11 @@ int SDLCALL android_touch_event_filter(void *userdata, SDL_Event *event) {
                 event->key.keysym.scancode == SDL_SCANCODE_AC_HOME ||
                 event->key.keysym.sym == SDLK_MENU) {
                 bridge->menu_check_pending.store(true, std::memory_order_release);
+            }
+            break;
+        case SDL_AUDIODEVICEREMOVED:
+            if (!event->adevice.iscapture && event->adevice.which != 0) {
+                bridge->audio_device_removed_id.store(event->adevice.which, std::memory_order_release);
             }
             break;
         default:
@@ -596,6 +602,11 @@ int main(int argc, char *argv[]) {
             while (true) {
                 const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 if (!app.tick(t)) break;
+                if (const uint32_t removed_audio_id =
+                        touch_bridge.audio_device_removed_id.exchange(0, std::memory_order_acq_rel);
+                    removed_audio_id != 0) {
+                    sink.on_audio_device_removed(removed_audio_id);
+                }
                 boot_chime.poll();
 
                 const bool streaming = in_streaming.load(std::memory_order_acquire);

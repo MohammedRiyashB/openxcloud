@@ -343,25 +343,59 @@ static void test_mediacodec_policy() {
     // Keyframe without CSD cannot configure decoder yet.
     CHECK(p.offer_video(0, true, 1000, {}).decision == MediaCodecVideoDecision::DropGate);
 
-    // Keyframe with valid CSD triggers NeedConfigure.
+    // Keyframe with valid CSD triggers NeedConfigure without prematurely clearing await_keyframe
+    // or incrementing video_fed before queueInputBuffer succeeds.
     const auto first = p.offer_video(0, true, 1000, csd);
     CHECK(first.decision == MediaCodecVideoDecision::NeedConfigure);
     CHECK_EQ(first.pts_us, int64_t{0});
+    CHECK(p.awaiting_keyframe());
+    CHECK_EQ(p.video_fed(), uint64_t{0});
     p.note_decoder_configured(csd);
     CHECK(p.decoder_configured());
+    CHECK(p.awaiting_keyframe());
+    // TRY_AGAIN_LATER on that first IDR drops it, keeps await_keyframe, and arms a keyframe request.
+    p.note_video_input_dropped();
+    CHECK(p.awaiting_keyframe());
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    CHECK_EQ(p.video_dropped_input(), uint64_t{1});
+    CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(0, false, 1500, {}).decision == MediaCodecVideoDecision::DropGate);
+    CHECK(p.take_keyframe_request());
+    // Retried IDR that succeeds queueInputBuffer commits note_video_fed().
+    const auto retry_idr = p.offer_video(0, true, 2500, csd);
+    CHECK(retry_idr.decision == MediaCodecVideoDecision::Accept);
+    CHECK_EQ(retry_idr.pts_us, int64_t{16667});
+    p.note_video_fed();
+    CHECK(!p.awaiting_keyframe());
+    CHECK_EQ(p.video_fed(), uint64_t{1});
 
     // Subsequent delta accepted with RTP-derived monotonic PTS (1500 ticks @ 90kHz = 16667 us).
-    const auto second = p.offer_video(0, false, 2500, {});
+    const auto second = p.offer_video(0, false, 4000, {});
     CHECK(second.decision == MediaCodecVideoDecision::Accept);
-    CHECK_EQ(second.pts_us, int64_t{16667});
+    CHECK_EQ(second.pts_us, int64_t{33334});
+    p.note_video_fed();
+    CHECK_EQ(p.video_fed(), uint64_t{2});
+
+    // TRY_AGAIN_LATER mid-stream on a delta frame re-arms await_keyframe and keyframe request
+    // instead of silently corrupting the H.264 reference chain.
+    const auto third = p.offer_video(0, false, 4500, {});
+    CHECK(third.decision == MediaCodecVideoDecision::Accept);
+    p.note_video_input_dropped();
+    CHECK(p.awaiting_keyframe());
+    CHECK_EQ(p.video_fed(), uint64_t{2});
+    CHECK_EQ(p.video_dropped_input(), uint64_t{2});
+    CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(0, false, 5000, {}).decision == MediaCodecVideoDecision::DropGate);
+    CHECK(p.take_keyframe_request());
 
     // Changed SPS/PPS on a new keyframe requests reconfiguration.
     H264Csd csd2 = csd;
     csd2.sps.back() ^= 0x01;
-    const auto reconf = p.offer_video(0, true, 4000, csd2);
+    const auto reconf = p.offer_video(0, true, 5500, csd2);
     CHECK(reconf.decision == MediaCodecVideoDecision::NeedConfigure);
     CHECK(reconf.csd_changed);
     p.note_decoder_configured(csd2);
+    p.note_video_fed();
 
     // Stale pause epoch is rejected and requires a fresh keyframe on the new epoch.
     p.set_feed_epoch(4);
@@ -369,6 +403,7 @@ static void test_mediacodec_policy() {
     CHECK_EQ(p.video_dropped_epoch(), uint64_t{1});
     CHECK(p.offer_video(4, false, 5500, {}).decision == MediaCodecVideoDecision::DropGate);
     CHECK(p.offer_video(4, true, 5500, csd2).decision == MediaCodecVideoDecision::Accept);
+    p.note_video_fed();
 
     // Surface replacement without surfaceDestroyed forces decoder reconfigure + keyframe request.
     p.note_surface_replaced();
@@ -379,18 +414,57 @@ static void test_mediacodec_policy() {
     CHECK(p.offer_video(4, false, 6000, {}).decision == MediaCodecVideoDecision::DropGate);
     CHECK(p.offer_video(4, true, 6500, csd2).decision == MediaCodecVideoDecision::NeedConfigure);
     p.note_decoder_configured(csd2);
+    p.note_video_fed();
 
-    // Background stop + unconfigure drops frames and reconfigures cleanly on resume.
+    // Background stop + unconfigure drops frames, schedules audio reset on resume only, and
+    // reconfigures cleanly on resume.
+    CHECK(!p.audio_reset_pending());
     p.set_background(true);
     p.note_decoder_unconfigured();
     CHECK(!p.decoder_configured());
+    CHECK(!p.audio_reset_pending());
     CHECK(p.offer_video(4, true, 7000, csd2).decision == MediaCodecVideoDecision::DropBackground);
     CHECK(!p.take_keyframe_request());
     p.set_background(false);
     CHECK(p.take_keyframe_request());
+    CHECK(p.audio_reset_pending());
+    CHECK(p.take_audio_reset_pending());
+    CHECK(!p.take_audio_reset_pending());
     CHECK(p.offer_video(4, false, 7500, {}).decision == MediaCodecVideoDecision::DropGate);
     CHECK(p.offer_video(4, true, 8000, csd2).decision == MediaCodecVideoDecision::NeedConfigure);
     p.note_decoder_configured(csd2);
+    p.note_video_fed();
+
+    // Audio queue policy honors 20 ms / 40 ms / 200 ms targets, drops incoming on moderate bursts
+    // instead of flushing, and clears only on catastrophic backlog.
+    CHECK_EQ(clamp_audio_target_ms(5), 20);
+    CHECK_EQ(clamp_audio_target_ms(20), 20);
+    CHECK_EQ(clamp_audio_target_ms(40), 40);
+    CHECK_EQ(clamp_audio_target_ms(200), 200);
+    CHECK_EQ(clamp_audio_target_ms(500), 200);
+    const auto th20 = audio_queue_thresholds(20);
+    CHECK_EQ(th20.target_bytes, uint32_t{20 * 192});
+    CHECK_EQ(th20.drop_watermark_bytes, uint32_t{40 * 192});
+    CHECK_EQ(th20.clear_backlog_bytes, uint32_t{240 * 192});
+    CHECK(classify_audio_queue(39 * 192, 20) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(40 * 192, 20) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(41 * 192, 20) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(121 * 192, 20) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(240 * 192, 20) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(241 * 192, 20) == AudioQueueDecision::ClearAndQueue);
+    const auto th40 = audio_queue_thresholds(40);
+    CHECK_EQ(th40.target_bytes, uint32_t{40 * 192});
+    CHECK_EQ(th40.drop_watermark_bytes, uint32_t{60 * 192});
+    CHECK_EQ(th40.clear_backlog_bytes, uint32_t{240 * 192});
+    CHECK(classify_audio_queue(60 * 192, 40) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(61 * 192, 40) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(241 * 192, 40) == AudioQueueDecision::ClearAndQueue);
+    const auto th200 = audio_queue_thresholds(200);
+    CHECK_EQ(th200.clear_backlog_bytes, uint32_t{600 * 192});
+    CHECK(classify_audio_queue(220 * 192, 200) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(221 * 192, 200) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(600 * 192, 200) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(601 * 192, 200) == AudioQueueDecision::ClearAndQueue);
 
     // Transient output-error recovery resets consecutive errors only after a rendered frame.
     CHECK(p.note_decoder_error());

@@ -137,6 +137,18 @@ compile android -I . -I core -pthread \
     adapters/diagnostics/local/diagnostics_protocol.cpp \
     adapters/diagnostics/local/diagnostics_ring.cpp \
     adapters/diagnostics/local/diagnostics_local.cpp
+have_opus=0
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opus; then
+    have_opus=1
+    read -r -a opus_cflags <<< "$(pkg-config --cflags opus)"
+    read -r -a opus_libs <<< "$(pkg-config --libs opus)"
+    compile audio-decoder -I . -I core "${opus_cflags[@]}" \
+        tests/test_audio_decoder.cpp \
+        adapters/transport/webrtc/audio_decoder.cpp \
+        "${opus_libs[@]}"
+else
+    echo "Skipping audio decoder host test: libopus missing" >&2
+fi
 have_rtp=0
 if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
     have_rtp=1
@@ -203,6 +215,7 @@ run_test tizen
 run_test android
 run_test input
 run_test auth
+[[ $have_opus == 1 ]] && run_test audio-decoder
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 [[ $have_rtp == 1 ]] && run_test rtp-receive
 

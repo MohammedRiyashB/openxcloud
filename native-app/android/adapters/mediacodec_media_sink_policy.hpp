@@ -63,6 +63,23 @@ enum class DequeueInputResult : uint8_t {
 // Classifies AMediaCodec_dequeueInputBuffer() returns (only TRY_AGAIN_LATER is transient).
 DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_again_later_code = -1);
 
+enum class AudioQueueDecision : uint8_t {
+    Queue,
+    DropIncoming,
+    ClearAndQueue,
+};
+
+struct AudioQueueThresholds {
+    uint32_t target_bytes = 0;
+    uint32_t drop_watermark_bytes = 0;
+    uint32_t clear_backlog_bytes = 0;
+};
+
+int clamp_audio_target_ms(int target_ms);
+AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate = 48000, int channels = 2);
+AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate = 48000,
+                                        int channels = 2);
+
 enum class MediaCodecVideoDecision : uint8_t {
     Accept,
     NeedConfigure,
@@ -85,6 +102,11 @@ public:
     static constexpr int64_t kMaxFrameDeltaUs = 500000;  // 2 fps floor
     static constexpr int kMaxConsecutiveErrors = 8;
     static constexpr uint64_t kCounterCap = 1000000000ull;
+    static constexpr int kMinAudioTargetMs = 20;
+    static constexpr int kMaxAudioTargetMs = 200;
+    static constexpr int kAudioDropMarginMs = 20;  // one 20 ms Opus frame headroom above target
+    static constexpr int kMinAudioClearBacklogMs = 240;
+    static constexpr int kAudioClearBacklogMultiplier = 3;
 
     MediaCodecSinkPolicy();
 
@@ -97,6 +119,10 @@ public:
 
     void note_decoder_configured(const H264Csd &csd);
     void note_decoder_unconfigured();
+    // Commit keyframe gate clearance and fed count only after queueInputBuffer succeeds.
+    void note_video_fed();
+    // Record a dropped input frame (TRY_AGAIN_LATER or undersized buffer) and re-arm keyframe recovery.
+    void note_video_input_dropped();
     void note_video_success();
     // Returns true when transient recovery should reset/recreate the decoder; marks fatal
     // once consecutive errors reach kMaxConsecutiveErrors.
@@ -106,6 +132,7 @@ public:
                                      const H264Csd &frame_csd);
 
     bool take_keyframe_request();
+    bool take_audio_reset_pending();
 
     bool feed_epoch_current(uint64_t epoch) const { return epoch == feed_epoch_; }
     bool background() const { return background_; }
@@ -113,6 +140,7 @@ public:
     bool decoder_configured() const { return decoder_configured_; }
     bool awaiting_keyframe() const { return await_keyframe_; }
     bool keyframe_request_pending() const { return need_keyframe_; }
+    bool audio_reset_pending() const { return audio_reset_pending_; }
     bool fatal() const { return fatal_; }
     int consecutive_errors() const { return consecutive_errors_; }
     const H264Csd &active_csd() const { return active_csd_; }
@@ -123,6 +151,7 @@ public:
     uint64_t video_dropped_background() const { return video_dropped_background_; }
     uint64_t video_dropped_no_surface() const { return video_dropped_no_surface_; }
     uint64_t video_dropped_gate() const { return video_dropped_gate_; }
+    uint64_t video_dropped_input() const { return video_dropped_input_; }
     uint64_t video_resync_requests() const { return video_resync_requests_; }
 
     static void add_bounded(uint64_t &value, uint64_t delta, uint64_t cap = kCounterCap);
@@ -137,6 +166,7 @@ private:
     bool decoder_configured_ = false;
     bool await_keyframe_ = true;
     bool need_keyframe_ = false;
+    bool audio_reset_pending_ = false;
     bool fatal_ = false;
     int consecutive_errors_ = 0;
     H264Csd active_csd_;
@@ -153,6 +183,7 @@ private:
     uint64_t video_dropped_background_ = 0;
     uint64_t video_dropped_no_surface_ = 0;
     uint64_t video_dropped_gate_ = 0;
+    uint64_t video_dropped_input_ = 0;
     uint64_t video_resync_requests_ = 0;
 };
 

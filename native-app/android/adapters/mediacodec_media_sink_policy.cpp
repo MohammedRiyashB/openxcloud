@@ -151,6 +151,34 @@ DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_agai
     return DequeueInputResult::Error;
 }
 
+int clamp_audio_target_ms(int target_ms) {
+    return std::clamp(target_ms, MediaCodecSinkPolicy::kMinAudioTargetMs,
+                      MediaCodecSinkPolicy::kMaxAudioTargetMs);
+}
+
+AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate, int channels) {
+    const int clamped_ms = clamp_audio_target_ms(target_ms);
+    const int drop_ms = clamped_ms + MediaCodecSinkPolicy::kAudioDropMarginMs;
+    const int clear_ms = std::max(clamped_ms * MediaCodecSinkPolicy::kAudioClearBacklogMultiplier,
+                                  MediaCodecSinkPolicy::kMinAudioClearBacklogMs);
+    const uint64_t bytes_per_ms =
+        (sample_rate > 0 && channels > 0)
+            ? (static_cast<uint64_t>(sample_rate) / 1000u) * static_cast<uint64_t>(channels) * sizeof(int16_t)
+            : 0u;
+    AudioQueueThresholds out;
+    out.target_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(clamped_ms));
+    out.drop_watermark_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(drop_ms));
+    out.clear_backlog_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(clear_ms));
+    return out;
+}
+
+AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate, int channels) {
+    const AudioQueueThresholds th = audio_queue_thresholds(target_ms, sample_rate, channels);
+    if (queued_bytes > th.clear_backlog_bytes) return AudioQueueDecision::ClearAndQueue;
+    if (queued_bytes > th.drop_watermark_bytes) return AudioQueueDecision::DropIncoming;
+    return AudioQueueDecision::Queue;
+}
+
 MediaCodecSinkPolicy::MediaCodecSinkPolicy() { reset(); }
 
 void MediaCodecSinkPolicy::reset() {
@@ -160,6 +188,7 @@ void MediaCodecSinkPolicy::reset() {
     decoder_configured_ = false;
     await_keyframe_ = true;
     need_keyframe_ = false;
+    audio_reset_pending_ = false;
     fatal_ = false;
     consecutive_errors_ = 0;
     active_csd_ = {};
@@ -174,6 +203,7 @@ void MediaCodecSinkPolicy::reset() {
     video_dropped_background_ = 0;
     video_dropped_no_surface_ = 0;
     video_dropped_gate_ = 0;
+    video_dropped_input_ = 0;
     video_resync_requests_ = 0;
 }
 
@@ -187,7 +217,10 @@ void MediaCodecSinkPolicy::set_background(bool background) {
     if (background == background_) return;
     background_ = background;
     await_keyframe_ = true;
-    if (!background) arm_keyframe_request();
+    if (!background) {
+        arm_keyframe_request();
+        audio_reset_pending_ = true;
+    }
 }
 
 void MediaCodecSinkPolicy::set_video_info(int width, int height, int fps) {
@@ -225,6 +258,18 @@ void MediaCodecSinkPolicy::note_decoder_configured(const H264Csd &csd) {
 void MediaCodecSinkPolicy::note_decoder_unconfigured() {
     decoder_configured_ = false;
     await_keyframe_ = true;
+}
+
+void MediaCodecSinkPolicy::note_video_fed() {
+    await_keyframe_ = false;
+    need_keyframe_ = false;
+    add_bounded(video_fed_, 1);
+}
+
+void MediaCodecSinkPolicy::note_video_input_dropped() {
+    await_keyframe_ = true;
+    arm_keyframe_request();
+    add_bounded(video_dropped_input_, 1);
 }
 
 void MediaCodecSinkPolicy::note_video_success() { consecutive_errors_ = 0; }
@@ -275,26 +320,18 @@ MediaCodecVideoOffer MediaCodecSinkPolicy::offer_video(uint64_t feed_epoch, bool
         out.decision = MediaCodecVideoDecision::NeedConfigure;
         out.csd_changed = csd_changed;
         out.pts_us = advance_pts_us(rtp_ts);
-        await_keyframe_ = false;
-        need_keyframe_ = false;
-        add_bounded(video_fed_, 1);
         return out;
     }
 
-    if (await_keyframe_) {
-        if (!keyframe) {
-            arm_keyframe_request();
-            add_bounded(video_dropped_gate_, 1);
-            out.decision = MediaCodecVideoDecision::DropGate;
-            return out;
-        }
-        await_keyframe_ = false;
-        need_keyframe_ = false;
+    if (await_keyframe_ && !keyframe) {
+        arm_keyframe_request();
+        add_bounded(video_dropped_gate_, 1);
+        out.decision = MediaCodecVideoDecision::DropGate;
+        return out;
     }
 
     out.decision = MediaCodecVideoDecision::Accept;
     out.pts_us = advance_pts_us(rtp_ts);
-    add_bounded(video_fed_, 1);
     return out;
 }
 
@@ -305,6 +342,12 @@ bool MediaCodecSinkPolicy::take_keyframe_request() {
     }
     if (!need_keyframe_) return false;
     need_keyframe_ = false;
+    return true;
+}
+
+bool MediaCodecSinkPolicy::take_audio_reset_pending() {
+    if (!audio_reset_pending_) return false;
+    audio_reset_pending_ = false;
     return true;
 }
 

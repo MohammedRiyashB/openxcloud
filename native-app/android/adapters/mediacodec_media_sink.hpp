@@ -55,6 +55,7 @@ public:
     bool video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts,
                      uint64_t feed_epoch) override;
     bool audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts, uint64_t feed_epoch) override;
+    void on_audio_device_removed(uint32_t device_id);
     FeedTimingStats video_feed_timing() const override;
     FeedTimingStats audio_feed_timing() const override;
     FeedTimingStats audio_buffer_query_timing() const override;

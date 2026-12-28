@@ -1,5 +1,6 @@
-// Pure EMSS low-latency media sink policy: pause-epoch rejection, IDR keyframe gating after
-// source open/resume/error, monotonic 90 kHz video and 48 kHz PCM timing, and bounded counters.
+// Pure EMSS low-latency media sink policy: pause-epoch rejection, per-track open gating, IDR
+// keyframe gating after source/track open, resume or error, monotonic 90 kHz video and 48 kHz PCM
+// timing, and bounded counters.
 #pragma once
 
 #include <algorithm>
@@ -39,8 +40,14 @@ struct EmssAudioOffer {
     EmssPacketTiming timing{};
 };
 
+// Only an accepted video offer was appended; every drop must report false so frame stats and the
+// keyframe drain in Stream stay truthful.
+constexpr bool emss_video_accepted(EmssVideoDecision decision) { return decision == EmssVideoDecision::Accept; }
+
 class EmssMediaSinkPolicy {
 public:
+    // Uncompressed PCM packets are independent random-access points for the EMSS audio track.
+    static constexpr bool kPcmPacketIsKeyFrame = true;
     static constexpr int kVideoClockHz = 90000;
     static constexpr int kAudioSampleRate = 48000;
     static constexpr uint64_t kCounterCap = 1000000000ull;
@@ -54,6 +61,8 @@ public:
         feed_epoch_ = 0;
         background_ = false;
         source_open_ = false;
+        video_track_open_ = false;
+        audio_track_open_ = false;
         opened_ = false;
         await_keyframe_ = true;
         need_keyframe_ = false;
@@ -112,10 +121,32 @@ public:
 
     void note_source_closed() {
         source_open_ = false;
+        video_track_open_ = false;
+        audio_track_open_ = false;
         opened_ = false;
         await_keyframe_ = true;
         need_keyframe_ = false;
     }
+
+    // Per-track open state (OnTrackOpen/OnTrackClosed or IsOpen fallback). Legacy EMSS accepts no
+    // packets until the track itself is open, and a re-opened video track needs a fresh IDR.
+    void note_video_track_open() {
+        if (video_track_open_) return;
+        video_track_open_ = true;
+        opened_ = false;
+        await_keyframe_ = true;
+        arm_keyframe_request();
+    }
+
+    void note_video_track_closed() {
+        video_track_open_ = false;
+        opened_ = false;
+        await_keyframe_ = true;
+        need_keyframe_ = false;
+    }
+
+    void note_audio_track_open() { audio_track_open_ = true; }
+    void note_audio_track_closed() { audio_track_open_ = false; }
 
     // Decoder/source error: return to the IDR gate and request a fresh keyframe.
     void note_video_error() {
@@ -138,7 +169,7 @@ public:
             out.decision = EmssVideoDecision::DropBackground;
             return out;
         }
-        if (!source_open_) {
+        if (!video_ready()) {
             add_bounded(video_dropped_not_open_, 1);
             out.decision = EmssVideoDecision::DropNotOpen;
             return out;
@@ -194,7 +225,7 @@ public:
             out.decision = EmssAudioDecision::DropBackground;
             return out;
         }
-        if (!source_open_) {
+        if (!audio_ready()) {
             add_bounded(audio_dropped_not_open_samples_, samples);
             out.decision = EmssAudioDecision::DropNotOpen;
             return out;
@@ -227,6 +258,10 @@ public:
     bool feed_epoch_current(uint64_t feed_epoch) const { return feed_epoch == feed_epoch_; }
     bool background() const { return background_; }
     bool source_open() const { return source_open_; }
+    bool video_track_open() const { return video_track_open_; }
+    bool audio_track_open() const { return audio_track_open_; }
+    bool video_ready() const { return source_open_ && video_track_open_; }
+    bool audio_ready() const { return source_open_ && audio_track_open_; }
     bool opened() const { return opened_; }
     bool awaiting_keyframe() const { return await_keyframe_; }
     bool keyframe_request_pending() const { return need_keyframe_; }
@@ -271,6 +306,8 @@ private:
     uint64_t feed_epoch_ = 0;
     bool background_ = false;
     bool source_open_ = false;
+    bool video_track_open_ = false;
+    bool audio_track_open_ = false;
     bool opened_ = false;
     bool await_keyframe_ = true;
     bool need_keyframe_ = false;

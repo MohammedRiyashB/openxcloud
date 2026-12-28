@@ -8,6 +8,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Samsung Tizen 5.5 EMSS streaming black screen: video and audio now use independent track
+  locks and per-track open gating (`OnTrackOpen`/`OnTrackClosed` plus an `IsOpen()` check on source
+  open), PCM audio packets are marked as key frames, packets use `AppendPacketAsync` with
+  `OnAppendError` reporting, and frames dropped before the track is open or before the first IDR
+  are no longer counted as delivered video frames. Bounded append and track diagnostics were added
+  to confirm real append progress in TV logs (pending physical Samsung Tizen 5.5 UE65TU7090UXRU and
+  QE65Q80T confirmation) (Refs #90).
+
 ## [1.4.5] - 2026-12-28
 
 ### Added

@@ -12,6 +12,11 @@ namespace xs::tizen {
 
 Result<void> TizenWindow::open(const ports::WindowConfig &config) {
     if (window_) return Result<void>{};
+    // Emscripten EGL creates the WebGL context with alpha:false unless EGL_ALPHA_SIZE > 0 is requested.
+    // An opaque backbuffer hides the hardware EMSS video plane behind #canvas (black video, live audio).
+    if (SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8) != 0) {
+        LOGW("main", "SDL_GL_SetAttribute(ALPHA_SIZE): %s", SDL_GetError());
+    }
     // The Tizen app is already fullscreen; keep SDL on the page canvas instead of requesting
     // browser fullscreen (which requires a user gesture and is not needed inside a TV app).
     window_ = SDL_CreateWindow("OpenXCloud", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, config.width,

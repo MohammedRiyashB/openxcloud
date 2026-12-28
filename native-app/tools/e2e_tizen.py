@@ -2355,6 +2355,26 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 screenshot_path = str(Path(out_dir) / f"tizen-{tizen_version}-release.png")
                 Path(screenshot_path).write_bytes(png)
 
+        # The live WebGL backbuffer must carry alpha so ui_.clear({0,0,0,0}) reveals the hardware EMSS
+        # video plane. Read the context SDL already created: getContext() on a fresh canvas would
+        # default to alpha:true and hide a regression.
+        gl_attrs, gl_exc = cdp.evaluate(
+            "(function(){"
+            "var gl = window.Module && window.Module.ctx;"
+            "var c = document.getElementById('canvas');"
+            "if (!gl || !gl.getContextAttributes) return {error: 'no live WebGL context'};"
+            "return {sameCanvas: gl.canvas === c, alpha: gl.getContextAttributes().alpha};"
+            "})()",
+            timeout=remaining_timeout(),
+        )
+        gl_attrs = gl_attrs or {}
+        record_check(
+            "webgl_backbuffer_alpha",
+            gl_exc is None and gl_attrs.get("sameCanvas") is True and gl_attrs.get("alpha") is True,
+            f"alpha={gl_attrs.get('alpha')!r} sameCanvas={gl_attrs.get('sameCanvas')!r} "
+            f"error={gl_attrs.get('error')!r}",
+        )
+
         rem = deadline - time.monotonic()
         if rem > 0:
             cdp.pump_events(min(0.3, rem))

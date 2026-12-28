@@ -379,6 +379,30 @@ static void test_emss_track_open_fallback() {
     CHECK(!never_open.poll_track_open_fallback(kT0 + 99999).video);
 }
 
+// The source-open transition is reported twice (listener and Open() completion). The duplicate
+// must not re-gate flowing video or re-arm a keyframe request; a real close/reopen still does.
+static void test_emss_duplicate_source_open() {
+    EmssMediaSinkPolicy p;
+    CHECK(p.note_source_open());
+    p.note_video_track_open();
+    p.note_audio_track_open();
+    CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    CHECK(p.opened());
+
+    CHECK(!p.note_source_open());
+    CHECK(p.opened());
+    CHECK(!p.awaiting_keyframe());
+    CHECK(!p.keyframe_request_pending());
+    CHECK(p.offer_video(0, false, 3000).decision == EmssVideoDecision::Accept);
+
+    p.note_source_closed();
+    CHECK(p.note_source_open());
+    CHECK(p.awaiting_keyframe());
+    p.reset();
+    CHECK(p.note_source_open());
+}
+
 // AppendPacketAsync is primary; sync AppendPacket is latched only when async fails before any
 // async append has succeeded.
 static void test_emss_sync_append_latch() {
@@ -991,6 +1015,7 @@ int main() {
     test_emss_policy();
     test_emss_track_gating();
     test_emss_track_open_fallback();
+    test_emss_duplicate_source_open();
     test_emss_sync_append_latch();
     test_emss_video_accept_contract();
     test_input_map();

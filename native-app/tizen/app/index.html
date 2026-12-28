@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <title>OpenXCloud</title>
 <style>
+  /* Ancestor and video backgrounds stay transparent: any opaque CSS paint hides the hardware EMSS
+     video plane. #xc-boot covers startup and the canvas renders opaque outside streaming. */
   html, body {
     margin: 0;
     padding: 0;
     width: 100%;
     height: 100%;
-    background: #000000;
+    background: transparent;
     overflow: hidden;
     -webkit-user-select: none;
     user-select: none;
@@ -21,7 +23,7 @@
     top: 0;
     width: 100%;
     height: 100%;
-    background: #000000;
+    background: transparent;
   }
   #xc-video {
     position: absolute;
@@ -30,7 +32,7 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
-    background: #000000;
+    background: transparent;
     z-index: 0;
   }
   #canvas {

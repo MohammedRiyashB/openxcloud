@@ -156,7 +156,8 @@ int clamp_audio_target_ms(int target_ms) {
                       MediaCodecSinkPolicy::kMaxAudioTargetMs);
 }
 
-AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate, int channels) {
+AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate, int channels,
+                                            uint32_t device_buffer_bytes) {
     const int clamped_ms = clamp_audio_target_ms(target_ms);
     const int drop_ms = std::max(clamped_ms + MediaCodecSinkPolicy::kAudioDropMarginMs, clamped_ms * 2);
     const int clear_ms = std::max({drop_ms + MediaCodecSinkPolicy::kAudioClearGapMs,
@@ -166,32 +167,42 @@ AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate, int 
         (sample_rate > 0 && channels > 0)
             ? (static_cast<uint64_t>(sample_rate) / 1000u) * static_cast<uint64_t>(channels) * sizeof(int16_t)
             : 0u;
+    const uint64_t base_prefill =
+        bytes_per_ms * static_cast<uint64_t>(std::min(clamped_ms, MediaCodecSinkPolicy::kAudioPrefillMaxMs));
+    uint64_t prefill = base_prefill;
+    if (device_buffer_bytes > 0) {
+        const uint64_t device = std::min<uint64_t>(
+            device_buffer_bytes, bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioDeviceMaxMs));
+        prefill = std::max(base_prefill,
+                           device + bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioOpusFrameMs));
+    }
+    const uint64_t drop = std::max(bytes_per_ms * static_cast<uint64_t>(drop_ms),
+                                   prefill + bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioDropMarginMs));
+    const uint64_t clear = std::max(bytes_per_ms * static_cast<uint64_t>(clear_ms),
+                                    drop + bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioClearGapMs));
     AudioQueueThresholds out;
     out.target_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(clamped_ms));
-    out.drop_watermark_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(drop_ms));
-    out.clear_backlog_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(clear_ms));
+    out.prefill_bytes = static_cast<uint32_t>(prefill);
+    out.drop_watermark_bytes = static_cast<uint32_t>(drop);
+    out.clear_backlog_bytes = static_cast<uint32_t>(clear);
     return out;
 }
 
-AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate, int channels) {
-    const AudioQueueThresholds th = audio_queue_thresholds(target_ms, sample_rate, channels);
+AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate, int channels,
+                                        uint32_t device_buffer_bytes) {
+    const AudioQueueThresholds th = audio_queue_thresholds(target_ms, sample_rate, channels, device_buffer_bytes);
     if (queued_bytes > th.clear_backlog_bytes) return AudioQueueDecision::ClearAndQueue;
     if (queued_bytes > th.drop_watermark_bytes) return AudioQueueDecision::DropIncoming;
     return AudioQueueDecision::Queue;
 }
 
-uint32_t audio_prefill_bytes(int target_ms, int sample_rate, int channels) {
-    const AudioQueueThresholds th = audio_queue_thresholds(target_ms, sample_rate, channels);
-    const uint64_t bytes_per_ms =
-        (sample_rate > 0 && channels > 0)
-            ? (static_cast<uint64_t>(sample_rate) / 1000u) * static_cast<uint64_t>(channels) * sizeof(int16_t)
-            : 0u;
-    const uint64_t cap = bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioPrefillMaxMs);
-    return static_cast<uint32_t>(std::min<uint64_t>(th.target_bytes, cap));
+uint32_t audio_prefill_bytes(int target_ms, int sample_rate, int channels, uint32_t device_buffer_bytes) {
+    return audio_queue_thresholds(target_ms, sample_rate, channels, device_buffer_bytes).prefill_bytes;
 }
 
-bool audio_prefill_reached(uint32_t queued_bytes, int target_ms, int sample_rate, int channels) {
-    const uint32_t need = audio_prefill_bytes(target_ms, sample_rate, channels);
+bool audio_prefill_reached(uint32_t queued_bytes, int target_ms, int sample_rate, int channels,
+                           uint32_t device_buffer_bytes) {
+    const uint32_t need = audio_prefill_bytes(target_ms, sample_rate, channels, device_buffer_bytes);
     return need > 0 && queued_bytes >= need;
 }
 

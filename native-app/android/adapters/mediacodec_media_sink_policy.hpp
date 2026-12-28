@@ -71,20 +71,27 @@ enum class AudioQueueDecision : uint8_t {
 
 struct AudioQueueThresholds {
     uint32_t target_bytes = 0;
+    uint32_t prefill_bytes = 0;
     uint32_t drop_watermark_bytes = 0;
     uint32_t clear_backlog_bytes = 0;
 };
 
 int clamp_audio_target_ms(int target_ms);
-AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate = 48000, int channels = 2);
+// device_buffer_bytes is SDL_AudioSpec.size of the opened device (0 = unknown). A device buffer
+// larger than the user target raises prefill (and drop/clear above it) so the SDL callback never
+// pulls more PCM than is queued and zero-pads silence.
+AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate = 48000, int channels = 2,
+                                            uint32_t device_buffer_bytes = 0);
 AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate = 48000,
-                                        int channels = 2);
+                                        int channels = 2, uint32_t device_buffer_bytes = 0);
 
-// Queued PCM needed before the paused audio device starts: min(target, 40 ms) so the device never
-// opens or resumes on an empty queue and underruns immediately.
-uint32_t audio_prefill_bytes(int target_ms, int sample_rate = 48000, int channels = 2);
+// Queued PCM needed before the paused audio device starts: min(target, 100 ms), raised to one
+// 20 ms Opus frame above the device buffer when known, so the device never opens or resumes on a
+// queue shorter than one hardware period and underruns immediately.
+uint32_t audio_prefill_bytes(int target_ms, int sample_rate = 48000, int channels = 2,
+                             uint32_t device_buffer_bytes = 0);
 bool audio_prefill_reached(uint32_t queued_bytes, int target_ms, int sample_rate = 48000,
-                           int channels = 2);
+                           int channels = 2, uint32_t device_buffer_bytes = 0);
 
 // Linear 0 -> 1 ramp over the first fade_frames frames of an interleaved PCM block (3 ms by
 // default); later frames are untouched. Removes the hard step after a dropped or cleared gap.
@@ -117,7 +124,9 @@ public:
     static constexpr int kAudioDropMarginMs = 80;  // headroom so Wi-Fi bursts never hard-drop 20 ms PCM
     static constexpr int kAudioClearGapMs = 120;   // clear threshold sits this far above the drop watermark
     static constexpr int kMinAudioClearBacklogMs = 260;
-    static constexpr int kAudioPrefillMaxMs = 40;
+    static constexpr int kAudioPrefillMaxMs = 100;
+    static constexpr int kAudioDeviceMaxMs = 300;  // ignore device buffers past this (broken HAL)
+    static constexpr int kAudioOpusFrameMs = 20;
     static constexpr int kAudioClearBacklogMultiplier = 3;
 
     MediaCodecSinkPolicy();

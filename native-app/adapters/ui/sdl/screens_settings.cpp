@@ -295,7 +295,8 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
     (void)backdrop_shell;
     const bool confirm = v.confirm_action != 0;
     const bool update_modal = v.update_dialog != update_dialog::kNone;
-    const bool modal = confirm || update_modal;
+    const bool diag_modal = v.diagnostics_dialog;
+    const bool modal = confirm || update_modal || diag_modal;
     const float op = (motion && !modal) ? motion->overlay_progress(t) : 1.0f;
 
     ui.set_hover_enabled(!modal);
@@ -316,6 +317,24 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         ModalDialogSpec spec = update_dialog_spec(v);
         const int focus = update_dialog::two_buttons(v.update_dialog) ? (v.update_dialog_focus == 1 ? 1 : 0) : 0;
         draw_modal_dialog(ui, spec, focus, t);
+    } else if (diag_modal) {
+        ui.set_hover_enabled(true);
+        ModalDialogSpec spec;
+        spec.title = T("Diagnostics");
+        spec.primary = T("Close");
+        spec.icon = Icon::Info;
+        spec.icon_color = kAccentHighlight;
+        spec.footer_note = T("No personal or account data is shown.");
+        size_t pos = 0;
+        while (pos <= v.diagnostics_text.size() && spec.body_lines.size() < 12) {
+            const size_t nl = v.diagnostics_text.find('\n', pos);
+            const std::string line = nl == std::string::npos ? v.diagnostics_text.substr(pos)
+                                                             : v.diagnostics_text.substr(pos, nl - pos);
+            if (!line.empty()) spec.body_lines.push_back(line);
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        draw_modal_dialog(ui, spec, 0, t);
     }
 }
 

@@ -56,6 +56,7 @@
 #include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
+#include "core/application/diagnostic_card.hpp"
 #include "core/application/frame_policy.hpp"
 #include "core/application/guide_chord.hpp"
 #include "core/application/runtime_events.hpp"
@@ -297,6 +298,10 @@ private:
     bool toast_visible_locked() const;
     void update_toast_clock();
     void close_update_dialog_locked();
+    void open_diagnostics_dialog_locked();
+    void close_diagnostics_dialog_locked();
+    void record_diagnostic_error_locked(const std::string &stage, const std::string &raw_error);
+    std::string build_diagnostic_card_locked() const;
     void apply_update_result_dialog_locked(const application::UpdateCheckResult &result);
     void start_update_check(bool automatic);
     void start_manual_update_check();
@@ -452,6 +457,10 @@ private:
     int update_dialog_focus_ = 0;
     std::string update_latest_version_;
     std::string update_dialog_url_;
+    bool diagnostics_dialog_ = false;
+    std::string diagnostics_card_text_;
+    std::string last_diag_stage_ = "idle";
+    std::string last_diag_error_;
     bool auto_update_attempted_ = false;
     std::string auto_notified_version_;
     application::ToastState toasts_;

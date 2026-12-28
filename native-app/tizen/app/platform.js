@@ -11,6 +11,238 @@
         window.Module.canvas = initialCanvas;
     }
 
+    var fatalVisible = false;
+    var fatalHardAbort = false;
+    var fatalCloseBound = false;
+
+    var diagNameKeys = '(?:gamertag|console_name|consolename|real_name|realname|display_name|displayname)';
+    var diagSingleKeys = '(?:access_token|refresh_token|id_token|user_token|usertoken|xsts_token|xbl_token|token|authorization|cookie|secret|password|passwd|otc|user_code|usercode|device_code|devicecode|auth_code|code|email|xuid|account_id|accountid|account|serial_number|serialnumber|serial|device_id|deviceid|session_id|sessionid|duid)';
+
+    function sanitizeDiagText(raw, maxLen) {
+        var limit = (typeof maxLen === 'number' && maxLen > 0) ? maxLen : 240;
+        var s = String(raw || '');
+        s = s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+        s = s.replace(/((?:https?|wss?):\/\/)[^\s"'<>)\]}?/#]+@/gi, '$1[redacted]@');
+        s = s.replace(/((?:https?|wss?):\/\/[^\s"'<>)\]}?]+)\?[^\s"'<>)\]}]+/gi, '$1?[redacted]');
+        s = s.replace(/\?[A-Za-z0-9_.-]+=[^\s"'<>)\]}]+/g, '?[redacted]');
+        s = s.replace(/\b(authorization\s*[:=]\s*)XBL3\.0\s+x=[^\s"',&)\]}]+/gi, '$1XBL3.0 [redacted]');
+        s = s.replace(/\bXBL3\.0\s+x=[^\s"',&)\]}]+/gi, 'XBL3.0 [redacted]');
+        s = s.replace(/\b(Bearer|Basic)\s+[^\s"',;&)\]}]+/gi, '$1 [redacted]');
+        s = s.replace(new RegExp('\\b(' + diagNameKeys + '\\s*[:=]\\s*)(?:"[^"]*"|\'[^\']*\')', 'gi'), '$1"[redacted]"');
+        s = s.replace(new RegExp('\\b(' + diagNameKeys + '\\s*[:=]\\s*)([^,;|&)\\]}]+)', 'gi'), function (m, pfx, val) {
+            var trimmed = String(val || '').trim();
+            if (!trimmed || trimmed === '[redacted]') return m;
+            return pfx + '[redacted]';
+        });
+        s = s.replace(new RegExp('\\b(' + diagSingleKeys + '\\s*[:=]\\s*)(?:"[^"]*"|\'[^\']*\')', 'gi'), '$1"[redacted]"');
+        s = s.replace(new RegExp('\\b(' + diagSingleKeys + '\\s*[:=]\\s*)(?:(?:Bearer|Basic|XBL3\\.0)\\s+)?([^\\s,"\';&)\\]}]+)', 'gi'), function (m, pfx, val) {
+            var trimmed = String(val || '').trim();
+            if (!trimmed || trimmed === '[redacted]') return m;
+            if (trimmed.indexOf('XBL3.0') === 0) return m;
+            return pfx + '[redacted]';
+        });
+        s = s.replace(/\beyJ[A-Za-z0-9._=-]{8,}/g, '[redacted-jwt]');
+        s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?!\.[A-Za-z0-9@]|[A-Za-z0-9@])/g, '[redacted-email]');
+        s = s.replace(/\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b/g, '[redacted-mac]');
+        s = s.replace(/(^|[^0-9A-Za-z.])((?:\d{1,3}\.){3}\d{1,3})(?![0-9A-Za-z]|\.[0-9A-Za-z.])/g, function (m, pfx, ip) {
+            var parts = ip.split('.');
+            for (var i = 0; i < 4; i++) {
+                var n = parseInt(parts[i], 10);
+                if (isNaN(n) || n > 255) return m;
+            }
+            return pfx + '[redacted-ip]';
+        });
+        s = s.replace(/\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%[A-Za-z0-9_-]+)?\b|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f:.]{0,20}(?:%[A-Za-z0-9_-]+)?|::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5}(?:%[A-Za-z0-9_-]+)?|::ffff:(?:\d{1,3}\.){3}\d{1,3}/g, '[redacted-ip]');
+        s = s.replace(/[A-Za-z0-9._~+/=-]{32,}/g, function (tok) {
+            if (/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(tok)) return tok;
+            return '[redacted-token]';
+        });
+        if (s.length > limit) {
+            s = (limit >= 3) ? (s.slice(0, limit - 3).replace(/\s+$/, '') + '...') : s.slice(0, limit);
+        }
+        return s;
+    }
+
+    function getDiagAppVersion() {
+        try {
+            if (window.XC_APP_VERSION) return sanitizeDiagText(window.XC_APP_VERSION, 32);
+            if (window.tizen && window.tizen.application &&
+                typeof window.tizen.application.getCurrentApplication === 'function') {
+                var info = window.tizen.application.getCurrentApplication().appInfo;
+                if (info && info.version) return sanitizeDiagText(info.version, 32);
+            }
+        } catch (e) {}
+        return 'unknown';
+    }
+
+    function getWebGlAlphaStatus() {
+        try {
+            var gl = window.Module && window.Module.ctx;
+            if (!gl) {
+                var c = document.getElementById('canvas');
+                if (c && typeof c.getContext === 'function') {
+                    gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+                }
+            }
+            if (gl && typeof gl.getContextAttributes === 'function') {
+                var attrs = gl.getContextAttributes();
+                if (attrs && typeof attrs.alpha === 'boolean') return String(attrs.alpha);
+            }
+        } catch (e) {}
+        return 'unknown';
+    }
+
+    function extractTopStackLines(stackText) {
+        if (!stackText) return [];
+        var lines = String(stackText).split(/\r?\n/);
+        var out = [];
+        for (var i = 0; i < lines.length && out.length < 3; i++) {
+            var clean = sanitizeDiagText(lines[i], 140);
+            if (clean && clean !== 'Error') out.push(clean);
+        }
+        return out;
+    }
+
+    function isBenignError(message, name) {
+        var combined = String(name || '') + ' ' + String(message || '');
+        if (/ResizeObserver loop/i.test(combined)) return true;
+        if (name === 'AbortError' || name === 'NotAllowedError') return true;
+        return false;
+    }
+
+    function isBootSplashHidden() {
+        if (window.__xcBootSplashHidden === true) return true;
+        if (typeof document === 'undefined' || !document.getElementById) return true;
+        var el = document.getElementById('xc-boot');
+        if (!el) return true;
+        if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('is-hidden')) {
+            return true;
+        }
+        if (el.style && el.style.display === 'none') return true;
+        return false;
+    }
+
+    function isFatalWasmError(name, message) {
+        var n = String(name || '');
+        var combined = n + ' ' + String(message || '');
+        if (/^(?:WebAssembly\.)?(?:RuntimeError|CompileError|LinkError)$/i.test(n)) return true;
+        if (/WebAssembly\.(?:RuntimeError|CompileError|LinkError)|out of memory|\bOOM\b|cannot enlarge memory|memory access out of bounds|table index is out of bounds/i.test(combined)) {
+            return true;
+        }
+        return false;
+    }
+
+    function shouldShowFatalOverlay(source, name, message) {
+        if (source === 'Module.onAbort') return true;
+        if (isFatalWasmError(name, message)) return true;
+        // Before first paint, any non-benign error/rejection likely left a black screen.
+        if (!isBootSplashHidden()) return true;
+        return false;
+    }
+
+    function bindFatalCloseButton() {
+        if (fatalCloseBound) return;
+        if (typeof document === 'undefined' || !document.getElementById) return;
+        var btn = document.getElementById('xc-fatal-close');
+        if (!btn || typeof btn.addEventListener !== 'function') return;
+        fatalCloseBound = true;
+        btn.addEventListener('click', function () {
+            dismissFatalDiagnostic();
+        }, false);
+    }
+
+    function dismissFatalDiagnostic() {
+        if (!fatalVisible || fatalHardAbort) return false;
+        fatalVisible = false;
+        try {
+            var overlay = document.getElementById('xc-fatal');
+            if (overlay) overlay.style.display = 'none';
+            var canvas = document.getElementById('canvas');
+            if (canvas && typeof canvas.focus === 'function') canvas.focus();
+        } catch (e) {}
+        return true;
+    }
+
+    function showFatalDiagnostic(source, message, stackText) {
+        if (fatalHardAbort) return;
+        var isAbort = (source === 'Module.onAbort');
+        if (fatalVisible && !isAbort) return;
+        fatalVisible = true;
+        if (isAbort) fatalHardAbort = true;
+        try {
+            if (typeof window.__xcHideBootSplash === 'function') window.__xcHideBootSplash();
+        } catch (e) {}
+        try {
+            var overlay = document.getElementById('xc-fatal');
+            var body = document.getElementById('xc-fatal-body');
+            if (!overlay || !body) return;
+            bindFatalCloseButton();
+            var ua = (typeof navigator !== 'undefined' && navigator.userAgent)
+                ? sanitizeDiagText(navigator.userAgent, 120)
+                : 'unknown';
+            var rows = [
+                'App: ' + getDiagAppVersion(),
+                'Tizen/UA: ' + ua,
+                'WebGL alpha: ' + getWebGlAlphaStatus(),
+                'Source: ' + sanitizeDiagText(source || 'runtime', 32),
+                'Error: ' + (sanitizeDiagText(message || 'Unexpected error', 180) || 'Unexpected error')
+            ];
+            var stackLines = extractTopStackLines(stackText);
+            for (var i = 0; i < stackLines.length; i++) {
+                rows.push('  ' + stackLines[i]);
+            }
+            body.textContent = rows.join('\n');
+            var btn = document.getElementById('xc-fatal-close');
+            if (btn) {
+                btn.style.display = fatalHardAbort ? 'none' : 'inline-block';
+            }
+            overlay.style.display = 'flex';
+            if (btn && !fatalHardAbort && typeof btn.focus === 'function') {
+                btn.focus();
+            }
+        } catch (e) {}
+    }
+
+    var prevOnAbort = (typeof window.Module.onAbort === 'function') ? window.Module.onAbort : null;
+    window.Module.onAbort = function (what) {
+        showFatalDiagnostic('Module.onAbort', what || 'WASM abort', '');
+        if (prevOnAbort) return prevOnAbort(what);
+    };
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('keydown', function (ev) {
+            if (!fatalVisible || fatalHardAbort || !ev) return;
+            var code = ev.keyCode || ev.which || 0;
+            var key = ev.key || '';
+            if (code === 10009 || code === 27 || code === 13 || key === 'Escape' || key === 'Enter') {
+                if (ev.preventDefault) ev.preventDefault();
+                if (ev.stopPropagation) ev.stopPropagation();
+                dismissFatalDiagnostic();
+            }
+        }, true);
+        window.addEventListener('error', function (ev) {
+            if (!ev) return;
+            var errObj = ev.error;
+            var name = errObj && errObj.name ? String(errObj.name) : '';
+            var msg = (errObj && errObj.message) ? String(errObj.message) : String(ev.message || '');
+            if (isBenignError(msg, name)) return;
+            if (!shouldShowFatalOverlay('window.onerror', name, msg)) return;
+            var stack = (errObj && errObj.stack) ? String(errObj.stack)
+                : (ev.filename ? (String(ev.filename) + ':' + (ev.lineno || 0) + ':' + (ev.colno || 0)) : '');
+            showFatalDiagnostic('window.onerror', msg || 'Script error', stack);
+        }, false);
+        window.addEventListener('unhandledrejection', function (ev) {
+            if (!ev) return;
+            var reason = ev.reason;
+            var name = (reason && reason.name) ? String(reason.name) : '';
+            var msg = (reason && reason.message) ? String(reason.message) : String(reason || '');
+            if (isBenignError(msg, name)) return;
+            if (!shouldShowFatalOverlay('unhandledrejection', name, msg)) return;
+            var stack = (reason && reason.stack) ? String(reason.stack) : '';
+            showFatalDiagnostic('unhandledrejection', msg || 'Unhandled promise rejection', stack);
+        }, false);
+    }
+
     var search = (typeof location !== 'undefined' && location.search) ? location.search : '';
     var explicitDebug = /(?:^|[?&])xc_debug=1(?:&|$)/.test(search);
     try {
@@ -599,7 +831,7 @@
     };
 
     function forwardTizenKey(ev, down) {
-        if (!ev) return;
+        if (!ev || fatalVisible) return;
         var code = ev.keyCode || ev.which || 0;
         if (!tizenSpecialKeyCodes[code]) return;
         if (ev.preventDefault) ev.preventDefault();

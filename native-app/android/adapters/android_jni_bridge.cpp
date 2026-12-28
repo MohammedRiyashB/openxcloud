@@ -287,6 +287,8 @@ bool has_touchscreen() { return call_static_bool("hasTouchscreen", false); }
 
 int get_api_level() { return call_static_int("getApiLevel", 21); }
 
+std::string get_device_model() { return call_static_string("getDeviceModel", ""); }
+
 bool is_debug_build() { return call_static_bool("isDebugBuild", false); }
 
 bool is_debug_diagnostics_requested() { return call_static_bool("isDebugDiagnosticsRequested", false); }

@@ -507,6 +507,10 @@ void App::job_add_account() {
                background_join_blocked_.load(std::memory_order_acquire);
     };
     http::CancelScope job_cancel(job_cancelled);
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        last_diag_stage_ = "auth";
+    }
     set_failure_title("Couldn\xE2\x80\x99t sign in");
 
     PlayerProfile p;
@@ -684,6 +688,9 @@ void App::clear_account_state_locked() {
     guide_dock_focus_ = 0;
     settings_confirm_action_ = 0;
     close_update_dialog_locked();
+    close_diagnostics_dialog_locked();
+    last_diag_stage_ = "idle";
+    last_diag_error_.clear();
     pair_return_screen_ = Screen::Home;
     avatar_bytes_.clear();
     avatar_dirty_ = true;
@@ -1312,6 +1319,10 @@ void App::job_home() {
                background_join_blocked_.load(std::memory_order_acquire);
     };
     http::CancelScope job_cancel(job_cancelled);
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        last_diag_stage_ = "auth";
+    }
     set_failure_title("Couldn\xE2\x80\x99t sign in");
     PlayerProfile p;
     bool have_profile = false;
@@ -1640,6 +1651,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             stream_kind_cloud_ = cloud;
             stream_console_id_ = cloud ? ConsoleId{} : console_id;
             stream_desc_ = desc;
+            last_diag_stage_ = "stream";
             stream_remaining_playtime_s_ = cloud ? stream_adapter_.remaining_playtime_seconds() : 0;
             session_overlay_ = false;
             pip_live_ = false;
@@ -1696,6 +1708,7 @@ void App::job_connect_cloud(const Game &t) {
         stream_game_id_ = t.id;
         stream_game_ = t;
         stream_console_ = {};
+        last_diag_stage_ = "session";
         stream_remaining_playtime_s_ = 0;
         aspect_ratio = settings_.aspect_ratio;
     }
@@ -1779,6 +1792,7 @@ void App::job_connect_console(const Console &c) {
         stream_console_ = c;
         stream_game_ = {};
         stream_game_id_.clear();
+        last_diag_stage_ = "session";
         aspect_ratio = settings_.aspect_ratio;
     }
     StreamOptions opts = make_stream_options(true);

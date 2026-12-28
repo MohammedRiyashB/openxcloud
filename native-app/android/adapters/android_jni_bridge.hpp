@@ -35,6 +35,7 @@ bool open_url(const std::string &url);
 bool is_tv();
 bool has_touchscreen();
 int get_api_level();
+std::string get_device_model();
 bool is_debug_build();
 bool is_debug_diagnostics_requested();
 

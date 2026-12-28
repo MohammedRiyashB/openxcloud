@@ -293,6 +293,8 @@ struct SettingsState {
     std::string update_latest_version;
     std::string update_dialog_url;
     bool supports_store_update = false;
+    bool diagnostics_dialog = false;
+    std::string diagnostics_text;
     int toast_height = 0;  // stacked toast height reserved above the footer hints
 };
 

@@ -106,6 +106,7 @@ void App::return_to_settings() {
         settings_dialog_focus_ = 1;
         settings_editing_ = false;
         close_update_dialog_locked();
+        close_diagnostics_dialog_locked();
         shell_.header_focused = false;
         return;
     }
@@ -225,6 +226,60 @@ void App::apply_cycle_settings_locked(int dir) {
     }
 }
 
+void App::record_diagnostic_error_locked(const std::string &stage, const std::string &raw_error) {
+    last_diag_stage_ = application::sanitize_diagnostic_text(stage, 24);
+    if (last_diag_stage_.empty()) last_diag_stage_ = "error";
+    last_diag_error_ = application::sanitize_diagnostic_text(raw_error, 240);
+}
+
+std::string App::build_diagnostic_card_locked() const {
+    application::DiagnosticCardInput in;
+    in.app_version = current_version_.empty() ? std::string("dev") : current_version_;
+    in.channel = kPreviewBuild ? "preview" : "release";
+    in.platform_label = platform_release_;
+#if defined(__EMSCRIPTEN__)
+    in.abi = "wasm32";
+#elif defined(__aarch64__)
+    in.abi = "arm64-v8a";
+#elif defined(__arm__)
+    in.abi = "armeabi-v7a";
+#elif defined(__x86_64__)
+    in.abi = "x86_64";
+#elif defined(__i386__)
+    in.abi = "x86";
+#else
+    in.abi = "unknown";
+#endif
+    in.device_model = platform_.device_model();
+    SDL_RendererInfo rinfo{};
+    if (ui_.renderer() && SDL_GetRendererInfo(ui_.renderer(), &rinfo) == 0 && rinfo.name) {
+        in.renderer = rinfo.name;
+    }
+    const char *audio_drv = SDL_GetCurrentAudioDriver();
+    in.audio_info = (audio_drv && audio_drv[0]) ? std::string(audio_drv) : std::string("n/a");
+    in.decoder = platform_.capabilities().modern_decoder ? "H.264 modern" : "H.264 legacy";
+    in.region_bypass = settings_.region_bypass.empty() ? "off" : settings_.region_bypass;
+    in.region = settings_.region.empty() ? auth_.selected_cloud_region() : settings_.region;
+    if (in.region.empty()) in.region = "auto";
+    in.audio_buffer_ms = Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)];
+    in.stage = last_diag_stage_.empty() ? "idle" : last_diag_stage_;
+    in.error_summary = last_diag_error_;
+    return application::format_diagnostic_card(in);
+}
+
+void App::open_diagnostics_dialog_locked() {
+    diagnostics_card_text_ = build_diagnostic_card_locked();
+    diagnostics_dialog_ = true;
+    mark_ui_dirty();
+}
+
+void App::close_diagnostics_dialog_locked() {
+    if (!diagnostics_dialog_) return;
+    diagnostics_dialog_ = false;
+    diagnostics_card_text_.clear();
+    mark_ui_dirty();
+}
+
 void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const std::string label = settings_rows_[static_cast<size_t>(settings_focus_)].label;
@@ -236,6 +291,10 @@ void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
     if (label == "Check for updates") {
         lock.unlock();
         start_manual_update_check();
+        return;
+    }
+    if (label == "Diagnostics") {
+        open_diagnostics_dialog_locked();
         return;
     }
     if (label == "Sign out") {
@@ -259,6 +318,12 @@ void App::settings_key(UiAction k) {
 }
 
 void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+    if (diagnostics_dialog_) {
+        if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
+            close_diagnostics_dialog_locked();
+        }
+        return;
+    }
     if (update_dialog_ != screens::update_dialog::kNone) {
         if (k == UiAction::Back || k == UiAction::Exit) {
             close_update_dialog_locked();

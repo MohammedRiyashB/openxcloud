@@ -2001,6 +2001,8 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
         err_focus_ = 0;
         if (err_alt_label_.empty()) on_error_alt_ = nullptr;
         err_show_log_ = busy_show_log_ || run_error_show_log_;
+        record_diagnostic_error_locked(last_diag_stage_ == "idle" ? "error" : last_diag_stage_,
+                                       msg.empty() ? title : (title + ": " + msg));
         set_boot_target_screen_locked(Screen::Error);
         streaming_screen_.store(false, std::memory_order_release);
         refresh_input_live_locked();

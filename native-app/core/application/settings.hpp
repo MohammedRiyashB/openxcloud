@@ -16,6 +16,13 @@ struct SettingsState {
     static constexpr const char *kLocaleCodes[] = {"system", "en-US", "nl-NL", "de-DE", "fr-FR", "es-ES",
                                                    "it-IT", "tr-TR", "pt-PT", "pl-PL", "ru-RU"};
     static constexpr int kLocaleCount = static_cast<int>(sizeof(kLocales) / sizeof(kLocales[0]));
+    static constexpr const char *kUiLocales[] = {
+        "Auto", "English", "Nederlands", "Deutsch", "Français", "Español",
+        "Italiano", "Türkçe", "Português", "Polski", "Русский"};
+    static constexpr const char *kUiLocaleCodes[] = {
+        "auto", "en-US", "nl-NL", "de-DE", "fr-FR", "es-ES",
+        "it-IT", "tr-TR", "pt-PT", "pl-PL", "ru-RU"};
+    static constexpr int kUiLocaleCount = static_cast<int>(sizeof(kUiLocales) / sizeof(kUiLocales[0]));
     static constexpr const char *kLayouts[] = {"Xbox standard", "Swap A/B", "Swap X/Y", "Swap A/B + X/Y"};
     static constexpr const char *kDeadzones[] = {"Off", "4%", "8%", "15%"};
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
@@ -45,7 +52,8 @@ struct SettingsState {
     int audio = 1;       // index into kAudio
     int resolution = 0;  // 0 Auto, 1 720p, 2 1080p, 3 1080p HQ (Tizen), 4 1440p (modern TV only)
     int fps_mode = 0;    // 0 Auto, 1 60 fps, 2 30 fps
-    int locale = 0;      // index into kLocales
+    int locale = 0;      // index into kLocales (stream language hint)
+    int ui_locale = 0;   // index into kUiLocales (app UI language; 0 = Auto/system)
     int hud = 0;         // 0 off, 1 compact, 2 detailed (in-stream performance overlay)
     int layout = 0;      // index into kLayouts
     int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)

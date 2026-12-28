@@ -175,12 +175,17 @@ Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_
 
 Ui::~Ui() { clear_caches(); }
 
-void Ui::clear_caches() {
+void Ui::clear_text_caches() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
     cache_.clear();
     text_lru_.clear();
     measure_cache_.clear();
     measure_lru_.clear();
+    release_cached_layer();
+}
+
+void Ui::clear_caches() {
+    clear_text_caches();
     for (auto &[key, m] : rounded_masks_) SDL_DestroyTexture(m.tex);
     rounded_masks_.clear();
     mask_lru_.clear();

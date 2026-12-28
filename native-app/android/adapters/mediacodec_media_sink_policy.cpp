@@ -158,9 +158,10 @@ int clamp_audio_target_ms(int target_ms) {
 
 AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate, int channels) {
     const int clamped_ms = clamp_audio_target_ms(target_ms);
-    const int drop_ms = clamped_ms + MediaCodecSinkPolicy::kAudioDropMarginMs;
-    const int clear_ms = std::max(clamped_ms * MediaCodecSinkPolicy::kAudioClearBacklogMultiplier,
-                                  MediaCodecSinkPolicy::kMinAudioClearBacklogMs);
+    const int drop_ms = std::max(clamped_ms + MediaCodecSinkPolicy::kAudioDropMarginMs, clamped_ms * 2);
+    const int clear_ms = std::max({drop_ms + MediaCodecSinkPolicy::kAudioClearGapMs,
+                                   clamped_ms * MediaCodecSinkPolicy::kAudioClearBacklogMultiplier,
+                                   MediaCodecSinkPolicy::kMinAudioClearBacklogMs});
     const uint64_t bytes_per_ms =
         (sample_rate > 0 && channels > 0)
             ? (static_cast<uint64_t>(sample_rate) / 1000u) * static_cast<uint64_t>(channels) * sizeof(int16_t)
@@ -177,6 +178,32 @@ AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, in
     if (queued_bytes > th.clear_backlog_bytes) return AudioQueueDecision::ClearAndQueue;
     if (queued_bytes > th.drop_watermark_bytes) return AudioQueueDecision::DropIncoming;
     return AudioQueueDecision::Queue;
+}
+
+uint32_t audio_prefill_bytes(int target_ms, int sample_rate, int channels) {
+    const AudioQueueThresholds th = audio_queue_thresholds(target_ms, sample_rate, channels);
+    const uint64_t bytes_per_ms =
+        (sample_rate > 0 && channels > 0)
+            ? (static_cast<uint64_t>(sample_rate) / 1000u) * static_cast<uint64_t>(channels) * sizeof(int16_t)
+            : 0u;
+    const uint64_t cap = bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioPrefillMaxMs);
+    return static_cast<uint32_t>(std::min<uint64_t>(th.target_bytes, cap));
+}
+
+bool audio_prefill_reached(uint32_t queued_bytes, int target_ms, int sample_rate, int channels) {
+    const uint32_t need = audio_prefill_bytes(target_ms, sample_rate, channels);
+    return need > 0 && queued_bytes >= need;
+}
+
+void apply_pcm_fade_in(int16_t *pcm, int frames_per_channel, int channels, int fade_frames) {
+    if (!pcm || frames_per_channel <= 0 || channels <= 0 || fade_frames <= 0) return;
+    const int ramp = std::min(frames_per_channel, fade_frames);
+    for (int f = 0; f < ramp; ++f) {
+        for (int c = 0; c < channels; ++c) {
+            int16_t &s = pcm[static_cast<size_t>(f) * static_cast<size_t>(channels) + static_cast<size_t>(c)];
+            s = static_cast<int16_t>(static_cast<int32_t>(s) * f / fade_frames);
+        }
+    }
 }
 
 MediaCodecSinkPolicy::MediaCodecSinkPolicy() { reset(); }

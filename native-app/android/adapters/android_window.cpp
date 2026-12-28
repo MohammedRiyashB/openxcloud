@@ -19,6 +19,7 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
     // virtual controls and shell tap/swipe navigation.
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
 
     const Uint32 flags = (config.fullscreen ? SDL_WINDOW_FULLSCREEN : 0) | SDL_WINDOW_OPENGL;
     const auto attempts = android_egl_attempts();
@@ -70,6 +71,7 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
         close();
         return Result<void>::failure({"window.open", last_err});
     }
+    SDL_DisableScreenSaver();
     SDL_RenderSetLogicalSize(renderer_, 1920, 1080);
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
 

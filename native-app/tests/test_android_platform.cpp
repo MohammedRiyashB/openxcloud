@@ -444,27 +444,59 @@ static void test_mediacodec_policy() {
     CHECK_EQ(clamp_audio_target_ms(500), 200);
     const auto th20 = audio_queue_thresholds(20);
     CHECK_EQ(th20.target_bytes, uint32_t{20 * 192});
-    CHECK_EQ(th20.drop_watermark_bytes, uint32_t{40 * 192});
-    CHECK_EQ(th20.clear_backlog_bytes, uint32_t{240 * 192});
-    CHECK(classify_audio_queue(39 * 192, 20) == AudioQueueDecision::Queue);
+    CHECK_EQ(th20.drop_watermark_bytes, uint32_t{100 * 192});
+    CHECK_EQ(th20.clear_backlog_bytes, uint32_t{260 * 192});
     CHECK(classify_audio_queue(40 * 192, 20) == AudioQueueDecision::Queue);
-    CHECK(classify_audio_queue(41 * 192, 20) == AudioQueueDecision::DropIncoming);
-    CHECK(classify_audio_queue(121 * 192, 20) == AudioQueueDecision::DropIncoming);
-    CHECK(classify_audio_queue(240 * 192, 20) == AudioQueueDecision::DropIncoming);
-    CHECK(classify_audio_queue(241 * 192, 20) == AudioQueueDecision::ClearAndQueue);
+    // A normal Wi-Fi burst (several 20 ms packets) must queue, not hard-drop PCM.
+    CHECK(classify_audio_queue(60 * 192, 20) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(100 * 192, 20) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(101 * 192, 20) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(260 * 192, 20) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(261 * 192, 20) == AudioQueueDecision::ClearAndQueue);
     const auto th40 = audio_queue_thresholds(40);
     CHECK_EQ(th40.target_bytes, uint32_t{40 * 192});
-    CHECK_EQ(th40.drop_watermark_bytes, uint32_t{60 * 192});
-    CHECK_EQ(th40.clear_backlog_bytes, uint32_t{240 * 192});
-    CHECK(classify_audio_queue(60 * 192, 40) == AudioQueueDecision::Queue);
-    CHECK(classify_audio_queue(61 * 192, 40) == AudioQueueDecision::DropIncoming);
-    CHECK(classify_audio_queue(241 * 192, 40) == AudioQueueDecision::ClearAndQueue);
+    CHECK_EQ(th40.drop_watermark_bytes, uint32_t{120 * 192});
+    CHECK_EQ(th40.clear_backlog_bytes, uint32_t{260 * 192});
+    CHECK(classify_audio_queue(120 * 192, 40) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(121 * 192, 40) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(261 * 192, 40) == AudioQueueDecision::ClearAndQueue);
+    CHECK_EQ(audio_queue_thresholds(60).drop_watermark_bytes, uint32_t{140 * 192});
     const auto th200 = audio_queue_thresholds(200);
+    CHECK_EQ(th200.drop_watermark_bytes, uint32_t{400 * 192});
     CHECK_EQ(th200.clear_backlog_bytes, uint32_t{600 * 192});
-    CHECK(classify_audio_queue(220 * 192, 200) == AudioQueueDecision::Queue);
-    CHECK(classify_audio_queue(221 * 192, 200) == AudioQueueDecision::DropIncoming);
+    CHECK(classify_audio_queue(400 * 192, 200) == AudioQueueDecision::Queue);
+    CHECK(classify_audio_queue(401 * 192, 200) == AudioQueueDecision::DropIncoming);
     CHECK(classify_audio_queue(600 * 192, 200) == AudioQueueDecision::DropIncoming);
     CHECK(classify_audio_queue(601 * 192, 200) == AudioQueueDecision::ClearAndQueue);
+
+    // Prefill: paused device starts only once min(target, 40 ms) of PCM is queued.
+    CHECK_EQ(audio_prefill_bytes(20), uint32_t{20 * 192});
+    CHECK_EQ(audio_prefill_bytes(40), uint32_t{40 * 192});
+    CHECK_EQ(audio_prefill_bytes(200), uint32_t{40 * 192});
+    CHECK(!audio_prefill_reached(0, 40));
+    CHECK(!audio_prefill_reached(40 * 192 - 1, 40));
+    CHECK(audio_prefill_reached(40 * 192, 40));
+    CHECK(audio_prefill_reached(20 * 192, 20));
+    CHECK(!audio_prefill_reached(20 * 192 - 1, 20));
+    CHECK(!audio_prefill_reached(1000, 40, 0, 2));
+
+    // Fade-in: first frame silent, linear ramp, frames past the ramp untouched.
+    {
+        std::vector<int16_t> pcm(480 * 2, 10000);
+        apply_pcm_fade_in(pcm.data(), 480, 2);
+        CHECK_EQ(pcm[0], int16_t{0});
+        CHECK_EQ(pcm[1], int16_t{0});
+        CHECK(pcm[2] > 0 && pcm[2] < 200);
+        CHECK(pcm[2 * 143] > 9000 && pcm[2 * 143] < 10000);
+        CHECK_EQ(pcm[2 * 144], int16_t{10000});
+        CHECK_EQ(pcm[2 * 479 + 1], int16_t{10000});
+        for (int f = 1; f < 144; ++f) CHECK(pcm[2 * f] >= pcm[2 * (f - 1)]);
+        std::vector<int16_t> shorter(10 * 2, -8000);
+        apply_pcm_fade_in(shorter.data(), 10, 2);
+        CHECK_EQ(shorter[0], int16_t{0});
+        CHECK(shorter[2 * 9] < 0);
+        apply_pcm_fade_in(nullptr, 10, 2);
+    }
 
     // Transient output-error recovery resets consecutive errors only after a rendered frame.
     CHECK(p.note_decoder_error());

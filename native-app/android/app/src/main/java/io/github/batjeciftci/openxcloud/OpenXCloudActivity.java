@@ -79,6 +79,7 @@ public class OpenXCloudActivity extends SDLActivity {
         // Layer the translucent SDL2 GLES2 UI above the dedicated hardware video SurfaceView.
         surface.setZOrderMediaOverlay(true);
         surface.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+        surface.setKeepScreenOn(true);
         return surface;
     }
 
@@ -96,7 +97,9 @@ public class OpenXCloudActivity extends SDLActivity {
             return;
         }
 
+        // OLED handhelds and TVs may ignore the window flag alone; also set it on the views.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        mLayout.setKeepScreenOn(true);
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 33) {
             Api33BackHelper.register(this);
@@ -107,6 +110,7 @@ public class OpenXCloudActivity extends SDLActivity {
         mVideoSurface = new SurfaceView(this);
         mVideoSurface.setFocusable(false);
         mVideoSurface.setFocusableInTouchMode(false);
+        mVideoSurface.setKeepScreenOn(true);
         // Keep the video overlay SurfaceView GONE until a stream starts so boot uses a single SurfaceView.
         mVideoSurface.setVisibility(View.GONE);
         mVideoSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -155,9 +159,16 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             applyImmersiveMode();
         }
     }

@@ -80,6 +80,16 @@ AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate = 480
 AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate = 48000,
                                         int channels = 2);
 
+// Queued PCM needed before the paused audio device starts: min(target, 40 ms) so the device never
+// opens or resumes on an empty queue and underruns immediately.
+uint32_t audio_prefill_bytes(int target_ms, int sample_rate = 48000, int channels = 2);
+bool audio_prefill_reached(uint32_t queued_bytes, int target_ms, int sample_rate = 48000,
+                           int channels = 2);
+
+// Linear 0 -> 1 ramp over the first fade_frames frames of an interleaved PCM block (3 ms by
+// default); later frames are untouched. Removes the hard step after a dropped or cleared gap.
+void apply_pcm_fade_in(int16_t *pcm, int frames_per_channel, int channels, int fade_frames = 144);
+
 enum class MediaCodecVideoDecision : uint8_t {
     Accept,
     NeedConfigure,
@@ -104,8 +114,10 @@ public:
     static constexpr uint64_t kCounterCap = 1000000000ull;
     static constexpr int kMinAudioTargetMs = 20;
     static constexpr int kMaxAudioTargetMs = 200;
-    static constexpr int kAudioDropMarginMs = 20;  // one 20 ms Opus frame headroom above target
-    static constexpr int kMinAudioClearBacklogMs = 240;
+    static constexpr int kAudioDropMarginMs = 80;  // headroom so Wi-Fi bursts never hard-drop 20 ms PCM
+    static constexpr int kAudioClearGapMs = 120;   // clear threshold sits this far above the drop watermark
+    static constexpr int kMinAudioClearBacklogMs = 260;
+    static constexpr int kAudioPrefillMaxMs = 40;
     static constexpr int kAudioClearBacklogMultiplier = 3;
 
     MediaCodecSinkPolicy();

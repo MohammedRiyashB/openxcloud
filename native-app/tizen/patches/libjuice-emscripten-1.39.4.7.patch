@@ -59,7 +59,7 @@ index d0c7035..6742141 100644
 @@ -30,0 +36 @@ socket_t tcp_create_socket(const addr_record_t *dst) {
 +#endif
 diff --git a/src/udp.c b/src/udp.c
-index 06dbabc..c098c74 100644
+index 06dbabc..8bab282 100644
 --- a/src/udp.c
 +++ b/src/udp.c
 @@ -49,0 +50,3 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
@@ -124,10 +124,11 @@ index 06dbabc..c098c74 100644
 +}
 +#endif
 +
-@@ -534,0 +590,21 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
+@@ -534,0 +590,23 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
 +#elif defined(__EMSCRIPTEN__)
 +	addr_record_t probe;
 +	if (get_local_default_addr(AF_INET, port, &probe) == 0 &&
++	    !addr_is_any((const struct sockaddr *)&probe.addr) &&
 +	    !addr_is_local((const struct sockaddr *)&probe.addr) &&
 +	    !has_duplicate_addr((struct sockaddr *)&probe.addr, records, current - records)) {
 +		++ret;
@@ -138,6 +139,7 @@ index 06dbabc..c098c74 100644
 +	}
 +	if (bound.addr.ss_family == AF_INET6 &&
 +	    get_local_default_addr(AF_INET6, port, &probe) == 0 &&
++	    !addr_is_any((const struct sockaddr *)&probe.addr) &&
 +	    !addr_is_local((const struct sockaddr *)&probe.addr) &&
 +	    !has_duplicate_addr((struct sockaddr *)&probe.addr, records, current - records)) {
 +		++ret;

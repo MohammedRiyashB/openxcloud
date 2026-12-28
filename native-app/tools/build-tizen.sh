@@ -52,7 +52,8 @@ if [[ ! -d $tp/libdatachannel || ! -d $tp/opus || ! -d $tp/stb || ! -d $tp/qrcod
     tools/fetch-deps.sh
 fi
 
-patches_sha=$(cat "$here/tizen/patches"/*.patch | sha256sum | cut -d' ' -f1)
+patches_dir="$here/tizen/patches"
+patches_sha=$(cd "$patches_dir" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
 deps_stamp="$tp/install-tizen/.xc-patches-sha"
 deps_stamp_value=""
 [[ -f $deps_stamp ]] && deps_stamp_value=$(cat "$deps_stamp")

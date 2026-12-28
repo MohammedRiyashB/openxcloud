@@ -114,7 +114,8 @@ cmake --build opus/build-tizen -j"$(nproc)"
 cmake --install opus/build-tizen
 
 mkdir -p "$tp/install-tizen"
-cat "$patches"/*.patch | sha256sum | cut -d' ' -f1 > "$tp/install-tizen/.xc-patches-sha"
+(cd "$patches" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1) \
+    > "$tp/install-tizen/.xc-patches-sha"
 fi
 
 if [[ $only == android ]]; then
@@ -130,7 +131,7 @@ read -r -a android_abis <<< "$android_abis_str"
 jobs=$(nproc 2>/dev/null || echo 4)
 
 openssl_version=$(sed -n 's#.*openssl-\([0-9][0-9.]*\)\.tar\.gz.*#\1#p' "$repo/tools/fetch-deps.sh" | head -n1)
-if [[ -f "$tp/openssl/VERSION.dat" ]]; then
+if [[ -z $openssl_version && -f "$tp/openssl/VERSION.dat" ]]; then
     ssl_major=$(sed -n 's/^MAJOR=//p' "$tp/openssl/VERSION.dat" | head -n1)
     ssl_minor=$(sed -n 's/^MINOR=//p' "$tp/openssl/VERSION.dat" | head -n1)
     ssl_patch=$(sed -n 's/^PATCH=//p' "$tp/openssl/VERSION.dat" | head -n1)

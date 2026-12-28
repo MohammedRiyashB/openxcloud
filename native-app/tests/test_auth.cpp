@@ -946,6 +946,18 @@ static void test_legacy_cse_tokens_default_to_system_tls() {
     CHECK(legacy_dot_cse.cloud_available());
     CHECK(legacy_dot_cse.cloud().prefer_system_tls);
 
+    storage.files["tokens.json"] =
+        saved_tokens("https://SAMSUNG-CSE.CORE.GSSV-PLAY-PROD.XBOX.LIVE.COM", nullptr);
+    Auth legacy_cse_upper(storage, "tokens.json");
+    CHECK(legacy_cse_upper.cloud_available());
+    CHECK(legacy_cse_upper.cloud().prefer_system_tls);
+
+    storage.files["tokens.json"] =
+        saved_tokens(clean + "/not-a-host.cse.samsung-cse.html", nullptr);
+    Auth legacy_path_only(storage, "tokens.json");
+    CHECK(legacy_path_only.cloud_available());
+    CHECK(!legacy_path_only.cloud().prefer_system_tls);
+
     storage.files["tokens.json"] = saved_tokens(clean, nullptr);
     Auth legacy_clean(storage, "tokens.json");
     CHECK(legacy_clean.cloud_available());

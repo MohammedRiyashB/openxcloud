@@ -19,11 +19,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   Samsung CSE cloud tokens default to system TLS (pending physical Samsung Tizen 9.0 TV hardware
   confirmation).
 - Samsung Tizen 9.0 WebRTC startup: libdatachannel, libjuice, and usrsctp Emscripten fixes avoid
-  unsupported FIONBIO/SIOCGIFMTU/getifaddrs calls, use Tizen UDP interrupt sockets and loopback
-  address discovery, and guard the shared RNG against collapsed thread-local races (pending
-  physical Samsung Tizen 9.0 TV hardware confirmation).
+  unsupported FIONBIO/SIOCGIFMTU/getifaddrs calls, use Tizen UDP interrupt sockets and
+  default-route source-address discovery, and guard the shared RNG against collapsed
+  thread-local races (pending physical Samsung Tizen 9.0 TV hardware confirmation).
 - Tizen third-party patches now reapply and rebuild automatically when patch files change, and
   cached Android OpenSSL builds rebuild when the pinned OpenSSL version changes.
+- Android TV SDL2 Java startup hardening (PR #95): cache empty manifest environment metadata,
+  guard USB/Bluetooth HID initialization exceptions, and null-guard haptic InputDevice
+  enumeration.
 
 ## [1.4.3] - 2026-12-27
 

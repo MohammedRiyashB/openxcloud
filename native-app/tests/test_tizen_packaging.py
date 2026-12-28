@@ -246,6 +246,7 @@ def check_tizen_emscripten_fixes():
     assert "udp_recvfrom(interrupt_pfd->fd, &dummy, 1, &src) > 0" in juice
     assert "udp_get_addrs" in juice and "#elif defined(__EMSCRIPTEN__)" in juice
     assert "192.0.2.1" in juice and "2001:db8::1" in juice
+    assert juice.count("!addr_is_any((const struct sockaddr *)&probe.addr)") == 2
 
     sctp = (patches / "usrsctp-emscripten-1.39.4.7.patch").read_text(encoding="utf-8")
     assert "sctp_userspace_get_mtu_from_ifn" in sctp

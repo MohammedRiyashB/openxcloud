@@ -2,6 +2,7 @@
 
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -226,6 +227,23 @@ bool samsung_cse_probe_reachable(long status) {
     return status >= 200 && status < 500 && status != 401 && status != 403;
 }
 
+std::string lower_host_part(const std::string &uri) {
+    const size_t scheme = uri.find("://");
+    const size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    size_t end = uri.find_first_of("/?#", start);
+    if (end == std::string::npos) end = uri.size();
+    std::string host = uri.substr(start, end - start);
+    std::transform(host.begin(), host.end(), host.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return host;
+}
+
+bool is_samsung_cse_base_uri(const std::string &base_uri) {
+    const std::string host = lower_host_part(base_uri);
+    return host.find(".cse.") != std::string::npos ||
+           host.find("samsung-cse.") != std::string::npos;
+}
+
 }  // namespace
 
 Auth::Auth(ports::StoragePort &storage, std::string token_key)
@@ -261,8 +279,7 @@ void Auth::load_locked() {
                     ct.prefer_system_tls = saved_tls->get<bool>();
                 } else {
                     // Legacy v1.4.2 tokens omitted the flag; Samsung CSE hosts need system TLS.
-                    ct.prefer_system_tls = ct.base_uri.find(".cse.") != std::string::npos ||
-                                           ct.base_uri.find("samsung-cse.") != std::string::npos;
+                    ct.prefer_system_tls = is_samsung_cse_base_uri(ct.base_uri);
                 }
                 if (!ct.gs_token.empty()) cloud_.push_back(std::move(ct));
             }

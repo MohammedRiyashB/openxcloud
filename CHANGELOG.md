@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.7] - 2026-12-28
+
+### Fixed
+
+- Samsung Tizen 5.5 EMSS black video with live audio: `TizenWindow::open()` now requests an 8-bit WebGL alpha backbuffer via `SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8)` and aligns `#xc-video` and stage CSS transparency so `alpha=0` clears reveal the hardware EMSS video plane behind `#canvas`, plus idempotent `on_source_open()` guarding and an active `webgl_backbuffer_alpha` E2E assertion (pending physical Samsung Tizen 5.5 UE65TU7090UXRU and QE65Q80T confirmation) (Refs #90, PR #104).
+- Android and Android TV choppy audio on large hardware AudioTrack buffers: `MediaCodecMediaSink` now stores and logs SDL returned `have.size`, honors full Audio buffer targets up to 100 ms instead of capping prefill at 40 ms, and scales audio prefill (`>= have.size + 20 ms`), drop watermark, and clear backlog off `have.size` to prevent silence-padding underruns on HDMI TV boxes and tablets (pending physical Android TV and tablet confirmation) (PR #103).
+- CI and Release host tests: added `pkg-config` and `libopus-dev` so `test_audio_decoder.cpp` runs in CI instead of skipping (PR #103).
+
 ## [1.4.6] - 2026-12-28
 
 ### Fixed
@@ -1108,7 +1116,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.6...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.7...HEAD
+[1.4.7]: https://github.com/batjeciftci/openxcloud/compare/v1.4.6...v1.4.7
 [1.4.6]: https://github.com/batjeciftci/openxcloud/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/batjeciftci/openxcloud/compare/v1.4.4...v1.4.5
 [1.4.4]: https://github.com/batjeciftci/openxcloud/compare/v1.4.3...v1.4.4

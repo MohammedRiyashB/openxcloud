@@ -1050,7 +1050,8 @@ static void test_preferred_region_wins_when_default_is_listed_first() {
     CHECK_EQ(error, std::string());
     CHECK_EQ(auth.selected_cloud_region(), std::string("eus"));
     const auto regions = auth.cloud_regions();
-    CHECK_EQ(regions.size(), size_t{3});
+    // The xHome "weu" duplicates a cloud region: the picker list is sorted and unique.
+    CHECK(regions == (std::vector<std::string>{"eus", "uks", "weu"}));
 
     // Auto (no preference) still picks the first isDefault region.
     g_http = FakeHttp{};
@@ -1062,6 +1063,7 @@ static void test_preferred_region_wins_when_default_is_listed_first() {
     Auth auto_auth(storage_auto, "tokens.json");
     CHECK(login_auth(auto_auth, error));
     CHECK_EQ(auto_auth.selected_cloud_region(), std::string("weu"));
+    CHECK(auto_auth.cloud_regions() == (std::vector<std::string>{"eus", "uks", "weu"}));
 }
 
 static void test_region_bypass_default_off_has_no_header() {

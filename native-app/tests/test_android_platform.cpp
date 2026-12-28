@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -461,6 +462,11 @@ static void test_mediacodec_policy() {
     CHECK(classify_audio_queue(121 * 192, 40) == AudioQueueDecision::DropIncoming);
     CHECK(classify_audio_queue(261 * 192, 40) == AudioQueueDecision::ClearAndQueue);
     CHECK_EQ(audio_queue_thresholds(60).drop_watermark_bytes, uint32_t{140 * 192});
+    // 80 ms is where target + 80 meets 2x target; above it the 2x rule takes over.
+    CHECK_EQ(audio_queue_thresholds(80).drop_watermark_bytes, uint32_t{160 * 192});
+    CHECK_EQ(audio_queue_thresholds(80).clear_backlog_bytes, uint32_t{280 * 192});
+    CHECK_EQ(audio_queue_thresholds(100).drop_watermark_bytes, uint32_t{200 * 192});
+    CHECK_EQ(audio_queue_thresholds(100).clear_backlog_bytes, uint32_t{320 * 192});
     const auto th200 = audio_queue_thresholds(200);
     CHECK_EQ(th200.drop_watermark_bytes, uint32_t{400 * 192});
     CHECK_EQ(th200.clear_backlog_bytes, uint32_t{600 * 192});
@@ -496,6 +502,17 @@ static void test_mediacodec_policy() {
         CHECK_EQ(shorter[0], int16_t{0});
         CHECK(shorter[2 * 9] < 0);
         apply_pcm_fade_in(nullptr, 10, 2);
+
+        // Extreme samples ramp without overflow and zero frames touch nothing.
+        std::vector<int16_t> loud(200 * 2, std::numeric_limits<int16_t>::min());
+        apply_pcm_fade_in(loud.data(), 200, 2);
+        CHECK_EQ(loud[0], int16_t{0});
+        CHECK(loud[2 * 143] < 0 && loud[2 * 143] > std::numeric_limits<int16_t>::min());
+        CHECK_EQ(loud[2 * 144], std::numeric_limits<int16_t>::min());
+        std::vector<int16_t> untouched(4, 1234);
+        apply_pcm_fade_in(untouched.data(), 0, 2);
+        CHECK_EQ(untouched[0], int16_t{1234});
+        CHECK_EQ(untouched[3], int16_t{1234});
     }
 
     // Transient output-error recovery resets consecutive errors only after a rendered frame.

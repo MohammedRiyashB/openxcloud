@@ -96,6 +96,8 @@ void MediaCodecMediaSink::set_feed_epoch(uint64_t epoch) {
 
 void MediaCodecMediaSink::set_background(bool bg) {
     if (bg) {
+        // Set before taking codec_mutex_: a feed thread holding it polls this to abort its retries.
+        background_.store(true, std::memory_order_release);
         {
             std::lock_guard<std::mutex> codec_lock(codec_mutex_);
             stop_decoder_locked();
@@ -115,9 +117,13 @@ void MediaCodecMediaSink::set_background(bool bg) {
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);
             policy_.set_background(false);
         }
+        background_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> audio_lock(audio_mutex_);
         // Stay paused: audio_packet() unpauses once the prefill threshold is queued.
-        if (audio_dev_ != 0) SDL_ClearQueuedAudio(audio_dev_);
+        if (audio_dev_ != 0) {
+            SDL_PauseAudioDevice(audio_dev_, 1);
+            SDL_ClearQueuedAudio(audio_dev_);
+        }
         audio_paused_ = true;
         audio_fade_pending_ = true;
     }
@@ -196,6 +202,7 @@ void MediaCodecMediaSink::close() {
         policy_.reset();
         policy_.set_surface_ready(surf);
     }
+    background_.store(false, std::memory_order_release);
     failed_.store(false, std::memory_order_release);
     pip_failed_.store(false, std::memory_order_release);
     video_flowing_.store(false, std::memory_order_release);
@@ -410,14 +417,28 @@ bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool k
         ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec_, kDequeueInputTimeoutUs);
         DequeueInputResult dequeue =
             classify_dequeue_input_result(in_idx, AMEDIACODEC_INFO_TRY_AGAIN_LATER);
+        // Background or a stale epoch aborts the feed without counting a drop or arming a keyframe request.
+        const auto feed_aborted = [&]() {
+            if (background_.load(std::memory_order_acquire)) return true;
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            return policy_.background() || !policy_.feed_epoch_current(feed_epoch);
+        };
+        bool aborted = false;
         for (int retry = 0; dequeue == DequeueInputResult::TryAgainLater && retry < kDequeueInputRetryAttempts;
              ++retry) {
-            {
-                std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-                if (policy_.background() || !policy_.feed_epoch_current(feed_epoch)) break;
+            if (feed_aborted()) {
+                aborted = true;
+                break;
             }
             in_idx = AMediaCodec_dequeueInputBuffer(codec_, kDequeueInputRetryTimeoutUs);
             dequeue = classify_dequeue_input_result(in_idx, AMEDIACODEC_INFO_TRY_AGAIN_LATER);
+        }
+        if (aborted) return false;
+        if (dequeue == DequeueInputResult::BufferReady && feed_aborted()) {
+            // Hand the unused input buffer back empty; the decoder is about to be stopped or re-armed.
+            AMediaCodec_queueInputBuffer(codec_, static_cast<size_t>(in_idx), 0, 0,
+                                         static_cast<uint64_t>(offer.pts_us), 0);
+            return false;
         }
         if (dequeue == DequeueInputResult::TryAgainLater) {
             uint64_t drops = 0;
@@ -549,6 +570,8 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
                 if (!policy_.feed_epoch_current(feed_epoch) || policy_.background()) return;
             }
             std::lock_guard<std::mutex> lock(audio_mutex_);
+            // set_background(true) sets this before pausing; re-check here so a late packet cannot unpause.
+            if (background_.load(std::memory_order_acquire)) return;
             if (!ensure_audio_open_locked()) {
                 audio_feed_errors_.fetch_add(1, std::memory_order_relaxed);
                 return;
@@ -584,7 +607,7 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
                 return;
             }
             audio_fade_pending_ = false;
-            if (audio_paused_ &&
+            if (audio_paused_ && !background_.load(std::memory_order_acquire) &&
                 audio_prefill_reached(static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_)),
                                       audio_target_ms_.load(std::memory_order_acquire),
                                       ports::AudioDecoderPort::kSampleRate,

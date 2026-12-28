@@ -98,7 +98,7 @@ public class OpenXCloudActivity extends SDLActivity {
         }
 
         // OLED handhelds and TVs may ignore the window flag alone; also set it on the views.
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyKeepScreenOn();
         mLayout.setKeepScreenOn(true);
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 33) {
@@ -161,16 +161,22 @@ public class OpenXCloudActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyKeepScreenOn();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            applyKeepScreenOn();
             applyImmersiveMode();
         }
+    }
+
+    private void applyKeepScreenOn() {
+        Window window = getWindow();
+        if (window == null) return;
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     private void applyImmersiveMode() {

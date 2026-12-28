@@ -80,6 +80,8 @@ private:
     AMediaCodec *codec_ = nullptr;
     uint64_t configured_surface_gen_ = 0;
     std::thread output_thread_;
+    // Mirrors policy_.background() so the feed thread, holding codec_mutex_, can abort promptly.
+    std::atomic<bool> background_{false};
     std::atomic<bool> stop_output_{false};
     std::atomic<bool> output_error_{false};
     int video_width_ = 1920;

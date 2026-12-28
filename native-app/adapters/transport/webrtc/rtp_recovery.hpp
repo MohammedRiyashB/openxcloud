@@ -20,6 +20,7 @@
 
 #include <rtc/rtc.hpp>
 
+#include "adapters/platform/atomic64.hpp"
 #include "core/application/network_policy.hpp"
 #include "core/application/stream_metrics.hpp"
 #include "core/domain/stats.hpp"
@@ -27,13 +28,13 @@
 namespace xs {
 
 struct RecoveryStats {
-    std::atomic<uint64_t> packets{0};      // media packets received (first copy)
-    std::atomic<uint64_t> missing{0};      // sequence numbers detected missing
-    std::atomic<uint64_t> recovered{0};    // missing packets that arrived later (RTX or reordered)
-    std::atomic<uint64_t> rtx{0};          // RTX packets received
-    std::atomic<uint64_t> lost{0};         // given up on (frame damaged, keyframe requested)
-    std::atomic<uint64_t> nacks{0};        // NACK packets sent
-    std::atomic<uint64_t> plis{0};         // keyframe requests sent
+    AtomicU64 packets{0};      // media packets received (first copy)
+    AtomicU64 missing{0};      // sequence numbers detected missing
+    AtomicU64 recovered{0};    // missing packets that arrived later (RTX or reordered)
+    AtomicU64 rtx{0};          // RTX packets received
+    AtomicU64 lost{0};         // given up on (frame damaged, keyframe requested)
+    AtomicU64 nacks{0};        // NACK packets sent
+    AtomicU64 plis{0};         // keyframe requests sent
 };
 
 class RtpRecovery : public rtc::MediaHandler {

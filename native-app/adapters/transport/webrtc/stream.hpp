@@ -23,6 +23,7 @@
 #include <rtc/rtc.hpp>
 
 #include "adapters/media/timing/feed_timing.hpp"
+#include "adapters/platform/atomic64.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
@@ -255,15 +256,15 @@ private:
     bool logged_ack_absent_ = false;
     uint64_t logged_input_sample_spikes_ = 0;
     uint64_t logged_input_ack_spikes_ = 0;
-    std::atomic<uint64_t> input_feedback_packets_{0};
-    std::atomic<uint64_t> input_ack_packets_{0};
-    std::atomic<uint64_t> input_malformed_ack_packets_{0};
+    AtomicU64 input_feedback_packets_{0};
+    AtomicU64 input_ack_packets_{0};
+    AtomicU64 input_malformed_ack_packets_{0};
     uint64_t input_acks_matched_ = 0;
     bool logged_first_ack_packet_ = false;
     std::atomic<bool> logged_bad_feedback_{false};
     std::atomic<bool> logged_unrecognized_feedback_{false};
-    std::atomic<uint64_t> dropped_input_samples_{0};
-    std::atomic<uint64_t> dropped_edge_input_samples_{0};
+    AtomicU64 dropped_input_samples_{0};
+    AtomicU64 dropped_edge_input_samples_{0};
     uint64_t logged_dropped_input_samples_ = 0;
     int64_t last_input_stall_log_us_ = 0;
     int64_t last_unacked_log_us_ = 0;
@@ -280,11 +281,11 @@ private:
     bool ice_trickle_enabled_ = false;
     int ice_late_attempts_ = 0;
     std::atomic<bool> is_direct_lan_{false};
-    std::atomic<int64_t> ice_retry_after_ms_{0};
+    AtomicI64 ice_retry_after_ms_{0};
     std::atomic<bool> ice_candidate_seen_{false};
     std::atomic<bool> ice_late_pending_{false};
     std::atomic<bool> recovery_wake_pending_{false};
-    std::atomic<uint64_t> delivered_resolution_{0};  // width << 32 | height, 0 = unknown
+    AtomicU64 delivered_resolution_{0};  // width << 32 | height, 0 = unknown
     std::atomic<bool> handshake_done_{false};
     StreamKeyframeState keyframe_state_;
     std::atomic<bool> input_channel_open_{false}, reliable_channel_open_{false};
@@ -302,16 +303,16 @@ private:
     application::NetworkPolicy network_policy_;
     std::atomic<CapReason> cap_reason_{CapReason::Auto};
     std::atomic<int> rtt_ms_{-1};
-    std::atomic<int64_t> last_keyframe_ms_{0};
-    std::atomic<int64_t> last_keyframe_request_ms_{0};
-    std::atomic<uint64_t> pause_generation_{0};
-    std::atomic<uint64_t> video_bytes_{0};
+    AtomicI64 last_keyframe_ms_{0};
+    AtomicI64 last_keyframe_request_ms_{0};
+    AtomicU64 pause_generation_{0};
+    AtomicU64 video_bytes_{0};
     std::atomic<bool> cap_send_wanted_{false};
     std::atomic<bool> cap_wake_{false};
     mutable std::mutex codec_mutex_;
     std::string video_codec_info_;
     std::string end_detail_;
-    std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
+    AtomicI64 idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
     std::atomic<int> remaining_playtime_seconds_{0};
     std::atomic<EndReason> end_reason_{EndReason::None};
     std::thread background_, keepalive_thread_, input_thread_, video_media_thread_, audio_media_thread_;
@@ -333,12 +334,12 @@ private:
     uint64_t media_keyframe_needed_generation_ = 0;  // guarded by media_mutex_
     std::atomic<bool> resync_keyframe_wake_{false};
     application::VideoResyncKeyframeRequests resync_keyframe_requests_;  // guarded by media_mutex_
-    std::atomic<uint64_t> media_video_overflows_{0};
-    std::atomic<uint64_t> media_video_oversize_{0};
-    std::atomic<uint64_t> media_audio_drops_{0};
-    std::atomic<uint64_t> media_resync_drops_{0};
-    std::atomic<uint64_t> media_resync_keyframe_requests_{0};
-    std::atomic<uint64_t> media_resync_keyframe_request_attempts_{0};
+    AtomicU64 media_video_overflows_{0};
+    AtomicU64 media_video_oversize_{0};
+    AtomicU64 media_audio_drops_{0};
+    AtomicU64 media_resync_drops_{0};
+    AtomicU64 media_resync_keyframe_requests_{0};
+    AtomicU64 media_resync_keyframe_request_attempts_{0};
     uint64_t logged_media_video_overflows_ = 0;
     uint64_t logged_media_video_oversize_ = 0;
     uint64_t logged_media_audio_drops_ = 0;

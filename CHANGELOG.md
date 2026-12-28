@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Samsung Tizen 5.5 (Chromium 69 ARM32) compatibility: replaced all 64-bit `std::atomic` fields
+  in Tizen-reachable code with `AtomicU64`/`AtomicI64` backed by Emscripten's spinlock-emulated
+  64-bit atomics on fastcomp, lowered Binaryen's single `i64.atomic.store32` fold from prebuilt
+  `libcurl-mt.bc`'s `Curl_resolv_timeout`, and added a hard `wasm-dis` build gate in
+  `build-tizen.sh` enforcing zero `i64.atomic.*` opcodes in `xcloud-tizen.wasm` (pending physical
+  Samsung Tizen 5.5 UE65TU7090UXRU hardware confirmation) (Refs #90).
+
 ## [1.4.4] - 2026-12-28
 
 ### Fixed

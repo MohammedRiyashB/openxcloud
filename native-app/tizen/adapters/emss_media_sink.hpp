@@ -25,6 +25,7 @@
 #include <samsung/wasm/session_id.h>
 
 #include "adapters/media/timing/feed_timing.hpp"
+#include "adapters/platform/atomic64.hpp"
 #include "core/ports/media_ports.hpp"
 #include "tizen/adapters/emss_media_sink_policy.hpp"
 
@@ -137,9 +138,9 @@ private:
     std::atomic<bool> detach_pending_{false};
     std::atomic<bool> listeners_stale_{false};
 
-    std::atomic<uint64_t> audio_feed_errors_{0};
-    std::atomic<uint64_t> audio_fed_wall_{0};
-    std::atomic<int64_t> audio_start_us_{0};
+    AtomicU64 audio_feed_errors_{0};
+    AtomicU64 audio_fed_wall_{0};
+    AtomicI64 audio_start_us_{0};
     std::atomic<int> audio_target_ms_{40};
     std::atomic<bool> pip_failed_{false};
 

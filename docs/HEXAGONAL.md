@@ -9,7 +9,9 @@ helpers, `adapters/protocol/update -> adapters/protocol/xbox` and
 `tizen/adapters -> adapters/protocol/xbox` for the Tizen HTTP adapter (native libcurl over
 `tizentvwasm` sockets on real TVs, debug-only JS fetch proxy bridge in Chromium E2E), and
 `adapters/transport/webrtc` / `webos/adapters` / `tizen/adapters` / `android/adapters -> adapters/media/timing`
-for the shared lock-free debug timing header.
+for the shared lock-free debug timing header, and `adapters/media/timing` / `adapters/storage/file` /
+`adapters/transport/webrtc` / `tizen/adapters -> adapters/platform/atomic64.hpp` for the shared
+64-bit atomic wrapper that avoids `i64.atomic.*` opcodes on Emscripten fastcomp.
 
 ## Dependency rules
 
@@ -60,6 +62,7 @@ webos/{main_webos.cpp,CMakeLists.txt,toolchain.cmake,app/}
         +-- adapters/protocol/update    Homebrew manifest parser and update client
         +-- adapters/transport/webrtc   Stream, RTP recovery, Opus, session adapter
         +-- adapters/media/timing       shared lock-free debug timing counter
+        +-- adapters/platform/atomic64.hpp  64-bit atomic wrapper (fastcomp spinlock fallback)
         +-- adapters/platform/posix     clock and log ring
         +-- adapters/input/*            controller routing, virtual diagnostics input
         +-- adapters/diagnostics/local  local Unix-socket bridge

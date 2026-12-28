@@ -78,6 +78,92 @@ cmake -S "$here" -B "$build" -G Ninja \
 echo "== Building xcloud-tizen"
 cmake --build "$build" --target xcloud-tizen
 
+wasm_bin="$build/xcloud-tizen.wasm"
+wasm_dis=${WASM_DIS:-$(command -v wasm-dis || true)}
+if [[ -z $wasm_dis && -x /opt/emsdk/fastcomp/bin/wasm-dis ]]; then
+    wasm_dis=/opt/emsdk/fastcomp/bin/wasm-dis
+fi
+wasm_as=${WASM_AS:-$(command -v wasm-as || true)}
+if [[ -z $wasm_as && -x /opt/emsdk/fastcomp/bin/wasm-as ]]; then
+    wasm_as=/opt/emsdk/fastcomp/bin/wasm-as
+fi
+if [[ -z $wasm_dis || -z $wasm_as ]]; then
+    echo "Missing wasm-dis/wasm-as required to check $wasm_bin for i64.atomic opcodes" >&2
+    exit 1
+fi
+# Binaryen folds i32.atomic.store(i32.wrap_i64(x)) in prebuilt libcurl-mt.bc's
+# Curl_resolv_timeout (volatile int timeout clamp) into i64.atomic.store32, which
+# Chromium 69 / Tizen 5.5 ARM32 V8 rejects. Lower only that 32-bit truncating store;
+# all other i64.atomic.* opcodes fail the gate below.
+tmp_wat=$(mktemp)
+tmp_fixed_wat=$(mktemp)
+tmp_wasm=$(mktemp)
+trap 'rm -f "$tmp_wat" "$tmp_fixed_wat" "$tmp_wasm"' EXIT
+"$wasm_dis" "$wasm_bin" -o "$tmp_wat"
+if grep -q 'i64\.atomic\.store32' "$tmp_wat"; then
+    echo "== Lowering spurious Binaryen i64.atomic.store32 to i32.atomic.store(i32.wrap_i64)"
+    python3 - "$tmp_wat" "$tmp_fixed_wat" <<'PY'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+text = open(src, encoding="utf-8").read()
+pattern = re.compile(r"\(i64\.atomic\.store32((?:\s+(?:offset|align)=\d+)*)\s+")
+out = []
+pos = 0
+count = 0
+while True:
+    m = pattern.search(text, pos)
+    if not m:
+        out.append(text[pos:])
+        break
+    out.append(text[pos:m.start()])
+    attrs = m.group(1)
+    j = m.end()
+    children = []
+    while len(children) < 2:
+        while text[j].isspace():
+            j += 1
+        if text[j] != "(":
+            raise SystemExit(f"Unexpected token while lowering i64.atomic.store32: {text[j:j+32]!r}")
+        start = j
+        depth = 0
+        while True:
+            ch = text[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        children.append(text[start:j])
+    while text[j].isspace():
+        j += 1
+    if text[j] != ")":
+        raise SystemExit(f"Expected closing ')' for i64.atomic.store32: {text[j:j+32]!r}")
+    j += 1
+    out.append(f"(i32.atomic.store{attrs}\n {children[0]}\n (i32.wrap_i64\n  {children[1]}\n )\n)")
+    pos = j
+    count += 1
+open(dst, "w", encoding="utf-8").write("".join(out))
+print(f"Lowered {count} i64.atomic.store32 instruction(s)")
+PY
+    "$wasm_as" --mvp-features --enable-threads "$tmp_fixed_wat" -o "$tmp_wasm"
+    chmod 0644 "$tmp_wasm"
+    mv "$tmp_wasm" "$wasm_bin"
+fi
+echo "== Checking xcloud-tizen.wasm for forbidden i64.atomic opcodes"
+i64_atomic_matches=$("$wasm_dis" "$wasm_bin" | grep -n 'i64\.atomic' || true)
+rm -f "$tmp_wat" "$tmp_fixed_wat" "$tmp_wasm"
+trap - EXIT
+if [[ -n $i64_atomic_matches ]]; then
+    i64_atomic_count=$(printf '%s\n' "$i64_atomic_matches" | wc -l | tr -d ' ')
+    echo "ERROR: $wasm_bin contains $i64_atomic_count forbidden i64.atomic opcode(s) (unsupported on Tizen 5.5 Chromium 69 ARM32):" >&2
+    printf '%s\n' "$i64_atomic_matches" | head -n 20 >&2
+    exit 1
+fi
+echo "i64.atomic check passed (0 matches)"
+
 echo "== Staging web app"
 stage="$here/build/stage-tizen"
 rm -rf "$stage"

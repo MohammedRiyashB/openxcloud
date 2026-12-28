@@ -9,6 +9,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "adapters/platform/atomic64.hpp"
 #include "core/domain/stats.hpp"
 #include "core/ports/log_port.hpp"
 
@@ -46,10 +47,10 @@ public:
     }
 
 private:
-    std::atomic<uint64_t> calls_{0};
-    std::atomic<uint64_t> slow_{0};
-    std::atomic<int64_t> last_us_{-1};
-    std::atomic<int64_t> max_us_{0};
+    AtomicU64 calls_{0};
+    AtomicU64 slow_{0};
+    AtomicI64 last_us_{-1};
+    AtomicI64 max_us_{0};
 };
 
 template <typename Fn>

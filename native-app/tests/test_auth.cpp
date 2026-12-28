@@ -73,6 +73,9 @@ struct FakeHttp {
         R"({"Token":"xbl-token","DisplayClaims":{"xui":[
             {"uhs":"UHS","xid":"2535410551663423","gtg":"Fallback"}]}})";
     bool cloud_denied = false;
+    long cloud_login_override_status = 0;
+    std::string cloud_login_override_body;
+    std::string cloud_token_value = "cloud-gs";
     std::string cloud_duration = "14400";
     std::string xhome_duration = "14400";
     std::string xhome_regions =
@@ -165,6 +168,12 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                 r.body = failure_status == 403 ? R"({"code":"OfferingAccessDenied"})" : "{}";
                 return r;
             }
+            if (cloud_login_override_status != 0) {
+                Response r;
+                r.status = cloud_login_override_status;
+                r.body = cloud_login_override_body;
+                return r;
+            }
             if (cloud_denied) {
                 Response r;
                 r.status = 403;
@@ -183,7 +192,7 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                                base_uri + R"(","isDefault":true}])";
             }
             if (!cloud_regions_override.empty()) regions_json = cloud_regions_override;
-            return ok(R"({"gsToken":"cloud-gs","durationInSeconds":)" + cloud_duration +
+            return ok(R"({"gsToken":")" + cloud_token_value + R"(","durationInSeconds":)" + cloud_duration +
                       R"(,"offeringSettings":{"regions":)" + regions_json + "}}");
         }
         if (url.find("/v2/titles?mr=1") != std::string::npos) {
@@ -1643,6 +1652,146 @@ static void test_sign_out_during_http_refresh_is_not_overwritten() {
     CHECK(storage.files.find("tokens.json") == storage.files.end());
 }
 
+static void test_ambiguous_403_does_not_latch_and_denial_retries_after_cooldown() {
+    double fake_now = 1700000000.0;
+    auto clock = [&] { return fake_now; };
+
+    // Empty and HTML gateway 403s must not latch cloud_region_unavailable().
+    for (const char *gateway_body : {"", "<html><body>403 Forbidden</body></html>"}) {
+        g_http = FakeHttp{};
+        g_http.cloud_login_override_status = 403;
+        g_http.cloud_login_override_body = gateway_body;
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json", clock);
+        std::string error;
+        CHECK(login_auth(auth, error));
+        CHECK_EQ(error, std::string());
+        CHECK(!auth.cloud_available());
+        CHECK(!auth.cloud_region_unavailable());
+
+        g_http.cloud_login_override_status = 0;
+        g_http.cloud_login_override_body.clear();
+        g_http.cloud_login_calls.clear();
+        auth.ensure_session();
+        CHECK(!g_http.cloud_login_calls.empty());
+        CHECK(auth.cloud_available());
+        CHECK(!auth.cloud_region_unavailable());
+    }
+
+    // Real denial latches during cooldown, then retries automatically once cooldown expires.
+    g_http = FakeHttp{};
+    g_http.cloud_login_override_status = 403;
+    g_http.cloud_login_override_body = R"({"code":"InvalidCountry"})";
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json", clock);
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK(!auth.cloud_available());
+    CHECK(auth.cloud_region_unavailable());
+
+    g_http.cloud_login_override_status = 0;
+    g_http.cloud_login_override_body.clear();
+    g_http.cloud_login_calls.clear();
+    fake_now += Auth::kCloudDenialCooldownSeconds - 10.0;
+    CHECK(auth.cloud_region_unavailable());
+    auth.ensure_session();
+    CHECK(g_http.cloud_login_calls.empty());
+    CHECK(auth.cloud_tokens().empty());
+    bool threw_region = false;
+    try {
+        (void)auth.cloud();
+    } catch (const Auth::AuthError &e) {
+        threw_region = (e.code == "cloud_region_unavailable");
+    }
+    CHECK(threw_region);
+    CHECK(g_http.cloud_login_calls.empty());
+
+    // Advance past cooldown: cloud_tokens() retries and recovers without restarting the session.
+    fake_now += 20.0;
+    CHECK(!auth.cloud_region_unavailable());
+    const auto tokens = auth.cloud_tokens();
+    CHECK(!g_http.cloud_login_calls.empty());
+    CHECK(!tokens.empty());
+    CHECK(auth.cloud_available());
+    CHECK(!auth.cloud_region_unavailable());
+}
+
+static void test_secondary_cloud_token_expiry_and_cache_preservation() {
+    double fake_now = 1700000000.0;
+    auto clock = [&] { return fake_now; };
+    fake::StoragePort storage;
+    // Primary xgpuweb token is valid for 1h; secondary xgpuwebf2p expires inside the 300s margin.
+    storage.files["tokens.json"] =
+        R"({"msa":{"refresh_token":"ref-init"},"cloud":{"tokens":[)"
+        R"({"offering":"xgpuweb","gsToken":"primary-old","baseUri":"https://weu.example","region":"weu","expires":1700003600},)"
+        R"({"offering":"xgpuwebf2p","gsToken":"secondary-expiring","baseUri":"https://weu.example","region":"weu","expires":1700000100})"
+        R"(]},"xhome":{"gsToken":"xhome-old","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
+
+    Auth auth(storage, "tokens.json", clock);
+    CHECK(auth.cloud_available());
+
+    // Transient 500 during refresh must be attempted (triggered by secondary expiry) AND must
+    // preserve the still-valid cached tokens instead of clearing cloud_ prematurely.
+    g_http = FakeHttp{};
+    g_http.cloud_login_override_status = 500;
+    g_http.cloud_login_override_body = "upstream error";
+    const CloudToken c = auth.cloud();
+    CHECK(!g_http.cloud_login_calls.empty());
+    CHECK_EQ(c.gs_token, std::string("primary-old"));
+    CHECK(auth.cloud_available());
+
+    g_http.cloud_login_calls.clear();
+    const auto fallback = auth.cloud_tokens();
+    CHECK(!g_http.cloud_login_calls.empty());
+    CHECK_EQ(fallback.size(), size_t{2});
+    CHECK_EQ(fallback[0].gs_token, std::string("primary-old"));
+    CHECK(auth.cloud_available());
+
+    // Once the upstream recovers, refresh swaps in the new tokens.
+    g_http.cloud_login_override_status = 0;
+    g_http.cloud_login_override_body.clear();
+    g_http.cloud_token_value = "cloud-gs-new";
+    g_http.cloud_login_calls.clear();
+    const auto refreshed = auth.cloud_tokens();
+    CHECK(!g_http.cloud_login_calls.empty());
+    CHECK(!refreshed.empty());
+    CHECK_EQ(refreshed[0].gs_token, std::string("cloud-gs-new"));
+    CHECK_EQ(auth.cloud().gs_token, std::string("cloud-gs-new"));
+}
+
+static void test_device_code_interval_zero_clamped_to_one_second() {
+    // With interval=0 clamped to 1s, cancellation is checked before any token poll.
+    g_http = FakeHttp{};
+    g_http.device_code_body =
+        R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":10,"interval":0})";
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    bool cancelled = false;
+    try {
+        auth.login([](const std::string &, const std::string &, int) {}, [] { return true; });
+    } catch (const Auth::Cancelled &) {
+        cancelled = true;
+    }
+    CHECK(cancelled);
+    size_t token_posts = 0;
+    for (const auto &req : g_http.requests)
+        if (req.url.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos)
+            token_posts++;
+    CHECK_EQ(token_posts, size_t{0});
+
+    // Without cancellation, interval=0 still sleeps at least ~1s before polling.
+    g_http = FakeHttp{};
+    g_http.device_code_body =
+        R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":5,"interval":0})";
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string error;
+    CHECK(login_auth(auth, error));
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(elapsed_ms >= 900);
+}
+
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
@@ -1667,6 +1816,9 @@ int main() {
     test_region_bypass_scoped_accounts_stay_isolated();
     test_ui_getters_do_not_block_during_http_refresh();
     test_sign_out_during_http_refresh_is_not_overwritten();
+    test_ambiguous_403_does_not_latch_and_denial_retries_after_cooldown();
+    test_secondary_cloud_token_expiry_and_cache_preservation();
+    test_device_code_interval_zero_clamped_to_one_second();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

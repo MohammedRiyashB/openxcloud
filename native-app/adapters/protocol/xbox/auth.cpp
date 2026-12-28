@@ -158,7 +158,7 @@ int json_seconds_int(const json &j, const char *key, int fallback, int min_value
 }
 
 bool parse_offering_login_response(const Response &h, const std::string &offering,
-                                   const std::string &preferred_region,
+                                   const std::string &preferred_region, double now_ts,
                                    std::vector<std::string> &regions_out, CloudToken &out,
                                    std::string &err) {
     const json body = h.json_body();
@@ -211,7 +211,7 @@ bool parse_offering_login_response(const Response &h, const std::string &offerin
     out.gs_token = gs;
     out.base_uri = trim_slash(base);
     out.region = region;
-    out.expires = now() + json_seconds(body, "durationInSeconds", 0);
+    out.expires = now_ts + json_seconds(body, "durationInSeconds", 0);
     out.prefer_system_tls = false;
     return true;
 }
@@ -241,11 +241,27 @@ bool is_samsung_cse_base_uri(const std::string &base_uri) {
 
 }  // namespace
 
-Auth::Auth(ports::StoragePort &storage, std::string token_key)
-    : storage_(storage), token_key_(std::move(token_key)) {
+Auth::Auth(ports::StoragePort &storage, std::string token_key, Clock clock)
+    : clock_(std::move(clock)), storage_(storage), token_key_(std::move(token_key)) {
     std::lock_guard<std::mutex> lock(mutex_);
     load_locked();
     applied_region_ = preferred_region_;
+}
+
+double Auth::current_time() const {
+    return clock_ ? clock_() : now();
+}
+
+bool Auth::cloud_valid_locked(double now_ts) const {
+    if (cloud_.empty()) return false;
+    for (const auto &token : cloud_) {
+        if (token.gs_token.empty() || token.expires < now_ts + 300) return false;
+    }
+    return true;
+}
+
+bool Auth::cloud_denial_active_locked(double now_ts) const {
+    return cloud_unavailable_ && now_ts < cloud_unavailable_until_;
 }
 
 void Auth::load_locked() {
@@ -292,6 +308,7 @@ void Auth::load_locked() {
     region_bypass_ = normalize_region_bypass(json_string(j, "region_bypass"));
     applied_region_bypass_ = region_bypass_;
     cloud_unavailable_ = false;
+    cloud_unavailable_until_ = 0;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
 }
@@ -336,6 +353,7 @@ void Auth::clear_tokens_locked(bool clear_regions) {
     if (clear_regions) regions_.clear();
     xhome_ = {};
     cloud_unavailable_ = false;
+    cloud_unavailable_until_ = 0;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
 }
@@ -365,7 +383,8 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
     if (device_code.empty()) fail("Device code request", r);
     on_code(verification_uri.empty() ? "https://www.microsoft.com/link" : verification_uri, user_code, expires_in);
 
-    int interval = json_seconds_int(dc, "interval", 5, 0, 60);
+    // Clamp to at least 1s so interval=0 cannot spin without sleeping or skip cancellation checks.
+    int interval = json_seconds_int(dc, "interval", 5, 1, 60);
     double deadline = now() + expires_in;
     while (now() < deadline) {
         // Sleep in short steps so a cancel is noticed quickly.
@@ -389,7 +408,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
                 clear_tokens_locked(false);
                 refresh_token_ = json_string(tok, "refresh_token");
                 msa_access_ = json_string(tok, "access_token");
-                msa_access_expires_ = msa_access_.empty() ? 0 : now() + json_seconds(tok, "expires_in", 3600);
+                msa_access_expires_ = msa_access_.empty() ? 0 : current_time() + json_seconds(tok, "expires_in", 3600);
                 if (const auto id_token = tok.find("id_token"); id_token != tok.end() && id_token->is_string())
                     id_claims_ = jwt_claims(id_token->get<std::string>());
             }
@@ -445,7 +464,7 @@ std::string Auth::refresh_msa() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (refresh_token_.empty()) throw std::runtime_error("Not signed in");
-        if (!msa_access_.empty() && msa_access_expires_ > now() + 60) return msa_access_;
+        if (!msa_access_.empty() && msa_access_expires_ > current_time() + 60) return msa_access_;
         refresh_token = refresh_token_;
         epoch = session_epoch_;
     }
@@ -472,7 +491,7 @@ std::string Auth::refresh_msa() {
     if (!tok.is_object()) fail("Token refresh", r);
     const std::string rotated = json_string(tok, "refresh_token");
     const std::string access = json_string(tok, "access_token");
-    const double access_expires = access.empty() ? 0 : now() + json_seconds(tok, "expires_in", 3600);
+    const double access_expires = access.empty() ? 0 : current_time() + json_seconds(tok, "expires_in", 3600);
     json claims;
     bool has_claims = false;
     if (const auto id_token = tok.find("id_token"); id_token != tok.end() && id_token->is_string()) {
@@ -503,7 +522,7 @@ std::string Auth::xbl_user_token(const std::string &msa_access_token) {
     uint64_t epoch = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!xbl_user_token_.empty() && xbl_user_token_expires_ > now() + 60) return xbl_user_token_;
+        if (!xbl_user_token_.empty() && xbl_user_token_expires_ > current_time() + 60) return xbl_user_token_;
         epoch = session_epoch_;
     }
     auto u = http::post_json("https://user.auth.xboxlive.com/user/authenticate",
@@ -574,7 +593,7 @@ PlayerProfile Auth::profile() {
             xbl_xuid_ = xid;
             xbl_uhs_ = uhs;
             xbl_xsts_ = xbl_token;
-            xbl_xsts_expires_ = exp > 0 ? exp : now() + 3600;
+            xbl_xsts_expires_ = exp > 0 ? exp : current_time() + 3600;
         }
     }
     if (xid.empty()) {
@@ -622,7 +641,7 @@ Result<XblCredential> Auth::xbl_credential() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (refresh_token_.empty())
             return Result<XblCredential>::failure({"unauthenticated", "auth.required"});
-        if (!xbl_uhs_.empty() && !xbl_xsts_.empty() && xbl_xsts_expires_ > now() + 60)
+        if (!xbl_uhs_.empty() && !xbl_xsts_.empty() && xbl_xsts_expires_ > current_time() + 60)
             return XblCredential{xbl_xuid_, xbl_uhs_, xbl_xsts_};
         epoch = session_epoch_;
     }
@@ -635,7 +654,7 @@ Result<XblCredential> Auth::xbl_credential() {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (refresh_token_.empty())
                     return Result<XblCredential>::failure({"unauthenticated", "auth.required"});
-                if (!xbl_uhs_.empty() && !xbl_xsts_.empty() && xbl_xsts_expires_ > now() + 60)
+                if (!xbl_uhs_.empty() && !xbl_xsts_.empty() && xbl_xsts_expires_ > current_time() + 60)
                     return XblCredential{xbl_xuid_, xbl_uhs_, xbl_xsts_};
                 epoch = session_epoch_;
             }
@@ -672,7 +691,7 @@ Result<XblCredential> Auth::xbl_credential() {
         return Result<XblCredential>::failure({"xbox_auth", "auth.failed"});
     }
     double exp = jwt_expiry(token);
-    if (exp <= 0) exp = now() + 3600;
+    if (exp <= 0) exp = current_time() + 3600;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (session_epoch_ != epoch || refresh_token_.empty())
@@ -687,8 +706,8 @@ Result<XblCredential> Auth::xbl_credential() {
 
 bool Auth::login_offering(const std::string &offering, const std::string &xsts_token,
                           const std::string &preferred_region, const std::string &applied_region_bypass,
-                          CloudToken &out, std::vector<std::string> &regions_out, std::string &err,
-                          bool &denied) {
+                          double now_ts, CloudToken &out, std::vector<std::string> &regions_out,
+                          std::string &err, bool &denied) {
     denied = false;
     const std::string url = "https://" + offering + ".gssv-play-prod.xboxlive.com/v2/login/user";
     GssvCloudHeaders gh = make_gssv_cloud_login_headers();
@@ -724,7 +743,7 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     }
     std::vector<std::string> winning_regions;
     CloudToken token;
-    if (!parse_offering_login_response(h, offering, preferred_region, winning_regions, token, err)) {
+    if (!parse_offering_login_response(h, offering, preferred_region, now_ts, winning_regions, token, err)) {
         LOGW("auth", "%s", err.c_str());
         return false;
     }
@@ -756,8 +775,8 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
             }
             std::vector<std::string> clean_regions;
             CloudToken clean_token;
-            if (!parse_offering_login_response(clean, offering, preferred_region, clean_regions, clean_token,
-                                               err)) {
+            if (!parse_offering_login_response(clean, offering, preferred_region, now_ts, clean_regions,
+                                               clean_token, err)) {
                 LOGW("auth", "%s", err.c_str());
                 return false;
             }
@@ -781,7 +800,7 @@ std::string Auth::gssv_xsts_token(const std::string &user_token) {
     uint64_t epoch = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!gssv_xsts_.empty() && gssv_xsts_expires_ > now() + 60) return gssv_xsts_;
+        if (!gssv_xsts_.empty() && gssv_xsts_expires_ > current_time() + 60) return gssv_xsts_;
         epoch = session_epoch_;
     }
     auto x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
@@ -805,15 +824,16 @@ std::string Auth::gssv_xsts_token(const std::string &user_token) {
 
 Auth::CloudFetchResult Auth::fetch_cloud_with_xsts(const std::string &xsts,
                                                    const std::string &preferred_region,
-                                                   const std::string &applied_region_bypass) {
+                                                   const std::string &applied_region_bypass,
+                                                   double now_ts) {
     CloudFetchResult result;
     bool all_denied = true;
     for (const char *offering : kOfferings) {
         CloudToken ct;
         std::string err;
         bool denied = false;
-        if (login_offering(offering, xsts, preferred_region, applied_region_bypass, ct, result.regions,
-                           err, denied)) {
+        if (login_offering(offering, xsts, preferred_region, applied_region_bypass, now_ts, ct,
+                           result.regions, err, denied)) {
             result.tokens.push_back(std::move(ct));
         } else {
             result.last_error = err;
@@ -825,7 +845,7 @@ Auth::CloudFetchResult Auth::fetch_cloud_with_xsts(const std::string &xsts,
 }
 
 bool Auth::xhome_valid_locked() const {
-    return !xhome_.gs_token.empty() && xhome_.expires >= now() + 300;
+    return !xhome_.gs_token.empty() && xhome_.expires >= current_time() + 300;
 }
 
 void Auth::ensure_session() {
@@ -838,14 +858,15 @@ void Auth::ensure_session() {
     std::string bypass;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        have_cloud = !cloud_.empty() && cloud_.front().expires >= now() + 300;
+        const double now_ts = current_time();
+        have_cloud = cloud_valid_locked(now_ts);
         have_xhome = xhome_valid_locked();
         if (have_cloud && have_xhome) {
             cloud_unavailable_ = false;
+            cloud_unavailable_until_ = 0;
             return;
         }
-        if (cloud_unavailable_ && have_xhome) return;
-        if (!have_cloud) cloud_.clear();
+        if (cloud_denial_active_locked(now_ts) && have_xhome) return;
         if (!have_xhome) xhome_ = {};
         epoch = session_epoch_;
         cloud_cfg_epoch = cloud_config_epoch_;
@@ -859,7 +880,8 @@ void Auth::ensure_session() {
     bool cloud_denied = false;
     std::string cloud_error;
     if (!have_cloud) {
-        CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass);
+        const double fetch_ts = current_time();
+        CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
         cloud_denied = fetched.all_denied;
         if (!fetched.tokens.empty()) {
             cloud_ok = true;
@@ -869,6 +891,7 @@ void Auth::ensure_session() {
                 if (cloud_config_epoch_ == cloud_cfg_epoch) {
                     cloud_ = std::move(fetched.tokens);
                     cloud_unavailable_ = false;
+                    cloud_unavailable_until_ = 0;
                     last_cloud_denied_ = false;
                     last_cloud_error_.clear();
                 }
@@ -884,7 +907,20 @@ void Auth::ensure_session() {
                     if (cloud_config_epoch_ == cloud_cfg_epoch) {
                         last_cloud_denied_ = fetched.all_denied;
                         last_cloud_error_ = fetched.all_denied ? cloud_error : fetched.last_error;
-                        cloud_unavailable_ = fetched.all_denied;
+                        if (fetched.all_denied) {
+                            cloud_.clear();
+                            cloud_unavailable_ = true;
+                            cloud_unavailable_until_ = fetch_ts + kCloudDenialCooldownSeconds;
+                        } else {
+                            cloud_unavailable_ = false;
+                            cloud_unavailable_until_ = 0;
+                            for (const auto &token : cloud_) {
+                                if (!token.gs_token.empty() && token.expires > fetch_ts) {
+                                    cloud_ok = true;
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -901,7 +937,7 @@ void Auth::ensure_session() {
     std::string xhome_error;
     if (!have_xhome) {
         try {
-            XhomeToken fetched = fetch_xhome_with_xsts(xsts);
+            XhomeToken fetched = fetch_xhome_with_xsts(xsts, current_time());
             xhome_ok = true;
             std::lock_guard<std::mutex> lock(mutex_);
             if (session_epoch_ == epoch && !refresh_token_.empty()) {
@@ -936,7 +972,7 @@ bool Auth::cloud_available() const {
 
 bool Auth::cloud_region_unavailable() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return cloud_unavailable_;
+    return cloud_denial_active_locked(current_time());
 }
 
 CloudToken Auth::cloud() {
@@ -947,11 +983,11 @@ CloudToken Auth::cloud() {
     std::string bypass;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cloud_unavailable_ && xhome_valid_locked())
+        const double now_ts = current_time();
+        if (cloud_denial_active_locked(now_ts) && xhome_valid_locked())
             throw AuthError("cloud_region_unavailable",
                             "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
-        if (!cloud_.empty() && cloud_.front().expires >= now() + 300) return cloud_.front();
-        cloud_.clear();
+        if (cloud_valid_locked(now_ts)) return cloud_.front();
         epoch = session_epoch_;
         cloud_cfg_epoch = cloud_config_epoch_;
         pref_region = preferred_region_;
@@ -960,7 +996,10 @@ CloudToken Auth::cloud() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
-    CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass);
+    const double fetch_ts = current_time();
+    CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
+    CloudToken fallback;
+    bool have_fallback = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
@@ -969,10 +1008,23 @@ CloudToken Auth::cloud() {
                 if (fetched.tokens.empty()) {
                     last_cloud_denied_ = fetched.all_denied;
                     last_cloud_error_ = fetched.last_error;
-                    if (fetched.all_denied) cloud_unavailable_ = true;
+                    if (fetched.all_denied) {
+                        cloud_.clear();
+                        cloud_unavailable_ = true;
+                        cloud_unavailable_until_ = fetch_ts + kCloudDenialCooldownSeconds;
+                    } else {
+                        cloud_unavailable_ = false;
+                        cloud_unavailable_until_ = 0;
+                        if (!cloud_.empty() && !cloud_.front().gs_token.empty() &&
+                            cloud_.front().expires > fetch_ts) {
+                            fallback = cloud_.front();
+                            have_fallback = true;
+                        }
+                    }
                 } else {
                     cloud_ = fetched.tokens;
                     cloud_unavailable_ = false;
+                    cloud_unavailable_until_ = 0;
                     last_cloud_denied_ = false;
                     last_cloud_error_.clear();
                     save_locked();
@@ -984,6 +1036,7 @@ CloudToken Auth::cloud() {
         if (fetched.all_denied)
             throw AuthError("cloud_region_unavailable",
                             "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
+        if (have_fallback) return fallback;
         throw AuthError("cloud_failed", "Couldn't reach Xbox Cloud Gaming. Check your connection and try again.");
     }
     return fetched.tokens.front();
@@ -997,9 +1050,9 @@ std::vector<CloudToken> Auth::cloud_tokens() {
     std::string bypass;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cloud_unavailable_ && xhome_valid_locked()) return {};
-        if (!cloud_.empty() && cloud_.front().expires >= now() + 300) return cloud_;
-        cloud_.clear();
+        const double now_ts = current_time();
+        if (cloud_denial_active_locked(now_ts) && xhome_valid_locked()) return {};
+        if (cloud_valid_locked(now_ts)) return cloud_;
         epoch = session_epoch_;
         cloud_cfg_epoch = cloud_config_epoch_;
         pref_region = preferred_region_;
@@ -1008,7 +1061,9 @@ std::vector<CloudToken> Auth::cloud_tokens() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
-    CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass);
+    const double fetch_ts = current_time();
+    CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
+    std::vector<CloudToken> fallback;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
@@ -1017,10 +1072,22 @@ std::vector<CloudToken> Auth::cloud_tokens() {
                 if (fetched.tokens.empty()) {
                     last_cloud_denied_ = fetched.all_denied;
                     last_cloud_error_ = fetched.last_error;
-                    if (fetched.all_denied) cloud_unavailable_ = true;
+                    if (fetched.all_denied) {
+                        cloud_.clear();
+                        cloud_unavailable_ = true;
+                        cloud_unavailable_until_ = fetch_ts + kCloudDenialCooldownSeconds;
+                    } else {
+                        cloud_unavailable_ = false;
+                        cloud_unavailable_until_ = 0;
+                        for (const auto &token : cloud_) {
+                            if (!token.gs_token.empty() && token.expires > fetch_ts)
+                                fallback.push_back(token);
+                        }
+                    }
                 } else {
                     cloud_ = fetched.tokens;
                     cloud_unavailable_ = false;
+                    cloud_unavailable_until_ = 0;
                     last_cloud_denied_ = false;
                     last_cloud_error_.clear();
                     save_locked();
@@ -1032,12 +1099,13 @@ std::vector<CloudToken> Auth::cloud_tokens() {
         if (fetched.all_denied)
             throw AuthError("cloud_region_unavailable",
                             "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
+        if (!fallback.empty()) return fallback;
         throw AuthError("cloud_failed", "Couldn't reach Xbox Cloud Gaming. Check your connection and try again.");
     }
     return fetched.tokens;
 }
 
-XhomeToken Auth::fetch_xhome_with_xsts(const std::string &xsts) {
+XhomeToken Auth::fetch_xhome_with_xsts(const std::string &xsts, double now_ts) {
     auto h = http::post_json("https://xhome.gssv-play-prod.xboxlive.com/v2/login/user",
                              {{"token", xsts}, {"offeringId", "xhome"}},
                              {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}});
@@ -1073,7 +1141,7 @@ XhomeToken Auth::fetch_xhome_with_xsts(const std::string &xsts) {
     LOGI("auth", "xHome regions: %s",
          regions ? (regions_log.empty() ? "none" : regions_log.c_str()) : "absent");
     if (gs.empty() || base.empty()) throw std::runtime_error("xHome login: missing gsToken or region");
-    XhomeToken token{gs, trim_slash(base), region, now() + json_seconds(xh, "durationInSeconds", 0)};
+    XhomeToken token{gs, trim_slash(base), region, now_ts + json_seconds(xh, "durationInSeconds", 0)};
     LOGI("auth", "xHome region %s (%s)", region.c_str(), token.base_uri.c_str());
     return token;
 }
@@ -1089,7 +1157,7 @@ XhomeToken Auth::xhome() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
-    XhomeToken fetched = fetch_xhome_with_xsts(xsts);
+    XhomeToken fetched = fetch_xhome_with_xsts(xsts, current_time());
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
@@ -1127,6 +1195,7 @@ void Auth::set_preferred_region(const std::string &region) {
         return;
     }
     cloud_unavailable_ = false;
+    cloud_unavailable_until_ = 0;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
     if (preferred_region_ == region) return;
@@ -1147,6 +1216,7 @@ void Auth::set_region_bypass(const std::string &code) {
         return;
     }
     cloud_unavailable_ = false;
+    cloud_unavailable_until_ = 0;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
     if (region_bypass_ == normalized) return;
@@ -1183,6 +1253,7 @@ void Auth::end_session() {
     if (changed) {
         ++cloud_config_epoch_;
         cloud_unavailable_ = false;
+        cloud_unavailable_until_ = 0;
         last_cloud_denied_ = false;
         last_cloud_error_.clear();
     }

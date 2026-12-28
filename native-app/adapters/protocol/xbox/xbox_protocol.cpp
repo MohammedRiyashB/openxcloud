@@ -492,12 +492,26 @@ XboxAuthFailure classify_xsts_failure(long http_status, const json &body, const 
 }
 
 bool is_cloud_offering_denied(long http_status, const std::string &body) {
-    if (http_status == 403) return true;
-    if (http_status != 400 && http_status != 401) return false;
+    if (http_status != 400 && http_status != 401 && http_status != 403) return false;
     const std::string lower = ascii_lower(body);
-    for (const char *marker : {"offeringaccessdenied", "unsupportedmarket", "missingmarket",
-                               "usernotauthorized", "regionnotsupported"})
+    for (const char *marker : {"offeringaccessdenied", "invalidcountry", "unsupportedmarket",
+                               "missingmarket", "usernotauthorized", "regionnotsupported"})
         if (lower.find(marker) != std::string::npos) return true;
+    if (http_status != 403) return false;
+    // Empty, plain-text, or HTML 403s can come from transient gateways/WAFs; require a JSON denial.
+    const json parsed = json::parse(body, nullptr, false);
+    if (!parsed.is_object()) return false;
+    const json *sources[] = {&parsed, child_object(parsed, "errorDetails")};
+    for (const json *src : sources) {
+        if (!src || !src->is_object()) continue;
+        for (const char *key : {"code", "error", "errorCode", "reason", "message"}) {
+            const std::string val = ascii_lower(string_field(*src, key));
+            if (val.empty()) continue;
+            for (const char *marker : {"forbidden", "denied", "unauthorized", "notauthorized",
+                                       "region", "market", "country", "offering", "entitlement"})
+                if (val.find(marker) != std::string::npos) return true;
+        }
+    }
     return false;
 }
 

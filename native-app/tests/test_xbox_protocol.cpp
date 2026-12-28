@@ -1859,14 +1859,22 @@ static void test_xbox_auth_failure_classification() {
     CHECK_EQ(f.code, std::string("xsts_failed"));
     CHECK_EQ(f.message, std::string("Xbox Live authorization failed. Check your account and try again."));
 
-    CHECK(is_cloud_offering_denied(403, ""));
+    CHECK(!is_cloud_offering_denied(403, ""));
+    CHECK(!is_cloud_offering_denied(403, "   "));
+    CHECK(!is_cloud_offering_denied(403, "<html><body>403 Forbidden</body></html>"));
+    CHECK(!is_cloud_offering_denied(403, "Forbidden"));
+    CHECK(!is_cloud_offering_denied(403, "{}"));
+    CHECK(!is_cloud_offering_denied(403, "{\"message\":\"Rate limit exceeded\"}"));
     CHECK(is_cloud_offering_denied(403, "{\"message\":\"Forbidden\"}"));
+    CHECK(is_cloud_offering_denied(403, "{\"code\":\"InvalidCountry\"}"));
+    CHECK(is_cloud_offering_denied(403, "{\"errorDetails\":{\"code\":\"RegionNotSupported\"}}"));
     CHECK(is_cloud_offering_denied(400, "{\"code\":\"OfferingAccessDenied\"}"));
     CHECK(is_cloud_offering_denied(401, "{\"error\":\"unsupportedmarket\"}"));
     CHECK(is_cloud_offering_denied(400, "MissingMarket"));
     CHECK(is_cloud_offering_denied(400, "UserNotAuthorized"));
     CHECK(is_cloud_offering_denied(401, "regionnotsupported"));
     CHECK(!is_cloud_offering_denied(400, "{\"message\":\"Bad request\"}"));
+    CHECK(!is_cloud_offering_denied(400, "{\"message\":\"Forbidden\"}"));
     CHECK(!is_cloud_offering_denied(500, "OfferingAccessDenied"));
     CHECK(!is_cloud_offering_denied(0, "SSL connect error"));
 }

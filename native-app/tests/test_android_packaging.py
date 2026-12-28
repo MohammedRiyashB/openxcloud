@@ -164,6 +164,10 @@ def check_sdl2_java_patch():
     assert "joystickDevice == null" in patch_text
     assert "new ArrayList<InputDevice.MotionRange>(rawRanges)" in patch_text
     assert "SDLAudioManager.java" in patch_text
+    assert "SDLActivity.java" in patch_text
+    assert "Failed to initialize USB" in patch_text
+    assert "Failed to initialize Bluetooth" in patch_text
+    assert "haptic.name = (name != null) ? name : \"\"" in patch_text
 
     sdl_java_src = NATIVE_APP / "third_party" / "sdl2" / "android-project" / "app" / "src" / "main" / "java" / "org" / "libsdl" / "app"
     if sdl_java_src.is_dir() and shutil.which("patch"):
@@ -181,9 +185,19 @@ def check_sdl2_java_patch():
             )
             hid_java = (dst / "HIDDeviceManager.java").read_text(encoding="utf-8")
             assert "RECEIVER_EXPORTED" in hid_java and "RECEIVER_NOT_EXPORTED" in hid_java
+            assert "Failed to initialize USB" in hid_java
+            assert "Failed to initialize Bluetooth" in hid_java
+            activity_java = (dst / "SDLActivity.java").read_text(encoding="utf-8")
+            assert re.search(
+                r"Bundle bundle = applicationInfo\.metaData;\s+"
+                r"if \(bundle == null\) \{\s+(?:/\*.*?\*/\s+)?return true;",
+                activity_java,
+            ), "getManifestEnvironmentVariables() must return true when metaData is null"
             ctrl_java = (dst / "SDLControllerManager.java").read_text(encoding="utf-8")
             assert "if (joystickDevice == null)" in ctrl_java
             assert "new ArrayList<InputDevice.MotionRange>(rawRanges)" in ctrl_java
+            assert "if (device == null)" in ctrl_java
+            assert 'haptic.name = (name != null) ? name : ""' in ctrl_java
 
 
 def check_built_apks():

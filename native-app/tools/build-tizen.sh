@@ -52,7 +52,13 @@ if [[ ! -d $tp/libdatachannel || ! -d $tp/opus || ! -d $tp/stb || ! -d $tp/qrcod
     tools/fetch-deps.sh
 fi
 
-if [[ ! -f $tp/install-tizen/lib/libdatachannel.a || ! -f $tp/install-tizen/lib/libopus.a ]]; then
+patches_dir="$here/tizen/patches"
+patches_sha=$(cd "$patches_dir" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+deps_stamp="$tp/install-tizen/.xc-patches-sha"
+deps_stamp_value=""
+[[ -f $deps_stamp ]] && deps_stamp_value=$(cat "$deps_stamp")
+if [[ ! -f $tp/install-tizen/lib/libdatachannel.a || ! -f $tp/install-tizen/lib/libopus.a ||
+      $deps_stamp_value != "$patches_sha" ]]; then
     echo "== Building Tizen third-party dependencies"
     tools/build-deps.sh tizen
 fi

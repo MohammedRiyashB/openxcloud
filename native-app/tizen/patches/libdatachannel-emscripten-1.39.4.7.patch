@@ -1,11 +1,51 @@
-# Tizen-only compatibility fix for libdatachannel v0.25.0 with Samsung Emscripten 1.39.4.7.
-# libc++ 6 selects the initializer_list seed_seq constructor for braced iterator arguments,
-# so use the explicit iterator-range constructor. Applied by tools/build-deps.sh tizen.
 diff --git a/src/impl/utils.cpp b/src/impl/utils.cpp
 index a291bb4..bb1b5e6 100644
 --- a/src/impl/utils.cpp
 +++ b/src/impl/utils.cpp
-@@ -141,2 +141,2 @@ std::seed_seq random_seed() {
+@@ -141 +141 @@ std::seed_seq random_seed() {
 -	return {seed.begin(), seed.end()};
 +	return std::seed_seq(seed.begin(), seed.end());
- }
+diff --git a/src/impl/utils.hpp b/src/impl/utils.hpp
+index 164890c..8242456 100644
+--- a/src/impl/utils.hpp
++++ b/src/impl/utils.hpp
+@@ -19,0 +20,3 @@
++#if defined(__EMSCRIPTEN__)
++#include <mutex>
++#endif
+@@ -50 +53,21 @@ struct random_engine_wrapper {
+-// Return a wrapped thread-local seeded random number generator
++#if defined(__EMSCRIPTEN__)
++// Emscripten 1.39.4.7 fastcomp collapses C++ thread_local into process-global storage, so a
++// collapsed generator would race across pthreads. Lock every generator step instead.
++template <typename Generator, typename Result> struct locked_random_engine_wrapper {
++	Generator &engine;
++	std::mutex &mutex;
++	using result_type = Result;
++	static constexpr result_type min() { return static_cast<Result>(Generator::min()); }
++	static constexpr result_type max() { return static_cast<Result>(Generator::max()); }
++	inline result_type operator()() {
++		std::lock_guard<std::mutex> lock(mutex);
++		return static_cast<Result>(engine());
++	}
++	inline void discard(unsigned long long z) {
++		std::lock_guard<std::mutex> lock(mutex);
++		engine.discard(z);
++	}
++};
++#endif
++
++// Return a wrapped seeded random number generator
+@@ -52,0 +76,10 @@ auto random_engine() {
++#if defined(__EMSCRIPTEN__)
++	struct state {
++		std::mutex mutex;
++		std::seed_seq seed;
++		Generator engine;
++		state() : seed(random_seed()), engine(seed) {}
++	};
++	static state s;
++	return locked_random_engine_wrapper<Generator, Result>{s.engine, s.mutex};
++#else
+@@ -55,0 +89 @@ auto random_engine() {
++#endif

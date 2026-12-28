@@ -1,0 +1,11 @@
+diff --git a/usrsctplib/netinet/sctp_userspace.c b/usrsctplib/netinet/sctp_userspace.c
+index 7188890..53ae0e3 100755
+--- a/usrsctplib/netinet/sctp_userspace.c
++++ b/usrsctplib/netinet/sctp_userspace.c
+@@ -100,0 +101,4 @@ sctp_userspace_get_mtu_from_ifn(uint32_t if_index)
++#if defined(__EMSCRIPTEN__)
++	(void)if_index;
++	return 1280;
++#else
+@@ -128,0 +133 @@ sctp_userspace_get_mtu_from_ifn(uint32_t if_index)
++#endif

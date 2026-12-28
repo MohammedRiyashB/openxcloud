@@ -1,0 +1,150 @@
+diff --git a/src/conn_poll.c b/src/conn_poll.c
+index 4bb5ee3..76b696a 100644
+--- a/src/conn_poll.c
++++ b/src/conn_poll.c
+@@ -24 +24 @@ typedef struct registry_impl {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+@@ -78 +78 @@ int conn_poll_registry_init(conn_registry_t *registry, udp_socket_config_t *conf
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+@@ -80,0 +81,3 @@ int conn_poll_registry_init(conn_registry_t *registry, udp_socket_config_t *conf
++#if defined(__EMSCRIPTEN__)
++	interrupt_config.bind_address = "127.0.0.1";
++#else
+@@ -81,0 +85 @@ int conn_poll_registry_init(conn_registry_t *registry, udp_socket_config_t *conf
++#endif
+@@ -114 +118,3 @@ error:
+-#ifndef _WIN32
++#if defined(_WIN32) || defined(__EMSCRIPTEN__)
++	closesocket(registry_impl->interrupt_sock);
++#else
+@@ -129 +135 @@ void conn_poll_registry_cleanup(conn_registry_t *registry) {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+@@ -176 +182 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+@@ -446 +452,7 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
+-#ifdef _WIN32
++#if defined(__EMSCRIPTEN__)
++		char dummy;
++		addr_record_t src;
++		while (udp_recvfrom(interrupt_pfd->fd, &dummy, 1, &src) > 0) {
++			// Ignore
++		}
++#elif defined(_WIN32)
+@@ -599 +611,8 @@ int conn_poll_interrupt(juice_agent_t *agent) {
+-#ifdef _WIN32
++#if defined(__EMSCRIPTEN__)
++	if (udp_sendto_self(registry_impl->interrupt_sock, &dummy, 1) < 0) {
++		if (sockerrno != SEAGAIN && sockerrno != SEWOULDBLOCK) {
++			JLOG_WARN("Failed to interrupt poll by triggering socket, errno=%d", sockerrno);
++		}
++		return -1;
++	}
++#elif defined(_WIN32)
+diff --git a/src/tcp.c b/src/tcp.c
+index d0c7035..6742141 100644
+--- a/src/tcp.c
++++ b/src/tcp.c
+@@ -19,0 +20,3 @@ socket_t tcp_create_socket(const addr_record_t *dst) {
++#if defined(__EMSCRIPTEN__)
++	socket_t sock = socket(dst->addr.ss_family, SOCK_STREAM | SOCK_NONBLOCK, IPPROTO_TCP);
++#else
+@@ -20,0 +24 @@ socket_t tcp_create_socket(const addr_record_t *dst) {
++#endif
+@@ -25,0 +30 @@ socket_t tcp_create_socket(const addr_record_t *dst) {
++#ifndef __EMSCRIPTEN__
+@@ -30,0 +36 @@ socket_t tcp_create_socket(const addr_record_t *dst) {
++#endif
+diff --git a/src/udp.c b/src/udp.c
+index 06dbabc..8bab282 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -49,0 +50,3 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
++#if defined(__EMSCRIPTEN__)
++	socket_t sock = socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK, ai->ai_protocol);
++#else
+@@ -50,0 +54 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
++#endif
+@@ -85,0 +90 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
++#ifndef __EMSCRIPTEN__
+@@ -90,0 +96 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
++#endif
+@@ -137,0 +144 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
++#if !defined(__EMSCRIPTEN__)
+@@ -138,0 +146 @@ error:
++#endif
+@@ -413,0 +422,47 @@ static int has_duplicate_addr(struct sockaddr *addr, const addr_record_t *record
++#if defined(__EMSCRIPTEN__)
++// Emscripten/Tizen has no getifaddrs or SIOCGIFCONF; connect a temporary non-blocking UDP
++// socket to discover the default source address (connect sends no packets).
++static int get_local_default_addr(int family, uint16_t port, addr_record_t *record) {
++	const char *dummy_host = family == AF_INET6 ? "2001:db8::1" : "192.0.2.1";
++	const uint16_t dummy_port = 9; // discard port
++
++	struct sockaddr_storage dst;
++	memset(&dst, 0, sizeof(dst));
++	socklen_t dst_len;
++	if (family == AF_INET6) {
++		struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&dst;
++		sin6->sin6_family = AF_INET6;
++		sin6->sin6_port = htons(dummy_port);
++		if (inet_pton(AF_INET6, dummy_host, &sin6->sin6_addr) != 1)
++			return -1;
++		dst_len = sizeof(*sin6);
++	} else {
++		struct sockaddr_in *sin = (struct sockaddr_in *)&dst;
++		sin->sin_family = AF_INET;
++		sin->sin_port = htons(dummy_port);
++		if (inet_pton(AF_INET, dummy_host, &sin->sin_addr) != 1)
++			return -1;
++		dst_len = sizeof(*sin);
++	}
++
++	socket_t sock = socket(family, SOCK_DGRAM | SOCK_NONBLOCK, IPPROTO_UDP);
++	if (sock == INVALID_SOCKET)
++		return -1;
++
++	if (connect(sock, (const struct sockaddr *)&dst, dst_len) != 0) {
++		closesocket(sock);
++		return -1;
++	}
++
++	record->len = sizeof(record->addr);
++	record->socktype = SOCK_DGRAM;
++	int ret = getsockname(sock, (struct sockaddr *)&record->addr, &record->len);
++	closesocket(sock);
++	if (ret != 0)
++		return -1;
++
++	addr_set_port((struct sockaddr *)&record->addr, port);
++	return 0;
++}
++#endif
++
+@@ -534,0 +590,23 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
++#elif defined(__EMSCRIPTEN__)
++	addr_record_t probe;
++	if (get_local_default_addr(AF_INET, port, &probe) == 0 &&
++	    !addr_is_any((const struct sockaddr *)&probe.addr) &&
++	    !addr_is_local((const struct sockaddr *)&probe.addr) &&
++	    !has_duplicate_addr((struct sockaddr *)&probe.addr, records, current - records)) {
++		++ret;
++		if (current != end) {
++			*current = probe;
++			++current;
++		}
++	}
++	if (bound.addr.ss_family == AF_INET6 &&
++	    get_local_default_addr(AF_INET6, port, &probe) == 0 &&
++	    !addr_is_any((const struct sockaddr *)&probe.addr) &&
++	    !addr_is_local((const struct sockaddr *)&probe.addr) &&
++	    !has_duplicate_addr((struct sockaddr *)&probe.addr, records, current - records)) {
++		++ret;
++		if (current != end) {
++			*current = probe;
++			++current;
++		}
++	}

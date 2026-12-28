@@ -719,8 +719,8 @@ void App::apply_pending_home_refresh() {
         consoles = std::move(startup_pending_.consoles);
         startup_pending_ = {};
     }
-    const char *notice = application::remote_play_only_notice(
-        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), titles.empty());
+    const char *notice = application::cloud_unavailable_notice_for_home(
+        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), !titles.empty(), false);
     {
         std::lock_guard<std::mutex> lock(m_);
         publish_home_locked(p, titles, consoles, false, nullptr);
@@ -1335,8 +1335,8 @@ void App::job_home() {
             application::apply_preview_identity(cached_profile);
             application::apply_preview_identity(cached_consoles);
 #endif
-            const char *notice = application::remote_play_only_notice(
-                sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), cached_titles.empty());
+            const char *notice = application::cloud_unavailable_notice_for_home(
+                sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), !cached_titles.empty(), false);
             {
                 std::lock_guard<std::mutex> lock(m_);
                 if (job_cancelled()) throw Stream::Cancelled();

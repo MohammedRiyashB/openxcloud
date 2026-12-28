@@ -1970,6 +1970,7 @@ void App::maybe_refresh() {
                         }
                     } else if (region_refresh && sign_in_.cloud_region_unavailable()) {
                         set_titles({});
+                        cloud_unavailable_notice_shown_ = false;
                     }
                     if (consoles_ok) set_consoles(consoles);
                     refresh_settings_rows();

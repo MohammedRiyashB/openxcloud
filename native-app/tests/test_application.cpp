@@ -3061,6 +3061,76 @@ static void test_diagnostic_card() {
     CHECK(trunc_words.size() <= 24u);
     CHECK(trunc_words.size() >= 3u && trunc_words.substr(trunc_words.size() - 3) == "...");
 
+    // 4b. Sentence-ending email and IPv4 preserve trailing period; 5-part dotted token is untouched.
+    const std::string sent_email = sanitize_diagnostic_text("Contact player.one@example.com.");
+    CHECK(sent_email.find("player.one@example.com") == std::string::npos);
+    CHECK(sent_email == "Contact [redacted-email].");
+
+    const std::string sent_ip = sanitize_diagnostic_text("Host 192.168.1.42.");
+    CHECK(sent_ip.find("192.168.1.42") == std::string::npos);
+    CHECK(sent_ip == "Host [redacted-ip].");
+
+    const std::string five_part = sanitize_diagnostic_text("ver 192.168.1.42.5 ok");
+    CHECK(five_part.find("192.168.1.42.5") != std::string::npos);
+
+    // 4c. Authorization: XBL3.0 x=<uhs>;<token> redacts full header even for short tokens.
+    const std::string xbl = sanitize_diagnostic_text("Authorization: XBL3.0 x=12345;short");
+    CHECK(xbl.find("12345") == std::string::npos);
+    CHECK(xbl.find("short") == std::string::npos);
+    CHECK(xbl.find("[redacted]") != std::string::npos);
+
+    const std::string bare_xbl = sanitize_diagnostic_text("hdr XBL3.0 x=uhs1;tok2 ok");
+    CHECK(bare_xbl.find("uhs1") == std::string::npos);
+    CHECK(bare_xbl.find("tok2") == std::string::npos);
+
+    // 4d. URL userinfo (including '@' in password) is redacted without leaking user or pass.
+    const std::string uinfo = sanitize_diagnostic_text("GET https://user:pass@host/path?q=1");
+    CHECK(uinfo.find("user") == std::string::npos);
+    CHECK(uinfo.find("pass") == std::string::npos);
+    CHECK(uinfo.find("q=1") == std::string::npos);
+    CHECK(uinfo == "GET https://[redacted]@host/path?[redacted]");
+
+    const std::string uinfo_at = sanitize_diagnostic_text("GET https://u:p@ss@host/path");
+    CHECK(uinfo_at.find("u:p") == std::string::npos);
+    CHECK(uinfo_at.find("@ss@") == std::string::npos);
+    CHECK(uinfo_at == "GET https://[redacted]@host/path");
+
+    // 4e. Unquoted multi-word PII values redact up to delimiter.
+    const std::string mw = sanitize_diagnostic_text(
+        "gamertag=John Doe, console_name=Living Room Xbox; real_name: Jane Smith | ok");
+    CHECK(mw.find("John") == std::string::npos);
+    CHECK(mw.find("Doe") == std::string::npos);
+    CHECK(mw.find("Living") == std::string::npos);
+    CHECK(mw.find("Room") == std::string::npos);
+    CHECK(mw.find("Jane") == std::string::npos);
+    CHECK(mw.find("Smith") == std::string::npos);
+    CHECK(mw.find("ok") != std::string::npos);
+
+    // 4f. Multi-byte UTF-8 truncation never slices a UTF-8 continuation byte.
+    const std::string utf8_in = "ab \xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80 tail";
+    for (size_t cap = 4; cap <= utf8_in.size(); ++cap) {
+        const std::string out = sanitize_diagnostic_text(utf8_in, cap);
+        CHECK(out.size() <= cap);
+        // Validate every byte sequence in out is well-formed UTF-8.
+        for (size_t p = 0; p < out.size();) {
+            const unsigned char b = static_cast<unsigned char>(out[p]);
+            size_t len = 1;
+            if ((b & 0x80u) == 0) len = 1;
+            else if ((b & 0xE0u) == 0xC0u) len = 2;
+            else if ((b & 0xF0u) == 0xE0u) len = 3;
+            else if ((b & 0xF8u) == 0xF0u) len = 4;
+            else {
+                CHECK(false);
+                break;
+            }
+            CHECK(p + len <= out.size());
+            for (size_t c = 1; c < len && p + c < out.size(); ++c) {
+                CHECK((static_cast<unsigned char>(out[p + c]) & 0xC0u) == 0x80u);
+            }
+            p += len;
+        }
+    }
+
     // 5. Formatted card includes expected diagnostic metadata, stays <= 12 lines, and leaks zero PII.
     DiagnosticCardInput in;
     in.app_version = "1.4.7";

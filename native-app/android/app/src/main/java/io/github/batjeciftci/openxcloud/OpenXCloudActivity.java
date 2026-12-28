@@ -54,18 +54,44 @@ public class OpenXCloudActivity extends SDLActivity {
     private static final int MAX_CRASH_FILE_BYTES = 2048;
     private static final int MAX_CRASH_FRAMES = 5;
 
+    private static final Pattern PAT_URL_USERINFO =
+            Pattern.compile("((?:https?|wss?)://)[^\\s\"'<>\\)\\]}?/#]+@", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_URL_QUERY =
-            Pattern.compile("(https?://[^\\s\"'<>\\)\\]}?]+)\\?[^\\s\"'<>\\)\\]}]+", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("((?:https?|wss?)://[^\\s\"'<>\\)\\]}?]+)\\?[^\\s\"'<>\\)\\]}]+",
+                    Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_BARE_QUERY =
             Pattern.compile("\\?[A-Za-z0-9_.-]+=[^\\s\"'<>\\)\\]}]+");
+    private static final Pattern PAT_AUTH_XBL =
+            Pattern.compile("\\b(authorization\\s*[:=]\\s*)XBL3\\.0\\s+x=[^\\s\"',&\\)\\]}]+",
+                    Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_XBL =
+            Pattern.compile("\\bXBL3\\.0\\s+x=[^\\s\"',&\\)\\]}]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_AUTH_HEADER =
             Pattern.compile("\\b(Bearer|Basic)\\s+[^\\s\"',;&\\)\\]}]+", Pattern.CASE_INSENSITIVE);
+    private static final String DIAG_NAME_KEYS =
+            "(?:gamertag|console_name|consolename|real_name|realname|display_name|displayname)";
+    private static final String DIAG_SINGLE_KEYS =
+            "(?:access_token|refresh_token|id_token|user_token|usertoken|xsts_token|xbl_token|" +
+            "token|authorization|cookie|secret|password|passwd|otc|user_code|usercode|" +
+            "device_code|devicecode|auth_code|code|email|xuid|account_id|accountid|account|" +
+            "serial_number|serialnumber|serial|device_id|deviceid|session_id|sessionid|duid)";
+    private static final Pattern PAT_NAME_QUOTED = Pattern.compile(
+            "\\b(" + DIAG_NAME_KEYS + "\\s*[:=]\\s*)(?:\"[^\"]*\"|'[^']*')", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_NAME_UNQUOTED = Pattern.compile(
+            "\\b(" + DIAG_NAME_KEYS + "\\s*[:=]\\s*)([^,;|&\\)\\]}]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_KEY_QUOTED = Pattern.compile(
+            "\\b(" + DIAG_SINGLE_KEYS + "\\s*[:=]\\s*)(?:\"[^\"]*\"|'[^']*')", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_KEY_UNQUOTED = Pattern.compile(
+            "\\b(" + DIAG_SINGLE_KEYS + "\\s*[:=]\\s*)(?:(?:Bearer|Basic|XBL3\\.0)\\s+)?([^\\s,\"';&\\)\\]}]+)",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_JWT = Pattern.compile("\\beyJ[A-Za-z0-9._=-]{8,}");
-    private static final Pattern PAT_EMAIL =
-            Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final Pattern PAT_EMAIL = Pattern.compile(
+            "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}" +
+            "(?!\\.[A-Za-z0-9@]|[A-Za-z0-9@])");
     private static final Pattern PAT_MAC =
             Pattern.compile("\\b(?:[0-9A-Fa-f]{2}[:\\-]){5}[0-9A-Fa-f]{2}\\b");
-    private static final Pattern PAT_IPV4 = Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
+    private static final Pattern PAT_IPV4 = Pattern.compile(
+            "(?<![0-9A-Za-z.])(?:\\d{1,3}\\.){3}\\d{1,3}(?![0-9A-Za-z]|\\.[0-9A-Za-z.])");
     private static final Pattern PAT_IPV6 = Pattern.compile(
             "\\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%[A-Za-z0-9_-]+)?\\b" +
             "|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f:.]{0,20}(?:%[A-Za-z0-9_-]+)?" +
@@ -507,9 +533,16 @@ public class OpenXCloudActivity extends SDLActivity {
         if (raw == null || raw.isEmpty()) return "";
         String s = PAT_CTRL.matcher(raw).replaceAll(" ");
         s = PAT_WS.matcher(s).replaceAll(" ").trim();
+        s = PAT_URL_USERINFO.matcher(s).replaceAll("$1[redacted]@");
         s = PAT_URL_QUERY.matcher(s).replaceAll("$1?[redacted]");
         s = PAT_BARE_QUERY.matcher(s).replaceAll("?[redacted]");
+        s = PAT_AUTH_XBL.matcher(s).replaceAll("$1XBL3.0 [redacted]");
+        s = PAT_XBL.matcher(s).replaceAll("XBL3.0 [redacted]");
         s = PAT_AUTH_HEADER.matcher(s).replaceAll("$1 [redacted]");
+        s = PAT_NAME_QUOTED.matcher(s).replaceAll("$1\"[redacted]\"");
+        s = replaceUnquotedSensitive(s, PAT_NAME_UNQUOTED, false);
+        s = PAT_KEY_QUOTED.matcher(s).replaceAll("$1\"[redacted]\"");
+        s = replaceUnquotedSensitive(s, PAT_KEY_UNQUOTED, true);
         s = PAT_JWT.matcher(s).replaceAll("[redacted-jwt]");
         s = PAT_EMAIL.matcher(s).replaceAll("[redacted-email]");
         s = PAT_MAC.matcher(s).replaceAll("[redacted-mac]");
@@ -545,6 +578,23 @@ public class OpenXCloudActivity extends SDLActivity {
             s = (maxLen >= 3) ? (s.substring(0, maxLen - 3).trim() + "...") : s.substring(0, maxLen);
         }
         return s;
+    }
+
+    private static String replaceUnquotedSensitive(String s, Pattern pattern, boolean skipXblPrefix) {
+        Matcher m = pattern.matcher(s);
+        StringBuffer out = new StringBuffer();
+        while (m.find()) {
+            String val = m.group(2);
+            String trimmed = (val != null) ? val.trim() : "";
+            if (trimmed.isEmpty() || "[redacted]".equals(trimmed) ||
+                    (skipXblPrefix && trimmed.startsWith("XBL3.0"))) {
+                m.appendReplacement(out, Matcher.quoteReplacement(m.group(0)));
+            } else {
+                m.appendReplacement(out, Matcher.quoteReplacement(m.group(1) + "[redacted]"));
+            }
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     private static String buildDiagnosticHeader() {

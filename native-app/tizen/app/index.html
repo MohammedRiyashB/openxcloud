@@ -110,6 +110,27 @@
     font-size: 20px;
     color: #b0b8c4;
   }
+  #xc-fatal-actions {
+    margin-top: 24px;
+    text-align: right;
+  }
+  #xc-fatal-close {
+    appearance: none;
+    -webkit-appearance: none;
+    background: #008746;
+    color: #f4f7fb;
+    border: 2px solid transparent;
+    border-radius: 12px;
+    padding: 14px 36px;
+    font-size: 24px;
+    font-weight: 700;
+    cursor: pointer;
+    outline: none;
+  }
+  #xc-fatal-close:focus {
+    border-color: #f4f7fb;
+    background: #00a255;
+  }
 </style>
 </head>
 <body>
@@ -123,14 +144,19 @@
     <h1 id="xc-fatal-title">OpenXCloud could not continue</h1>
     <pre id="xc-fatal-body"></pre>
     <p id="xc-fatal-note">No personal or account data is shown.</p>
+    <div id="xc-fatal-actions">
+      <button id="xc-fatal-close" type="button">Close</button>
+    </div>
   </div>
 </div>
 <script>
   (function () {
     var hidden = false;
+    window.__xcBootSplashHidden = false;
     window.__xcHideBootSplash = function () {
       if (hidden) return;
       hidden = true;
+      window.__xcBootSplashHidden = true;
       var el = document.getElementById('xc-boot');
       if (!el) return;
       el.classList.add('is-hidden');

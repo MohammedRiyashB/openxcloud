@@ -53,7 +53,23 @@ inline bool starts_with_ci(std::string_view s, size_t pos, std::string_view need
     return true;
 }
 
+inline bool is_multiword_sensitive_key(std::string_view raw) {
+    std::string k = lower_copy(raw);
+    if (k.empty()) return false;
+    const size_t dot = k.rfind('.');
+    if (dot != std::string::npos) k.erase(0, dot + 1);
+    static constexpr const char *kNameKeys[] = {
+        "gamertag", "console_name", "consolename", "real_name",
+        "realname", "display_name", "displayname",
+    };
+    for (const char *candidate : kNameKeys) {
+        if (k == candidate) return true;
+    }
+    return false;
+}
+
 inline bool is_sensitive_key(std::string_view raw) {
+    if (is_multiword_sensitive_key(raw)) return true;
     std::string k = lower_copy(raw);
     if (k.empty()) return false;
     const size_t dot = k.rfind('.');
@@ -63,10 +79,9 @@ inline bool is_sensitive_key(std::string_view raw) {
         "usertoken",    "xsts_token",   "xbl_token",     "authorization", "cookie",
         "secret",       "password",     "passwd",        "otc",           "code",
         "user_code",    "usercode",     "device_code",   "devicecode",    "auth_code",
-        "email",        "gamertag",     "display_name",  "displayname",   "real_name",
-        "realname",     "xuid",         "account",       "account_id",    "accountid",
+        "email",        "xuid",         "account",       "account_id",    "accountid",
         "serial",       "serial_number","serialnumber",  "device_id",     "deviceid",
-        "session_id",   "sessionid",    "console_name",  "consolename",   "duid",
+        "session_id",   "sessionid",    "duid",
     };
     for (const char *candidate : kKeys) {
         if (k == candidate) return true;
@@ -106,19 +121,38 @@ inline std::string redact_urls_auth_and_keys(std::string_view s) {
     out.reserve(s.size());
     size_t i = 0;
     while (i < s.size()) {
-        // Strip query strings on http(s) URLs and path-like tokens containing '?'.
-        if ((starts_with_ci(s, i, "http://") || starts_with_ci(s, i, "https://")) &&
-            (i == 0 || !is_alnum(static_cast<unsigned char>(s[i - 1])))) {
-            size_t end = i;
+        // Redact URL userinfo (scheme://user:pass@host) and query strings (?...).
+        size_t scheme_len = 0;
+        if (starts_with_ci(s, i, "https://")) scheme_len = 8;
+        else if (starts_with_ci(s, i, "http://")) scheme_len = 7;
+        else if (starts_with_ci(s, i, "wss://")) scheme_len = 6;
+        else if (starts_with_ci(s, i, "ws://")) scheme_len = 5;
+        if (scheme_len > 0 && (i == 0 || !is_alnum(static_cast<unsigned char>(s[i - 1])))) {
+            size_t end = i + scheme_len;
             while (end < s.size() && !is_token_boundary_end(static_cast<unsigned char>(s[end]))) {
                 ++end;
             }
-            const size_t q = s.find('?', i);
+            const size_t auth_start = i + scheme_len;
+            size_t auth_end = auth_start;
+            while (auth_end < end && s[auth_end] != '/' && s[auth_end] != '?' && s[auth_end] != '#') {
+                ++auth_end;
+            }
+            size_t at_pos = std::string_view::npos;
+            for (size_t a = auth_start; a < auth_end; ++a) {
+                if (s[a] == '@') at_pos = a;
+            }
+            size_t rest_start = i;
+            if (at_pos != std::string_view::npos) {
+                out.append(s.data() + i, scheme_len);
+                out += "[redacted]@";
+                rest_start = at_pos + 1;
+            }
+            const size_t q = s.find('?', rest_start);
             if (q != std::string_view::npos && q < end) {
-                out.append(s.data() + i, q - i);
+                out.append(s.data() + rest_start, q - rest_start);
                 out += "?[redacted]";
             } else {
-                out.append(s.data() + i, end - i);
+                out.append(s.data() + rest_start, end - rest_start);
             }
             i = end;
             continue;
@@ -135,6 +169,26 @@ inline std::string redact_urls_auth_and_keys(std::string_view s) {
             if (has_query_char) {
                 out += "?[redacted]";
                 i = end;
+                continue;
+            }
+        }
+        // XBL3.0 x=<uhs>;<token> authorization value (must consume ';' inside token).
+        if (starts_with_ci(s, i, "XBL3.0") &&
+            (i == 0 || !is_alnum(static_cast<unsigned char>(s[i - 1])))) {
+            size_t j = i + 6;
+            while (j < s.size() && s[j] == ' ') ++j;
+            if (j > i + 6 && starts_with_ci(s, j, "x=")) {
+                size_t k = j + 2;
+                while (k < s.size()) {
+                    const unsigned char c = static_cast<unsigned char>(s[k]);
+                    if (std::isspace(c) || c == '"' || c == '\'' || c == ',' || c == '&' ||
+                        c == ')' || c == ']' || c == '}') {
+                        break;
+                    }
+                    ++k;
+                }
+                out += "XBL3.0 [redacted]";
+                i = k;
                 continue;
             }
         }
@@ -199,10 +253,39 @@ inline std::string redact_urls_auth_and_keys(std::string_view s) {
                         ++end;
                     }
                     i = end;
+                } else if (is_multiword_sensitive_key(key)) {
+                    size_t end = val;
+                    while (end < s.size()) {
+                        const unsigned char c = static_cast<unsigned char>(s[end]);
+                        if (c == ',' || c == ';' || c == '|' || c == '&' || c == ')' ||
+                            c == ']' || c == '}' || c == '\r' || c == '\n') {
+                            break;
+                        }
+                        ++end;
+                    }
+                    size_t trim = end;
+                    while (trim > val && s[trim - 1] == ' ') --trim;
+                    if (trim == val) {
+                        i = val;
+                        continue;
+                    }
+                    out += "[redacted]";
+                    if (end > trim) out.append(s.data() + trim, end - trim);
+                    i = end;
                 } else {
                     size_t tok_start = val;
-                    if (starts_with_ci(s, val, "Bearer") &&
+                    bool is_xbl = false;
+                    if (starts_with_ci(s, val, "XBL3.0") &&
                         (val + 6 >= s.size() || !is_alnum(static_cast<unsigned char>(s[val + 6])))) {
+                        size_t xj = val + 6;
+                        while (xj < s.size() && s[xj] == ' ') ++xj;
+                        if (xj > val + 6 && starts_with_ci(s, xj, "x=")) {
+                            out += "XBL3.0 ";
+                            tok_start = xj;
+                            is_xbl = true;
+                        }
+                    } else if (starts_with_ci(s, val, "Bearer") &&
+                               (val + 6 >= s.size() || !is_alnum(static_cast<unsigned char>(s[val + 6])))) {
                         tok_start = val + 6;
                     } else if (starts_with_ci(s, val, "Basic") &&
                                (val + 5 >= s.size() ||
@@ -213,8 +296,8 @@ inline std::string redact_urls_auth_and_keys(std::string_view s) {
                     size_t end = tok_start;
                     while (end < s.size()) {
                         const unsigned char c = static_cast<unsigned char>(s[end]);
-                        if (std::isspace(c) || c == ',' || c == ';' || c == '&' || c == '"' ||
-                            c == '\'' || c == ')' || c == ']' || c == '}') {
+                        if (std::isspace(c) || c == ',' || (!is_xbl && c == ';') || c == '&' ||
+                            c == '"' || c == '\'' || c == ')' || c == ']' || c == '}') {
                             break;
                         }
                         ++end;
@@ -258,9 +341,24 @@ inline bool match_email(std::string_view s, size_t i, size_t &end) {
             break;
         }
     }
+    // Preserve sentence-ending periods (e.g. "player.one@example.com.").
+    while (k > j + 1 && s[k - 1] == '.') --k;
+    dots = 0;
+    last_dot = std::string_view::npos;
+    for (size_t p = j + 1; p < k; ++p) {
+        if (s[p] == '.') {
+            ++dots;
+            last_dot = p;
+        }
+    }
     if (dots == 0 || last_dot == std::string_view::npos || k - last_dot - 1 < 2) return false;
-    if (k < s.size() && (is_alnum(static_cast<unsigned char>(s[k])) || s[k] == '.' || s[k] == '@')) {
-        return false;
+    if (k < s.size()) {
+        const unsigned char next = static_cast<unsigned char>(s[k]);
+        if (is_alnum(next) || next == '@') return false;
+        if (next == '.' && k + 1 < s.size()) {
+            const unsigned char after = static_cast<unsigned char>(s[k + 1]);
+            if (is_alnum(after) || after == '.' || after == '@') return false;
+        }
     }
     if (k - (j + 1) > 253) return false;
     end = k;
@@ -287,9 +385,14 @@ inline bool match_ipv4(std::string_view s, size_t i, size_t &end) {
             ++k;
         }
     }
-    if (k < s.size() && (std::isdigit(static_cast<unsigned char>(s[k])) || s[k] == '.' ||
-                         std::isalpha(static_cast<unsigned char>(s[k])))) {
-        return false;
+    if (k < s.size()) {
+        const unsigned char next = static_cast<unsigned char>(s[k]);
+        if (std::isdigit(next) || std::isalpha(next)) return false;
+        // Allow a sentence-ending '.' while rejecting 5-part dotted tokens (e.g. 1.2.3.4.5).
+        if (next == '.' && k + 1 < s.size()) {
+            const unsigned char after = static_cast<unsigned char>(s[k + 1]);
+            if (std::isdigit(after) || std::isalpha(after) || after == '.') return false;
+        }
     }
     end = k;
     return true;

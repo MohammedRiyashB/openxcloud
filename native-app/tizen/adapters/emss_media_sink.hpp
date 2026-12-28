@@ -90,6 +90,8 @@ private:
     void on_track_closed(bool video, int reason);
     void on_append_error(bool video, int error);
     void sync_track_state();
+    bool callbacks_accepted() const;
+    void log_track_open_fallback(const EmssTrackFallback &fallback);
     void drop_not_ready(int samples);
     void fail(const std::string &reason);
     void notify_wake();
@@ -139,7 +141,11 @@ private:
     std::optional<samsung::wasm::ElementaryMediaTrack> retired_audio_track_;
     AppendTrace audio_append_trace_;
     bool tracks_added_ = false;  // guarded by both track mutexes
-    std::atomic<int> async_append_error_logs_{0};
+    std::atomic<int> video_append_error_logs_{0};
+    std::atomic<int> audio_append_error_logs_{0};
+    // Legacy firmware without appendPacketAsync: latched once, then AppendPacket is used.
+    std::atomic<bool> use_sync_append_{false};
+    std::atomic<bool> async_append_succeeded_{false};
     std::atomic<int32_t> video_session_id_{samsung::wasm::kIgnoreSessionId};
     std::atomic<int32_t> audio_session_id_{samsung::wasm::kIgnoreSessionId};
 

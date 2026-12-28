@@ -34,11 +34,18 @@ constexpr int kAppendTraceCalls = 3;
 constexpr int kAppendTraceFailures = 5;
 constexpr int kAsyncAppendErrorLogs = 5;
 
+int64_t steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 // AppendPacketAsync validates clear packets synchronously (same result contract as AppendPacket)
-// but blocks the caller for shorter periods; async failures surface via OnAppendError. The first
-// appends per track and the first failures are traced so a TV log shows real append progress.
+// but blocks the caller for shorter periods; async failures surface via OnAppendError. If legacy
+// firmware lacks it, the first failing async append latches synchronous AppendPacket and retries
+// that packet. The first appends per track and the first failures are traced.
 bool append_traced(samsung::wasm::ElementaryMediaTrack &track, const samsung::wasm::ElementaryMediaPacket &packet,
-                   const EmssPacketTiming &timing, const char *kind, int &calls, int &failures) {
+                   const EmssPacketTiming &timing, const char *kind, int &calls, int &failures,
+                   std::atomic<bool> &use_sync, std::atomic<bool> &async_succeeded) {
     const bool trace = calls < kAppendTraceCalls;
     const int index = calls;
     if (trace) {
@@ -47,18 +54,35 @@ bool append_traced(samsung::wasm::ElementaryMediaTrack &track, const samsung::wa
              packet.data_size, packet.is_key_frame ? 1 : 0, timing.pts, static_cast<int>(packet.session_id));
     }
     const auto started = std::chrono::steady_clock::now();
-    const auto result = track.AppendPacketAsync(packet);
+    auto result = use_sync.load(std::memory_order_acquire) ? track.AppendPacket(packet)
+                                                           : track.AppendPacketAsync(packet);
+    if (!use_sync.load(std::memory_order_acquire)) {
+        if (result_ok(result)) {
+            async_succeeded.store(true, std::memory_order_release);
+        } else {
+            const auto code = result.operation_result;
+            const bool unsupported = code == samsung::wasm::OperationResult::kNotSupported ||
+                                     code == samsung::wasm::OperationResult::kFailed;
+            if (emss_should_latch_sync_append(async_succeeded.load(std::memory_order_acquire), unsupported)) {
+                if (!use_sync.exchange(true, std::memory_order_acq_rel))
+                    LOGW("video", "EMSS AppendPacketAsync unavailable (result=%d), falling back to AppendPacket",
+                         static_cast<int>(code));
+                result = track.AppendPacket(packet);
+            }
+        }
+    }
     const double ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     const bool ok = result_ok(result);
-    if (trace) {
+    if (!ok) {
+        if (trace || failures < kAppendTraceFailures) {
+            ++failures;
+            LOGW("video", "EMSS %s append #%d failed result=%d elapsed=%.2fms session=%d", kind, index,
+                 static_cast<int>(result.operation_result), ms, static_cast<int>(packet.session_id));
+        }
+    } else if (trace) {
         LOGI("video", "EMSS %s append #%d done result=%d elapsed=%.2fms", kind, index,
              static_cast<int>(result.operation_result), ms);
-    }
-    if (!ok && failures < kAppendTraceFailures) {
-        ++failures;
-        LOGW("video", "EMSS %s append failed result=%d elapsed=%.2fms session=%d", kind,
-             static_cast<int>(result.operation_result), ms, static_cast<int>(packet.session_id));
     }
     return ok;
 }
@@ -383,7 +407,8 @@ void EmssMediaSink::close() {
     video_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     audio_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     audio_feed_errors_.store(0, std::memory_order_release);
-    async_append_error_logs_.store(0, std::memory_order_relaxed);
+    video_append_error_logs_.store(0, std::memory_order_relaxed);
+    audio_append_error_logs_.store(0, std::memory_order_relaxed);
     audio_fed_wall_.store(0, std::memory_order_release);
     audio_start_us_.store(0, std::memory_order_release);
     video_feed_timing_.reset();
@@ -449,7 +474,7 @@ void EmssMediaSink::on_source_open() {
     source_open_.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
-        policy_.note_source_open();
+        policy_.note_source_open(steady_ms());
     }
     if (close_requested_.load(std::memory_order_acquire) || closing_.load(std::memory_order_acquire) ||
         !token->load(std::memory_order_acquire))
@@ -510,7 +535,22 @@ void EmssMediaSink::sync_track_state() {
     if (audio_open) policy_.note_audio_track_open();
 }
 
+bool EmssMediaSink::callbacks_accepted() const {
+    return is_alive_now() && !close_requested_.load(std::memory_order_acquire) &&
+           !closing_.load(std::memory_order_acquire) && !failed_.load(std::memory_order_acquire);
+}
+
+void EmssMediaSink::log_track_open_fallback(const EmssTrackFallback &fallback) {
+    if (fallback.video)
+        LOGW("video", "EMSS video track never reported open after %lldms, treating as open",
+             static_cast<long long>(EmssMediaSinkPolicy::kTrackOpenFallbackMs));
+    if (fallback.audio)
+        LOGW("video", "EMSS audio track never reported open after %lldms, treating as open",
+             static_cast<long long>(EmssMediaSinkPolicy::kTrackOpenFallbackMs));
+}
+
 void EmssMediaSink::on_track_open(bool video) {
+    if (!callbacks_accepted()) return;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
         if (video) {
@@ -523,6 +563,7 @@ void EmssMediaSink::on_track_open(bool video) {
 }
 
 void EmssMediaSink::on_track_closed(bool video, int reason) {
+    if (!callbacks_accepted()) return;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
         if (video) {
@@ -535,7 +576,9 @@ void EmssMediaSink::on_track_closed(bool video, int reason) {
 }
 
 void EmssMediaSink::on_append_error(bool video, int error) {
-    if (async_append_error_logs_.fetch_add(1, std::memory_order_relaxed) < kAsyncAppendErrorLogs)
+    if (!callbacks_accepted()) return;
+    auto &logs = video ? video_append_error_logs_ : audio_append_error_logs_;
+    if (logs.fetch_add(1, std::memory_order_relaxed) < kAsyncAppendErrorLogs)
         LOGW("video", "EMSS %s async append error=%d", video ? "video" : "audio", error);
     if (video) {
         std::lock_guard<std::mutex> lock(policy_mutex_);
@@ -692,7 +735,7 @@ bool EmssMediaSink::append_video_locked(const std::byte *data, size_t size, bool
     packet.framerate_den = 1;
     packet.session_id = session_id;
     return append_traced(*video_track_, packet, timing, "video", video_append_trace_.calls,
-                         video_append_trace_.failures);
+                         video_append_trace_.failures, use_sync_append_, async_append_succeeded_);
 }
 
 bool EmssMediaSink::append_audio_locked(const int16_t *pcm, int samples, const EmssPacketTiming &timing) {
@@ -707,7 +750,7 @@ bool EmssMediaSink::append_audio_locked(const int16_t *pcm, int samples, const E
     packet.data = pcm;
     packet.session_id = session_id;
     return append_traced(*audio_track_, packet, timing, "audio", audio_append_trace_.calls,
-                         audio_append_trace_.failures);
+                         audio_append_trace_.failures, use_sync_append_, async_append_succeeded_);
 }
 
 bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts,
@@ -716,11 +759,13 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     const auto token = alive_token();
     if (!token || !token->load(std::memory_order_acquire)) return false;
     EmssVideoOffer offer;
+    EmssTrackFallback fallback;
     uint64_t not_open_drops = 0;
     bool source_open = false;
     bool track_open = false;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
+        fallback = policy_.poll_track_open_fallback(steady_ms());
         offer = policy_.offer_video(feed_epoch, keyframe, rtp_ts);
         if (offer.decision == EmssVideoDecision::DropNotOpen) {
             not_open_drops = policy_.video_dropped_not_open();
@@ -728,6 +773,7 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
             track_open = policy_.video_track_open();
         }
     }
+    log_track_open_fallback(fallback);
     // Only appended frames count as delivered: Stream drains keyframe requests on false.
     if (!emss_video_accepted(offer.decision)) {
         if (not_open_drops == 1 || not_open_drops == 120 || not_open_drops == 1200)
@@ -740,11 +786,9 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
         std::lock_guard<std::mutex> lock(video_track_mutex_);
         if (!token->load(std::memory_order_acquire)) return false;
         {
+            // A close racing this append is not an error: no error count, no keyframe request.
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-            if (!policy_.video_ready()) {
-                policy_.note_video_error();
-                return false;
-            }
+            if (!policy_.video_ready()) return false;
         }
         ok = timed_debug_call(video_feed_timing_, [&] { return append_video_locked(data, size, keyframe, offer.timing); });
     }
@@ -754,7 +798,6 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
             std::lock_guard<std::mutex> lock(policy_mutex_);
             policy_.note_video_error();
         }
-        if (errors() <= 10) LOGW("video", "EMSS video append failed");
     }
     return ok;
 }
@@ -769,6 +812,7 @@ bool EmssMediaSink::audio_packet(const std::byte *data, size_t size, uint32_t rt
         if (policy_.background()) return false;
     }
     bool accepted = true;
+    bool appended = false;
     audio_.decode(data, size, rtp_ts, [&](const int16_t *pcm, int samples) {
         if (!accepted || !token->load(std::memory_order_acquire)) return;
         std::lock_guard<std::mutex> lock(audio_track_mutex_);
@@ -778,17 +822,19 @@ bool EmssMediaSink::audio_packet(const std::byte *data, size_t size, uint32_t rt
             return;
         }
         EmssAudioOffer offer;
+        EmssTrackFallback fallback;
         {
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            fallback = policy_.poll_track_open_fallback(steady_ms());
             offer = policy_.offer_audio(feed_epoch, samples);
         }
+        log_track_open_fallback(fallback);
         if (offer.decision == EmssAudioDecision::DropEpoch ||
             offer.decision == EmssAudioDecision::DropBackground) {
             accepted = false;
             return;
         }
-        if (offer.decision == EmssAudioDecision::DropNotOpen) return;
-        if (offer.decision == EmssAudioDecision::DropInvalid) return;
+        if (!emss_audio_accepted(offer.decision)) return;
         const bool ok = timed_debug_call(audio_feed_timing_, [&] {
             return append_audio_locked(pcm, samples, offer.timing);
         });
@@ -803,8 +849,10 @@ bool EmssMediaSink::audio_packet(const std::byte *data, size_t size, uint32_t rt
             audio_start_us_.store(now, std::memory_order_release);
         }
         audio_fed_wall_.fetch_add(static_cast<uint64_t>(std::max(0, samples)), std::memory_order_relaxed);
+        appended = true;
     });
-    return accepted;
+    // Only packets that reached the track count as delivered audio.
+    return accepted && appended;
 }
 
 FeedTimingStats EmssMediaSink::video_feed_timing() const { return video_feed_timing_.snapshot(); }

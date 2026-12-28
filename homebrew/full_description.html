@@ -7,15 +7,13 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.4.5</h2>
-  <h3>Added</h3>
-  <ul>
-    <li>Dedicated in-app Language setting in Settings (with native language names and live UI text cache refresh), separated from Stream language with clean migration of legacy settings (PR #97).</li>
-  </ul>
+  <h2>What is new in 1.4.6</h2>
   <h3>Fixed</h3>
   <ul>
-    <li>Samsung Tizen 5.5 (Chromium 69 ARM32) compatibility: replaced all 64-bit <code>std::atomic</code> fields in Tizen-reachable code with <code>AtomicU64</code>/<code>AtomicI64</code> backed by Emscripten&#x27;s spinlock-emulated 64-bit atomics on fastcomp, lowered Binaryen&#x27;s single <code>i64.atomic.store32</code> fold from prebuilt <code>libcurl-mt.bc</code>&#x27;s <code>Curl_resolv_timeout</code>, and added a hard <code>wasm-dis</code> build gate in <code>build-tizen.sh</code> enforcing zero <code>i64.atomic.*</code> opcodes in <code>xcloud-tizen.wasm</code> (pending physical Samsung Tizen 5.5 UE65TU7090UXRU hardware confirmation) (Refs #90).</li>
-    <li>Android and WebRTC audio/video resilience: honor the Android audio target buffer (including 20 ms) without whole-queue burst clears, recover from backward RTP timestamp discontinuities, enable Opus in-band FEC decoding, reset Opus on Android background resume, reopen audio on device removal, and re-arm keyframe recovery on MediaCodec input-full drops (physical device validation pending) (PR #98).</li>
+    <li>Samsung Tizen 5.5 EMSS streaming black screen: video and audio now use independent track locks and per-track open gating (<code>OnTrackOpen</code>/<code>OnTrackClosed</code> plus an <code>IsOpen()</code> check on source open), PCM audio packets are marked as key frames, packets use <code>AppendPacketAsync</code> with <code>OnAppendError</code> reporting with an automatic synchronous <code>AppendPacket</code> fallback, a 1500 ms legacy track-open fallback, and frames dropped before the track is open or before the first IDR are no longer counted as delivered video frames. Bounded append and track diagnostics were added to confirm real append progress in TV logs (pending physical Samsung Tizen 5.5 UE65TU7090UXRU and QE65Q80T confirmation) (Refs #90, PR #102).</li>
+    <li>Account region selection (<code>auth.cpp</code>): <code>preferred_region</code> choice no longer stops early at the first <code>isDefault</code> entry (PR #101).</li>
+    <li>Android audio/video stability: MediaCodec input uses bounded <code>TRY_AGAIN_LATER</code> retries with a clean abort, audio drop headroom is wider with a 3 ms PCM fade-in, and the audio queue is prefilled while paused on open and resume (physical Android confirmation pending) (PR #101).</li>
+    <li>Android keep-screen-on hardening on <code>SDLSurface</code>, <code>mVideoSurface</code> and <code>mLayout</code>, re-applied in <code>onResume</code>/<code>onWindowFocusChanged</code> and with <code>SDL_DisableScreenSaver</code> (physical Android confirmation pending) (PR #101).</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

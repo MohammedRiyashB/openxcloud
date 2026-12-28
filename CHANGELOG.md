@@ -8,15 +8,26 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-12-28
+
 ### Fixed
 
 - Samsung Tizen 5.5 EMSS streaming black screen: video and audio now use independent track
   locks and per-track open gating (`OnTrackOpen`/`OnTrackClosed` plus an `IsOpen()` check on source
   open), PCM audio packets are marked as key frames, packets use `AppendPacketAsync` with
-  `OnAppendError` reporting, and frames dropped before the track is open or before the first IDR
-  are no longer counted as delivered video frames. Bounded append and track diagnostics were added
-  to confirm real append progress in TV logs (pending physical Samsung Tizen 5.5 UE65TU7090UXRU and
-  QE65Q80T confirmation) (Refs #90).
+  `OnAppendError` reporting with an automatic synchronous `AppendPacket` fallback, a 1500 ms
+  legacy track-open fallback, and frames dropped before the track is open or before the first IDR
+  are no longer counted as delivered video frames. Bounded append and track diagnostics were
+  added to confirm real append progress in TV logs (pending physical Samsung Tizen 5.5
+  UE65TU7090UXRU and QE65Q80T confirmation) (Refs #90, PR #102).
+- Account region selection (`auth.cpp`): `preferred_region` choice no longer stops early at the
+  first `isDefault` entry (PR #101).
+- Android audio/video stability: MediaCodec input uses bounded `TRY_AGAIN_LATER` retries with a
+  clean abort, audio drop headroom is wider with a 3 ms PCM fade-in, and the audio queue is
+  prefilled while paused on open and resume (physical Android confirmation pending) (PR #101).
+- Android keep-screen-on hardening on `SDLSurface`, `mVideoSurface` and `mLayout`, re-applied in
+  `onResume`/`onWindowFocusChanged` and with `SDL_DisableScreenSaver` (physical Android
+  confirmation pending) (PR #101).
 
 ## [1.4.5] - 2026-12-28
 
@@ -1097,7 +1108,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.5...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.6...HEAD
+[1.4.6]: https://github.com/batjeciftci/openxcloud/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/batjeciftci/openxcloud/compare/v1.4.4...v1.4.5
 [1.4.4]: https://github.com/batjeciftci/openxcloud/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/batjeciftci/openxcloud/compare/v1.4.2...v1.4.3

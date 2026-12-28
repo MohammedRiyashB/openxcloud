@@ -48,6 +48,13 @@ static int g_fail = 0, g_checks = 0;
 
 static bool near(double a, double b, double eps = 1e-6) { return std::fabs(a - b) <= eps; }
 
+// Source plus both tracks open: the state a healthy EMSS pipeline reaches before packets flow.
+static void open_all(EmssMediaSinkPolicy &policy) {
+    policy.note_source_open();
+    policy.note_video_track_open();
+    policy.note_audio_track_open();
+}
+
 static void test_emss_policy() {
     EmssMediaSinkPolicy p;
     p.set_video_info(1920, 1080, 60);
@@ -61,7 +68,7 @@ static void test_emss_policy() {
     CHECK_EQ(p.video_fed(), uint64_t{0});
 
     // Opening requires an IDR and arms one keyframe request.
-    p.note_source_open();
+    open_all(p);
     CHECK(p.source_open());
     CHECK(p.awaiting_keyframe());
     CHECK(p.keyframe_request_pending());
@@ -108,7 +115,7 @@ static void test_emss_policy() {
     // RTP 32-bit wrap unwraps as a positive delta.
     EmssMediaSinkPolicy wrap;
     wrap.set_video_info(1920, 1080, 60);
-    wrap.note_source_open();
+    open_all(wrap);
     auto first = wrap.offer_video(0, true, 0xFFFFFF00u);
     CHECK(first.decision == EmssVideoDecision::Accept);
     auto wrapped = wrap.offer_video(0, false, 0x2228u);
@@ -118,7 +125,7 @@ static void test_emss_policy() {
 
     // Pause epoch transition rejects stale pre-pause feeds and requires a fresh IDR.
     EmssMediaSinkPolicy epoch;
-    epoch.note_source_open();
+    open_all(epoch);
     CHECK(epoch.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
     epoch.set_feed_epoch(7);
     CHECK(epoch.awaiting_keyframe());
@@ -131,7 +138,7 @@ static void test_emss_policy() {
 
     // Background drops both video and audio, suppresses requests and needs an IDR on resume.
     EmssMediaSinkPolicy bg;
-    bg.note_source_open();
+    open_all(bg);
     CHECK(bg.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
     bg.set_background(true);
     CHECK(bg.offer_video(0, false, 3000).decision == EmssVideoDecision::DropBackground);
@@ -166,7 +173,7 @@ static void test_emss_policy() {
     CHECK_EQ(closed_audio.audio_fed_samples(), uint64_t{0});
     CHECK(near(closed_audio.offer_audio(0, 480).timing.pts, 0.0));
     CHECK_EQ(closed_audio.audio_dropped_samples(), uint64_t{1440});
-    closed_audio.note_source_open();
+    open_all(closed_audio);
     auto first_open_audio = closed_audio.offer_audio(0, 960);
     CHECK(first_open_audio.decision == EmssAudioDecision::Accept);
     CHECK(near(first_open_audio.timing.pts, 0.0));
@@ -174,7 +181,7 @@ static void test_emss_policy() {
 
     // Audio timing steps by samples at 48 kHz and rejects stale epochs/invalid sizes.
     EmssMediaSinkPolicy audio;
-    audio.note_source_open();
+    open_all(audio);
     auto a0 = audio.offer_audio(0, 960);
     CHECK(a0.decision == EmssAudioDecision::Accept);
     CHECK(near(a0.timing.pts, 0.0));
@@ -196,7 +203,7 @@ static void test_emss_policy() {
     {
         EmssMediaSinkPolicy reopen;
         reopen.set_video_info(1920, 1080, 60);
-        reopen.note_source_open();
+        open_all(reopen);
         CHECK(reopen.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
         CHECK(reopen.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
         CHECK(reopen.video_fed() > 0);
@@ -213,7 +220,7 @@ static void test_emss_policy() {
         CHECK(reopen.offer_video(0, true, 0).decision == EmssVideoDecision::DropNotOpen);
         CHECK(reopen.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
         reopen.set_video_info(1920, 1080, 60);
-        reopen.note_source_open();
+        open_all(reopen);
         const auto fresh_video = reopen.offer_video(0, true, 0);
         CHECK(fresh_video.decision == EmssVideoDecision::Accept);
         CHECK(near(fresh_video.timing.pts, 0.0));
@@ -236,6 +243,182 @@ static void test_emss_policy() {
     CHECK_EQ(p.video_errors(), uint64_t{0});
     CHECK(!p.source_open());
     CHECK(!p.background());
+}
+
+// Per-track open gating: a track that is not open must never be offered packets, and each track
+// gates independently of the other.
+static void test_emss_track_gating() {
+    // Source open alone is not enough for either track.
+    EmssMediaSinkPolicy p;
+    p.note_source_open();
+    CHECK(!p.video_ready());
+    CHECK(!p.audio_ready());
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::DropNotOpen);
+    CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
+    CHECK_EQ(p.video_dropped_not_open(), uint64_t{1});
+    CHECK_EQ(p.audio_dropped_not_open_samples(), uint64_t{960});
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    CHECK_EQ(p.audio_fed_samples(), uint64_t{0});
+
+    // Video opens without audio: video flows from an IDR, audio stays gated.
+    p.note_video_track_open();
+    CHECK(p.video_ready());
+    CHECK(!p.audio_ready());
+    CHECK(p.take_keyframe_request());
+    CHECK(p.offer_video(0, false, 0).decision == EmssVideoDecision::DropGate);
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
+
+    // Audio opens without disturbing the running video gate.
+    p.note_audio_track_open();
+    CHECK(p.audio_ready());
+    CHECK(!p.awaiting_keyframe());
+    CHECK(p.offer_video(0, false, 3000).decision == EmssVideoDecision::Accept);
+    CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
+    // Repeated open (IsOpen fallback after OnTrackOpen) is idempotent and never re-gates video.
+    p.note_video_track_open();
+    CHECK(!p.awaiting_keyframe());
+    CHECK(p.offer_video(0, false, 6000).decision == EmssVideoDecision::Accept);
+
+    // Video track closed: video re-gates, audio keeps flowing. A clean close is not a decoder
+    // error: no error count and no keyframe request until the track re-opens.
+    p.note_video_track_closed();
+    CHECK(!p.video_ready());
+    CHECK(p.audio_ready());
+    CHECK(!p.keyframe_request_pending());
+    CHECK_EQ(p.video_errors(), uint64_t{0});
+    CHECK(p.offer_video(0, true, 9000).decision == EmssVideoDecision::DropNotOpen);
+    CHECK_EQ(p.video_errors(), uint64_t{0});
+    CHECK(!p.keyframe_request_pending());
+    CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
+    // Re-open needs a fresh IDR again.
+    p.note_video_track_open();
+    CHECK(p.keyframe_request_pending());
+    CHECK(p.offer_video(0, false, 9000).decision == EmssVideoDecision::DropGate);
+    CHECK(p.offer_video(0, true, 9000).decision == EmssVideoDecision::Accept);
+
+    // Audio track closed: audio drops are counted as not open, video keeps flowing.
+    p.note_audio_track_closed();
+    CHECK(!p.audio_ready());
+    CHECK(p.offer_audio(0, 480).decision == EmssAudioDecision::DropNotOpen);
+    CHECK_EQ(p.audio_dropped_not_open_samples(), uint64_t{2400});
+    CHECK(p.offer_video(0, false, 12000).decision == EmssVideoDecision::Accept);
+
+    // Source close and full reset clear both track flags.
+    open_all(p);
+    p.note_source_closed();
+    CHECK(!p.video_track_open());
+    CHECK(!p.audio_track_open());
+    open_all(p);
+    p.reset();
+    CHECK(!p.video_track_open());
+    CHECK(!p.audio_track_open());
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::DropNotOpen);
+
+    // Track open before the source opens (callback order is not guaranteed) still gates on source.
+    EmssMediaSinkPolicy early;
+    early.note_video_track_open();
+    early.note_audio_track_open();
+    CHECK(early.offer_video(0, true, 0).decision == EmssVideoDecision::DropNotOpen);
+    CHECK(early.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
+    early.note_source_open();
+    CHECK(early.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    CHECK(early.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
+}
+
+// Legacy EMSS that never reports an open track must not drop packets forever.
+static void test_emss_track_open_fallback() {
+    constexpr int64_t kT0 = 10000;
+    EmssMediaSinkPolicy p;
+    p.note_source_open(kT0);
+    auto fb = p.poll_track_open_fallback(kT0 + EmssMediaSinkPolicy::kTrackOpenFallbackMs - 1);
+    CHECK(!fb.video && !fb.audio);
+    CHECK(!p.video_ready());
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::DropNotOpen);
+
+    // Timeout opens both tracks once; video re-gates on an IDR and arms a keyframe request.
+    CHECK(p.take_keyframe_request());
+    fb = p.poll_track_open_fallback(kT0 + EmssMediaSinkPolicy::kTrackOpenFallbackMs);
+    CHECK(fb.video && fb.audio);
+    CHECK(p.video_ready() && p.audio_ready());
+    CHECK(p.keyframe_request_pending());
+    CHECK(p.offer_video(0, false, 0).decision == EmssVideoDecision::DropGate);
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
+    fb = p.poll_track_open_fallback(kT0 + 5000);
+    CHECK(!fb.video && !fb.audio);
+
+    // A track the platform explicitly closed is never auto-opened; the other track still is.
+    EmssMediaSinkPolicy closed;
+    closed.note_source_open(kT0);
+    closed.note_video_track_closed();
+    fb = closed.poll_track_open_fallback(kT0 + 5000);
+    CHECK(!fb.video);
+    CHECK(fb.audio);
+    CHECK(!closed.video_ready());
+    CHECK(closed.audio_ready());
+
+    // An explicit close after a normal open also blocks the fallback.
+    EmssMediaSinkPolicy reopened;
+    reopened.note_source_open(kT0);
+    reopened.note_audio_track_open();
+    reopened.note_audio_track_closed();
+    CHECK(!reopened.poll_track_open_fallback(kT0 + 5000).audio);
+
+    // A reported open track needs no fallback, and a new source generation clears the close flag.
+    EmssMediaSinkPolicy opened;
+    opened.note_source_open(kT0);
+    opened.note_video_track_open();
+    CHECK(!opened.poll_track_open_fallback(kT0 + 5000).video);
+    closed.note_source_closed();
+    closed.note_source_open(kT0 + 6000);
+    CHECK(closed.poll_track_open_fallback(kT0 + 6000 + EmssMediaSinkPolicy::kTrackOpenFallbackMs).video);
+
+    // The fallback never fires while the source is closed.
+    EmssMediaSinkPolicy never_open;
+    CHECK(!never_open.poll_track_open_fallback(kT0 + 99999).video);
+}
+
+// AppendPacketAsync is primary; sync AppendPacket is latched only when async fails before any
+// async append has succeeded.
+static void test_emss_sync_append_latch() {
+    CHECK(emss_should_latch_sync_append(false, true));
+    CHECK(!emss_should_latch_sync_append(true, true));
+    CHECK(!emss_should_latch_sync_append(false, false));
+    CHECK(!emss_should_latch_sync_append(true, false));
+}
+
+// video_frame() reports true only for an appended frame; every drop is false so Stream does not
+// count it as a delivered first frame.
+static void test_emss_video_accept_contract() {
+    CHECK(emss_video_accepted(EmssVideoDecision::Accept));
+    CHECK(!emss_video_accepted(EmssVideoDecision::DropNotOpen));
+    CHECK(!emss_video_accepted(EmssVideoDecision::DropGate));
+    CHECK(!emss_video_accepted(EmssVideoDecision::DropEpoch));
+    CHECK(!emss_video_accepted(EmssVideoDecision::DropBackground));
+
+    // Audio mirrors video: only an Accept offer is appended, every drop reports false.
+    CHECK(emss_audio_accepted(EmssAudioDecision::Accept));
+    CHECK(!emss_audio_accepted(EmssAudioDecision::DropNotOpen));
+    CHECK(!emss_audio_accepted(EmssAudioDecision::DropInvalid));
+    CHECK(!emss_audio_accepted(EmssAudioDecision::DropEpoch));
+    CHECK(!emss_audio_accepted(EmssAudioDecision::DropBackground));
+    EmssMediaSinkPolicy audio_gate;
+    audio_gate.note_source_open();
+    audio_gate.note_video_track_open();
+    CHECK(!emss_audio_accepted(audio_gate.offer_audio(0, 960).decision));
+    audio_gate.note_audio_track_open();
+    CHECK(emss_audio_accepted(audio_gate.offer_audio(0, 960).decision));
+
+    EmssMediaSinkPolicy p;
+    CHECK(!emss_video_accepted(p.offer_video(0, true, 0).decision));
+    open_all(p);
+    CHECK(!emss_video_accepted(p.offer_video(0, false, 0).decision));
+    CHECK(emss_video_accepted(p.offer_video(0, true, 0).decision));
+    CHECK_EQ(p.video_fed(), uint64_t{1});
+
+    // Uncompressed PCM packets are random-access points.
+    CHECK(EmssMediaSinkPolicy::kPcmPacketIsKeyFrame);
 }
 
 static void test_input_map() {
@@ -806,6 +989,10 @@ static void test_atomic64() {
 
 int main() {
     test_emss_policy();
+    test_emss_track_gating();
+    test_emss_track_open_fallback();
+    test_emss_sync_append_latch();
+    test_emss_video_accept_contract();
     test_input_map();
     test_platform_info();
     test_http_policy();

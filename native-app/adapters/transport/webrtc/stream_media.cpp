@@ -132,6 +132,7 @@ void Stream::drain_sink_keyframe_request(bool immediate_request_pending) {
 }
 
 void Stream::video_media_loop() {
+    LOGI("stream", "Video media worker started");
     for (;;) {
         VideoJob job;
         bool has_job = false;
@@ -153,6 +154,7 @@ void Stream::video_media_loop() {
 }
 
 void Stream::audio_media_loop() {
+    LOGI("stream", "Audio media worker started");
     for (;;) {
         AudioJob job;
         bool has_job = false;

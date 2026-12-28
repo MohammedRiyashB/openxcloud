@@ -75,6 +75,7 @@ private:
 
     std::shared_ptr<std::atomic<bool>> alive_token() const;
     bool is_alive_now() const;
+    // Caller holds both track mutexes (video first).
     void retire_active_tracks_locked();
     void attach_listeners();
     void detach_listeners();
@@ -85,7 +86,12 @@ private:
     void on_source_closed();
     void on_pipeline_error(const char *message);
     void on_session_id_changed(bool video, int32_t session_id);
-    void refresh_session_ids();
+    void on_track_open(bool video);
+    void on_track_closed(bool video, int reason);
+    void on_append_error(bool video, int error);
+    void sync_track_state();
+    bool callbacks_accepted() const;
+    void log_track_open_fallback(const EmssTrackFallback &fallback);
     void drop_not_ready(int samples);
     void fail(const std::string &reason);
     void notify_wake();
@@ -120,12 +126,26 @@ private:
     int video_fps_ = 60;
     bool video_info_received_ = false;
 
-    std::mutex tracks_mutex_;
+    // Per-track mutexes so a stalled append on one track can never block the other. Lock order:
+    // video_track_mutex_ -> audio_track_mutex_ -> policy_mutex_.
+    struct AppendTrace {
+        int calls = 0;
+        int failures = 0;
+    };
+    std::mutex video_track_mutex_;
     std::optional<samsung::wasm::ElementaryMediaTrack> video_track_;
-    std::optional<samsung::wasm::ElementaryMediaTrack> audio_track_;
     std::optional<samsung::wasm::ElementaryMediaTrack> retired_video_track_;
+    AppendTrace video_append_trace_;
+    std::mutex audio_track_mutex_;
+    std::optional<samsung::wasm::ElementaryMediaTrack> audio_track_;
     std::optional<samsung::wasm::ElementaryMediaTrack> retired_audio_track_;
-    bool tracks_added_ = false;
+    AppendTrace audio_append_trace_;
+    bool tracks_added_ = false;  // guarded by both track mutexes
+    std::atomic<int> video_append_error_logs_{0};
+    std::atomic<int> audio_append_error_logs_{0};
+    // Legacy firmware without appendPacketAsync: latched once, then AppendPacket is used.
+    std::atomic<bool> use_sync_append_{false};
+    std::atomic<bool> async_append_succeeded_{false};
     std::atomic<int32_t> video_session_id_{samsung::wasm::kIgnoreSessionId};
     std::atomic<int32_t> audio_session_id_{samsung::wasm::kIgnoreSessionId};
 

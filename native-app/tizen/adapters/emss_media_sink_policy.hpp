@@ -1,5 +1,6 @@
-// Pure EMSS low-latency media sink policy: pause-epoch rejection, IDR keyframe gating after
-// source open/resume/error, monotonic 90 kHz video and 48 kHz PCM timing, and bounded counters.
+// Pure EMSS low-latency media sink policy: pause-epoch rejection, per-track open gating, IDR
+// keyframe gating after source/track open, resume or error, monotonic 90 kHz video and 48 kHz PCM
+// timing, and bounded counters.
 #pragma once
 
 #include <algorithm>
@@ -39,8 +40,31 @@ struct EmssAudioOffer {
     EmssPacketTiming timing{};
 };
 
+// Legacy firmware may lack appendPacketAsync (the SDK binding throws, surfaced as kFailed or
+// kNotSupported). Latch to synchronous AppendPacket only before any async append has succeeded.
+constexpr bool emss_should_latch_sync_append(bool async_succeeded_before, bool unsupported_or_failed) {
+    return !async_succeeded_before && unsupported_or_failed;
+}
+
+// Tracks forced open by poll_track_open_fallback (one-shot per track per source generation).
+struct EmssTrackFallback {
+    bool video = false;
+    bool audio = false;
+};
+
+// Only an accepted video offer was appended; every drop must report false so frame stats and the
+// keyframe drain in Stream stay truthful.
+constexpr bool emss_video_accepted(EmssVideoDecision decision) { return decision == EmssVideoDecision::Accept; }
+
+constexpr bool emss_audio_accepted(EmssAudioDecision decision) { return decision == EmssAudioDecision::Accept; }
+
 class EmssMediaSinkPolicy {
 public:
+    // Uncompressed PCM packets are independent random-access points for the EMSS audio track.
+    static constexpr bool kPcmPacketIsKeyFrame = true;
+    // Legacy EMSS that never reports an open track (no OnTrackOpen, IsOpen() false) would drop
+    // packets forever; after this long with the source open the track is treated as open.
+    static constexpr int64_t kTrackOpenFallbackMs = 1500;
     static constexpr int kVideoClockHz = 90000;
     static constexpr int kAudioSampleRate = 48000;
     static constexpr uint64_t kCounterCap = 1000000000ull;
@@ -54,6 +78,11 @@ public:
         feed_epoch_ = 0;
         background_ = false;
         source_open_ = false;
+        source_open_ms_ = 0;
+        video_track_open_ = false;
+        audio_track_open_ = false;
+        video_track_closed_explicitly_ = false;
+        audio_track_closed_explicitly_ = false;
         opened_ = false;
         await_keyframe_ = true;
         need_keyframe_ = false;
@@ -103,8 +132,12 @@ public:
 
     // EMSS source open/close transitions: packets are accepted only after the source is open and
     // video starts with an IDR.
-    void note_source_open() {
+    // now_ms is a monotonic clock used only by the track-open fallback.
+    void note_source_open(int64_t now_ms = 0) {
         source_open_ = true;
+        source_open_ms_ = now_ms;
+        video_track_closed_explicitly_ = false;
+        audio_track_closed_explicitly_ = false;
         opened_ = false;
         await_keyframe_ = true;
         arm_keyframe_request();
@@ -112,9 +145,51 @@ public:
 
     void note_source_closed() {
         source_open_ = false;
+        video_track_open_ = false;
+        audio_track_open_ = false;
         opened_ = false;
         await_keyframe_ = true;
         need_keyframe_ = false;
+    }
+
+    // Per-track open state (OnTrackOpen/OnTrackClosed or IsOpen fallback). Legacy EMSS accepts no
+    // packets until the track itself is open, and a re-opened video track needs a fresh IDR.
+    void note_video_track_open() {
+        if (video_track_open_) return;
+        video_track_open_ = true;
+        opened_ = false;
+        await_keyframe_ = true;
+        arm_keyframe_request();
+    }
+
+    void note_video_track_closed() {
+        video_track_open_ = false;
+        video_track_closed_explicitly_ = true;
+        opened_ = false;
+        await_keyframe_ = true;
+        need_keyframe_ = false;
+    }
+
+    void note_audio_track_open() { audio_track_open_ = true; }
+    void note_audio_track_closed() {
+        audio_track_open_ = false;
+        audio_track_closed_explicitly_ = true;
+    }
+
+    // A track that never reported open (and was never explicitly closed) is opened once the source
+    // has been open for kTrackOpenFallbackMs; video then waits for an IDR like a normal open.
+    EmssTrackFallback poll_track_open_fallback(int64_t now_ms) {
+        EmssTrackFallback out;
+        if (!source_open_ || now_ms - source_open_ms_ < kTrackOpenFallbackMs) return out;
+        if (!video_track_open_ && !video_track_closed_explicitly_) {
+            note_video_track_open();
+            out.video = true;
+        }
+        if (!audio_track_open_ && !audio_track_closed_explicitly_) {
+            note_audio_track_open();
+            out.audio = true;
+        }
+        return out;
     }
 
     // Decoder/source error: return to the IDR gate and request a fresh keyframe.
@@ -138,7 +213,7 @@ public:
             out.decision = EmssVideoDecision::DropBackground;
             return out;
         }
-        if (!source_open_) {
+        if (!video_ready()) {
             add_bounded(video_dropped_not_open_, 1);
             out.decision = EmssVideoDecision::DropNotOpen;
             return out;
@@ -194,7 +269,7 @@ public:
             out.decision = EmssAudioDecision::DropBackground;
             return out;
         }
-        if (!source_open_) {
+        if (!audio_ready()) {
             add_bounded(audio_dropped_not_open_samples_, samples);
             out.decision = EmssAudioDecision::DropNotOpen;
             return out;
@@ -227,6 +302,10 @@ public:
     bool feed_epoch_current(uint64_t feed_epoch) const { return feed_epoch == feed_epoch_; }
     bool background() const { return background_; }
     bool source_open() const { return source_open_; }
+    bool video_track_open() const { return video_track_open_; }
+    bool audio_track_open() const { return audio_track_open_; }
+    bool video_ready() const { return source_open_ && video_track_open_; }
+    bool audio_ready() const { return source_open_ && audio_track_open_; }
     bool opened() const { return opened_; }
     bool awaiting_keyframe() const { return await_keyframe_; }
     bool keyframe_request_pending() const { return need_keyframe_; }
@@ -271,6 +350,11 @@ private:
     uint64_t feed_epoch_ = 0;
     bool background_ = false;
     bool source_open_ = false;
+    int64_t source_open_ms_ = 0;
+    bool video_track_open_ = false;
+    bool audio_track_open_ = false;
+    bool video_track_closed_explicitly_ = false;
+    bool audio_track_closed_explicitly_ = false;
     bool opened_ = false;
     bool await_keyframe_ = true;
     bool need_keyframe_ = false;

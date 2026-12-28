@@ -94,7 +94,7 @@ bool cloud_availability_field(const json &j, bool &out) {
 }
 
 // Account-level cloud play paths from details.userPrograms (psbox codenames):
-// CALLISTO (Game Pass cloud), F2P, BYOG (owned cloud title) and FERDINAND (free ad tier).
+// CALLISTO/DIA/EUROPA (Game Pass cloud tiers), F2P, BYOG (owned cloud title) and FERDINAND (free ad tier).
 std::string normalize_user_program(const std::string &program) {
     size_t begin = 0, end = program.size();
     while (begin < end && std::isspace(static_cast<unsigned char>(program[begin]))) begin++;
@@ -114,7 +114,7 @@ void apply_user_program_entitlements(const json &obj, bool &cloud_access, Entitl
     for (const auto &value : *it) {
         if (!value.is_string()) continue;
         const std::string normalized = normalize_user_program(value.get<std::string>());
-        if (normalized == "CALLISTO") {
+        if (normalized == "CALLISTO" || normalized == "DIA" || normalized == "EUROPA") {
             cloud_access = true;
         } else if (normalized == "F2P" || normalized == "FERDINAND") {
             cloud_access = true;

@@ -1216,16 +1216,29 @@ void App::shutdown() {
     }
     bool detached = false;
     {
-        std::lock_guard<std::mutex> lock(startup_bg_mutex_);
-        if (startup_bg_thread_.joinable()) {
-            if (!nonblocking_wait_ || startup_bg_done_.load(std::memory_order_acquire)) {
-                startup_bg_thread_.join();
-            } else {
-                startup_bg_thread_.detach();
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::defer_lock);
+        if (nonblocking_wait_) {
+            if (!lock.try_lock()) {
+                // A worker thread holds the lock across startup_bg_thread_.join(); never block
+                // the browser main thread on it. The cancelled background task will finish on
+                // its own while the runtime stays allocated.
                 detached = true;
+            } else {
+                if (startup_bg_thread_.joinable()) {
+                    if (startup_bg_done_.load(std::memory_order_acquire)) {
+                        startup_bg_thread_.join();
+                    } else {
+                        startup_bg_thread_.detach();
+                        detached = true;
+                    }
+                }
+                startup_bg_done_.store(true, std::memory_order_release);
             }
+        } else {
+            lock.lock();
+            if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+            startup_bg_done_.store(true, std::memory_order_release);
         }
-        startup_bg_done_.store(true, std::memory_order_release);
     }
     if (worker_.finish_or_detach()) detached = true;
     if (detached) {

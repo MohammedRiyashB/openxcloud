@@ -45,6 +45,7 @@ public:
     void set_feed_epoch(uint64_t epoch) override;
     void set_background(bool bg) override;
     void set_display_area(int x, int y, int w, int h) override;
+    void set_aspect_ratio(int mode) override;
     bool take_pip_failure() override;
     bool take_keyframe_request() override;
     bool failed() const override;
@@ -128,17 +129,18 @@ private:
 
     // Per-track mutexes so a stalled append on one track can never block the other. Lock order:
     // video_track_mutex_ -> audio_track_mutex_ -> policy_mutex_.
+    static constexpr size_t kMaxRetiredTracks = 8;
     struct AppendTrace {
         int calls = 0;
         int failures = 0;
     };
     std::mutex video_track_mutex_;
     std::optional<samsung::wasm::ElementaryMediaTrack> video_track_;
-    std::optional<samsung::wasm::ElementaryMediaTrack> retired_video_track_;
+    std::vector<samsung::wasm::ElementaryMediaTrack> retired_video_tracks_;
     AppendTrace video_append_trace_;
     std::mutex audio_track_mutex_;
     std::optional<samsung::wasm::ElementaryMediaTrack> audio_track_;
-    std::optional<samsung::wasm::ElementaryMediaTrack> retired_audio_track_;
+    std::vector<samsung::wasm::ElementaryMediaTrack> retired_audio_tracks_;
     AppendTrace audio_append_trace_;
     bool tracks_added_ = false;  // guarded by both track mutexes
     std::atomic<int> video_append_error_logs_{0};
@@ -161,7 +163,7 @@ private:
     AtomicU64 audio_feed_errors_{0};
     AtomicU64 audio_fed_wall_{0};
     AtomicI64 audio_start_us_{0};
-    std::atomic<int> audio_target_ms_{40};
+    std::atomic<int> aspect_ratio_{0};
     std::atomic<bool> pip_failed_{false};
 
     std::mutex wake_mutex_;

@@ -47,14 +47,29 @@
         }
     };
 
-    window.xcSetVideoRect = function (x, y, w, h) {
+    var videoAspectMode = 0;
+
+    function applyVideoAspect(video) {
+        if (!video) return;
+        video.style.objectFit = (videoAspectMode === 1) ? 'fill' : 'contain';
+    }
+
+    window.xcSetVideoAspect = function (mode) {
+        videoAspectMode = (mode === 1) ? 1 : 0;
+        applyVideoAspect(document.getElementById('xc-video'));
+    };
+
+    window.xcSetVideoRect = function (x, y, w, h, aspectMode) {
+        if (typeof aspectMode === 'number') {
+            videoAspectMode = (aspectMode === 1) ? 1 : 0;
+        }
         var video = document.getElementById('xc-video');
         if (!video) return;
         video.style.left = (x * 100 / 1920) + '%';
         video.style.top = (y * 100 / 1080) + '%';
         video.style.width = (w * 100 / 1920) + '%';
         video.style.height = (h * 100 / 1080) + '%';
-        video.style.objectFit = 'fill';
+        applyVideoAspect(video);
     };
 
     window.xcSetGamepadExclusive = function (enabled) {
@@ -121,7 +136,39 @@
         return '5.5';
     };
 
+    var screenAwake = false;
+
+    function requestScreenAwake() {
+        if (screenAwake) return;
+        try {
+            if (window.tizen && window.tizen.power &&
+                typeof window.tizen.power.request === 'function') {
+                window.tizen.power.request('SCREEN', 'SCREEN_NORMAL');
+                screenAwake = true;
+            }
+        } catch (e) {
+        }
+    }
+
+    function releaseScreenAwake() {
+        if (!screenAwake) return;
+        screenAwake = false;
+        try {
+            if (window.tizen && window.tizen.power &&
+                typeof window.tizen.power.release === 'function') {
+                window.tizen.power.release('SCREEN');
+            }
+        } catch (e) {
+        }
+    }
+
+    function isDocumentHidden() {
+        return typeof document !== 'undefined' &&
+            (document.hidden === true || document.visibilityState === 'hidden');
+    }
+
     window.xcExit = function () {
+        releaseScreenAwake();
         try {
             if (window.tizen && tizen.application && tizen.application.getCurrentApplication) {
                 tizen.application.getCurrentApplication().exit();
@@ -562,6 +609,20 @@
         }
     }
 
+    if (!isDocumentHidden()) {
+        requestScreenAwake();
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', function () {
+            if (isDocumentHidden()) {
+                releaseScreenAwake();
+            } else {
+                requestScreenAwake();
+            }
+        }, false);
+    }
+
     if (typeof window.addEventListener === 'function') {
         window.addEventListener('keydown', function (ev) {
             forwardTizenKey(ev, true);
@@ -569,8 +630,11 @@
         window.addEventListener('keyup', function (ev) {
             forwardTizenKey(ev, false);
         }, false);
+        window.addEventListener('pagehide', releaseScreenAwake, false);
+        window.addEventListener('unload', releaseScreenAwake, false);
         window.addEventListener('load', function () {
             window.xcRegisterTizenKeys();
+            if (!isDocumentHidden()) requestScreenAwake();
             try {
                 var canvas = document.getElementById('canvas');
                 if (canvas && canvas.focus) canvas.focus();

@@ -17,6 +17,7 @@ Result<void> TizenWindow::open(const ports::WindowConfig &config) {
     if (SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8) != 0) {
         LOGW("main", "SDL_GL_SetAttribute(ALPHA_SIZE): %s", SDL_GetError());
     }
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
     // The Tizen app is already fullscreen; keep SDL on the page canvas instead of requesting
     // browser fullscreen (which requires a user gesture and is not needed inside a TV app).
     window_ = SDL_CreateWindow("OpenXCloud", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, config.width,
@@ -26,6 +27,7 @@ Result<void> TizenWindow::open(const ports::WindowConfig &config) {
         LOGE("main", "%s", error.c_str());
         return Result<void>::failure({"window.open", error});
     }
+    SDL_DisableScreenSaver();
     renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!renderer_) {
         renderer_ = SDL_CreateRenderer(window_, -1, 0);

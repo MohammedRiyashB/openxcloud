@@ -256,7 +256,14 @@ void Auth::load_locked() {
                 if (!t.is_object()) continue;
                 CloudToken ct{json_string(t, "offering"), json_string(t, "gsToken"), json_string(t, "baseUri"),
                               json_string(t, "region"), json_seconds(t, "expires")};
-                ct.prefer_system_tls = json_bool(t, "prefer_system_tls");
+                const auto saved_tls = t.find("prefer_system_tls");
+                if (saved_tls != t.end() && saved_tls->is_boolean()) {
+                    ct.prefer_system_tls = saved_tls->get<bool>();
+                } else {
+                    // Legacy v1.4.2 tokens omitted the flag; Samsung CSE hosts need system TLS.
+                    ct.prefer_system_tls = ct.base_uri.find(".cse.") != std::string::npos ||
+                                           ct.base_uri.find("samsung-cse.") != std::string::npos;
+                }
                 if (!ct.gs_token.empty()) cloud_.push_back(std::move(ct));
             }
         }

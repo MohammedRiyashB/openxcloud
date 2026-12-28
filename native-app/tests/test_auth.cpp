@@ -919,6 +919,47 @@ static void test_samsung_cse_probe_and_clean_fallback() {
     set_samsung_tv_identity(false, "");
 }
 
+static void test_legacy_cse_tokens_default_to_system_tls() {
+    const std::string cse = "https://samsung-cse.core.gssv-play-prod.xboxlive.com";
+    const std::string clean = "https://weu.core.gssv-play-prod.xboxlive.com";
+    auto saved_tokens = [](const std::string &base_uri, const char *prefer_tls) {
+        std::string doc = R"({"msa":{"refresh_token":"ref"},"cloud":{"tokens":[{"offering":"xgpuweb","gsToken":"gs","baseUri":")" +
+                          base_uri + R"(","region":"weu","expires":9999999999)";
+        if (prefer_tls)
+            doc += std::string(",\"prefer_system_tls\":") + prefer_tls;
+        doc += R"(}]},"regions":["weu"]})";
+        return doc;
+    };
+
+    fake::StoragePort storage;
+    // Legacy v1.4.2 tokens without the flag: only Samsung CSE endpoints default to system TLS.
+    storage.files["tokens.json"] = saved_tokens(cse, nullptr);
+    Auth legacy_cse(storage, "tokens.json");
+    CHECK(legacy_cse.cloud_available());
+    CHECK(legacy_cse.cloud().prefer_system_tls);
+    XboxAuthClient cse_client(legacy_cse);
+    CHECK(cse_client.cloud_credential().prefer_system_tls);
+
+    storage.files["tokens.json"] =
+        saved_tokens("https://samsung.cse.gssv-play-prod.xboxlive.com", nullptr);
+    Auth legacy_dot_cse(storage, "tokens.json");
+    CHECK(legacy_dot_cse.cloud_available());
+    CHECK(legacy_dot_cse.cloud().prefer_system_tls);
+
+    storage.files["tokens.json"] = saved_tokens(clean, nullptr);
+    Auth legacy_clean(storage, "tokens.json");
+    CHECK(legacy_clean.cloud_available());
+    CHECK(!legacy_clean.cloud().prefer_system_tls);
+    XboxAuthClient clean_client(legacy_clean);
+    CHECK(!clean_client.cloud_credential().prefer_system_tls);
+
+    // An explicit saved false is honored even on a Samsung CSE endpoint.
+    storage.files["tokens.json"] = saved_tokens(cse, "false");
+    Auth explicit_off(storage, "tokens.json");
+    CHECK(explicit_off.cloud_available());
+    CHECK(!explicit_off.cloud().prefer_system_tls);
+}
+
 static void test_remote_play_only_login_with_numeric_string_duration() {
     g_http = FakeHttp{};
     g_http.cloud_denied = true;
@@ -1564,6 +1605,7 @@ int main() {
     test_samsung_cloud_login_http_error_fallback();
     test_samsung_region_bypass_headers();
     test_samsung_cse_probe_and_clean_fallback();
+    test_legacy_cse_tokens_default_to_system_tls();
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     test_auth_reload_switches_scoped_accounts();

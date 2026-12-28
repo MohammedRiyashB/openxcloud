@@ -67,15 +67,29 @@ if [[ -z $ssl_bc || -z $crypto_bc ]]; then
 fi
 port_root=$(dirname "$ssl_bc")
 
-patch="$repo/tizen/patches/libdatachannel-emscripten-1.39.4.7.patch"
-if git -C libdatachannel apply --reverse --check "$patch" >/dev/null 2>&1; then
-    :
-elif git -C libdatachannel apply --check "$patch" >/dev/null 2>&1; then
-    git -C libdatachannel apply "$patch"
-else
-    echo "Tizen libdatachannel compatibility patch does not apply cleanly" >&2
+apply_dep_patch() {
+    local dir=$1 patch=$2
+    if git -C "$dir" apply --reverse --check --unidiff-zero "$patch" >/dev/null 2>&1; then
+        return 0
+    fi
+    if git -C "$dir" apply --check --unidiff-zero "$patch" >/dev/null 2>&1; then
+        git -C "$dir" apply --unidiff-zero "$patch"
+        return 0
+    fi
+    # Patch changed since this cached tree was last built: reset and reapply.
+    git -C "$dir" checkout -- . >/dev/null 2>&1 || true
+    if git -C "$dir" apply --check --unidiff-zero "$patch" >/dev/null 2>&1; then
+        git -C "$dir" apply --unidiff-zero "$patch"
+        return 0
+    fi
+    echo "Tizen compatibility patch $patch does not apply cleanly to $dir" >&2
     exit 1
-fi
+}
+
+patches="$repo/tizen/patches"
+apply_dep_patch libdatachannel "$patches/libdatachannel-emscripten-1.39.4.7.patch"
+apply_dep_patch libdatachannel/deps/libjuice "$patches/libjuice-emscripten-1.39.4.7.patch"
+apply_dep_patch libdatachannel/deps/usrsctp "$patches/usrsctp-emscripten-1.39.4.7.patch"
 
 echo "== libdatachannel (tizen wasm)"
 emcmake cmake -S libdatachannel -B libdatachannel/build-tizen -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -98,6 +112,9 @@ emcmake cmake -S opus -B opus/build-tizen -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX="$tp/install-tizen"
 cmake --build opus/build-tizen -j"$(nproc)"
 cmake --install opus/build-tizen
+
+mkdir -p "$tp/install-tizen"
+cat "$patches"/*.patch | sha256sum | cut -d' ' -f1 > "$tp/install-tizen/.xc-patches-sha"
 fi
 
 if [[ $only == android ]]; then
@@ -111,6 +128,17 @@ android_abis_str=${2:-${XC_ANDROID_ABIS:-"armeabi-v7a arm64-v8a x86_64"}}
 android_abis_str=${android_abis_str//,/ }
 read -r -a android_abis <<< "$android_abis_str"
 jobs=$(nproc 2>/dev/null || echo 4)
+
+openssl_version=$(sed -n 's#.*openssl-\([0-9][0-9.]*\)\.tar\.gz.*#\1#p' "$repo/tools/fetch-deps.sh" | head -n1)
+if [[ -f "$tp/openssl/VERSION.dat" ]]; then
+    ssl_major=$(sed -n 's/^MAJOR=//p' "$tp/openssl/VERSION.dat" | head -n1)
+    ssl_minor=$(sed -n 's/^MINOR=//p' "$tp/openssl/VERSION.dat" | head -n1)
+    ssl_patch=$(sed -n 's/^PATCH=//p' "$tp/openssl/VERSION.dat" | head -n1)
+    if [[ -n $ssl_major && -n $ssl_minor && -n $ssl_patch ]]; then
+        openssl_version="$ssl_major.$ssl_minor.$ssl_patch"
+    fi
+fi
+openssl_version=${openssl_version:-unknown}
 
 for abi in "${android_abis[@]}"; do
     case "$abi" in
@@ -138,8 +166,17 @@ for abi in "${android_abis[@]}"; do
         -DCMAKE_INSTALL_PREFIX="$prefix"
     )
 
+    ssl_stamp="$prefix/.xc-openssl-version"
+    ssl_stale=0
     if [[ ! -f "$prefix/lib/libssl.a" || ! -f "$prefix/lib/libcrypto.a" ]]; then
-        echo "== OpenSSL 3.5.10 (android/$abi)"
+        ssl_stale=1
+    elif [[ ! -f $ssl_stamp ]] || [[ $(cat "$ssl_stamp") != "$openssl_version" ]]; then
+        ssl_stale=1
+    fi
+    if (( ssl_stale )); then
+        rm -f "$prefix/lib/libssl.a" "$prefix/lib/libcrypto.a" "$prefix/lib/libcurl.a" \
+            "$prefix/lib/libdatachannel.a"
+        echo "== OpenSSL $openssl_version (android/$abi)"
         ssl_build="$tp/openssl/build-android-$abi"
         rm -rf "$ssl_build"
         mkdir -p "$ssl_build"
@@ -158,6 +195,7 @@ for abi in "${android_abis[@]}"; do
             make -j"$jobs" build_libs >/dev/null
             make install_dev >/dev/null
         )
+        printf '%s\n' "$openssl_version" > "$ssl_stamp"
     fi
 
     if [[ ! -f "$prefix/lib/libcurl.a" ]]; then

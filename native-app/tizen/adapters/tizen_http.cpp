@@ -17,6 +17,7 @@
 #include <curl/curl.h>
 #include <emscripten.h>
 #include <emscripten/threading.h>
+#include <pthread.h>
 
 #include <atomic>
 #include <chrono>
@@ -88,9 +89,27 @@ struct PendingHttp {
 std::mutex g_pending_mutex;
 std::unordered_map<uint32_t, std::shared_ptr<PendingHttp>> g_pending;
 
+void destroy_thread_cancel(void *ptr) {
+    delete static_cast<std::function<bool()> *>(ptr);
+}
+
+// Emscripten 1.39.4.7 fastcomp collapses C++ TLS into process-global storage, so concurrent
+// pthread Workers would otherwise share one cancellation callback. Use POSIX TSD instead.
 std::function<bool()> &thread_cancel() {
-    static thread_local std::function<bool()> cancelled;
-    return cancelled;
+    static pthread_key_t key;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (pthread_key_create(&key, destroy_thread_cancel) != 0) std::abort();
+    });
+    auto *cancelled = static_cast<std::function<bool()> *>(pthread_getspecific(key));
+    if (!cancelled) {
+        cancelled = new std::function<bool()>();
+        if (pthread_setspecific(key, cancelled) != 0) {
+            delete cancelled;
+            std::abort();
+        }
+    }
+    return *cancelled;
 }
 
 bool is_cancelled(const RequestOptions &options) {
@@ -156,9 +175,25 @@ struct ThreadCurlHandle {
     }
 };
 
+void destroy_thread_curl(void *ptr) {
+    delete static_cast<ThreadCurlHandle *>(ptr);
+}
+
 CURL *thread_curl() {
-    static thread_local ThreadCurlHandle cached;
-    return cached.reset();
+    static pthread_key_t key;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (pthread_key_create(&key, destroy_thread_curl) != 0) std::abort();
+    });
+    auto *cached = static_cast<ThreadCurlHandle *>(pthread_getspecific(key));
+    if (!cached) {
+        cached = new ThreadCurlHandle();
+        if (pthread_setspecific(key, cached) != 0) {
+            delete cached;
+            std::abort();
+        }
+    }
+    return cached->reset();
 }
 
 struct ActiveCancel {

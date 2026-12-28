@@ -222,11 +222,42 @@ def check_tizen_startup_budget():
     assert worker and int(worker.group(1)) == 1, "Tizen ArtService must keep one artwork worker"
 
 
+def check_tizen_emscripten_fixes():
+    tizen = NATIVE_APP / "tizen"
+    cxx_suffixes = {".c", ".cc", ".cpp", ".h", ".hh", ".hpp"}
+    offenders = []
+    for path in sorted(tizen.rglob("*")):
+        if path.is_file() and path.suffix in cxx_suffixes:
+            if re.search(r"\bthread_local\b", path.read_text(encoding="utf-8")):
+                offenders.append(str(path.relative_to(NATIVE_APP)))
+    assert not offenders, f"Tizen C++ must not use thread_local (collapsed by fastcomp): {offenders}"
+
+    patches = tizen / "patches"
+    ldc = (patches / "libdatachannel-emscripten-1.39.4.7.patch").read_text(encoding="utf-8")
+    assert "src/impl/utils.cpp" in ldc and "src/impl/utils.hpp" in ldc
+    assert "__EMSCRIPTEN__" in ldc and "random_engine()" in ldc
+    assert "locked_random_engine_wrapper" in ldc and "std::mutex" in ldc
+
+    juice = (patches / "libjuice-emscripten-1.39.4.7.patch").read_text(encoding="utf-8")
+    assert "SOCK_DGRAM | SOCK_NONBLOCK" in juice
+    assert "SOCK_STREAM | SOCK_NONBLOCK" in juice
+    assert "interrupt_sock" in juice and "127.0.0.1" in juice
+    assert "conn_poll_interrupt" in juice
+    assert "udp_recvfrom(interrupt_pfd->fd, &dummy, 1, &src) > 0" in juice
+    assert "udp_get_addrs" in juice and "#elif defined(__EMSCRIPTEN__)" in juice
+    assert "192.0.2.1" in juice and "2001:db8::1" in juice
+
+    sctp = (patches / "usrsctp-emscripten-1.39.4.7.patch").read_text(encoding="utf-8")
+    assert "sctp_userspace_get_mtu_from_ifn" in sctp
+    assert "__EMSCRIPTEN__" in sctp and "return 1280;" in sctp
+
+
 def main():
     check_config()
     check_index_html()
     check_platform_js()
     check_tizen_startup_budget()
+    check_tizen_emscripten_fixes()
     print("tizen packaging checks passed")
 
 

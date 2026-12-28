@@ -14,6 +14,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   cap, a 4-worker pthread pool, and one artwork worker instead of 24 boot Workers and 128 MiB
   memory, targeting entry-level Tizen 5.5 black-screen startup exits (pending physical Samsung
   TV confirmation) (Refs #90).
+- Samsung Tizen 9.0 cloud launch cancellation and TLS: per-thread POSIX TSD keeps cancellation
+  scopes and CURL handles isolated across Workers under Emscripten fastcomp, and legacy saved
+  Samsung CSE cloud tokens default to system TLS (pending physical Samsung Tizen 9.0 TV hardware
+  confirmation).
+- Samsung Tizen 9.0 WebRTC startup: libdatachannel, libjuice, and usrsctp Emscripten fixes avoid
+  unsupported FIONBIO/SIOCGIFMTU/getifaddrs calls, use Tizen UDP interrupt sockets and loopback
+  address discovery, and guard the shared RNG against collapsed thread-local races (pending
+  physical Samsung Tizen 9.0 TV hardware confirmation).
+- Tizen third-party patches now reapply and rebuild automatically when patch files change, and
+  cached Android OpenSSL builds rebuild when the pinned OpenSSL version changes.
 
 ## [1.4.3] - 2026-12-27
 

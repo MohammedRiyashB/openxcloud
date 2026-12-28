@@ -51,7 +51,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
                                                                      focus_idx >= 0 ? focus_idx : saved);
         }
     }
-    st.idle = job_finished_.load() && screen_ != Screen::Busy && !after_cancel_;
+    st.idle = worker_.finished() && screen_ != Screen::Busy && !after_cancel_;
 
     auto add_action = [&](const std::string &id, const std::string &label, const std::string &kind,
                           bool selected, bool focused) {

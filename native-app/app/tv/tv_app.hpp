@@ -89,6 +89,7 @@
 #include "core/ports/update_port.hpp"
 #include "core/ports/window_port.hpp"
 
+#include "app/tv/app_worker.hpp"
 #include "app/tv/background_write_gate.hpp"
 #include "app/tv/tv_app_support.hpp"
 
@@ -156,6 +157,7 @@ public:
     void start_gamepads();
     void drain_pad_ui();
     void shutdown();
+    bool has_detached_threads() const { return detached_teardown_; }
 
 private:
     bool handle_sdl_event(const SDL_Event &e);
@@ -170,6 +172,11 @@ private:
     void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
              bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr,
              bool error_show_log = false);
+    void start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
+                          std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log);
+    bool defer_ui_worker_transition(std::function<void()> continuation);
+    bool queue_ui_worker_transition(std::function<void()> &continuation);
+    bool drain_before_exit();
     void on_key(UiAction k);
     void stream_key(const SDL_KeyboardEvent &k, bool down);
     void flush_releases();
@@ -398,7 +405,7 @@ private:
     VirtualInputSource *virtual_input_ = nullptr;
     std::string platform_release_;
     std::string current_version_;
-    std::thread worker_;
+    AppWorker worker_;
     pthread_t ui_thread_{};
     std::thread::id ui_thread_id_;
     std::thread startup_bg_thread_;
@@ -423,9 +430,9 @@ private:
     std::atomic<bool> startup_refresh_deferred_{false};
     std::chrono::steady_clock::time_point startup_refresh_started_{};
     std::string startup_refresh_cached_picture_url_;
-    std::atomic<bool> job_finished_{true};
     std::atomic<bool> ui_dirty_{true};
     bool nonblocking_wait_ = false;
+    bool detached_teardown_ = false;
     std::atomic<bool> ui_wake_pending_{false};
     std::thread update_thread_;
     std::thread browser_thread_;

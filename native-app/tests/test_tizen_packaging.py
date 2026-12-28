@@ -175,10 +175,58 @@ def check_platform_js():
     )
 
 
+def check_tizen_startup_budget():
+    cmake = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
+    flag_blocks = re.findall(
+        r'(?:set\(XC_TIZEN_EMCC_FLAGS\s+|string\(APPEND\s+XC_TIZEN_EMCC_FLAGS\s+)"([^"]*)"',
+        cmake,
+    )
+    assert flag_blocks, "XC_TIZEN_EMCC_FLAGS not found in CMakeLists.txt"
+    flags = " ".join(flag_blocks)
+
+    def flag_values(name):
+        return [
+            int(found.group(1))
+            for found in re.finditer(rf"-s {name}=(\d+)(?=\s|$)", flags)
+        ]
+
+    def flag_value(name):
+        values = flag_values(name)
+        assert values, f"missing -s {name} in XC_TIZEN_EMCC_FLAGS"
+        return values
+
+    assert "-s ALLOW_MEMORY_GROWTH=1" in flags, "Tizen build must keep memory growth enabled"
+    pools = flag_value("PTHREAD_POOL_SIZE")
+    totals = flag_value("TOTAL_MEMORY")
+    maxes = flag_value("WASM_MEM_MAX")
+    stacks = flag_value("DEFAULT_PTHREAD_STACK_SIZE")
+    for pool in pools:
+        assert 1 <= pool <= 8, f"Tizen PTHREAD_POOL_SIZE={pool} must stay bounded to at most 8 boot Workers"
+    for total_memory in totals:
+        assert total_memory <= 64 * 1024 * 1024, (
+            f"Tizen TOTAL_MEMORY={total_memory} exceeds the 64 MiB startup memory budget"
+        )
+    for wasm_mem_max in maxes:
+        assert wasm_mem_max <= 256 * 1024 * 1024, (
+            f"Tizen WASM_MEM_MAX={wasm_mem_max} exceeds the 256 MiB growth cap"
+        )
+    assert max(totals) <= min(maxes), "TOTAL_MEMORY must not exceed WASM_MEM_MAX"
+    for stack in stacks:
+        assert stack == 524288, f"Tizen DEFAULT_PTHREAD_STACK_SIZE={stack} must stay 524288"
+
+    artwork = (NATIVE_APP / "adapters" / "ui" / "sdl" / "artwork.cpp").read_text(encoding="utf-8")
+    worker = re.search(
+        r"#if defined\(__EMSCRIPTEN__\)(?:\s*(?://[^\n]*))*\s+constexpr int kWorkerCount = (\d+);",
+        artwork,
+    )
+    assert worker and int(worker.group(1)) == 1, "Tizen ArtService must keep one artwork worker"
+
+
 def main():
     check_config()
     check_index_html()
     check_platform_js()
+    check_tizen_startup_budget()
     print("tizen packaging checks passed")
 
 

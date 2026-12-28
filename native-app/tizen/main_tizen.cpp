@@ -96,6 +96,8 @@ struct Runtime {
     bool init_failed = false;
     bool boot_splash_hidden = false;
     double started_seconds = 0.0;
+    double last_worker_prewarm_s = 0.0;
+    int worker_prewarm_count = 0;
     uint64_t synced_conf_gen = 0;
     double last_conf_sync_s = 0.0;
 };
@@ -402,6 +404,13 @@ void destroy_runtime(Runtime *rt) {
     stop_tizen_boot_chime(rt);
     if (rt->app) {
         rt->app->shutdown();
+        if (rt->app->has_detached_threads()) {
+            // A fatal or page-unload teardown detached a live background thread that still
+            // references App and its services; leave the runtime allocated until page exit.
+            LOGW("main", "Skipping runtime destruction: background threads still running");
+            rt->ready = false;
+            return;
+        }
         rt->app.reset();
     }
     if (rt->sink) {
@@ -455,7 +464,7 @@ void initialize_runtime(Runtime *rt) {
     set_http_debug_proxy_allowed(proxy_allowed);
 
     http::global_init();
-    // Bound libdatachannel's global worker pool so peak concurrency stays inside PTHREAD_POOL_SIZE.
+    // Bound libdatachannel's global worker pool; extra pthreads grow the pool dynamically.
     rtc::SetThreadPoolSize(2);
     initialize_samsung_tv_identity();
     if (access(kCaBundlePath, R_OK) == 0) {
@@ -628,6 +637,7 @@ void main_loop(void *arg) {
     const bool keep_running = rt->app->tick(t);
     if (!rt->boot_splash_hidden) {
         rt->boot_splash_hidden = true;
+        rt->last_worker_prewarm_s = now;
         EM_ASM({
             if (window.__xcHideBootSplash) window.__xcHideBootSplash();
         });
@@ -659,6 +669,27 @@ void main_loop(void *arg) {
         });
         emscripten_cancel_main_loop();
         return;
+    }
+    // Pre-warm up to two spare Workers one at a time after the first UI paint, only while all
+    // existing unused Workers are loaded and running+unused stays below 12, so common actions
+    // avoid runtime Worker startup without adding boot-time Workers.
+    if (rt->boot_splash_hidden && rt->worker_prewarm_count < 2 &&
+        (now - rt->last_worker_prewarm_s) >= 0.25) {
+        rt->last_worker_prewarm_s = now;
+        const int warmed = EM_ASM_INT({
+            var pt = (typeof PThread !== "undefined") ? PThread
+                   : ((typeof Module !== "undefined" && Module && Module.PThread) ? Module.PThread : null);
+            if (!pt || typeof pt.allocateUnusedWorkers !== "function") return 0;
+            var unused = pt.unusedWorkers || [];
+            var running = pt.runningWorkers || [];
+            if (running.length + unused.length >= 12) return 0;
+            for (var i = 0; i < unused.length; i++) {
+                if (!unused[i] || unused[i].loaded !== true) return 0;
+            }
+            pt.allocateUnusedWorkers(1);
+            return 1;
+        });
+        if (warmed) rt->worker_prewarm_count++;
     }
     if (rt->storage) {
         const uint64_t cur_gen = rt->storage->write_generation();

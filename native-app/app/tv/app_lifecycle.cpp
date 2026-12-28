@@ -440,10 +440,13 @@ void App::panic() {
 
 // One pass of the main loop: input, event-driven game/session servicing, shell drawing.
 // False when the app should exit.
-void App::set_nonblocking_wait(bool enabled) { nonblocking_wait_ = enabled; }
+void App::set_nonblocking_wait(bool enabled) {
+    nonblocking_wait_ = enabled;
+    worker_.set_nonblocking(enabled);
+}
 
 bool App::tick(double t) {
-    if (quit_) return false;
+    if (quit_) return !drain_before_exit();
     gamepads_.poll();
     if (diagnostics_) diagnostics_->poll();
     const bool streaming_at_top = streaming_screen_.load(std::memory_order_acquire);
@@ -459,7 +462,7 @@ bool App::tick(double t) {
     } else {
         wait_inputs.backgrounded = app_backgrounded_;
         wait_inputs.dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
-                            rejected_.load() || (after_cancel_.load() && job_finished_.load());
+                            rejected_.load() || (after_cancel_.load() && worker_.finished());
         wait_inputs.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
         wait_inputs.pending_input = shell_input_.has_ui_actions() ||
                                     (virtual_input_ && virtual_input_->pending() != 0);
@@ -481,20 +484,22 @@ bool App::tick(double t) {
     SDL_Event e;
     const int wait_result = SDL_WaitEventTimeout(&e, wait_ms);
     t += std::chrono::duration<double>(std::chrono::steady_clock::now() - wait_started).count();
-    if (wait_result > 0 && !handle_sdl_event(e)) return false;
-    while (SDL_PollEvent(&e))
-        if (!handle_sdl_event(e)) return false;
-    ui_wake_pending_.store(false, std::memory_order_release);
-    if (quit_) return false;
-    poll_browser_launch();
+    // Reap deferred transitions before dispatching new input so superseded pending actions
+    // can never fire after newer user input has already started another worker.
     reap_finished_threads();
+    if (wait_result > 0 && !handle_sdl_event(e)) quit_ = true;
+    while (SDL_PollEvent(&e))
+        if (!handle_sdl_event(e)) quit_ = true;
+    ui_wake_pending_.store(false, std::memory_order_release);
+    if (quit_) return !drain_before_exit();
+    poll_browser_launch();
     if (app_backgrounded_) return true;
     if (virtual_input_ && virtual_input_->pending() != 0) {
         std::vector<ports::InputEvent> events = virtual_input_->poll();
         for (const auto &ev : events) dispatch_virtual_input(ev);
-        if (quit_) return false;
+        if (quit_) return !drain_before_exit();
     }
-    return application::service_frame_turn(
+    const bool keep_running = application::service_frame_turn(
         [this] { return quit_.load(std::memory_order_acquire); },
         [this] {
             if (shell_input_.has_ui_actions()) drain_pad_ui();
@@ -503,6 +508,8 @@ bool App::tick(double t) {
             if (streaming_screen_.load(std::memory_order_acquire)) return process_streaming_frame(t);
             return process_shell_frame(t, toast_due);
         });
+    if (keep_running) return true;
+    return !drain_before_exit();
 }
 
 // Stream wait inputs are lock-free on the main thread: while pure gameplay is dormant the
@@ -521,7 +528,7 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
                                    shell_events_.load(std::memory_order_acquire) != 0 ||
-                                   rejected_.load() || (after_cancel_.load() && job_finished_.load()) ||
+                                   rejected_.load() || (after_cancel_.load() && worker_.finished()) ||
                                    (pad_lost != drawn_pad_lost_) || needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
@@ -732,7 +739,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     if (stop_chime_now) stop_boot_chime();
     bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
-                 rejected_.load() || (after_cancel_.load() && job_finished_.load());
+                 rejected_.load() || (after_cancel_.load() && worker_.finished());
     Screen screen = Screen::Busy;
     bool animating = false;
     bool pip_active = false;
@@ -801,7 +808,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
     const bool draw_now = dirty || animating || settled_edge || pending_ui_screenshot_ || rejected_.load() ||
-                          (after_cancel_.load() && job_finished_.load());
+                          (after_cancel_.load() && worker_.finished());
     if (draw_now) draw(screen, t);
     if (diagnostics_) {
         const std::string sid = screen_id(screen);
@@ -1056,7 +1063,12 @@ void App::service_deferred_background_work() {
     if (!startup_refresh_deferred_.load(std::memory_order_acquire)) return;
     bool started_ui = false;
     {
-        std::lock_guard<std::mutex> thread_lock(startup_bg_mutex_);
+        std::unique_lock<std::mutex> thread_lock(startup_bg_mutex_, std::defer_lock);
+        if (nonblocking_wait_) {
+            if (!thread_lock.try_lock()) return;
+        } else {
+            thread_lock.lock();
+        }
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         if (!startup_refresh_deferred_.load(std::memory_order_acquire)) return;
         if (!background_allowed_.load(std::memory_order_acquire) ||
@@ -1190,22 +1202,60 @@ void App::drain_pad_ui() {
 }
 
 void App::shutdown() {
-    stop_boot_chime();
-    gamepads_.stop();
-    stop_guide_timer();
-    stop_social_worker();
+    if (detached_teardown_) return;
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = true;
         if (stream_) stream_->cancel();
     }
-    application::cancel_background_and_join(
-        [this] { begin_background_join(); },
-        [this] {
-            finish_worker();
-            stop_startup_background();
-        },
-        [] {});
+    worker_.clear_pending();
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
+    bool detached = false;
+    {
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::defer_lock);
+        if (nonblocking_wait_) {
+            if (!lock.try_lock()) {
+                // A worker thread holds the lock across startup_bg_thread_.join(); never block
+                // the browser main thread on it. The cancelled background task will finish on
+                // its own while the runtime stays allocated.
+                detached = true;
+            } else {
+                if (startup_bg_thread_.joinable()) {
+                    if (startup_bg_done_.load(std::memory_order_acquire)) {
+                        startup_bg_thread_.join();
+                    } else {
+                        startup_bg_thread_.detach();
+                        detached = true;
+                    }
+                }
+                startup_bg_done_.store(true, std::memory_order_release);
+            }
+        } else {
+            lock.lock();
+            if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+            startup_bg_done_.store(true, std::memory_order_release);
+        }
+    }
+    if (worker_.finish_or_detach()) detached = true;
+    if (detached) {
+        // main_tizen skips destroying App and its referenced services when this is set, so
+        // detached threads cannot touch freed state during fatal or page-unload teardown.
+        detached_teardown_ = true;
+        return;
+    }
+    stop_boot_chime();
+    gamepads_.stop();
+    stop_guide_timer();
+    stop_social_worker();
+    background_writes_.drain();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        defer_startup_refresh_locked();
+    }
     if (add_account_active_.exchange(false, std::memory_order_acq_rel)) {
         std::string staging_id;
         {
@@ -1227,7 +1277,10 @@ void App::shutdown() {
 }
 
 bool App::handle_sdl_event(const SDL_Event &e) {
-    if (e.type == SDL_QUIT) return false;
+    if (e.type == SDL_QUIT) {
+        quit_ = true;
+        return true;
+    }
     if (e.type == SDL_RENDER_TARGETS_RESET) {
         ui_.release_cached_layer();
         drew_stream_menu_ = false;
@@ -1377,56 +1430,108 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         std::lock_guard<std::mutex> lock(m_);
         if (stream_) stream_->cancel();
     }
-    application::cancel_background_and_join(
-        [this] { begin_background_join(); },
-        [this] { finish_worker(); },
-        [this] { end_background_join(); });
+    begin_background_join();
+    std::optional<ui::BusyLaunchMeta> meta;
+    if (launch_meta) meta = *launch_meta;
+    auto start = [this, job = std::move(job), busy_title = std::string(busy_title), stop_session, show_log,
+                  meta = std::move(meta), error_show_log]() mutable {
+        start_worker_run(std::move(job), std::move(busy_title), stop_session, show_log, std::move(meta),
+                         error_show_log);
+    };
+    std::function<void()> continuation = [this, start = std::move(start)]() mutable {
+        end_background_join();
+        start();
+    };
+    if (queue_ui_worker_transition(continuation)) return;
+    finish_worker();
+    end_background_join();
+    continuation();
+}
+
+bool App::queue_ui_worker_transition(std::function<void()> &continuation) {
+    if (!nonblocking_wait_) return false;
+    bool startup_busy = false;
+    {
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            startup_busy = true;
+        } else if (startup_bg_thread_.joinable()) {
+            if (startup_bg_done_.load(std::memory_order_acquire)) {
+                startup_bg_thread_.join();
+            } else {
+                startup_busy = true;
+            }
+        }
+    }
+    if (!worker_.defer_for_background(nonblocking_wait_, startup_busy, continuation)) {
+        worker_.clear_pending();
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_ = true;
+        if (stream_) stream_->cancel();
+    }
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
+    wake_ui();
+    return true;
+}
+
+bool App::defer_ui_worker_transition(std::function<void()> continuation) {
+    return queue_ui_worker_transition(continuation);
+}
+
+void App::start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
+                           std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log) {
     if (stop_session) stop_stream();  // a failed attempt may have left a session open
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = false;
         busy_show_log_ = show_log;
         run_error_show_log_ = error_show_log;
-        busy_meta_.apply_for_run(launch_meta);
+        busy_meta_.apply_for_run(launch_meta ? &*launch_meta : nullptr);
         launch_progress_.reset();
         if (launch_meta && !launch_meta->hero_product_id.empty()) art_hash_valid_ = false;
         if (!busy_title.empty()) {
-            busy_title_ = busy_title;
+            busy_title_ = std::move(busy_title);
             busy_detail_.clear();
             set_boot_target_screen_locked(Screen::Busy);
             streaming_screen_.store(false, std::memory_order_release);
         }
     }
-    job_finished_ = false;
     if (std::this_thread::get_id() == ui_thread_id_) refresh_background_gate();
     wake_ui();
-    worker_ = std::thread([this, job = std::move(job)] {
-        http::CancelScope cancel_scope([this] { return cancel_.load(std::memory_order_acquire); });
-        bool failed = false;
-        try {
-            job();
-        } catch (const Stream::Cancelled &) {
-            LOGI("main", "Connection cancelled");
-        } catch (const std::exception &e) {
-            failed = true;
-            LOGE("main", "%s", e.what());
-            std::string title, alt_label;
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                title = failure_title_;
-                alt_label = err_alt_label_;
+    worker_.start(
+        [this, job = std::move(job)] {
+            http::CancelScope cancel_scope([this] { return cancel_.load(std::memory_order_acquire); });
+            bool failed = false;
+            try {
+                job();
+            } catch (const Stream::Cancelled &) {
+                LOGI("main", "Connection cancelled");
+            } catch (const std::exception &e) {
+                failed = true;
+                LOGE("main", "%s", e.what());
+                std::string title, alt_label;
+                {
+                    std::lock_guard<std::mutex> lock(m_);
+                    title = failure_title_;
+                    alt_label = err_alt_label_;
+                }
+                show_error(title, e.what(), "Try again", alt_label.empty() ? nullptr : alt_label.c_str());
             }
-            show_error(title, e.what(), "Try again", alt_label.empty() ? nullptr : alt_label.c_str());
-        }
-        if (!failed) {
-            std::lock_guard<std::mutex> lock(m_);
-            err_focus_ = 0;
-            err_alt_label_.clear();
-            on_error_alt_ = nullptr;
-        }
-        job_finished_ = true;
-        wake_ui();
-    });
+            if (!failed) {
+                std::lock_guard<std::mutex> lock(m_);
+                err_focus_ = 0;
+                err_alt_label_.clear();
+                on_error_alt_ = nullptr;
+            }
+        },
+        [this] { wake_ui(); });
 }
 
 void App::on_key(UiAction k) {
@@ -1762,13 +1867,12 @@ void App::maybe_refresh() {
         epoch = background_epoch_.load(std::memory_order_acquire);
     }
     int64_t now = clock_.monotonic_ms();
-    if (!job_finished_ || now - last_refresh_ms_ < 60000) return;
+    if (!worker_.finished() || worker_.has_pending() || now - last_refresh_ms_ < 60000) return;
     last_refresh_ms_ = now;
     const bool region_refresh = region_refresh_pending_;
     region_refresh_pending_ = false;
     finish_worker();
-    job_finished_ = false;
-    worker_ = std::thread([this, epoch, region_refresh] {
+    worker_.start([this, epoch, region_refresh] {
         http::CancelScope cancel_scope([this, epoch] {
             return startup_background_cancelled(epoch);
         });
@@ -1859,9 +1963,7 @@ void App::maybe_refresh() {
                 !application::session_is_active(session_activity_locked()))
                 wake_ui();
         }
-        job_finished_.store(true, std::memory_order_release);
-        wake_ui();
-    });
+    }, [this] { wake_ui(); });
 }
 
 void App::show_error(const std::string &title, const std::string &msg, const char *ok_label,
@@ -1900,21 +2002,60 @@ void App::set_busy(const std::string &title, const std::string &detail) {
     wake_ui();
 }
 
-void App::finish_worker() {
-    if (worker_.joinable()) worker_.join();
+void App::finish_worker() { worker_.finish(); }
+
+bool App::drain_before_exit() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_ = true;
+        if (stream_) stream_->cancel();
+    }
+    worker_.clear_pending();
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
+    // Returning false keeps tick() running between frames so the browser event loop can still
+    // deliver "loaded" for any pthread Worker a draining job spawned before it finishes.
+    bool startup_drained = true;
+    {
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            startup_drained = false;
+        } else if (startup_bg_thread_.joinable()) {
+            if (startup_bg_done_.load(std::memory_order_acquire)) {
+                startup_bg_thread_.join();
+                startup_bg_done_.store(true, std::memory_order_release);
+            } else {
+                startup_drained = false;
+            }
+        }
+    }
+    bool worker_drained = true;
+    if (worker_.joinable()) {
+        if (worker_.finished()) worker_.join_finished();
+        else worker_drained = false;
+    }
+    return startup_drained && worker_drained;
 }
 
 void App::reap_finished_threads() {
-    if (job_finished_.load(std::memory_order_acquire) && worker_.joinable()) {
-        worker_.join();
-    }
-    if (startup_bg_done_.load(std::memory_order_acquire)) {
+    worker_.join_finished();
+    bool startup_reaped = true;
+    {
         std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
-        if (lock.owns_lock() && startup_bg_done_.load(std::memory_order_acquire) &&
-            startup_bg_thread_.joinable()) {
-            startup_bg_thread_.join();
+        if (!lock.owns_lock()) {
+            startup_reaped = false;
+        } else if (startup_bg_thread_.joinable()) {
+            if (startup_bg_done_.load(std::memory_order_acquire)) {
+                startup_bg_thread_.join();
+            } else {
+                startup_reaped = false;
+            }
         }
     }
+    run_deferred_ui_transition_if_idle(worker_, startup_reaped);
 }
 
 }  // namespace xs::tv::app_detail

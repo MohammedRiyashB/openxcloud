@@ -180,14 +180,19 @@ bool EmssMediaSink::is_alive_now() const {
 }
 
 void EmssMediaSink::retire_active_tracks_locked() {
-    if (video_track_) {
-        retired_video_track_.emplace(std::move(*video_track_));
-        video_track_.reset();
-    }
-    if (audio_track_) {
-        retired_audio_track_.emplace(std::move(*audio_track_));
-        audio_track_.reset();
-    }
+    const auto retire_one = [](std::optional<samsung::wasm::ElementaryMediaTrack> &active,
+                               std::vector<samsung::wasm::ElementaryMediaTrack> &retired) {
+        if (!active) return;
+        if (retired.size() >= kMaxRetiredTracks) {
+            LOGW("video", "EMSS retired track cap (%zu) reached, dropping oldest retired track",
+                 kMaxRetiredTracks);
+            retired.erase(retired.begin());
+        }
+        retired.push_back(std::move(*active));
+        active.reset();
+    };
+    retire_one(video_track_, retired_video_tracks_);
+    retire_one(audio_track_, retired_audio_tracks_);
     tracks_added_ = false;
 }
 
@@ -237,20 +242,20 @@ void EmssMediaSink::detach_listeners() {
         const auto result = source_.SetListener(nullptr);
         (void)result;
     }
-    const auto detach_track = [](std::optional<samsung::wasm::ElementaryMediaTrack> &track) {
-        if (track && track->IsValid()) {
-            const auto result = track->SetListener(nullptr);
+    const auto detach_track = [](samsung::wasm::ElementaryMediaTrack &track) {
+        if (track.IsValid()) {
+            const auto result = track.SetListener(nullptr);
             (void)result;
         }
     };
     {
         std::lock_guard<std::mutex> lock(video_track_mutex_);
-        detach_track(video_track_);
-        detach_track(retired_video_track_);
+        if (video_track_) detach_track(*video_track_);
+        for (auto &track : retired_video_tracks_) detach_track(track);
     }
     std::lock_guard<std::mutex> lock(audio_track_mutex_);
-    detach_track(audio_track_);
-    detach_track(retired_audio_track_);
+    if (audio_track_) detach_track(*audio_track_);
+    for (auto &track : retired_audio_tracks_) detach_track(track);
 }
 
 void EmssMediaSink::set_wake_callback(std::function<void()> cb) {
@@ -297,7 +302,10 @@ bool EmssMediaSink::supports_video_resolution(int width, int height) const {
     return true;
 }
 
-void EmssMediaSink::set_audio_target_ms(int ms) { audio_target_ms_.store(ms, std::memory_order_relaxed); }
+void EmssMediaSink::set_audio_target_ms(int ms) {
+    // EMSS manages its own low-latency audio jitter buffer; there is no writable target knob.
+    (void)ms;
+}
 
 void EmssMediaSink::set_feed_epoch(uint64_t epoch) {
     std::lock_guard<std::mutex> lock(policy_mutex_);
@@ -311,11 +319,21 @@ void EmssMediaSink::set_background(bool bg) {
 }
 
 void EmssMediaSink::set_display_area(int x, int y, int w, int h) {
+    const int aspect = aspect_ratio_.load(std::memory_order_acquire);
     MAIN_THREAD_ASYNC_EM_ASM({
         if (typeof window !== "undefined" && typeof window.xcSetVideoRect === "function")
-            window.xcSetVideoRect($0, $1, $2, $3);
-    }, x, y, w, h);
+            window.xcSetVideoRect($0, $1, $2, $3, $4);
+    }, x, y, w, h, aspect);
     pip_failed_.store(false, std::memory_order_relaxed);
+}
+
+void EmssMediaSink::set_aspect_ratio(int mode) {
+    const int clamped = emss_normalize_aspect_mode(mode);
+    aspect_ratio_.store(clamped, std::memory_order_release);
+    MAIN_THREAD_ASYNC_EM_ASM({
+        if (typeof window !== "undefined" && typeof window.xcSetVideoAspect === "function")
+            window.xcSetVideoAspect($0);
+    }, clamped);
 }
 
 bool EmssMediaSink::take_pip_failure() { return pip_failed_.exchange(false); }
@@ -398,12 +416,14 @@ void EmssMediaSink::close() {
         std::lock_guard<std::mutex> video_lock(video_track_mutex_);
         std::lock_guard<std::mutex> audio_lock(audio_track_mutex_);
         retire_active_tracks_locked();
+        audio_.reset();
         video_append_trace_ = {};
         audio_append_trace_ = {};
         std::lock_guard<std::mutex> policy_lock(policy_mutex_);
         policy_.reset();
         audio_dropped_not_ready_ = 0;
     }
+    failed_.store(false, std::memory_order_release);
     video_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     audio_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     audio_feed_errors_.store(0, std::memory_order_release);
@@ -423,27 +443,29 @@ void EmssMediaSink::close() {
 }
 
 void EmssMediaSink::remove_retired_tracks() {
-    std::optional<samsung::wasm::ElementaryMediaTrack> video;
-    std::optional<samsung::wasm::ElementaryMediaTrack> audio;
+    std::vector<samsung::wasm::ElementaryMediaTrack> video;
+    std::vector<samsung::wasm::ElementaryMediaTrack> audio;
     {
         std::lock_guard<std::mutex> lock(video_track_mutex_);
-        video = std::move(retired_video_track_);
-        retired_video_track_.reset();
+        video.swap(retired_video_tracks_);
     }
     {
         std::lock_guard<std::mutex> lock(audio_track_mutex_);
-        audio = std::move(retired_audio_track_);
-        retired_audio_track_.reset();
+        audio.swap(retired_audio_tracks_);
     }
-    const auto remove_one = [this](std::optional<samsung::wasm::ElementaryMediaTrack> &track) {
-        if (!track || !track->IsValid()) return;
-        const auto result = source_.RemoveTrack(*track);
-        if (!result_ok(result)) {
-            LOGW("video", "EMSS RemoveTrack failed: %d", static_cast<int>(result.operation_result));
+    const auto remove_all = [this](std::vector<samsung::wasm::ElementaryMediaTrack> &tracks) {
+        for (auto &track : tracks) {
+            if (!track.IsValid()) continue;
+            const auto detach_result = track.SetListener(nullptr);
+            (void)detach_result;
+            const auto result = source_.RemoveTrack(track);
+            if (!result_ok(result)) {
+                LOGW("video", "EMSS RemoveTrack failed: %d", static_cast<int>(result.operation_result));
+            }
         }
     };
-    remove_one(video);
-    remove_one(audio);
+    remove_all(video);
+    remove_all(audio);
 }
 
 void EmssMediaSink::finish_close(samsung::wasm::OperationResult result) {
@@ -651,7 +673,7 @@ void EmssMediaSink::pump() {
         std::lock_guard<std::mutex> video_lock(video_track_mutex_);
         std::lock_guard<std::mutex> audio_lock(audio_track_mutex_);
         has_active_tracks = video_track_.has_value() || audio_track_.has_value();
-        has_retired_tracks = retired_video_track_.has_value() || retired_audio_track_.has_value();
+        has_retired_tracks = !retired_video_tracks_.empty() || !retired_audio_tracks_.empty();
     }
     if (has_retired_tracks) remove_retired_tracks();
     if (listeners_stale_.exchange(false, std::memory_order_acq_rel)) attach_listeners();
@@ -793,11 +815,14 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
             if (!policy_.video_ready()) return false;
         }
         ok = timed_debug_call(video_feed_timing_, [&] { return append_video_locked(data, size, keyframe, offer.timing); });
-    }
-    if (!ok) {
         if (!token->load(std::memory_order_acquire)) return false;
-        {
-            std::lock_guard<std::mutex> lock(policy_mutex_);
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        if (!policy_.video_ready()) return false;
+        if (ok) {
+            if (policy_.feed_epoch_current(feed_epoch) && !policy_.background()) {
+                policy_.note_video_fed(rtp_ts, offer.timing);
+            }
+        } else {
             policy_.note_video_error();
         }
     }
@@ -808,17 +833,20 @@ bool EmssMediaSink::audio_packet(const std::byte *data, size_t size, uint32_t rt
     if (failed_.load(std::memory_order_acquire)) return false;
     const auto token = alive_token();
     if (!token || !token->load(std::memory_order_acquire)) return false;
+    bool accepted = true;
+    bool appended = false;
+    std::lock_guard<std::mutex> audio_lock(audio_track_mutex_);
+    if (!token->load(std::memory_order_acquire)) return false;
+    bool need_audio_reset = false;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
         if (!policy_.feed_epoch_current(feed_epoch)) return false;
         if (policy_.background()) return false;
+        need_audio_reset = policy_.take_audio_reset_pending();
     }
-    bool accepted = true;
-    bool appended = false;
+    if (need_audio_reset) audio_.reset();
     audio_.decode(data, size, rtp_ts, [&](const int16_t *pcm, int samples) {
         if (!accepted || !token->load(std::memory_order_acquire)) return;
-        std::lock_guard<std::mutex> lock(audio_track_mutex_);
-        if (!token->load(std::memory_order_acquire)) return;
         if (!source_open_.load(std::memory_order_acquire) || !audio_track_) {
             drop_not_ready(samples);
             return;

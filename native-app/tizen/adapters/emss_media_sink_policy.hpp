@@ -46,6 +46,13 @@ constexpr bool emss_should_latch_sync_append(bool async_succeeded_before, bool u
     return !async_succeeded_before && unsupported_or_failed;
 }
 
+// Aspect mode from Settings::aspect_ratio: 0 = Fit ("contain"), 1 = Stretch ("fill").
+constexpr int emss_normalize_aspect_mode(int mode) { return mode == 1 ? 1 : 0; }
+
+constexpr const char *emss_aspect_object_fit(int mode) {
+    return emss_normalize_aspect_mode(mode) == 1 ? "fill" : "contain";
+}
+
 // Tracks forced open by poll_track_open_fallback (one-shot per track per source generation).
 struct EmssTrackFallback {
     bool video = false;
@@ -86,6 +93,7 @@ public:
         opened_ = false;
         await_keyframe_ = true;
         need_keyframe_ = false;
+        audio_reset_pending_ = false;
         video_next_pts_ = 0.0;
         video_fallback_duration_ = 1.0 / 60.0;
         video_last_duration_ = video_fallback_duration_;
@@ -114,12 +122,16 @@ public:
         await_keyframe_ = true;
     }
 
-    // Background pauses feeds; resume waits for an IDR and arms one keyframe request.
+    // Background pauses feeds; resume waits for an IDR, arms one keyframe request, and resets the
+    // Opus decoder on the audio worker thread before decoding resumes.
     void set_background(bool background) {
         if (background == background_) return;
         background_ = background;
         await_keyframe_ = true;
-        if (!background) arm_keyframe_request();
+        if (!background) {
+            arm_keyframe_request();
+            audio_reset_pending_ = true;
+        }
     }
 
     void set_video_info(int width, int height, int fps) {
@@ -230,34 +242,42 @@ public:
                 out.decision = EmssVideoDecision::DropGate;
                 return out;
             }
-            opened_ = true;
-            await_keyframe_ = false;
-            need_keyframe_ = false;
         }
 
         double duration = video_fallback_duration_;
         if (!have_video_rtp_) {
-            have_video_rtp_ = true;
-            video_last_rtp_ = rtp_ts;
             duration = video_fallback_duration_;
         } else {
             const int32_t delta = static_cast<int32_t>(rtp_ts - video_last_rtp_);
             if (delta > 0) {
-                video_last_rtp_ = rtp_ts;
                 duration = std::clamp(static_cast<double>(delta) / kVideoClockHz, kMinVideoDuration,
                                       kMaxVideoDuration);
             } else {
                 duration = video_last_duration_;
             }
         }
-        video_last_duration_ = duration;
         out.timing.pts = video_next_pts_;
         out.timing.dts = video_next_pts_;
         out.timing.duration = duration;
-        video_next_pts_ += duration;
-        add_bounded(video_fed_, 1);
         out.decision = EmssVideoDecision::Accept;
         return out;
+    }
+
+    // Commit a previously accepted video offer after append succeeds so video_fed_, the IDR gate,
+    // and the video PTS timeline stay truthful if an append fails or races close.
+    void note_video_fed(uint32_t rtp_ts, const EmssPacketTiming &timing) {
+        opened_ = true;
+        await_keyframe_ = false;
+        need_keyframe_ = false;
+        if (!have_video_rtp_) {
+            have_video_rtp_ = true;
+            video_last_rtp_ = rtp_ts;
+        } else if (static_cast<int32_t>(rtp_ts - video_last_rtp_) > 0) {
+            video_last_rtp_ = rtp_ts;
+        }
+        video_last_duration_ = timing.duration;
+        video_next_pts_ = timing.pts + timing.duration;
+        add_bounded(video_fed_, 1);
     }
 
     EmssAudioOffer offer_audio(uint64_t feed_epoch, int samples_per_channel) {
@@ -303,6 +323,12 @@ public:
         return true;
     }
 
+    bool take_audio_reset_pending() {
+        if (!audio_reset_pending_) return false;
+        audio_reset_pending_ = false;
+        return true;
+    }
+
     bool feed_epoch_current(uint64_t feed_epoch) const { return feed_epoch == feed_epoch_; }
     bool background() const { return background_; }
     bool source_open() const { return source_open_; }
@@ -313,6 +339,7 @@ public:
     bool opened() const { return opened_; }
     bool awaiting_keyframe() const { return await_keyframe_; }
     bool keyframe_request_pending() const { return need_keyframe_; }
+    bool audio_reset_pending() const { return audio_reset_pending_; }
     uint64_t feed_epoch() const { return feed_epoch_; }
 
     uint64_t video_fed() const { return video_fed_; }
@@ -362,6 +389,7 @@ private:
     bool opened_ = false;
     bool await_keyframe_ = true;
     bool need_keyframe_ = false;
+    bool audio_reset_pending_ = false;
 
     double video_next_pts_ = 0.0;
     double video_fallback_duration_ = 1.0 / 60.0;

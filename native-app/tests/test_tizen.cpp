@@ -89,14 +89,19 @@ static void test_emss_policy() {
     CHECK(p.take_keyframe_request());
     CHECK(!p.take_keyframe_request());
 
-    // The first accepted keyframe clears the gate and starts monotonic timing.
+    // The first accepted keyframe is uncommitted until note_video_fed() confirms append.
     offer = p.offer_video(0, true, 1000);
     CHECK(offer.decision == EmssVideoDecision::Accept);
-    CHECK(!p.awaiting_keyframe());
-    CHECK(!p.keyframe_request_pending());
+    CHECK(p.awaiting_keyframe());
+    CHECK(!p.opened());
+    CHECK_EQ(p.video_fed(), uint64_t{0});
     CHECK(near(offer.timing.pts, 0.0));
     CHECK(near(offer.timing.dts, 0.0));
     CHECK(near(offer.timing.duration, 1.0 / 60.0));
+    p.note_video_fed(1000, offer.timing);
+    CHECK(!p.awaiting_keyframe());
+    CHECK(p.opened());
+    CHECK(!p.keyframe_request_pending());
     CHECK_EQ(p.video_fed(), uint64_t{1});
 
     // RTP delta sets duration; duplicate/backwards timestamps keep a positive duration.
@@ -104,13 +109,20 @@ static void test_emss_policy() {
     CHECK(offer.decision == EmssVideoDecision::Accept);
     CHECK(near(offer.timing.pts, 1.0 / 60.0));
     CHECK(near(offer.timing.duration, 1500.0 / 90000.0));
+    p.note_video_fed(2500, offer.timing);
     offer = p.offer_video(0, false, 2500);
     CHECK(offer.decision == EmssVideoDecision::Accept);
     CHECK(offer.timing.pts > 1.0 / 60.0);
     CHECK(near(offer.timing.duration, 1500.0 / 90000.0));
+    p.note_video_fed(2500, offer.timing);
     offer = p.offer_video(0, false, 1000);
     CHECK(offer.decision == EmssVideoDecision::Accept);
     CHECK(near(offer.timing.duration, 1500.0 / 90000.0));
+    p.note_video_fed(1000, offer.timing);
+    // Backwards RTP timestamp must not rewind video_last_rtp_.
+    offer = p.offer_video(0, false, 3400);
+    CHECK(offer.decision == EmssVideoDecision::Accept);
+    CHECK(near(offer.timing.duration, 900.0 / 90000.0));
 
     // RTP 32-bit wrap unwraps as a positive delta.
     EmssMediaSinkPolicy wrap;
@@ -118,6 +130,7 @@ static void test_emss_policy() {
     open_all(wrap);
     auto first = wrap.offer_video(0, true, 0xFFFFFF00u);
     CHECK(first.decision == EmssVideoDecision::Accept);
+    wrap.note_video_fed(0xFFFFFF00u, first.timing);
     auto wrapped = wrap.offer_video(0, false, 0x2228u);
     CHECK(wrapped.decision == EmssVideoDecision::Accept);
     CHECK(near(wrapped.timing.duration, 9000.0 / 90000.0));
@@ -126,7 +139,9 @@ static void test_emss_policy() {
     // Pause epoch transition rejects stale pre-pause feeds and requires a fresh IDR.
     EmssMediaSinkPolicy epoch;
     open_all(epoch);
-    CHECK(epoch.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    auto ep0 = epoch.offer_video(0, true, 0);
+    CHECK(ep0.decision == EmssVideoDecision::Accept);
+    epoch.note_video_fed(0, ep0.timing);
     epoch.set_feed_epoch(7);
     CHECK(epoch.awaiting_keyframe());
     CHECK(!epoch.feed_epoch_current(0));
@@ -139,8 +154,11 @@ static void test_emss_policy() {
     // Background drops both video and audio, suppresses requests and needs an IDR on resume.
     EmssMediaSinkPolicy bg;
     open_all(bg);
-    CHECK(bg.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    auto bg0 = bg.offer_video(0, true, 0);
+    CHECK(bg0.decision == EmssVideoDecision::Accept);
+    bg.note_video_fed(0, bg0.timing);
     bg.set_background(true);
+    CHECK(!bg.audio_reset_pending());
     CHECK(bg.offer_video(0, false, 3000).decision == EmssVideoDecision::DropBackground);
     CHECK(bg.offer_video(0, true, 3000).decision == EmssVideoDecision::DropBackground);
     CHECK_EQ(bg.video_dropped_background(), uint64_t{2});
@@ -148,10 +166,15 @@ static void test_emss_policy() {
     CHECK_EQ(bg.offer_audio(0, 960).decision, EmssAudioDecision::DropBackground);
     CHECK_EQ(bg.audio_dropped_background_samples(), uint64_t{960});
     bg.set_background(false);
+    CHECK(bg.audio_reset_pending());
+    CHECK(bg.take_audio_reset_pending());
+    CHECK(!bg.take_audio_reset_pending());
     CHECK(bg.awaiting_keyframe());
     CHECK(bg.take_keyframe_request());
     CHECK(bg.offer_video(0, false, 3000).decision == EmssVideoDecision::DropGate);
-    CHECK(bg.offer_video(0, true, 3000).decision == EmssVideoDecision::Accept);
+    auto bg1 = bg.offer_video(0, true, 3000);
+    CHECK(bg1.decision == EmssVideoDecision::Accept);
+    bg.note_video_fed(3000, bg1.timing);
 
     // Decoder errors return to the IDR gate.
     bg.note_video_error();
@@ -204,7 +227,9 @@ static void test_emss_policy() {
         EmssMediaSinkPolicy reopen;
         reopen.set_video_info(1920, 1080, 60);
         open_all(reopen);
-        CHECK(reopen.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+        auto rv0 = reopen.offer_video(0, true, 0);
+        CHECK(rv0.decision == EmssVideoDecision::Accept);
+        reopen.note_video_fed(0, rv0.timing);
         CHECK(reopen.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
         CHECK(reopen.video_fed() > 0);
         CHECK_EQ(reopen.audio_fed_samples(), uint64_t{960});
@@ -266,7 +291,9 @@ static void test_emss_track_gating() {
     CHECK(!p.audio_ready());
     CHECK(p.take_keyframe_request());
     CHECK(p.offer_video(0, false, 0).decision == EmssVideoDecision::DropGate);
-    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    auto v0 = p.offer_video(0, true, 0);
+    CHECK(v0.decision == EmssVideoDecision::Accept);
+    p.note_video_fed(0, v0.timing);
     CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
 
     // Audio opens without disturbing the running video gate.
@@ -295,7 +322,9 @@ static void test_emss_track_gating() {
     p.note_video_track_open();
     CHECK(p.keyframe_request_pending());
     CHECK(p.offer_video(0, false, 9000).decision == EmssVideoDecision::DropGate);
-    CHECK(p.offer_video(0, true, 9000).decision == EmssVideoDecision::Accept);
+    auto v1 = p.offer_video(0, true, 9000);
+    CHECK(v1.decision == EmssVideoDecision::Accept);
+    p.note_video_fed(9000, v1.timing);
 
     // Audio track closed: audio drops are counted as not open, video keeps flowing.
     p.note_audio_track_closed();
@@ -343,7 +372,9 @@ static void test_emss_track_open_fallback() {
     CHECK(p.video_ready() && p.audio_ready());
     CHECK(p.keyframe_request_pending());
     CHECK(p.offer_video(0, false, 0).decision == EmssVideoDecision::DropGate);
-    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    auto v0 = p.offer_video(0, true, 0);
+    CHECK(v0.decision == EmssVideoDecision::Accept);
+    p.note_video_fed(0, v0.timing);
     CHECK(p.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
     fb = p.poll_track_open_fallback(kT0 + 5000);
     CHECK(!fb.video && !fb.audio);
@@ -387,7 +418,9 @@ static void test_emss_duplicate_source_open() {
     p.note_video_track_open();
     p.note_audio_track_open();
     CHECK(p.take_keyframe_request());
-    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+    auto v0 = p.offer_video(0, true, 0);
+    CHECK(v0.decision == EmssVideoDecision::Accept);
+    p.note_video_fed(0, v0.timing);
     CHECK(p.opened());
 
     CHECK(!p.note_source_open());
@@ -438,11 +471,84 @@ static void test_emss_video_accept_contract() {
     CHECK(!emss_video_accepted(p.offer_video(0, true, 0).decision));
     open_all(p);
     CHECK(!emss_video_accepted(p.offer_video(0, false, 0).decision));
-    CHECK(emss_video_accepted(p.offer_video(0, true, 0).decision));
+    auto v0 = p.offer_video(0, true, 0);
+    CHECK(emss_video_accepted(v0.decision));
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    p.note_video_fed(0, v0.timing);
     CHECK_EQ(p.video_fed(), uint64_t{1});
 
     // Uncompressed PCM packets are random-access points.
     CHECK(EmssMediaSinkPolicy::kPcmPacketIsKeyFrame);
+}
+
+static void test_emss_two_phase_and_controls() {
+    // Two-phase video accounting: failed or uncommitted offers do not advance video_fed_,
+    // clear await_keyframe_, clear keyframe_request_pending_, or advance PTS/RTP state.
+    EmssMediaSinkPolicy p;
+    p.set_video_info(1920, 1080, 60);
+    open_all(p);
+    CHECK(p.awaiting_keyframe());
+    CHECK(p.keyframe_request_pending());
+    const auto uncommitted = p.offer_video(0, true, 5000);
+    CHECK(uncommitted.decision == EmssVideoDecision::Accept);
+    CHECK(p.awaiting_keyframe());
+    CHECK(!p.opened());
+    CHECK(p.keyframe_request_pending());
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    CHECK(near(uncommitted.timing.pts, 0.0));
+    // A delta frame offered before note_video_fed() is still gated.
+    CHECK(p.offer_video(0, false, 6500).decision == EmssVideoDecision::DropGate);
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    // Simulating append failure leaves video_fed_ at 0 and keeps the IDR gate armed.
+    p.note_video_error();
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    CHECK_EQ(p.video_errors(), uint64_t{1});
+    CHECK(p.awaiting_keyframe());
+    // Retry keyframe starts cleanly at PTS 0 and commits only on note_video_fed().
+    const auto retry = p.offer_video(0, true, 8000);
+    CHECK(retry.decision == EmssVideoDecision::Accept);
+    CHECK(near(retry.timing.pts, 0.0));
+    CHECK_EQ(p.video_fed(), uint64_t{0});
+    p.note_video_fed(8000, retry.timing);
+    CHECK_EQ(p.video_fed(), uint64_t{1});
+    CHECK(p.opened());
+    CHECK(!p.awaiting_keyframe());
+    CHECK(!p.keyframe_request_pending());
+    const auto delta = p.offer_video(0, false, 9500);
+    CHECK(delta.decision == EmssVideoDecision::Accept);
+    CHECK(near(delta.timing.pts, 1.0 / 60.0));
+    CHECK(near(delta.timing.duration, 1500.0 / 90000.0));
+    CHECK_EQ(p.video_fed(), uint64_t{1});
+    p.note_video_fed(9500, delta.timing);
+    CHECK_EQ(p.video_fed(), uint64_t{2});
+
+    // Audio decoder reset flag is raised only on background resume, consumed once, and cleared
+    // on full policy reset.
+    EmssMediaSinkPolicy audio_reset;
+    CHECK(!audio_reset.audio_reset_pending());
+    CHECK(!audio_reset.take_audio_reset_pending());
+    audio_reset.set_background(true);
+    CHECK(!audio_reset.audio_reset_pending());
+    audio_reset.set_background(false);
+    CHECK(audio_reset.audio_reset_pending());
+    CHECK(audio_reset.take_audio_reset_pending());
+    CHECK(!audio_reset.audio_reset_pending());
+    CHECK(!audio_reset.take_audio_reset_pending());
+    audio_reset.set_background(true);
+    audio_reset.set_background(false);
+    CHECK(audio_reset.audio_reset_pending());
+    audio_reset.reset();
+    CHECK(!audio_reset.audio_reset_pending());
+
+    // Aspect ratio Fit (0 -> "contain") vs Stretch (1 -> "fill"), clamping unknown values to Fit.
+    CHECK_EQ(emss_normalize_aspect_mode(0), 0);
+    CHECK_EQ(emss_normalize_aspect_mode(1), 1);
+    CHECK_EQ(emss_normalize_aspect_mode(-1), 0);
+    CHECK_EQ(emss_normalize_aspect_mode(2), 0);
+    CHECK_EQ(std::string(emss_aspect_object_fit(0)), std::string("contain"));
+    CHECK_EQ(std::string(emss_aspect_object_fit(1)), std::string("fill"));
+    CHECK_EQ(std::string(emss_aspect_object_fit(-1)), std::string("contain"));
+    CHECK_EQ(std::string(emss_aspect_object_fit(99)), std::string("contain"));
 }
 
 static void test_input_map() {
@@ -1018,6 +1124,7 @@ int main() {
     test_emss_duplicate_source_open();
     test_emss_sync_append_latch();
     test_emss_video_accept_contract();
+    test_emss_two_phase_and_controls();
     test_input_map();
     test_platform_info();
     test_http_policy();

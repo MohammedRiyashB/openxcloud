@@ -19,6 +19,7 @@ WIDGET_NS = "http://www.w3.org/ns/widgets"
 TIZEN_NS = "http://tizen.org/ns/widgets"
 REQUIRED_PRIVILEGES = {
     "internet",
+    "power",
     "tv.inputdevice",
     "tv.audio",
     "fullscreen",
@@ -148,12 +149,18 @@ def check_platform_js():
         "xcRegisterTizenKeys",
         "xcGetTizenVersion",
         "xcSetVideoRect",
+        "xcSetVideoAspect",
         "xcSetGamepadExclusive",
         "xcOpenUrl",
         "xcExit",
         "xcGetSamsungTvDuid",
     ):
         assert function in js, f"platform.js missing {function}"
+    assert "tizen.power.request" in js and "SCREEN_NORMAL" in js
+    assert "tizen.power.release" in js
+    for event in ("visibilitychange", "pagehide", "unload"):
+        assert event in js, f"platform.js missing {event} keep-awake listener"
+    assert "'contain'" in js and "'fill'" in js, "platform.js must honor Fit/Stretch objectFit modes"
     assert "webapis.productinfo.getDuid" in js, "platform.js must read the TV DUID from webapis.productinfo"
     assert "registerKeyBatch" in js
     assert "registerKey(" in js, "platform.js needs a per-key registration fallback"
@@ -231,6 +238,10 @@ def check_tizen_emscripten_fixes():
             if re.search(r"\bthread_local\b", path.read_text(encoding="utf-8")):
                 offenders.append(str(path.relative_to(NATIVE_APP)))
     assert not offenders, f"Tizen C++ must not use thread_local (collapsed by fastcomp): {offenders}"
+
+    window_cpp = (tizen / "adapters" / "tizen_window.cpp").read_text(encoding="utf-8")
+    assert "SDL_HINT_VIDEO_ALLOW_SCREENSAVER" in window_cpp
+    assert "SDL_DisableScreenSaver()" in window_cpp
 
     patches = tizen / "patches"
     ldc = (patches / "libdatachannel-emscripten-1.39.4.7.patch").read_text(encoding="utf-8")

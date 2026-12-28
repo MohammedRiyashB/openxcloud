@@ -5,7 +5,6 @@
 #pragma once
 
 #include <atomic>
-#include <chrono>
 #include <functional>
 #include <thread>
 #include <utility>
@@ -31,6 +30,7 @@ public:
     bool has_pending() const { return static_cast<bool>(pending_after_worker_); }
 
     void start(std::function<void()> job, std::function<void()> on_finished) {
+        pending_after_worker_ = nullptr;
         finished_.store(false, std::memory_order_release);
         thread_ = std::thread([this, job = std::move(job), on_finished = std::move(on_finished)] {
             job();
@@ -43,18 +43,27 @@ public:
     // replaces any older pending one so rapid presses collapse cleanly. Leaves continuation
     // untouched when it returns false.
     bool defer(std::function<void()> &continuation) {
-        if (!nonblocking_ || !thread_.joinable() || finished_.load(std::memory_order_acquire))
-            return false;
+        return defer_for_background(nonblocking_, false, continuation);
+    }
+
+    // Same as defer(), additionally treating another App background task (the startup
+    // background worker) as busy so the transition waits for both to be reaped.
+    bool defer_for_background(bool nonblocking, bool other_busy, std::function<void()> &continuation) {
+        if (!nonblocking || (!busy() && !other_busy)) return false;
         pending_after_worker_ = std::move(continuation);
         return true;
+    }
+
+    // Joins a finished worker without touching the pending continuation.
+    void join_finished() {
+        if (thread_.joinable() && finished_.load(std::memory_order_acquire)) thread_.join();
     }
 
     // Joins a finished worker and runs the latest pending continuation once.
     bool reap() {
         if (!thread_.joinable() || !finished_.load(std::memory_order_acquire)) return false;
         thread_.join();
-        auto next = std::move(pending_after_worker_);
-        pending_after_worker_ = nullptr;
+        auto next = take_pending();
         if (next) next();
         return true;
     }
@@ -62,25 +71,30 @@ public:
     // Never blocks the nonblocking UI thread on a still-running worker; callers that replace
     // a running job must defer() or wait for reap() first.
     void finish() {
+        pending_after_worker_ = nullptr;
         if (!thread_.joinable()) return;
         if (!nonblocking_ || finished_.load(std::memory_order_acquire)) thread_.join();
     }
 
+    // Joins a finished worker or, on the nonblocking UI thread, detaches a still-running one.
+    // Returns true when a live thread was detached.
+    bool finish_or_detach() {
+        pending_after_worker_ = nullptr;
+        if (!thread_.joinable()) return false;
+        if (!nonblocking_ || finished_.load(std::memory_order_acquire)) {
+            thread_.join();
+            return false;
+        }
+        thread_.detach();
+        return true;
+    }
+
     void clear_pending() { pending_after_worker_ = nullptr; }
 
-    // Tizen teardown fallback: wait briefly for a cancelled worker, then detach instead of
-    // hanging the browser main thread indefinitely.
-    void finish_bounded(std::chrono::milliseconds timeout) {
-        if (!thread_.joinable()) return;
-        if (!nonblocking_) {
-            thread_.join();
-            return;
-        }
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
-        while (!finished_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        if (finished_.load(std::memory_order_acquire)) thread_.join();
-        else thread_.detach();
+    std::function<void()> take_pending() {
+        auto next = std::move(pending_after_worker_);
+        pending_after_worker_ = nullptr;
+        return next;
     }
 
 private:
@@ -89,5 +103,13 @@ private:
     bool nonblocking_ = false;
     std::function<void()> pending_after_worker_;
 };
+
+// Runs a deferred UI transition only once the worker and the startup background thread are
+// both reaped, keeping the browser event loop free for pending Worker "loaded" messages.
+inline void run_deferred_ui_transition_if_idle(AppWorker &worker, bool startup_reaped) {
+    if (worker.joinable() || !startup_reaped) return;
+    auto next = worker.take_pending();
+    if (next) next();
+}
 
 }  // namespace xs::tv::app_detail

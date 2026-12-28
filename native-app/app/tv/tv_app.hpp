@@ -157,6 +157,7 @@ public:
     void start_gamepads();
     void drain_pad_ui();
     void shutdown();
+    bool has_detached_threads() const { return detached_teardown_; }
 
 private:
     bool handle_sdl_event(const SDL_Event &e);
@@ -431,6 +432,7 @@ private:
     std::string startup_refresh_cached_picture_url_;
     std::atomic<bool> ui_dirty_{true};
     bool nonblocking_wait_ = false;
+    bool detached_teardown_ = false;
     std::atomic<bool> ui_wake_pending_{false};
     std::thread update_thread_;
     std::thread browser_thread_;

@@ -2691,6 +2691,7 @@ static void test_effective_recovery_rtt() {
 
 static void test_tizen_ui_worker_deferral() {
     using tv::app_detail::AppWorker;
+    using tv::app_detail::run_deferred_ui_transition_if_idle;
 
     // Nonblocking UI (Tizen/Emscripten): replacing a running worker must return to the event
     // loop without joining, and the deferred action must run only after the worker finishes.
@@ -2726,17 +2727,84 @@ static void test_tizen_ui_worker_deferral() {
         CHECK(!worker.reap());
         CHECK(!continued.load(std::memory_order_acquire));
 
-        const auto finish_started = std::chrono::steady_clock::now();
-        worker.finish();
-        const auto finish_elapsed = std::chrono::steady_clock::now() - finish_started;
-        CHECK(finish_elapsed < std::chrono::milliseconds(100));
-        CHECK(worker.busy());
-
         release.store(true, std::memory_order_release);
         unblocker.join();
         while (!worker.finished()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         CHECK(worker.reap());
         CHECK(continued.load(std::memory_order_acquire));
+        CHECK(!worker.has_pending());
+        CHECK(!worker.joinable());
+    }
+
+    // Nonblocking finish() on a busy worker never blocks and clears any stale continuation.
+    {
+        AppWorker worker;
+        worker.set_nonblocking(true);
+        std::atomic<bool> started{false};
+        std::atomic<bool> release{false};
+        std::atomic<bool> continued{false};
+        worker.start(
+            [&] {
+                started.store(true, std::memory_order_release);
+                while (!release.load(std::memory_order_acquire))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            },
+            [] {});
+        while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+        std::thread unblocker([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            release.store(true, std::memory_order_release);
+        });
+        std::function<void()> continuation = [&] {
+            continued.store(true, std::memory_order_release);
+        };
+        CHECK(worker.defer(continuation));
+        CHECK(worker.has_pending());
+        const auto finish_started = std::chrono::steady_clock::now();
+        worker.finish();
+        const auto finish_elapsed = std::chrono::steady_clock::now() - finish_started;
+        CHECK(finish_elapsed < std::chrono::milliseconds(100));
+        CHECK(worker.busy());
+        CHECK(!worker.has_pending());
+        release.store(true, std::memory_order_release);
+        unblocker.join();
+        while (!worker.finished()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(worker.reap());
+        CHECK(!continued.load(std::memory_order_acquire));
+        worker.finish();
+        CHECK(!worker.joinable());
+    }
+
+    // start() clears a pending continuation from the previous worker; it never fires later.
+    {
+        AppWorker worker;
+        worker.set_nonblocking(true);
+        std::atomic<bool> started{false};
+        std::atomic<bool> release{false};
+        std::atomic<bool> second_started{false};
+        std::vector<int> calls;
+        worker.start(
+            [&] {
+                started.store(true, std::memory_order_release);
+                while (!release.load(std::memory_order_acquire))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            },
+            [] {});
+        while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+        std::function<void()> stale = [&] { calls.push_back(1); };
+        CHECK(worker.defer(stale));
+        release.store(true, std::memory_order_release);
+        while (!worker.finished()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        worker.join_finished();
+        CHECK(worker.has_pending());
+        worker.start(
+            [&] { second_started.store(true, std::memory_order_release); },
+            [] {});
+        CHECK(!worker.has_pending());
+        while (!second_started.load(std::memory_order_acquire) || !worker.finished())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(worker.reap());
+        CHECK(calls.empty());
         CHECK(!worker.has_pending());
         CHECK(!worker.joinable());
     }
@@ -2767,6 +2835,56 @@ static void test_tizen_ui_worker_deferral() {
         CHECK(worker.reap());
         CHECK_EQ(calls.size(), 1u);
         if (!calls.empty()) CHECK_EQ(calls[0], 3);
+    }
+
+    // Nonblocking transition waits for both the worker and the startup background thread.
+    {
+        AppWorker worker;
+        worker.set_nonblocking(true);
+        std::atomic<bool> worker_started{false};
+        std::atomic<bool> worker_release{false};
+        std::atomic<bool> startup_release{false};
+        worker.start(
+            [&] {
+                worker_started.store(true, std::memory_order_release);
+                while (!worker_release.load(std::memory_order_acquire))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            },
+            [] {});
+        std::thread startup([&] {
+            while (!startup_release.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+        while (!worker_started.load(std::memory_order_acquire)) std::this_thread::yield();
+        std::vector<int> calls;
+        std::function<void()> transition = [&] { calls.push_back(1); };
+        CHECK(worker.defer_for_background(true, true, transition));
+        CHECK(worker.has_pending());
+        worker_release.store(true, std::memory_order_release);
+        while (!worker.finished()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        worker.join_finished();
+        CHECK(!worker.joinable());
+        run_deferred_ui_transition_if_idle(worker, false);
+        CHECK(calls.empty());
+        CHECK(worker.has_pending());
+        startup_release.store(true, std::memory_order_release);
+        startup.join();
+        run_deferred_ui_transition_if_idle(worker, true);
+        CHECK_EQ(calls.size(), 1u);
+        if (!calls.empty()) CHECK_EQ(calls[0], 1);
+        CHECK(!worker.has_pending());
+
+        // Startup-background-only busy on an idle worker also defers.
+        std::function<void()> startup_only = [&] { calls.push_back(2); };
+        CHECK(worker.defer_for_background(true, true, startup_only));
+        CHECK(!worker.joinable());
+        CHECK(worker.has_pending());
+        run_deferred_ui_transition_if_idle(worker, false);
+        CHECK_EQ(calls.size(), 1u);
+        run_deferred_ui_transition_if_idle(worker, true);
+        CHECK_EQ(calls.size(), 2u);
+        if (calls.size() == 2u) CHECK_EQ(calls[1], 2);
+        CHECK(!worker.has_pending());
     }
 
     // Blocking platforms keep synchronous join semantics and never defer.

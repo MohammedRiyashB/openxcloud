@@ -404,6 +404,13 @@ void destroy_runtime(Runtime *rt) {
     stop_tizen_boot_chime(rt);
     if (rt->app) {
         rt->app->shutdown();
+        if (rt->app->has_detached_threads()) {
+            // A fatal or page-unload teardown detached a live background thread that still
+            // references App and its services; leave the runtime allocated until page exit.
+            LOGW("main", "Skipping runtime destruction: background threads still running");
+            rt->ready = false;
+            return;
+        }
         rt->app.reset();
     }
     if (rt->sink) {
@@ -663,9 +670,9 @@ void main_loop(void *arg) {
         emscripten_cancel_main_loop();
         return;
     }
-    // Pre-warm up to two spare Workers one at a time after the first UI paint, only once the
-    // existing pool is idle and fully loaded, so common actions avoid runtime Worker startup
-    // without adding boot-time Workers.
+    // Pre-warm up to two spare Workers one at a time after the first UI paint, only while all
+    // existing unused Workers are loaded and running+unused stays below 12, so common actions
+    // avoid runtime Worker startup without adding boot-time Workers.
     if (rt->boot_splash_hidden && rt->worker_prewarm_count < 2 &&
         (now - rt->last_worker_prewarm_s) >= 0.25) {
         rt->last_worker_prewarm_s = now;

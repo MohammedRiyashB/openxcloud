@@ -876,12 +876,21 @@ bool App::startup_background_cancelled(uint32_t background_epoch) const {
 }
 
 void App::stop_startup_background() {
-    std::lock_guard<std::mutex> lock(startup_bg_mutex_);
+    const bool ui_nonblocking = nonblocking_wait_ && std::this_thread::get_id() == ui_thread_id_;
+    std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::defer_lock);
+    if (ui_nonblocking) {
+        if (!lock.try_lock()) return;
+    } else {
+        lock.lock();
+    }
     {
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         background_epoch_.fetch_add(1, std::memory_order_acq_rel);
     }
-    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+    if (startup_bg_thread_.joinable()) {
+        if (ui_nonblocking && !startup_bg_done_.load(std::memory_order_acquire)) return;
+        startup_bg_thread_.join();
+    }
     startup_bg_done_.store(true, std::memory_order_release);
 }
 

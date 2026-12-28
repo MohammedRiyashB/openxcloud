@@ -484,13 +484,15 @@ bool App::tick(double t) {
     SDL_Event e;
     const int wait_result = SDL_WaitEventTimeout(&e, wait_ms);
     t += std::chrono::duration<double>(std::chrono::steady_clock::now() - wait_started).count();
+    // Reap deferred transitions before dispatching new input so superseded pending actions
+    // can never fire after newer user input has already started another worker.
+    reap_finished_threads();
     if (wait_result > 0 && !handle_sdl_event(e)) quit_ = true;
     while (SDL_PollEvent(&e))
         if (!handle_sdl_event(e)) quit_ = true;
     ui_wake_pending_.store(false, std::memory_order_release);
     if (quit_) return !drain_before_exit();
     poll_browser_launch();
-    reap_finished_threads();
     if (app_backgrounded_) return true;
     if (virtual_input_ && virtual_input_->pending() != 0) {
         std::vector<ports::InputEvent> events = virtual_input_->poll();
@@ -1061,7 +1063,12 @@ void App::service_deferred_background_work() {
     if (!startup_refresh_deferred_.load(std::memory_order_acquire)) return;
     bool started_ui = false;
     {
-        std::lock_guard<std::mutex> thread_lock(startup_bg_mutex_);
+        std::unique_lock<std::mutex> thread_lock(startup_bg_mutex_, std::defer_lock);
+        if (nonblocking_wait_) {
+            if (!thread_lock.try_lock()) return;
+        } else {
+            thread_lock.lock();
+        }
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         if (!startup_refresh_deferred_.load(std::memory_order_acquire)) return;
         if (!background_allowed_.load(std::memory_order_acquire) ||
@@ -1195,39 +1202,47 @@ void App::drain_pad_ui() {
 }
 
 void App::shutdown() {
+    if (detached_teardown_) return;
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = true;
         if (stream_) stream_->cancel();
     }
     worker_.clear_pending();
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
+    bool detached = false;
+    {
+        std::lock_guard<std::mutex> lock(startup_bg_mutex_);
+        if (startup_bg_thread_.joinable()) {
+            if (!nonblocking_wait_ || startup_bg_done_.load(std::memory_order_acquire)) {
+                startup_bg_thread_.join();
+            } else {
+                startup_bg_thread_.detach();
+                detached = true;
+            }
+        }
+        startup_bg_done_.store(true, std::memory_order_release);
+    }
+    if (worker_.finish_or_detach()) detached = true;
+    if (detached) {
+        // main_tizen skips destroying App and its referenced services when this is set, so
+        // detached threads cannot touch freed state during fatal or page-unload teardown.
+        detached_teardown_ = true;
+        return;
+    }
     stop_boot_chime();
     gamepads_.stop();
     stop_guide_timer();
     stop_social_worker();
-    // Normal Tizen exits drain in tick() before reaching shutdown, so any live worker here
-    // is a fatal-path fallback and must not hang the browser main thread.
-    application::cancel_background_and_join(
-        [this] { begin_background_join(); },
-        [this] {
-            worker_.finish_bounded(std::chrono::milliseconds(2000));
-            std::lock_guard<std::mutex> lock(startup_bg_mutex_);
-            if (!startup_bg_thread_.joinable()) {
-                startup_bg_done_.store(true, std::memory_order_release);
-            } else if (!nonblocking_wait_ || std::this_thread::get_id() != ui_thread_id_) {
-                startup_bg_thread_.join();
-                startup_bg_done_.store(true, std::memory_order_release);
-            } else {
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-                while (!startup_bg_done_.load(std::memory_order_acquire) &&
-                       std::chrono::steady_clock::now() < deadline)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                if (startup_bg_done_.load(std::memory_order_acquire)) startup_bg_thread_.join();
-                else startup_bg_thread_.detach();
-                startup_bg_done_.store(true, std::memory_order_release);
-            }
-        },
-        [] {});
+    background_writes_.drain();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        defer_startup_refresh_locked();
+    }
     if (add_account_active_.exchange(false, std::memory_order_acq_rel)) {
         std::string staging_id;
         {
@@ -1421,13 +1436,34 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
 }
 
 bool App::queue_ui_worker_transition(std::function<void()> &continuation) {
-    if (!nonblocking_wait_ || !worker_.joinable() || worker_.finished()) return false;
+    if (!nonblocking_wait_) return false;
+    bool startup_busy = false;
+    {
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            startup_busy = true;
+        } else if (startup_bg_thread_.joinable()) {
+            if (startup_bg_done_.load(std::memory_order_acquire)) {
+                startup_bg_thread_.join();
+            } else {
+                startup_busy = true;
+            }
+        }
+    }
+    if (!worker_.defer_for_background(nonblocking_wait_, startup_busy, continuation)) {
+        worker_.clear_pending();
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = true;
         if (stream_) stream_->cancel();
     }
-    if (!worker_.defer(continuation)) return false;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
     wake_ui();
     return true;
 }
@@ -1962,17 +1998,19 @@ bool App::drain_before_exit() {
         if (stream_) stream_->cancel();
     }
     worker_.clear_pending();
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
     // Returning false keeps tick() running between frames so the browser event loop can still
     // deliver "loaded" for any pthread Worker a draining job spawned before it finishes.
     bool startup_drained = true;
     {
-        std::lock_guard<std::mutex> lock(startup_bg_mutex_);
-        {
-            std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
-            background_epoch_.fetch_add(1, std::memory_order_acq_rel);
-            background_join_blocked_.store(true, std::memory_order_release);
-        }
-        if (startup_bg_thread_.joinable()) {
+        std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            startup_drained = false;
+        } else if (startup_bg_thread_.joinable()) {
             if (startup_bg_done_.load(std::memory_order_acquire)) {
                 startup_bg_thread_.join();
                 startup_bg_done_.store(true, std::memory_order_release);
@@ -1983,21 +2021,28 @@ bool App::drain_before_exit() {
     }
     bool worker_drained = true;
     if (worker_.joinable()) {
-        if (worker_.finished()) worker_.reap();
+        if (worker_.finished()) worker_.join_finished();
         else worker_drained = false;
     }
     return startup_drained && worker_drained;
 }
 
 void App::reap_finished_threads() {
-    worker_.reap();
-    if (startup_bg_done_.load(std::memory_order_acquire)) {
+    worker_.join_finished();
+    bool startup_reaped = true;
+    {
         std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
-        if (lock.owns_lock() && startup_bg_done_.load(std::memory_order_acquire) &&
-            startup_bg_thread_.joinable()) {
-            startup_bg_thread_.join();
+        if (!lock.owns_lock()) {
+            startup_reaped = false;
+        } else if (startup_bg_thread_.joinable()) {
+            if (startup_bg_done_.load(std::memory_order_acquire)) {
+                startup_bg_thread_.join();
+            } else {
+                startup_reaped = false;
+            }
         }
     }
+    run_deferred_ui_transition_if_idle(worker_, startup_reaped);
 }
 
 }  // namespace xs::tv::app_detail

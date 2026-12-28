@@ -17,6 +17,8 @@ class AudioDecoder : public ports::AudioDecoderPort {
 public:
     static constexpr int kSampleRate = 48000;
     static constexpr int kChannels = 2;
+    static constexpr int kMaxPlcSamples = kSampleRate / 10;  // 100 ms max concealment per gap
+    static constexpr int kMaxReorderSamples = kSampleRate;   // 1 s backward reorder window
 
     AudioDecoder();
     ~AudioDecoder();

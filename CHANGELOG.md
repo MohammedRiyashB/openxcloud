@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.8] - 2026-12-28
+
+### Fixed
+
+- Xbox Cloud Gaming catalog playability and auth recovery: added Game Pass Essential/Core/Standard/Premium `userPrograms` codenames `DIA` and `EUROPA` alongside `CALLISTO` so non-Ultimate Game Pass subscribers no longer see every game marked unavailable on cloud gaming; stopped transient HTTP 403s from latching `cloud_unavailable_` for the full session (bounded 300 s cooldown reset on region/bypass change); checked expiry across all cached cloud tokens and pruned expired tokens on transient refresh failure so Remote Play fallback works cleanly; surfaced `owned_and_free` fetch errors when Game Pass returns 0 titles; and clamped device-code polling interval to at least 1 s (PR #106).
+- Samsung Tizen screensaver prevention, EMSS recovery, and Aspect ratio: added Tizen `power` privilege with safe `tizen.power.request`/`release` screen keep-awake and `SDL_DisableScreenSaver()`, cleared `failed_` in `EmssMediaSink::close()`, added thread-safe `AudioDecoder` reset on close and background resume, switched EMSS `video_fed_` accounting to two-phase commit after append success, cleaned up retired tracks on back-to-back `close()`, and wired Aspect ratio Fit/Stretch to video `objectFit` (pending physical Samsung Tizen TV confirmation) (PR #107).
+- Cross-platform parity: prioritized transparent EGL fallback tiers before opaque fallbacks on Android with warning logging, moved `AndroidGamepadPort` attach/disconnect callbacks outside `mutex_`, returned `false` from webOS `Ss4sSink` on drops/errors and mapped `SDL_SCANCODE_AC_BACK` to B, surfaced one-shot region-lock guidance on empty initial Home catalogs, and removed remaining blocking helper joins from Tizen `App::shutdown()` (PR #105).
+
 ## [1.4.7] - 2026-12-28
 
 ### Fixed
@@ -1116,7 +1124,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.7...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.8...HEAD
+[1.4.8]: https://github.com/batjeciftci/openxcloud/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/batjeciftci/openxcloud/compare/v1.4.6...v1.4.7
 [1.4.6]: https://github.com/batjeciftci/openxcloud/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/batjeciftci/openxcloud/compare/v1.4.4...v1.4.5

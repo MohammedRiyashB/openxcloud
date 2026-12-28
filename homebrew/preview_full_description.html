@@ -9,14 +9,14 @@
   <p><img src="https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/tools/preview/icon_large.png" alt="OpenXCloud Preview" width="65" height="65"></p>
   <h1>OpenXCloud Preview</h1>
   <p><strong>Automated test channel.</strong> Preview builds come from the latest app changes on the main branch and install side by side with the stable OpenXCloud app under the separate app id <code>io.github.batjeciftci.openxcloud.preview</code>, with separate tokens and settings. They carry the PREVIEW ribbon and watermark, may be less stable than releases, and never require a new release version.</p>
-  <h2>What is new in 1.4.3</h2>
-  <h3>Added</h3>
-  <ul>
-    <li>Optional bring-your-own Samsung TV TLS 1.2 client certificate support on webOS, Android, Android TV, desktop, and Samsung Tizen native sockets: place <code>samsung_mtls.pem</code> (full certificate chain) and <code>samsung_mtls.key</code> in the app&#x27;s <code>conf/</code> directory to opt in. If the files are missing, incomplete, invalid, or rejected, Samsung BYO mTLS stays off and requests fall back to the existing clean flow.</li>
-  </ul>
+  <h2>What is new in 1.4.4</h2>
   <h3>Fixed</h3>
   <ul>
-    <li>Samsung Tizen TVs now present the TV system client certificate on cloud requests, recover quickly when Samsung&#x27;s restricted cloud endpoints are unavailable instead of stalling, send coherent Samsung TV device info, and explain <code>DeviceTypeNotAllowed</code> and cloud streaming time-limit disconnects clearly.</li>
+    <li>Samsung Tizen 5.5 TVs now start with a 64 MiB initial WebAssembly memory, a 256 MiB growth cap, a 4-worker pthread pool, and one artwork worker instead of 24 boot Workers and 128 MiB memory, targeting entry-level Tizen 5.5 black-screen startup exits (pending physical Samsung TV confirmation) (Refs #90).</li>
+    <li>Samsung Tizen 9.0 cloud launch cancellation and TLS: per-thread POSIX TSD keeps cancellation scopes and CURL handles isolated across Workers under Emscripten fastcomp, and legacy saved Samsung CSE cloud tokens default to system TLS (pending physical Samsung Tizen 9.0 TV hardware confirmation).</li>
+    <li>Samsung Tizen 9.0 WebRTC startup: libdatachannel, libjuice, and usrsctp Emscripten fixes avoid unsupported FIONBIO/SIOCGIFMTU/getifaddrs calls, use Tizen UDP interrupt sockets and default-route source-address discovery, and guard the shared RNG against collapsed thread-local races (pending physical Samsung Tizen 9.0 TV hardware confirmation).</li>
+    <li>Tizen third-party patches now reapply and rebuild automatically when patch files change, and cached Android OpenSSL builds rebuild when the pinned OpenSSL version changes.</li>
+    <li>Android TV SDL2 Java startup hardening (PR #95): cache empty manifest environment metadata, guard USB/Bluetooth HID initialization exceptions, and null-guard haptic InputDevice enumeration.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

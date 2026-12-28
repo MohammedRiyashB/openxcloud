@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-28
+
 ### Fixed
 
 - Samsung Tizen 5.5 TVs now start with a 64 MiB initial WebAssembly memory, a 256 MiB growth
@@ -1063,7 +1065,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.3...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.4.4...HEAD
+[1.4.4]: https://github.com/batjeciftci/openxcloud/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/batjeciftci/openxcloud/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/batjeciftci/openxcloud/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/batjeciftci/openxcloud/compare/v1.4.0...v1.4.1

@@ -260,6 +260,14 @@ bool Auth::cloud_valid_locked(double now_ts) const {
     return true;
 }
 
+void Auth::prune_expired_cloud_locked(double now_ts) {
+    cloud_.erase(std::remove_if(cloud_.begin(), cloud_.end(),
+                                [now_ts](const CloudToken &token) {
+                                    return token.gs_token.empty() || token.expires <= now_ts;
+                                }),
+                 cloud_.end());
+}
+
 bool Auth::cloud_denial_active_locked(double now_ts) const {
     return cloud_unavailable_ && now_ts < cloud_unavailable_until_;
 }
@@ -897,6 +905,7 @@ void Auth::ensure_session() {
                 }
             }
         } else {
+            const double after_ts = current_time();
             cloud_error = fetched.all_denied
                               ? "Xbox Cloud Gaming isn't available in your region. Remote Play is ready."
                               : "Couldn't reach Xbox Cloud Gaming. Check your connection and try again.";
@@ -910,16 +919,12 @@ void Auth::ensure_session() {
                         if (fetched.all_denied) {
                             cloud_.clear();
                             cloud_unavailable_ = true;
-                            cloud_unavailable_until_ = fetch_ts + kCloudDenialCooldownSeconds;
+                            cloud_unavailable_until_ = after_ts + kCloudDenialCooldownSeconds;
                         } else {
                             cloud_unavailable_ = false;
                             cloud_unavailable_until_ = 0;
-                            for (const auto &token : cloud_) {
-                                if (!token.gs_token.empty() && token.expires > fetch_ts) {
-                                    cloud_ok = true;
-                                    break;
-                                }
-                            }
+                            prune_expired_cloud_locked(after_ts);
+                            if (!cloud_.empty()) cloud_ok = true;
                         }
                     }
                 }
@@ -998,6 +1003,7 @@ CloudToken Auth::cloud() {
     const std::string xsts = gssv_xsts_token(user);
     const double fetch_ts = current_time();
     CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
+    const double after_ts = current_time();
     CloudToken fallback;
     bool have_fallback = false;
     {
@@ -1011,12 +1017,12 @@ CloudToken Auth::cloud() {
                     if (fetched.all_denied) {
                         cloud_.clear();
                         cloud_unavailable_ = true;
-                        cloud_unavailable_until_ = fetch_ts + kCloudDenialCooldownSeconds;
+                        cloud_unavailable_until_ = after_ts + kCloudDenialCooldownSeconds;
                     } else {
                         cloud_unavailable_ = false;
                         cloud_unavailable_until_ = 0;
-                        if (!cloud_.empty() && !cloud_.front().gs_token.empty() &&
-                            cloud_.front().expires > fetch_ts) {
+                        prune_expired_cloud_locked(after_ts);
+                        if (!cloud_.empty()) {
                             fallback = cloud_.front();
                             have_fallback = true;
                         }
@@ -1063,6 +1069,7 @@ std::vector<CloudToken> Auth::cloud_tokens() {
     const std::string xsts = gssv_xsts_token(user);
     const double fetch_ts = current_time();
     CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
+    const double after_ts = current_time();
     std::vector<CloudToken> fallback;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1075,14 +1082,12 @@ std::vector<CloudToken> Auth::cloud_tokens() {
                     if (fetched.all_denied) {
                         cloud_.clear();
                         cloud_unavailable_ = true;
-                        cloud_unavailable_until_ = fetch_ts + kCloudDenialCooldownSeconds;
+                        cloud_unavailable_until_ = after_ts + kCloudDenialCooldownSeconds;
                     } else {
                         cloud_unavailable_ = false;
                         cloud_unavailable_until_ = 0;
-                        for (const auto &token : cloud_) {
-                            if (!token.gs_token.empty() && token.expires > fetch_ts)
-                                fallback.push_back(token);
-                        }
+                        prune_expired_cloud_locked(after_ts);
+                        fallback = cloud_;
                     }
                 } else {
                     cloud_ = fetched.tokens;

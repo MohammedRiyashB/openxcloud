@@ -141,6 +141,7 @@ private:
     std::string gssv_xsts_token(const std::string &xbl_user_token);
     double current_time() const;
     bool cloud_valid_locked(double now_ts) const;
+    void prune_expired_cloud_locked(double now_ts);
     bool cloud_denial_active_locked(double now_ts) const;
     bool xhome_valid_locked() const;
     static bool login_offering(const std::string &offering, const std::string &xsts_token,

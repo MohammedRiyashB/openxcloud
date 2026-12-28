@@ -1792,6 +1792,162 @@ static void test_device_code_interval_zero_clamped_to_one_second() {
     CHECK(elapsed_ms >= 900);
 }
 
+static void test_all_expired_cloud_falls_back_to_remote_play_on_transient_error() {
+    double fake_now = 1700000000.0;
+    auto clock = [&] { return fake_now; };
+    fake::StoragePort storage;
+    storage.files["tokens.json"] =
+        R"({"msa":{"refresh_token":"ref-init"},"cloud":{"tokens":[)"
+        R"({"offering":"xgpuweb","gsToken":"primary-expired","baseUri":"https://weu.example","region":"weu","expires":1699999990},)"
+        R"({"offering":"xgpuwebf2p","gsToken":"secondary-expired","baseUri":"https://weu.example","region":"weu","expires":1699999995})"
+        R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
+
+    Auth auth(storage, "tokens.json", clock);
+    g_http = FakeHttp{};
+    g_http.cloud_login_override_status = 500;
+    g_http.cloud_login_override_body = "upstream error";
+
+    XboxAuthClient client(auth);
+    auto session = client.restore_session();
+    CHECK(session.ok());
+    CHECK_EQ(session->token.value, std::string("xhome-valid"));
+    CHECK(!auth.cloud_available());
+    CHECK(!auth.cloud_region_unavailable());
+    // Must not re-run cloud login a second time via restore_session() -> cloud().
+    CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+    const json saved = json::parse(storage.files["tokens.json"], nullptr, false);
+    CHECK(saved.is_object());
+    if (saved.is_object()) {
+        CHECK(saved["cloud"]["tokens"].is_array());
+        CHECK_EQ(saved["cloud"]["tokens"].size(), size_t{0});
+    }
+}
+
+static void test_prune_expired_cloud_entries_preserves_valid_tokens() {
+    // Subcase A: expired primary + valid secondary -> prune primary, promote secondary.
+    {
+        double fake_now = 1700000000.0;
+        auto clock = [&] { return fake_now; };
+        fake::StoragePort storage;
+        storage.files["tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-init"},"cloud":{"tokens":[)"
+            R"({"offering":"xgpuweb","gsToken":"primary-expired","baseUri":"https://weu.example","region":"weu","expires":1699999990},)"
+            R"({"offering":"xgpuwebf2p","gsToken":"secondary-valid","baseUri":"https://weu.example","region":"weu","expires":1700003600})"
+            R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
+
+        Auth auth(storage, "tokens.json", clock);
+        g_http = FakeHttp{};
+        g_http.cloud_login_override_status = 500;
+        g_http.cloud_login_override_body = "upstream error";
+
+        const CloudToken c = auth.cloud();
+        CHECK(!g_http.cloud_login_calls.empty());
+        CHECK_EQ(c.gs_token, std::string("secondary-valid"));
+        CHECK(auth.cloud_available());
+        const auto tokens = auth.cloud_tokens();
+        CHECK_EQ(tokens.size(), size_t{1});
+        CHECK_EQ(tokens[0].gs_token, std::string("secondary-valid"));
+    }
+
+    // Subcase B: valid primary + actually-expired secondary -> prune secondary, keep primary.
+    {
+        double fake_now = 1700000000.0;
+        auto clock = [&] { return fake_now; };
+        fake::StoragePort storage;
+        storage.files["tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-init"},"cloud":{"tokens":[)"
+            R"({"offering":"xgpuweb","gsToken":"primary-valid","baseUri":"https://weu.example","region":"weu","expires":1700003600},)"
+            R"({"offering":"xgpuwebf2p","gsToken":"secondary-expired","baseUri":"https://weu.example","region":"weu","expires":1699999990})"
+            R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
+
+        Auth auth(storage, "tokens.json", clock);
+        g_http = FakeHttp{};
+        g_http.cloud_login_override_status = 500;
+        g_http.cloud_login_override_body = "upstream error";
+
+        const auto tokens = auth.cloud_tokens();
+        CHECK(!g_http.cloud_login_calls.empty());
+        CHECK_EQ(tokens.size(), size_t{1});
+        CHECK_EQ(tokens[0].gs_token, std::string("primary-valid"));
+        CHECK(auth.cloud_available());
+    }
+
+    // Subcase C: token expiring mid-request is pruned using post-HTTP clock.
+    {
+        double fake_now = 1700000000.0;
+        auto clock = [&] { return fake_now; };
+        fake::StoragePort storage;
+        storage.files["tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-init"},"cloud":{"tokens":[)"
+            R"({"offering":"xgpuweb","gsToken":"primary-mid-expiry","baseUri":"https://weu.example","region":"weu","expires":1700000050})"
+            R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
+
+        Auth auth(storage, "tokens.json", clock);
+        g_http = FakeHttp{};
+        g_http.cloud_login_override_status = 500;
+        g_http.cloud_login_override_body = "upstream error";
+        g_http.on_request = [&](const std::string &url) {
+            if (url == "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user")
+                fake_now = 1700000100.0;
+        };
+
+        bool threw_failed = false;
+        try {
+            (void)auth.cloud();
+        } catch (const Auth::AuthError &e) {
+            threw_failed = (e.code == "cloud_failed");
+        }
+        g_http.on_request = nullptr;
+        CHECK(threw_failed);
+        CHECK(!auth.cloud_available());
+    }
+}
+
+static void test_cooldown_resets_on_region_and_bypass_changes() {
+    double fake_now = 1700000000.0;
+    auto clock = [&] { return fake_now; };
+    g_http = FakeHttp{};
+    g_http.cloud_login_override_status = 403;
+    g_http.cloud_login_override_body = R"({"code":"InvalidCountry"})";
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json", clock);
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK(auth.cloud_region_unavailable());
+
+    // set_region_bypass() resets cooldown and allows immediate retry.
+    g_http.cloud_login_override_status = 0;
+    g_http.cloud_login_override_body.clear();
+    g_http.cloud_login_calls.clear();
+    auth.set_region_bypass("us");
+    CHECK(!auth.cloud_region_unavailable());
+    auth.ensure_session();
+    CHECK(!g_http.cloud_login_calls.empty());
+    CHECK(auth.cloud_available());
+
+    // Trigger denial again, then verify set_preferred_region() resets cooldown immediately.
+    g_http.cloud_login_override_status = 403;
+    g_http.cloud_login_override_body = R"({"code":"InvalidCountry"})";
+    auth.set_preferred_region("weu");
+    bool threw_region = false;
+    try {
+        (void)auth.cloud();
+    } catch (const Auth::AuthError &e) {
+        threw_region = (e.code == "cloud_region_unavailable");
+    }
+    CHECK(threw_region);
+    CHECK(auth.cloud_region_unavailable());
+
+    g_http.cloud_login_override_status = 0;
+    g_http.cloud_login_override_body.clear();
+    g_http.cloud_login_calls.clear();
+    auth.set_preferred_region("eus");
+    CHECK(!auth.cloud_region_unavailable());
+    auth.ensure_session();
+    CHECK(!g_http.cloud_login_calls.empty());
+    CHECK(auth.cloud_available());
+}
+
 int main() {
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
@@ -1818,6 +1974,9 @@ int main() {
     test_sign_out_during_http_refresh_is_not_overwritten();
     test_ambiguous_403_does_not_latch_and_denial_retries_after_cooldown();
     test_secondary_cloud_token_expiry_and_cache_preservation();
+    test_all_expired_cloud_falls_back_to_remote_play_on_transient_error();
+    test_prune_expired_cloud_entries_preserves_valid_tokens();
+    test_cooldown_resets_on_region_and_bypass_changes();
     test_device_code_interval_zero_clamped_to_one_second();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

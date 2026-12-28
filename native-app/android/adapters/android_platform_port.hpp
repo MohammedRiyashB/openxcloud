@@ -21,6 +21,7 @@ public:
     std::string system_locale() const override;
     int tz_offset_minutes() const override;
     LinkHint link_hint() const override;
+    std::string device_model() const override;
 
     const AndroidDeviceInfo &device_info() const { return device_info_; }
     const std::string &release() const { return release_; }

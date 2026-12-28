@@ -433,6 +433,12 @@ void App::dispatch_pointer(int hit_id) {
         }
         case Screen::Settings: {
             std::unique_lock<std::mutex> lock(m_);
+            if (diagnostics_dialog_) {
+                if (hit_id == kDialogConfirm || hit_id == kDialogCancel) {
+                    close_diagnostics_dialog_locked();
+                }
+                return;
+            }
             if (update_dialog_ != screens::update_dialog::kNone) {
                 if (hit_id == kDialogConfirm) {
                     update_dialog_focus_ = 0;

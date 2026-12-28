@@ -154,6 +154,9 @@ struct Settings : SettingsState {
         out.push_back({"Text size", kTextScales[std::clamp(text_scale, 0, kTextScaleCount - 1)],
                        "Increases UI text size for easier reading from the couch.",
                        false, ui::Icon::Display, screens::kGroupAccount, std::clamp(text_scale, 0, kTextScaleCount - 1), kTextScaleCount});
+        out.push_back({"Diagnostics", "Open",
+                       "Show sanitized device, version and last error details for troubleshooting. No personal or account data is included.",
+                       true, ui::Icon::Info, screens::kGroupAccount, -1, 0});
         out.push_back({"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset, screens::kGroupAccount, -1, 0});
         out.push_back({"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut, screens::kGroupAccount, -1, 0});
         return out;

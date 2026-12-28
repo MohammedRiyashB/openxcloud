@@ -37,18 +37,47 @@ import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class OpenXCloudActivity extends SDLActivity {
     private static final String TAG = "OpenXCloud";
     private static final String ASSET_STAMP_FILE = ".assets_stamp";
+    private static final String LAST_CRASH_FILE = "last_crash.txt";
+    private static final int MAX_CRASH_FILE_BYTES = 2048;
+    private static final int MAX_CRASH_FRAMES = 5;
+
+    private static final Pattern PAT_URL_QUERY =
+            Pattern.compile("(https?://[^\\s\"'<>\\)\\]}?]+)\\?[^\\s\"'<>\\)\\]}]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_BARE_QUERY =
+            Pattern.compile("\\?[A-Za-z0-9_.-]+=[^\\s\"'<>\\)\\]}]+");
+    private static final Pattern PAT_AUTH_HEADER =
+            Pattern.compile("\\b(Bearer|Basic)\\s+[^\\s\"',;&\\)\\]}]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_JWT = Pattern.compile("\\beyJ[A-Za-z0-9._=-]{8,}");
+    private static final Pattern PAT_EMAIL =
+            Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final Pattern PAT_MAC =
+            Pattern.compile("\\b(?:[0-9A-Fa-f]{2}[:\\-]){5}[0-9A-Fa-f]{2}\\b");
+    private static final Pattern PAT_IPV4 = Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
+    private static final Pattern PAT_IPV6 = Pattern.compile(
+            "\\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%[A-Za-z0-9_-]+)?\\b" +
+            "|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f:.]{0,20}(?:%[A-Za-z0-9_-]+)?" +
+            "|::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5}(?:%[A-Za-z0-9_-]+)?");
+    private static final Pattern PAT_LONG_TOKEN = Pattern.compile("[A-Za-z0-9._~+/=-]{32,}");
+    private static final Pattern PAT_DOTTED_IDENT =
+            Pattern.compile("^[A-Za-z][A-Za-z0-9_$]*(?:\\.[A-Za-z][A-Za-z0-9_$]*)+$");
+    private static final Pattern PAT_CTRL = Pattern.compile("[\\x00-\\x1F\\x7F]+");
+    private static final Pattern PAT_WS = Pattern.compile("\\s+");
 
     private static volatile OpenXCloudActivity sInstance = null;
+    private static volatile boolean sCrashHandlerInstalled = false;
 
     private SurfaceView mVideoSurface = null;
     private View.OnLayoutChangeListener mLayoutChangeListener = null;
@@ -60,6 +89,7 @@ public class OpenXCloudActivity extends SDLActivity {
     private volatile boolean mDebugDiagnosticsRequested = false;
     private volatile boolean mShowingStartupFailure = false;
     private AlertDialog mStartupFailureDialog = null;
+    private AlertDialog mPreviousCrashDialog = null;
 
     private static native void nativeSetVideoSurface(Surface surface);
 
@@ -86,6 +116,7 @@ public class OpenXCloudActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
+        installCrashHandler(getApplicationContext());
         updateDebugFlagFromIntent(getIntent());
         if (isTv()) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -96,6 +127,7 @@ public class OpenXCloudActivity extends SDLActivity {
         if (mBrokenLibraries || mLayout == null) {
             return;
         }
+        showPreviousCrashIfPresent();
 
         // OLED handhelds and TVs may ignore the window flag alone; also set it on the views.
         applyKeepScreenOn();
@@ -227,6 +259,13 @@ public class OpenXCloudActivity extends SDLActivity {
             } catch (Exception ignored) {
             }
             mStartupFailureDialog = null;
+        }
+        if (mPreviousCrashDialog != null) {
+            try {
+                mPreviousCrashDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            mPreviousCrashDialog = null;
         }
         if (mLayout != null && mLayoutChangeListener != null) {
             mLayout.removeOnLayoutChangeListener(mLayoutChangeListener);
@@ -437,6 +476,231 @@ public class OpenXCloudActivity extends SDLActivity {
         return Build.VERSION.SDK_INT;
     }
 
+    public static String getDeviceModel() {
+        String manufacturer = (Build.MANUFACTURER != null) ? Build.MANUFACTURER.trim() : "";
+        String model = (Build.MODEL != null) ? Build.MODEL.trim() : "";
+        String combined;
+        if (model.isEmpty()) {
+            combined = manufacturer;
+        } else if (manufacturer.isEmpty() ||
+                model.toLowerCase(Locale.US).startsWith(manufacturer.toLowerCase(Locale.US))) {
+            combined = model;
+        } else {
+            combined = manufacturer + " " + model;
+        }
+        return sanitizeDiagnosticText(combined, 48);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String getPrimaryAbi() {
+        String abi = "";
+        if (Build.VERSION.SDK_INT >= 21 && Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) {
+            abi = Build.SUPPORTED_ABIS[0];
+        } else if (Build.CPU_ABI != null) {
+            abi = Build.CPU_ABI;
+        }
+        String clean = sanitizeDiagnosticText(abi, 24);
+        return clean.isEmpty() ? "unknown" : clean;
+    }
+
+    private static String sanitizeDiagnosticText(String raw, int maxLen) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = PAT_CTRL.matcher(raw).replaceAll(" ");
+        s = PAT_WS.matcher(s).replaceAll(" ").trim();
+        s = PAT_URL_QUERY.matcher(s).replaceAll("$1?[redacted]");
+        s = PAT_BARE_QUERY.matcher(s).replaceAll("?[redacted]");
+        s = PAT_AUTH_HEADER.matcher(s).replaceAll("$1 [redacted]");
+        s = PAT_JWT.matcher(s).replaceAll("[redacted-jwt]");
+        s = PAT_EMAIL.matcher(s).replaceAll("[redacted-email]");
+        s = PAT_MAC.matcher(s).replaceAll("[redacted-mac]");
+        Matcher m4 = PAT_IPV4.matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (m4.find()) {
+            String ip = m4.group();
+            String[] parts = ip.split("\\.");
+            boolean valid = parts.length == 4;
+            for (int i = 0; valid && i < 4; i++) {
+                try {
+                    int n = Integer.parseInt(parts[i]);
+                    if (n < 0 || n > 255) valid = false;
+                } catch (NumberFormatException e) {
+                    valid = false;
+                }
+            }
+            m4.appendReplacement(sb, valid ? "[redacted-ip]" : Matcher.quoteReplacement(ip));
+        }
+        m4.appendTail(sb);
+        s = sb.toString();
+        s = PAT_IPV6.matcher(s).replaceAll("[redacted-ip]");
+        Matcher mt = PAT_LONG_TOKEN.matcher(s);
+        StringBuffer sbt = new StringBuffer();
+        while (mt.find()) {
+            String tok = mt.group();
+            boolean keep = PAT_DOTTED_IDENT.matcher(tok).matches();
+            mt.appendReplacement(sbt, keep ? Matcher.quoteReplacement(tok) : "[redacted-token]");
+        }
+        mt.appendTail(sbt);
+        s = sbt.toString();
+        if (s.length() > maxLen) {
+            s = (maxLen >= 3) ? (s.substring(0, maxLen - 3).trim() + "...") : s.substring(0, maxLen);
+        }
+        return s;
+    }
+
+    private static String buildDiagnosticHeader() {
+        String channel = BuildConfig.DEBUG ? "debug" : "release";
+        String version = sanitizeDiagnosticText(BuildConfig.VERSION_NAME, 32);
+        if (version.isEmpty()) version = "unknown";
+        String release = sanitizeDiagnosticText(Build.VERSION.RELEASE, 24);
+        String model = getDeviceModel();
+        StringBuilder sb = new StringBuilder();
+        sb.append("App: ").append(version).append(" (").append(channel).append(")\n");
+        sb.append("API: ").append(Build.VERSION.SDK_INT);
+        if (!release.isEmpty()) {
+            sb.append(" (Android ").append(release).append(")");
+        }
+        sb.append("\n");
+        sb.append("ABI: ").append(getPrimaryAbi()).append("\n");
+        if (!model.isEmpty()) {
+            sb.append("Model: ").append(model).append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static void installCrashHandler(final Context appContext) {
+        if (appContext == null) return;
+        synchronized (OpenXCloudActivity.class) {
+            if (sCrashHandlerInstalled) return;
+            sCrashHandlerInstalled = true;
+            final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+                @Override
+                public void uncaughtException(Thread thread, Throwable throwable) {
+                    try {
+                        writeCrashReport(appContext.getFilesDir(), throwable);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (previous != null) {
+                            previous.uncaughtException(thread, throwable);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    private static void writeCrashReport(File filesDir, Throwable throwable) {
+        if (filesDir == null || throwable == null) return;
+        StringBuilder sb = new StringBuilder(512);
+        sb.append(buildDiagnosticHeader());
+        String cls = sanitizeDiagnosticText(throwable.getClass().getName(), 96);
+        sb.append("Exception: ").append(cls.isEmpty() ? "Throwable" : cls).append("\n");
+        StackTraceElement[] frames = throwable.getStackTrace();
+        if (frames != null) {
+            int count = Math.min(frames.length, MAX_CRASH_FRAMES);
+            for (int i = 0; i < count; i++) {
+                StackTraceElement f = frames[i];
+                if (f == null) continue;
+                String frame = f.getClassName() + "." + f.getMethodName() +
+                        "(" + (f.getFileName() != null ? f.getFileName() : "?") + ":" + f.getLineNumber() + ")";
+                sb.append("  ").append(sanitizeDiagnosticText(frame, 140)).append("\n");
+            }
+        }
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_CRASH_FILE_BYTES) {
+            byte[] trimmed = new byte[MAX_CRASH_FILE_BYTES];
+            System.arraycopy(bytes, 0, trimmed, 0, MAX_CRASH_FILE_BYTES);
+            bytes = trimmed;
+        }
+        File dst = new File(filesDir, LAST_CRASH_FILE);
+        File tmp = new File(filesDir, LAST_CRASH_FILE + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(bytes);
+            out.getFD().sync();
+        } catch (IOException e) {
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(dst)) {
+            dst.delete();
+            if (!tmp.renameTo(dst)) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private void showPreviousCrashIfPresent() {
+        if (mDebugDiagnosticsRequested || isFinishing() || isDestroyed()) return;
+        File filesDir = getFilesDir();
+        if (filesDir == null) return;
+        final File crashFile = new File(filesDir, LAST_CRASH_FILE);
+        if (!crashFile.isFile()) return;
+        String text = readBoundedFile(crashFile, MAX_CRASH_FILE_BYTES).trim();
+        if (text.isEmpty()) {
+            crashFile.delete();
+            return;
+        }
+        StringBuilder clean = new StringBuilder();
+        String[] lines = text.split("\\r?\\n");
+        int shown = 0;
+        for (int i = 0; i < lines.length && shown < 12; i++) {
+            String line = sanitizeDiagnosticText(lines[i], 140);
+            if (!line.isEmpty()) {
+                if (clean.length() > 0) clean.append("\n");
+                clean.append(line);
+                shown++;
+            }
+        }
+        final String message = clean.toString() + "\n\nNo personal or account data is shown.";
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    AlertDialog dialog = new AlertDialog.Builder(OpenXCloudActivity.this)
+                            .setTitle("Previous crash diagnostics")
+                            .setMessage(message)
+                            .setCancelable(true)
+                            .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int which) {
+                                    d.dismiss();
+                                }
+                            })
+                            .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                                @Override
+                                public void onDismiss(DialogInterface d) {
+                                    mPreviousCrashDialog = null;
+                                    crashFile.delete();
+                                }
+                            })
+                            .create();
+                    mPreviousCrashDialog = dialog;
+                    dialog.show();
+                } catch (Exception e) {
+                    Log.w(TAG, "Unable to show previous crash dialog: " + e.getMessage());
+                    mPreviousCrashDialog = null;
+                    crashFile.delete();
+                }
+            }
+        });
+    }
+
+    private static String readBoundedFile(File file, int maxBytes) {
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[maxBytes];
+            int total = 0;
+            while (total < maxBytes) {
+                int n = in.read(buf, total, maxBytes - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            return new String(buf, 0, total, StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
     public static boolean isDebugBuild() {
         return BuildConfig.DEBUG;
     }
@@ -495,9 +759,12 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     public static void reportStartupFailure(final String reason) {
-        final String summary = (reason != null && !reason.trim().isEmpty())
-                ? reason.trim()
+        final String cleanReason = sanitizeDiagnosticText(reason, 240);
+        final String summary = !cleanReason.isEmpty()
+                ? cleanReason
                 : "Startup initialization failed.";
+        final String message = buildDiagnosticHeader() + "Error: " + summary +
+                "\n\nNo personal or account data is shown.";
         Log.e(TAG, "Fatal startup failure: " + summary);
         final OpenXCloudActivity act = sInstance;
         if (act == null || act.mDebugDiagnosticsRequested || act.isFinishing() || act.isDestroyed()) {
@@ -513,8 +780,8 @@ public class OpenXCloudActivity extends SDLActivity {
                 }
                 try {
                     AlertDialog dialog = new AlertDialog.Builder(act)
-                            .setTitle("OpenXCloud")
-                            .setMessage("OpenXCloud could not start:\n\n" + summary)
+                            .setTitle("OpenXCloud could not start")
+                            .setMessage(message)
                             .setCancelable(true)
                             .setPositiveButton("OK", new DialogInterface.OnClickListener() {
                                 @Override

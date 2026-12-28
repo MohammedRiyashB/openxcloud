@@ -20,6 +20,7 @@
 #include "core/application/connected_controllers.hpp"
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/controller_input.hpp"
+#include "core/application/diagnostic_card.hpp"
 #include "core/application/frame_policy.hpp"
 #include "core/application/guide_chord.hpp"
 #include "core/application/stream_menu.hpp"
@@ -2995,7 +2996,116 @@ static void test_tizen_ui_worker_deferral() {
     }
 }
 
+static void test_diagnostic_card() {
+    using application::DiagnosticCardInput;
+    using application::format_diagnostic_card;
+    using application::sanitize_diagnostic_text;
+
+    // 1. Bearer, Basic and JWT tokens are redacted.
+    const std::string jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_abc123";
+    const std::string auth_err =
+        sanitize_diagnostic_text("HTTP 401 Authorization: Bearer supersecret99 token=" + jwt);
+    CHECK(auth_err.find("supersecret99") == std::string::npos);
+    CHECK(auth_err.find("eyJhbGciOiJIUzI1NiJ9") == std::string::npos);
+    CHECK(auth_err.find("[redacted]") != std::string::npos);
+
+    const std::string bare_jwt = sanitize_diagnostic_text("auth failed: " + jwt);
+    CHECK(bare_jwt.find("eyJhbGciOiJIUzI1NiJ9") == std::string::npos);
+    CHECK(bare_jwt.find("[redacted-jwt]") != std::string::npos);
+
+    const std::string basic_err = sanitize_diagnostic_text("Basic dXNlcjpwYXNz");
+    CHECK(basic_err.find("dXNlcjpwYXNz") == std::string::npos);
+
+    // 2. Email addresses, IPv4, IPv6 (compressed, full, mapped, zone) and MAC addresses.
+    const std::string pii = sanitize_diagnostic_text(
+        "user player.one@example.com ipv4=192.168.1.42 ipv6=2001:db8::1 "
+        "ll=fe80::1ff:fe23:4567:890a%eth0 mapped=::ffff:192.0.2.1 "
+        "mac1=AA:BB:CC:DD:EE:FF mac2=aa-bb-cc-dd-ee-ff");
+    CHECK(pii.find("player.one@example.com") == std::string::npos);
+    CHECK(pii.find("192.168.1.42") == std::string::npos);
+    CHECK(pii.find("2001:db8::1") == std::string::npos);
+    CHECK(pii.find("fe80::1ff:fe23:4567:890a") == std::string::npos);
+    CHECK(pii.find("192.0.2.1") == std::string::npos);
+    CHECK(pii.find("AA:BB:CC:DD:EE:FF") == std::string::npos);
+    CHECK(pii.find("aa-bb-cc-dd-ee-ff") == std::string::npos);
+    CHECK(pii.find("[redacted-email]") != std::string::npos);
+    CHECK(pii.find("[redacted-ip]") != std::string::npos);
+    CHECK(pii.find("[redacted-mac]") != std::string::npos);
+
+    // 3. URL query strings (full URL and bare path) and sensitive keys.
+    const std::string url = sanitize_diagnostic_text(
+        "GET https://example.invalid/auth?access_token=abc&sig=xyz failed /join?code=1234 xuid=2533274790395904");
+    CHECK(url.find("access_token=abc") == std::string::npos);
+    CHECK(url.find("sig=xyz") == std::string::npos);
+    CHECK(url.find("code=1234") == std::string::npos);
+    CHECK(url.find("2533274790395904") == std::string::npos);
+    CHECK(url.find("https://example.invalid/auth?[redacted]") != std::string::npos);
+    CHECK(url.find("/join?[redacted]") != std::string::npos);
+
+    // 4. Control characters are stripped/collapsed and length is strictly bounded.
+    const std::string ctrl = sanitize_diagnostic_text(std::string("line1\r\n\x01\x07line2\t\x7f" "line3"));
+    CHECK(ctrl.find('\n') == std::string::npos);
+    CHECK(ctrl.find('\r') == std::string::npos);
+    CHECK(ctrl.find('\x01') == std::string::npos);
+    CHECK(ctrl.find('\x7f') == std::string::npos);
+    CHECK(ctrl.find("line1") != std::string::npos);
+    CHECK(ctrl.find("line2") != std::string::npos);
+
+    const std::string long_in(400, 'a');
+    const std::string trunc = sanitize_diagnostic_text(long_in, 80);
+    CHECK(trunc.size() <= 80u);
+    CHECK(trunc.find("aaa") == std::string::npos);  // 400 'a's redacted as token
+
+    const std::string long_words = "word word word word word word word word word word word word";
+    const std::string trunc_words = sanitize_diagnostic_text(long_words, 24);
+    CHECK(trunc_words.size() <= 24u);
+    CHECK(trunc_words.size() >= 3u && trunc_words.substr(trunc_words.size() - 3) == "...");
+
+    // 5. Formatted card includes expected diagnostic metadata, stays <= 12 lines, and leaks zero PII.
+    DiagnosticCardInput in;
+    in.app_version = "1.4.7";
+    in.channel = "release";
+    in.platform_label = "Android API 34";
+    in.abi = "arm64-v8a";
+    in.device_model = "Pixel Test";
+    in.renderer = "opengles2";
+    in.audio_info = "AAudio";
+    in.decoder = "H.264 modern";
+    in.region = "weu";
+    in.region_bypass = "off";
+    in.audio_buffer_ms = 40;
+    in.stage = "stream";
+    in.error_summary =
+        "Decoder failed for user@example.com from 10.0.0.5 mac 11:22:33:44:55:66\n" + jwt +
+        " https://example.invalid/s?tok=secret";
+
+    const std::string card = format_diagnostic_card(in);
+    size_t line_count = 1;
+    for (char c : card) {
+        if (c == '\n') ++line_count;
+    }
+    CHECK(line_count <= 12u);
+    CHECK(card.find("1.4.7") != std::string::npos);
+    CHECK(card.find("release") != std::string::npos);
+    CHECK(card.find("Android API 34") != std::string::npos);
+    CHECK(card.find("arm64-v8a") != std::string::npos);
+    CHECK(card.find("Pixel Test") != std::string::npos);
+    CHECK(card.find("opengles2") != std::string::npos);
+    CHECK(card.find("AAudio") != std::string::npos);
+    CHECK(card.find("40 ms") != std::string::npos);
+    CHECK(card.find("H.264 modern") != std::string::npos);
+    CHECK(card.find("weu") != std::string::npos);
+    CHECK(card.find("stream") != std::string::npos);
+    CHECK(card.find("Decoder failed") != std::string::npos);
+    CHECK(card.find("user@example.com") == std::string::npos);
+    CHECK(card.find("10.0.0.5") == std::string::npos);
+    CHECK(card.find("11:22:33:44:55:66") == std::string::npos);
+    CHECK(card.find("eyJhbGciOiJIUzI1NiJ9") == std::string::npos);
+    CHECK(card.find("tok=secret") == std::string::npos);
+}
+
 int main() {
+    test_diagnostic_card();
     test_effective_recovery_rtt();
     test_tizen_ui_worker_deferral();
     test_two_button_dialog_focus();

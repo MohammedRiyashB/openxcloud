@@ -915,7 +915,8 @@ bool App::modal_owns_input_locked() const {
         screen_ == Screen::GameDetail)
         return shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
     if (screen_ == Screen::Settings)
-        return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone;
+        return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
+               diagnostics_dialog_;
     if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
     if (screen_ == Screen::Streaming) return stream_confirm_ != 0 || stream_pad_lost_overlay_.load(std::memory_order_acquire);
     return false;

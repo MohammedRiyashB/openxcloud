@@ -108,6 +108,7 @@ public:
     virtual int tz_offset_minutes() const { return 0; }
     virtual LinkHint link_hint() const { return LinkHint::Unknown; }
     virtual int receive_buffer_kib() const { return 0; }
+    virtual std::string device_model() const { return {}; }
 };
 
 class GamepadBackendPort {

@@ -226,7 +226,8 @@ void App::draw(App::Screen screen, double t) {
                              shell_.confirm != screens::kConfirmNone;
     bool pip_modal = pip_active &&
                      ((screen == Screen::Settings &&
-                       (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone)) ||
+                       (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
+                        diagnostics_dialog_)) ||
                       (screen == Screen::Pair && pair_state_.confirm_unpair) ||
                       ((screen == Screen::Home || screen == Screen::Library ||
                         screen == Screen::Consoles) && shell_modal));
@@ -411,6 +412,8 @@ void App::draw(App::Screen screen, double t) {
             sv.update_latest_version = update_latest_version_;
             sv.update_dialog_url = update_dialog_url_;
             sv.supports_store_update = platform_.capabilities().supports_store_update;
+            sv.diagnostics_dialog = diagnostics_dialog_;
+            sv.diagnostics_text = diagnostics_card_text_;
             sv.toast_height = toast_height;
             screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t, &motion_);
             motion_.had_active = motion_.active(t);

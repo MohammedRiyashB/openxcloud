@@ -476,7 +476,15 @@ ports::DiagnosticState App::build_diagnostics_state() {
             }
         }
     } else if (screen_ == Screen::Settings) {
-        if (update_dialog_ != screens::update_dialog::kNone) {
+        if (diagnostics_dialog_) {
+            st.modal = "diagnostics";
+            const std::string close_label = i18n::tr("Close");
+            add_action("dialog:confirm", close_label, "dialog", true, true);
+            st.focus.kind = "dialog";
+            st.focus.id = "dialog:confirm";
+            st.focus.label = close_label;
+            st.focus.path = st.screen + "/dialog/dialog:confirm";
+        } else if (update_dialog_ != screens::update_dialog::kNone) {
             st.modal = update_dialog_modal_name(update_dialog_);
             const bool two = screens::update_dialog::two_buttons(update_dialog_);
             const int focus = two ? (update_dialog_focus_ == 1 ? 1 : 0) : 0;

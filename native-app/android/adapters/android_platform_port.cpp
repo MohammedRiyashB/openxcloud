@@ -49,4 +49,6 @@ LinkHint AndroidPlatformPort::link_hint() const {
     }
 }
 
+std::string AndroidPlatformPort::device_model() const { return jni::get_device_model(); }
+
 }  // namespace xs::android

@@ -72,6 +72,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Check for updates") return "check_for_updates";
     if (label == "High contrast") return "high_contrast";
     if (label == "Text size") return "text_size";
+    if (label == "Diagnostics") return "diagnostics";
     if (label == "Restore defaults") return "restore_defaults";
     if (label == "Sign out") return "sign_out";
     std::string out;

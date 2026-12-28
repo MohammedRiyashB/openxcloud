@@ -23,9 +23,10 @@ using namespace ui::tok;
 void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t) {
     const int W = ui.width(), H = ui.height();
     const bool has_qr = !spec.qr_url.empty();
-    const int w = kDialogW;  // 780
-    const int h = has_qr ? 640 : 480;
-    const int x = (W - w) / 2;  // 570
+    const bool has_lines = !spec.body_lines.empty();
+    const int w = has_lines ? 920 : kDialogW;  // wider card keeps diagnostics lines photo-readable
+    const int h = has_lines ? 660 : (has_qr ? 640 : 480);
+    const int x = (W - w) / 2;
     const int y = (H - h) / 2;
 
     ui.fill(0, 0, W, H, kScrim);
@@ -72,15 +73,43 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
             if (short_url.rfind(pfx, 0) == 0) short_url.erase(0, std::strlen(pfx));
         fit_text_raw(ui, short_url, qr_x + qr_sz / 2, qr_y + qr_sz + 12, kTypeCaption, 12, qr_sz + 32,
                      muted_color(ui), Weight::Regular, Align::Center);
+    } else if (has_lines) {
+        const int box_x = x + 48;
+        const int box_y = y + 108;
+        const int box_w = w - 96;
+        const int line_count = static_cast<int>(std::min<size_t>(spec.body_lines.size(), 12));
+        const int note_space = spec.footer_note.empty() ? 0 : 38;
+        const int box_h = h - 108 - 114 - note_space;
+        ui.rounded(box_x, box_y, box_w, box_h, kRadiusCard, Color{10, 12, 16, 235});
+        ui.rounded_outline(box_x, box_y, box_w, box_h, kRadiusCard, 1, kHairline);
+        const int pad_x = 24;
+        const int pad_y = 20;
+        const int usable_h = std::max(1, box_h - 2 * pad_y);
+        const int row_step = std::min(40, usable_h / std::max(1, line_count));
+        const int start_y = box_y + pad_y + std::max(0, (usable_h - row_step * line_count) / 2);
+        for (int i = 0; i < line_count; ++i) {
+            const int ly = start_y + i * row_step;
+            const std::string &line = spec.body_lines[static_cast<size_t>(i)];
+            const Color line_col = line.rfind("Error:", 0) == 0 && line != "Error: none"
+                                       ? kWarning
+                                       : kText;
+            fit_text_raw(ui, line, box_x + pad_x,
+                         vcenter(ui, ly, row_step, kTypeBody, Weight::Regular),
+                         kTypeBody, 16, box_w - 2 * pad_x, line_col, Weight::Regular);
+        }
+        if (!spec.footer_note.empty()) {
+            fit_text_raw(ui, spec.footer_note, box_x, box_y + box_h + 10, kTypeCaption, 14, box_w,
+                         muted_color(ui), Weight::Regular);
+        }
     } else if (!spec.body.empty()) {
         draw_wrapped(ui, spec.body, x + 48, y + 118, kTypeTitle, w - 96, 6, muted_color(ui),
                      Weight::Regular, Align::Left, 4);
     }
 
     // Stacked bottom-docked 683x63 r=12 XDS CTAs
-    const int bw = kDialogButtonW;  // 683
+    const int bw = has_lines ? (w - 96) : kDialogButtonW;
     const int bh = kDialogButtonH;  // 63
-    const int bx = x + 48;          // 618
+    const int bx = x + 48;
     const bool two = !spec.secondary.empty();
     const int by1 = two ? (y + h - 166) : (y + h - 98);
     const int by2 = y + h - 87;

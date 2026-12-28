@@ -102,6 +102,8 @@ struct FakeHttp {
     std::string samsung_cse_probe_error = "Failed to fetch";
     bool cloud_login_samsung_transport_failure = false;
     std::string samsung_login_extra_region;
+    // Replaces the cloud login offeringSettings.regions array when non-empty.
+    std::string cloud_regions_override;
     // Optional hook invoked during handle() to simulate blocking network I/O on a worker thread.
     std::function<void(const std::string &url)> on_request;
 
@@ -180,6 +182,7 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                                base_uri + R"(","isDefault":false},{"name":"weu","baseUri":")" +
                                base_uri + R"(","isDefault":true}])";
             }
+            if (!cloud_regions_override.empty()) regions_json = cloud_regions_override;
             return ok(R"({"gsToken":"cloud-gs","durationInSeconds":)" + cloud_duration +
                       R"(,"offeringSettings":{"regions":)" + regions_json + "}}");
         }
@@ -1033,6 +1036,36 @@ static void test_auth_reload_switches_scoped_accounts() {
     CHECK_EQ(auth.selected_cloud_region(), std::string("weu"));
 }
 
+static void test_preferred_region_wins_when_default_is_listed_first() {
+    g_http = FakeHttp{};
+    g_http.cloud_regions_override =
+        R"([{"name":"weu","baseUri":"https://weu.example.test","isDefault":true},)"
+        R"({"name":"eus","baseUri":"https://eus.example.test","isDefault":false},)"
+        R"({"name":"uks","baseUri":"https://uks.example.test","isDefault":false}])";
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    auth.set_preferred_region("eus");
+    std::string error;
+    CHECK(login_auth(auth, error));
+    CHECK_EQ(error, std::string());
+    CHECK_EQ(auth.selected_cloud_region(), std::string("eus"));
+    const auto regions = auth.cloud_regions();
+    // The xHome "weu" duplicates a cloud region: the picker list is sorted and unique.
+    CHECK(regions == (std::vector<std::string>{"eus", "uks", "weu"}));
+
+    // Auto (no preference) still picks the first isDefault region.
+    g_http = FakeHttp{};
+    g_http.cloud_regions_override =
+        R"([{"name":"uks","baseUri":"https://uks.example.test","isDefault":false},)"
+        R"({"name":"weu","baseUri":"https://weu.example.test","isDefault":true},)"
+        R"({"name":"eus","baseUri":"https://eus.example.test","isDefault":true}])";
+    fake::StoragePort storage_auto;
+    Auth auto_auth(storage_auto, "tokens.json");
+    CHECK(login_auth(auto_auth, error));
+    CHECK_EQ(auto_auth.selected_cloud_region(), std::string("weu"));
+    CHECK(auto_auth.cloud_regions() == (std::vector<std::string>{"eus", "uks", "weu"}));
+}
+
 static void test_region_bypass_default_off_has_no_header() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
@@ -1621,6 +1654,7 @@ int main() {
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     test_auth_reload_switches_scoped_accounts();
+    test_preferred_region_wins_when_default_is_listed_first();
     test_region_bypass_default_off_has_no_header();
     test_region_bypass_unlocks_cloud_after_region_denial();
     test_region_bypass_header_scope_and_country_switch();

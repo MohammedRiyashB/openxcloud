@@ -80,6 +80,8 @@ private:
     AMediaCodec *codec_ = nullptr;
     uint64_t configured_surface_gen_ = 0;
     std::thread output_thread_;
+    // Mirrors policy_.background() so the feed thread, holding codec_mutex_, can abort promptly.
+    std::atomic<bool> background_{false};
     std::atomic<bool> stop_output_{false};
     std::atomic<bool> output_error_{false};
     int video_width_ = 1920;
@@ -88,6 +90,9 @@ private:
 
     std::mutex audio_mutex_;
     SDL_AudioDeviceID audio_dev_ = 0;
+    // Device stays paused until the prefill threshold is queued; fade next block after any gap.
+    bool audio_paused_ = true;
+    bool audio_fade_pending_ = true;
     bool audio_subsystem_init_ = false;
     std::atomic<int> audio_target_ms_{40};
     std::atomic<uint64_t> audio_feed_errors_{0};

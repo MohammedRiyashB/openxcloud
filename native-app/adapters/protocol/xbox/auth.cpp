@@ -176,31 +176,26 @@ bool parse_offering_login_response(const Response &h, const std::string &offerin
     std::string base, region;
     if (regions) {
         std::string pref_base, pref_name;
+        bool have_default = false;
         for (const auto &r : *regions) {
             if (!r.is_object()) continue;
-            const std::string bu = json_string(r, "baseUri");
-            if (bu.empty()) continue;
             const std::string name = json_string(r, "name");
             if (!name.empty() &&
                 std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
                 regions_out.push_back(name);
+            const std::string bu = json_string(r, "baseUri");
+            if (bu.empty()) continue;
             if (!preferred_region.empty() && name == preferred_region) {
                 pref_base = bu;
                 pref_name = name;
             }
-            if (region.empty() || json_bool(r, "isDefault")) {
+            // Keep scanning after isDefault: a preferred_region listed later must still win.
+            const bool is_default = json_bool(r, "isDefault");
+            if (!have_default && (region.empty() || is_default)) {
                 base = bu;
                 region = name;
-                if (json_bool(r, "isDefault")) break;
+                have_default = is_default;
             }
-        }
-        // The default loop may break early; finish collecting region names for the picker.
-        for (const auto &r : *regions) {
-            if (!r.is_object()) continue;
-            const std::string name = json_string(r, "name");
-            if (!name.empty() &&
-                std::find(regions_out.begin(), regions_out.end(), name) == regions_out.end())
-                regions_out.push_back(name);
         }
         if (!pref_base.empty()) {
             base = pref_base;

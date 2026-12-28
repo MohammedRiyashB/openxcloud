@@ -67,7 +67,10 @@ public:
         std::string user_message;
     };
 
-    explicit Auth(ports::StoragePort &storage, std::string token_key = "tokens.json");
+    using Clock = std::function<double()>;
+    static constexpr double kCloudDenialCooldownSeconds = 300.0;
+
+    explicit Auth(ports::StoragePort &storage, std::string token_key = "tokens.json", Clock clock = {});
 
     bool has_refresh_token() const;
 
@@ -136,16 +139,22 @@ private:
     std::string refresh_msa();                 // returns MSA access token, rotates refresh token
     std::string xbl_user_token(const std::string &msa_access_token);
     std::string gssv_xsts_token(const std::string &xbl_user_token);
+    double current_time() const;
+    bool cloud_valid_locked(double now_ts) const;
+    void prune_expired_cloud_locked(double now_ts);
+    bool cloud_denial_active_locked(double now_ts) const;
     bool xhome_valid_locked() const;
     static bool login_offering(const std::string &offering, const std::string &xsts_token,
                                const std::string &preferred_region, const std::string &applied_region_bypass,
-                               CloudToken &out, std::vector<std::string> &regions_out, std::string &err,
-                               bool &denied);
+                               double now_ts, CloudToken &out, std::vector<std::string> &regions_out,
+                               std::string &err, bool &denied);
     static CloudFetchResult fetch_cloud_with_xsts(const std::string &xsts_token,
                                                   const std::string &preferred_region,
-                                                  const std::string &applied_region_bypass);
-    static XhomeToken fetch_xhome_with_xsts(const std::string &xsts_token);
+                                                  const std::string &applied_region_bypass,
+                                                  double now_ts);
+    static XhomeToken fetch_xhome_with_xsts(const std::string &xsts_token, double now_ts);
 
+    Clock clock_;
     json id_claims_;                           // claims of the last ID token (name, email)
     ports::StoragePort &storage_;
     std::string token_key_;
@@ -170,6 +179,7 @@ private:
     std::string region_bypass_ = "off";         // requested bypass country code ("off" = disabled)
     std::string applied_region_bypass_ = "off"; // bypass code cached cloud_ credentials belong to
     bool cloud_unavailable_ = false;    // all cloud offerings denied; Remote Play-only session
+    double cloud_unavailable_until_ = 0;  // cooldown deadline before retrying denied cloud offerings
     bool last_cloud_denied_ = false;
     std::string last_cloud_error_;
     int active_sessions_ = 0;           // live streams pinning cloud_

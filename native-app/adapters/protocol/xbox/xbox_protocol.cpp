@@ -94,7 +94,7 @@ bool cloud_availability_field(const json &j, bool &out) {
 }
 
 // Account-level cloud play paths from details.userPrograms (psbox codenames):
-// CALLISTO (Game Pass cloud), F2P, BYOG (owned cloud title) and FERDINAND (free ad tier).
+// CALLISTO/DIA/EUROPA (Game Pass cloud tiers), F2P, BYOG (owned cloud title) and FERDINAND (free ad tier).
 std::string normalize_user_program(const std::string &program) {
     size_t begin = 0, end = program.size();
     while (begin < end && std::isspace(static_cast<unsigned char>(program[begin]))) begin++;
@@ -114,7 +114,7 @@ void apply_user_program_entitlements(const json &obj, bool &cloud_access, Entitl
     for (const auto &value : *it) {
         if (!value.is_string()) continue;
         const std::string normalized = normalize_user_program(value.get<std::string>());
-        if (normalized == "CALLISTO") {
+        if (normalized == "CALLISTO" || normalized == "DIA" || normalized == "EUROPA") {
             cloud_access = true;
         } else if (normalized == "F2P" || normalized == "FERDINAND") {
             cloud_access = true;
@@ -492,12 +492,26 @@ XboxAuthFailure classify_xsts_failure(long http_status, const json &body, const 
 }
 
 bool is_cloud_offering_denied(long http_status, const std::string &body) {
-    if (http_status == 403) return true;
-    if (http_status != 400 && http_status != 401) return false;
+    if (http_status != 400 && http_status != 401 && http_status != 403) return false;
     const std::string lower = ascii_lower(body);
-    for (const char *marker : {"offeringaccessdenied", "unsupportedmarket", "missingmarket",
-                               "usernotauthorized", "regionnotsupported"})
+    for (const char *marker : {"offeringaccessdenied", "invalidcountry", "unsupportedmarket",
+                               "missingmarket", "usernotauthorized", "regionnotsupported"})
         if (lower.find(marker) != std::string::npos) return true;
+    if (http_status != 403) return false;
+    // Empty, plain-text, or HTML 403s can come from transient gateways/WAFs; require a JSON denial.
+    const json parsed = json::parse(body, nullptr, false);
+    if (!parsed.is_object()) return false;
+    const json *sources[] = {&parsed, child_object(parsed, "errorDetails")};
+    for (const json *src : sources) {
+        if (!src || !src->is_object()) continue;
+        for (const char *key : {"code", "error", "errorCode", "reason", "message"}) {
+            const std::string val = ascii_lower(string_field(*src, key));
+            if (val.empty()) continue;
+            for (const char *marker : {"forbidden", "denied", "unauthorized", "notauthorized",
+                                       "region", "market", "country", "offering", "entitlement"})
+                if (val.find(marker) != std::string::npos) return true;
+        }
+    }
     return false;
 }
 

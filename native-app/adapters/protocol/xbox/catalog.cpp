@@ -175,6 +175,16 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
     if (owned && *owned) {
         data.owned_and_free_ok = true;
         data.owned_and_free = **owned;
+    } else if (data.game_pass_ok && data.game_pass.empty()) {
+        // Do not report an empty Game Pass response as success when the other catalog scope failed.
+        data.game_pass_ok = false;
+        data.game_pass_error =
+            owned ? owned->error() : DomainError{"catalog.failed", "Cloud catalog request failed"};
+        LOGW("catalog", "Owned and free-to-play catalog failed with empty Game Pass catalog: %s",
+             data.game_pass_error.message_key.c_str());
+    } else if (data.game_pass_ok) {
+        LOGW("catalog", "Owned and free-to-play catalog unavailable; keeping Game Pass catalog (%zu titles)",
+             data.game_pass.size());
     }
     if (recent && *recent) data.recent = (**recent).entries;
     if (!data.game_pass_ok && data.owned_and_free_ok)

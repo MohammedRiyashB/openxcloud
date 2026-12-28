@@ -229,6 +229,12 @@ static void test_user_program_cloud_access() {
         json{{"titleId", "USERPROGCALLISTO"},
              {"details", {{"name", "Callisto"}, {"hasEntitlement", false}, {"isFreeInStore", false},
                           {"programs", {"GPULTIMATE"}}, {"userPrograms", {"CALLISTO"}}}}},
+        json{{"titleId", "USERPROGDIA"},
+             {"details", {{"name", "Dia"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", {" dia "}}}}},
+        json{{"titleId", "USERPROGEUROPA"},
+             {"details", {{"name", "Europa"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", {"Europa"}}}}},
         json{{"titleId", "USERPROGF2P"},
              {"details", {{"name", "F2P"}, {"hasEntitlement", false}, {"isFreeInStore", false},
                           {"userPrograms", {"f2p"}}}}},
@@ -238,6 +244,9 @@ static void test_user_program_cloud_access() {
         json{{"titleId", "USERPROGFERDINAND"},
              {"details", {{"name", "Ferdinand"}, {"hasEntitlement", false}, {"isFreeInStore", false},
                           {"userPrograms", {"FERDINAND"}}}}},
+        json{{"titleId", "USERPROGEMPTY"},
+             {"details", {{"name", "Empty"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", json::array()}}}},
         json{{"titleId", "USERPROGUNKNOWN"},
              {"details", {{"name", "Unknown"}, {"hasEntitlement", false}, {"isFreeInStore", false},
                           {"programs", {"GPULTIMATE"}}, {"userPrograms", {"UNKNOWN"}}}}},
@@ -249,17 +258,24 @@ static void test_user_program_cloud_access() {
                           {"userPrograms", mixed_programs}}}},
     });
     auto titles = parse_titles(body);
-    CHECK_EQ(titles.size(), 7u);
+    CHECK_EQ(titles.size(), 10u);
     CHECK(titles[0].cloud_playable);
     CHECK(titles[1].cloud_playable);
-    CHECK(titles[1].entitlement.free_to_play);
+    CHECK(!titles[1].entitlement.free_to_play);
+    CHECK(!titles[1].entitlement.owned);
     CHECK(titles[2].cloud_playable);
-    CHECK(titles[2].entitlement.owned);
+    CHECK(!titles[2].entitlement.free_to_play);
+    CHECK(!titles[2].entitlement.owned);
     CHECK(titles[3].cloud_playable);
     CHECK(titles[3].entitlement.free_to_play);
-    CHECK(!titles[4].cloud_playable);  // unknown account program does not grant cloud access
-    CHECK(!titles[5].cloud_playable);  // malformed non-array userPrograms is ignored
-    CHECK(!titles[6].cloud_playable);
+    CHECK(titles[4].cloud_playable);
+    CHECK(titles[4].entitlement.owned);
+    CHECK(titles[5].cloud_playable);
+    CHECK(titles[5].entitlement.free_to_play);
+    CHECK(!titles[6].cloud_playable);  // empty userPrograms does not grant cloud access
+    CHECK(!titles[7].cloud_playable);  // unknown account program does not grant cloud access
+    CHECK(!titles[8].cloud_playable);  // malformed non-array userPrograms is ignored
+    CHECK(!titles[9].cloud_playable);
 }
 
 static void test_owned_non_cloud_user_programs() {
@@ -1859,14 +1875,22 @@ static void test_xbox_auth_failure_classification() {
     CHECK_EQ(f.code, std::string("xsts_failed"));
     CHECK_EQ(f.message, std::string("Xbox Live authorization failed. Check your account and try again."));
 
-    CHECK(is_cloud_offering_denied(403, ""));
+    CHECK(!is_cloud_offering_denied(403, ""));
+    CHECK(!is_cloud_offering_denied(403, "   "));
+    CHECK(!is_cloud_offering_denied(403, "<html><body>403 Forbidden</body></html>"));
+    CHECK(!is_cloud_offering_denied(403, "Forbidden"));
+    CHECK(!is_cloud_offering_denied(403, "{}"));
+    CHECK(!is_cloud_offering_denied(403, "{\"message\":\"Rate limit exceeded\"}"));
     CHECK(is_cloud_offering_denied(403, "{\"message\":\"Forbidden\"}"));
+    CHECK(is_cloud_offering_denied(403, "{\"code\":\"InvalidCountry\"}"));
+    CHECK(is_cloud_offering_denied(403, "{\"errorDetails\":{\"code\":\"RegionNotSupported\"}}"));
     CHECK(is_cloud_offering_denied(400, "{\"code\":\"OfferingAccessDenied\"}"));
     CHECK(is_cloud_offering_denied(401, "{\"error\":\"unsupportedmarket\"}"));
     CHECK(is_cloud_offering_denied(400, "MissingMarket"));
     CHECK(is_cloud_offering_denied(400, "UserNotAuthorized"));
     CHECK(is_cloud_offering_denied(401, "regionnotsupported"));
     CHECK(!is_cloud_offering_denied(400, "{\"message\":\"Bad request\"}"));
+    CHECK(!is_cloud_offering_denied(400, "{\"message\":\"Forbidden\"}"));
     CHECK(!is_cloud_offering_denied(500, "OfferingAccessDenied"));
     CHECK(!is_cloud_offering_denied(0, "SSL connect error"));
 }

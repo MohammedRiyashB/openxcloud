@@ -258,9 +258,78 @@ static void test_samsung_cloud_catalog_transport() {
     set_samsung_tv_identity(false, "");
 }
 
+static void test_home_catalog_surfaces_owned_failure_when_game_pass_empty() {
+    StubAuth auth;
+    auth.creds = {
+        {CatalogOffering::GamePass, "tok-gp", "https://gp.test", "us", 9999999999.0},
+        {CatalogOffering::OwnedAndFree, "tok-f2p", "https://f2p.test", "us", 9999999999.0},
+    };
+    StubHttp http;
+    // Empty Game Pass + failed OwnedAndFree must surface an error instead of an empty catalog.
+    http.handler = [](const ports::HttpRequest &req) -> Result<ports::HttpResponse> {
+        ports::HttpResponse r;
+        if (req.url == "https://gp.test/v2/titles") {
+            r.status = 200;
+            r.body = R"({"results":[]})";
+            return r;
+        }
+        if (req.url == "https://f2p.test/v2/titles") {
+            r.status = 500;
+            r.body = "server error";
+            return r;
+        }
+        r.status = 200;
+        r.body = R"({"results":[]})";
+        return r;
+    };
+    XboxCatalogClient client(http, auth);
+    auto data = client.home_catalog(10);
+    CHECK(!data.game_pass_ok);
+    CHECK(!data.owned_and_free_ok);
+    CHECK(!data.game_pass_error.code.empty());
+    application::CatalogUseCase use_case(client);
+    auto loaded = use_case.load_home(10);
+    CHECK(!loaded.ok());
+
+    // Non-empty Game Pass still survives an OwnedAndFree failure.
+    http.handler = [](const ports::HttpRequest &req) -> Result<ports::HttpResponse> {
+        ports::HttpResponse r;
+        if (req.url == "https://gp.test/v2/titles") {
+            r.status = 200;
+            r.body = R"({"results":[{"titleId":"HALO","details":{"name":"Halo","userPrograms":["GP"]}}]})";
+            return r;
+        }
+        if (req.url == "https://f2p.test/v2/titles") {
+            r.status = 500;
+            r.body = "server error";
+            return r;
+        }
+        r.status = 200;
+        r.body = R"({"results":[]})";
+        return r;
+    };
+    auto partial = client.home_catalog(10);
+    CHECK(partial.game_pass_ok);
+    CHECK(!partial.owned_and_free_ok);
+    CHECK_EQ(partial.game_pass.size(), 1u);
+    auto partial_loaded = use_case.load_home(10);
+    CHECK(partial_loaded.ok());
+    CHECK_EQ(partial_loaded->size(), 1u);
+
+    // Both offerings returning 200 with zero titles remains a valid empty catalog.
+    http.handler = ok_catalog_response;
+    auto empty_ok = client.home_catalog(10);
+    CHECK(empty_ok.game_pass_ok);
+    CHECK(empty_ok.owned_and_free_ok);
+    auto empty_loaded = use_case.load_home(10);
+    CHECK(empty_loaded.ok());
+    CHECK(empty_loaded->empty());
+}
+
 int main() {
     test_home_catalog_survives_game_pass_failure();
     test_home_catalog_fails_when_both_offerings_fail();
+    test_home_catalog_surfaces_owned_failure_when_game_pass_empty();
     test_samsung_cloud_catalog_transport();
     printf("catalog: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

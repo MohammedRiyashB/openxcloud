@@ -127,6 +127,20 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.locale = 0;
     for (int i = 0; i < SettingsState::kLocaleCount; i++)
         if (loc == SettingsState::kLocaleCodes[i]) state.locale = i;
+    if (auto it = j.find("ui_locale"); it != j.end() && it->is_string()) {
+        const std::string ui_loc = it->get<std::string>();
+        state.ui_locale = 0;
+        for (int i = 0; i < SettingsState::kUiLocaleCount; i++)
+            if (ui_loc == SettingsState::kUiLocaleCodes[i]) state.ui_locale = i;
+    } else {
+        // Legacy migration: settings.json without ui_locale inherits the previous locale.
+        state.ui_locale = 0;
+        if (state.locale != 0) {
+            const std::string legacy_code = SettingsState::kLocaleCodes[state.locale];
+            for (int i = 1; i < SettingsState::kUiLocaleCount; i++)
+                if (legacy_code == SettingsState::kUiLocaleCodes[i]) state.ui_locale = i;
+        }
+    }
     state.hud = read_hud_mode(j);
     state.layout = std::clamp(j.value("controller_layout", 0), 0, 3);
     state.deadzone = std::clamp(j.value("controller_deadzone", 0), 0, 3);
@@ -167,6 +181,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, SettingsState::kResolutionCount - 1)]},
                 {"fps", state.fps_mode == 1 ? "60" : state.fps_mode == 2 ? "30" : "auto"},
                 {"locale", SettingsState::kLocaleCodes[std::clamp(state.locale, 0, SettingsState::kLocaleCount - 1)]},
+                {"ui_locale", SettingsState::kUiLocaleCodes[std::clamp(state.ui_locale, 0, SettingsState::kUiLocaleCount - 1)]},
                 {"hud", SettingsState::kHudModeCodes[std::clamp(state.hud, 0, SettingsState::kHudModeCount - 1)]},
                 {"controller_layout", state.layout},
                 {"controller_deadzone", state.deadzone},

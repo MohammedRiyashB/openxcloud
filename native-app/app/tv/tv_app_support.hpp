@@ -141,6 +141,13 @@ struct Settings : SettingsState {
         out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
                        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});
+        const int clamped_ui_locale = std::clamp(ui_locale, 0, kUiLocaleCount - 1);
+        std::string ui_locale_value = clamped_ui_locale == 0
+                                          ? std::string(i18n::tr("Auto"))
+                                          : std::string(kUiLocales[clamped_ui_locale]);
+        out.push_back({"Language", ui_locale_value,
+                       "Language used for the app interface. Auto follows your TV system language.",
+                       false, ui::Icon::Globe, screens::kGroupAccount, clamped_ui_locale, kUiLocaleCount});
         out.push_back({"High contrast", high_contrast ? "On" : "Off",
                        "Increases border, muted text and focus ring contrast.",
                        false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true});

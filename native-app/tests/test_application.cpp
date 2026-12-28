@@ -889,6 +889,45 @@ static void test_localization_selector_and_fallback() {
     CHECK_EQ(std::string(i18n::tr("No such translation key")), std::string("No such translation key"));
 }
 
+static void test_ui_locale_persistence_and_migration() {
+    CHECK_EQ(SettingsState::kUiLocaleCount, SettingsState::kLocaleCount);
+    CHECK_EQ(std::string(SettingsState::kUiLocaleCodes[0]), std::string("auto"));
+    CHECK_EQ(std::string(SettingsState::kUiLocales[0]), std::string("Auto"));
+
+    // Legacy migration: missing ui_locale inherits non-system locale.
+    {
+        SettingsState s;
+        storage::load_settings_text(R"({"locale":"de-DE"})", s);
+        CHECK_EQ(std::string(SettingsState::kLocaleCodes[s.locale]), std::string("de-DE"));
+        CHECK_EQ(std::string(SettingsState::kUiLocaleCodes[s.ui_locale]), std::string("de-DE"));
+    }
+    // Legacy migration: missing ui_locale with system locale stays Auto.
+    {
+        SettingsState s;
+        storage::load_settings_text(R"({"locale":"system"})", s);
+        CHECK_EQ(s.locale, 0);
+        CHECK_EQ(s.ui_locale, 0);
+    }
+    // Explicit ui_locale stays independent from Stream language (round-trip).
+    {
+        SettingsState s;
+        s.locale = 3;     // de-DE stream language
+        s.ui_locale = 7;  // tr-TR UI language
+        const std::string saved = storage::save_settings_text(s);
+        SettingsState reloaded;
+        storage::load_settings_text(saved, reloaded);
+        CHECK_EQ(std::string(SettingsState::kLocaleCodes[reloaded.locale]), std::string("de-DE"));
+        CHECK_EQ(std::string(SettingsState::kUiLocaleCodes[reloaded.ui_locale]), std::string("tr-TR"));
+    }
+    // Changing Stream language in JSON does not overwrite explicit ui_locale.
+    {
+        SettingsState s;
+        storage::load_settings_text(R"({"locale":"fr-FR","ui_locale":"nl-NL"})", s);
+        CHECK_EQ(std::string(SettingsState::kLocaleCodes[s.locale]), std::string("fr-FR"));
+        CHECK_EQ(std::string(SettingsState::kUiLocaleCodes[s.ui_locale]), std::string("nl-NL"));
+    }
+}
+
 static void test_shell_focus_normalization() {
     using namespace application;
     auto base = [] {
@@ -2927,6 +2966,7 @@ int main() {
     test_guide_hold_detector();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
+    test_ui_locale_persistence_and_migration();
     test_merge_and_recent();
     test_catalog_use_case_with_fake();
     test_filters_and_counts();

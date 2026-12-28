@@ -22,9 +22,9 @@ void App::sync_controller_settings() {
 }
 
 void App::apply_language() {
-    if (settings_.locale == 0) i18n::set_language(platform_.system_locale());
-    else i18n::set_language(
-        Settings::kLocaleCodes[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)]);
+    const int idx = std::clamp(settings_.ui_locale, 0, Settings::kUiLocaleCount - 1);
+    if (idx == 0) i18n::set_language(platform_.system_locale());
+    else i18n::set_language(Settings::kUiLocaleCodes[idx]);
 }
 
 void App::cycle_setting(int dir) {
@@ -44,6 +44,8 @@ void App::cycle_setting(int dir) {
     } else if (label == "Audio buffer") settings_.audio = (settings_.audio + dir + 5) % 5;
     else if (label == "Stream language")
         settings_.locale = (settings_.locale + dir + Settings::kLocaleCount) % Settings::kLocaleCount;
+    else if (label == "Language")
+        settings_.ui_locale = (settings_.ui_locale + dir + Settings::kUiLocaleCount) % Settings::kUiLocaleCount;
     else if (label == "Performance overlay") {
         settings_.hud = (settings_.hud + dir + Settings::kHudModeCount) % Settings::kHudModeCount;
         mark_stream_dirty();
@@ -183,6 +185,8 @@ void App::restore_defaults() {
     sync_motion_tier_locked();
     sync_accessibility_locked();
     apply_language();
+    ui_.clear_text_caches();
+    mark_ui_dirty();
     settings_category_ = screens::kGroupAudioVideo;
     settings_focus_ = 0;
     settings_category_focus_ = false;
@@ -200,9 +204,15 @@ void App::restore_defaults() {
 void App::apply_cycle_settings_locked(int dir) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const bool coop_before = settings_.local_coop != 0;
+    const int ui_locale_before = settings_.ui_locale;
     cycle_setting(dir);
     cycle_controller_setting(dir);
     const bool coop_changed = coop_before != (settings_.local_coop != 0);
+    if (settings_.ui_locale != ui_locale_before) {
+        apply_language();
+        ui_.clear_text_caches();
+        mark_ui_dirty();
+    }
     apply_language();
     settings_.save(storage_);
     refresh_settings_rows();

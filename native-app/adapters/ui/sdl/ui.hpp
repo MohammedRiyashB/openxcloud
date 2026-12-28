@@ -74,6 +74,8 @@ public:
     bool begin_cached_layer(uint64_t key);
     void end_cached_layer();
     void release_cached_layer();
+    // Drops rendered text textures, measure cache, and retained layer (e.g. on live language change).
+    void clear_text_caches();
     // Drops all GPU-backed textures and cached layers (e.g. after SDL_RENDER_DEVICE_RESET).
     void clear_caches();
 

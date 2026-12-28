@@ -471,11 +471,13 @@ void EmssMediaSink::on_source_open() {
         failed_.load(std::memory_order_acquire))
         return;
     sync_track_state();
-    source_open_.store(true, std::memory_order_release);
+    bool newly_open = false;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
-        policy_.note_source_open(steady_ms());
+        newly_open = policy_.note_source_open(steady_ms());
     }
+    if (!newly_open) return;
+    source_open_.store(true, std::memory_order_release);
     if (close_requested_.load(std::memory_order_acquire) || closing_.load(std::memory_order_acquire) ||
         !token->load(std::memory_order_acquire))
         return;

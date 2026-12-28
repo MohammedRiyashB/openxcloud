@@ -133,7 +133,10 @@ public:
     // EMSS source open/close transitions: packets are accepted only after the source is open and
     // video starts with an IDR.
     // now_ms is a monotonic clock used only by the track-open fallback.
-    void note_source_open(int64_t now_ms = 0) {
+    // Returns false when the source was already open (the SourceListener and the Open() completion
+    // both report the same transition) so the duplicate cannot re-gate video or restart playback.
+    bool note_source_open(int64_t now_ms = 0) {
+        if (source_open_) return false;
         source_open_ = true;
         source_open_ms_ = now_ms;
         video_track_closed_explicitly_ = false;
@@ -141,6 +144,7 @@ public:
         opened_ = false;
         await_keyframe_ = true;
         arm_keyframe_request();
+        return true;
     }
 
     void note_source_closed() {

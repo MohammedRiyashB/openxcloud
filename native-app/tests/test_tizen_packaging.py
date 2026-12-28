@@ -253,12 +253,29 @@ def check_tizen_emscripten_fixes():
     assert "__EMSCRIPTEN__" in sctp and "return 1280;" in sctp
 
 
+def check_tizen_no_i64_atomic_gate():
+    script = (NATIVE_APP / "tools" / "build-tizen.sh").read_text(encoding="utf-8")
+    assert "wasm-dis" in script, "build-tizen.sh must disassemble xcloud-tizen.wasm with wasm-dis"
+    assert r"i64\.atomic" in script, "build-tizen.sh must check for i64.atomic opcodes"
+    build_pos = script.find('cmake --build "$build" --target xcloud-tizen')
+    gate_marker = 'Checking xcloud-tizen.wasm for forbidden i64.atomic opcodes'
+    gate_pos = script.find(gate_marker)
+    stage_pos = script.find('== Staging web app')
+    assert 0 <= build_pos < gate_pos < stage_pos, (
+        "i64.atomic wasm gate must run right after building xcloud-tizen and before staging"
+    )
+    gate_section = script[gate_pos:stage_pos]
+    assert r"i64\.atomic" in gate_section, "final gate must scan disassembled wasm for i64.atomic"
+    assert "exit 1" in gate_section, "build-tizen.sh must fail non-zero when i64.atomic opcodes exist"
+
+
 def main():
     check_config()
     check_index_html()
     check_platform_js()
     check_tizen_startup_budget()
     check_tizen_emscripten_fixes()
+    check_tizen_no_i64_atomic_gate()
     print("tizen packaging checks passed")
 
 

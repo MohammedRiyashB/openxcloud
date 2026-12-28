@@ -53,7 +53,11 @@ adapters/transport/webrtc:adapters/media/timing
 webos/adapters:adapters/media/timing
 tizen/adapters:adapters/media/timing
 tizen/adapters:adapters/protocol/xbox
-android/adapters:adapters/media/timing'
+android/adapters:adapters/media/timing
+adapters/media/timing:adapters/platform/atomic64.hpp
+adapters/storage/file:adapters/platform/atomic64.hpp
+adapters/transport/webrtc:adapters/platform/atomic64.hpp
+tizen/adapters:adapters/platform/atomic64.hpp'
 
 adapter_module() {
     case "$1" in

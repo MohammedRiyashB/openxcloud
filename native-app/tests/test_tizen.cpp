@@ -5,11 +5,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 
 #define XC_HTTP_POLICY_ONLY
+#include "adapters/platform/atomic64.hpp"
 #include "adapters/protocol/xbox/client_cert.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "tizen/adapters/emss_media_sink_policy.hpp"
@@ -719,12 +723,94 @@ static void test_client_cert_loader() {
     rmdir(dir.c_str());
 }
 
+static void test_atomic64() {
+    AtomicU64 u{0};
+    CHECK_EQ(u.load(), uint64_t{0});
+    u.store(42);
+    CHECK_EQ(u.load(), uint64_t{42});
+    CHECK_EQ(static_cast<uint64_t>(u), uint64_t{42});
+    CHECK_EQ(u.fetch_add(8), uint64_t{42});
+    CHECK_EQ(u.load(), uint64_t{50});
+    CHECK_EQ(u.fetch_sub(5), uint64_t{50});
+    CHECK_EQ(u.load(), uint64_t{45});
+    CHECK_EQ(++u, uint64_t{46});
+    CHECK_EQ(u++, uint64_t{46});
+    CHECK_EQ(u.load(), uint64_t{47});
+    CHECK_EQ(--u, uint64_t{46});
+    CHECK_EQ(u--, uint64_t{46});
+    CHECK_EQ(u.load(), uint64_t{45});
+    CHECK_EQ(u += 5, uint64_t{50});
+    CHECK_EQ(u -= 10, uint64_t{40});
+    CHECK_EQ(u.exchange(99), uint64_t{40});
+    CHECK_EQ(u.load(), uint64_t{99});
+
+    uint64_t expected = 123;
+    CHECK(!u.compare_exchange_strong(expected, 200));
+    CHECK_EQ(expected, uint64_t{99});
+    CHECK(u.compare_exchange_strong(expected, 200));
+    CHECK_EQ(u.load(), uint64_t{200});
+    expected = 1;
+    CHECK(!u.compare_exchange_weak(expected, 300));
+    CHECK_EQ(expected, uint64_t{200});
+    CHECK(u.compare_exchange_weak(expected, 300));
+    CHECK_EQ(u.load(), uint64_t{300});
+
+    // High-bit 64-bit values round-trip cleanly without 32-bit truncation.
+    const uint64_t high = (uint64_t{0x12345678u} << 32) | uint64_t{0x9abcdef0u};
+    u = high;
+    CHECK_EQ(u.load(), high);
+
+    // Signed operations including negative values and two's-complement wrap.
+    AtomicI64 s{-1};
+    CHECK_EQ(s.load(), int64_t{-1});
+    CHECK_EQ(s.fetch_add(1), int64_t{-1});
+    CHECK_EQ(s.load(), int64_t{0});
+    CHECK_EQ(s.fetch_sub(5), int64_t{0});
+    CHECK_EQ(s.load(), int64_t{-5});
+    CHECK_EQ(s.exchange(std::numeric_limits<int64_t>::min()), int64_t{-5});
+    CHECK_EQ(s.load(), std::numeric_limits<int64_t>::min());
+    int64_t sexpected = 0;
+    CHECK(!s.compare_exchange_strong(sexpected, 7));
+    CHECK_EQ(sexpected, std::numeric_limits<int64_t>::min());
+    CHECK(s.compare_exchange_strong(sexpected, -42));
+    CHECK_EQ(s.load(), int64_t{-42});
+    CHECK_EQ(s += 2, int64_t{-40});
+    CHECK_EQ(s -= 10, int64_t{-50});
+
+    // Multi-threaded increment, CAS max tracking, and signed net-zero check.
+    AtomicU64 counter{0};
+    AtomicI64 max_seen{-100};
+    AtomicI64 signed_sum{0};
+    constexpr int kThreads = 4;
+    constexpr int kIters = 10000;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t]() {
+            const int64_t sign = (t % 2 == 0) ? 1 : -1;
+            for (int i = 0; i < kIters; ++i) {
+                counter.fetch_add(1, std::memory_order_relaxed);
+                signed_sum.fetch_add(sign, std::memory_order_relaxed);
+                const int64_t candidate = static_cast<int64_t>(t * kIters + i);
+                int64_t prev = max_seen.load(std::memory_order_relaxed);
+                while (candidate > prev &&
+                       !max_seen.compare_exchange_weak(prev, candidate, std::memory_order_relaxed)) {
+                }
+            }
+        });
+    }
+    for (auto &th : threads) th.join();
+    CHECK_EQ(counter.load(), static_cast<uint64_t>(kThreads * kIters));
+    CHECK_EQ(signed_sum.load(), int64_t{0});
+    CHECK_EQ(max_seen.load(), static_cast<int64_t>(kThreads * kIters - 1));
+}
+
 int main() {
     test_emss_policy();
     test_input_map();
     test_platform_info();
     test_http_policy();
     test_client_cert_loader();
+    test_atomic64();
     printf("tizen: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

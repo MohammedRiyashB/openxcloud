@@ -17,6 +17,7 @@
 
 #include <rtc/rtc.hpp>
 
+#include "adapters/platform/atomic64.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 
 namespace xs {
@@ -90,17 +91,17 @@ private:
     bool reset_pending_ = false;
     mutable std::atomic<bool> paused_{false};
     std::atomic<bool> stopping_{false};
-    std::atomic<uint64_t> epoch_{0};
+    AtomicU64 epoch_{0};
 
     std::mutex pause_mutex_;
     std::mutex chain_mutex_;
     std::optional<rtc::Description::Media> desc_;
     std::shared_ptr<rtc::MediaHandler> depacketizer_;
 
-    std::atomic<uint64_t> dropped_packets_{0};
-    std::atomic<uint64_t> dropped_bytes_{0};
-    std::atomic<uint64_t> processed_packets_{0};
-    std::atomic<uint64_t> resets_{0};
+    AtomicU64 dropped_packets_{0};
+    AtomicU64 dropped_bytes_{0};
+    AtomicU64 processed_packets_{0};
+    AtomicU64 resets_{0};
 };
 
 }  // namespace xs

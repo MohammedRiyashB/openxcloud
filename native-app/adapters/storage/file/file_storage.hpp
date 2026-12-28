@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "adapters/platform/atomic64.hpp"
 #include "core/ports/storage_port.hpp"
 
 namespace xs::storage {
@@ -23,7 +24,7 @@ public:
 private:
     std::string path_for(const std::string &key) const;
     std::string root_;
-    std::atomic<uint64_t> write_generation_{0};
+    AtomicU64 write_generation_{0};
 };
 
 }  // namespace xs::storage

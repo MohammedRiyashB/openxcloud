@@ -121,7 +121,7 @@ compile auth -I . -I core -pthread \
     adapters/protocol/xbox/auth.cpp \
     adapters/protocol/xbox/xbox_protocol.cpp \
     adapters/protocol/xbox/xbox_session_wire.cpp
-compile tizen -I . -I core \
+compile tizen -I . -I core -pthread \
     tests/test_tizen.cpp \
     adapters/protocol/xbox/client_cert.cpp \
     tizen/adapters/tizen_input_map.cpp \

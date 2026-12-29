@@ -15,7 +15,11 @@ class FileStorage : public ports::StoragePort {
 public:
     explicit FileStorage(std::string root) : root_(std::move(root)) {}
 
+    static constexpr size_t kMaxFileBytes = 4u * 1024u * 1024u;
+
     Result<std::optional<std::string>> load(const std::string &key) override;
+    Result<std::optional<std::string>> load_bounded(const std::string &key,
+                                                    size_t max_bytes) override;
     Result<void> save(const std::string &key, const std::string &value) override;
     Result<void> remove(const std::string &key) override;
     std::string cache_path(const std::string &key) override;

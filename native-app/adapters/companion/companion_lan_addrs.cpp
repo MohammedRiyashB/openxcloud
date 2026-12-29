@@ -94,7 +94,7 @@ void collect_from_ifaddrs_list(const struct ifaddrs *ifas, std::vector<LanInterf
             entry.broadcast = ipv4_to_string(bcast_net);
         }
         entry.is_private = is_rfc1918_private(host_ip);
-        entry.is_virtual = is_virtual_iface_name(ifa->ifa_name);
+        entry.is_virtual = is_virtual_iface_name(ifa->ifa_name) || ((flags & IFF_POINTOPOINT) != 0);
         if (!entry.ipv4.empty()) push_unique_interface(out, std::move(entry));
     }
 }
@@ -206,7 +206,7 @@ std::vector<LanInterface> enumerate_lan_ipv4_via_ioctl() {
             entry.broadcast = ipv4_to_string(bcast_net);
         }
         entry.is_private = is_rfc1918_private(host_ip);
-        entry.is_virtual = is_virtual_iface_name(req.ifr_name);
+        entry.is_virtual = is_virtual_iface_name(req.ifr_name) || ((flags & IFF_POINTOPOINT) != 0);
         if (!entry.ipv4.empty()) push_unique_interface(out, std::move(entry));
     }
 

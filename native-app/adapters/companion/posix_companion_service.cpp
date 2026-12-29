@@ -33,6 +33,8 @@ namespace xs::companion {
 namespace {
 
 constexpr size_t kMaxMainQueue = 8;
+constexpr size_t kMaxClientOutbufBytes = 2u * kMaxTcpFrameBytes;
+constexpr int64_t kLanIpCacheTtlMs = 5000;
 
 int64_t steady_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -208,9 +210,20 @@ bool connect_tcp_nonblocking(const std::string &host, uint16_t port, int timeout
     const int rc = ::connect(sock.fd, reinterpret_cast<const sockaddr *>(&dst), sizeof(dst));
     if (rc != 0) {
         if (errno != EINPROGRESS) return false;
-        pollfd pfd{sock.fd, POLLOUT, 0};
-        const int pr = ::poll(&pfd, 1, std::max(1, timeout_ms));
-        if (pr <= 0 || !(pfd.revents & (POLLOUT | POLLERR | POLLHUP))) return false;
+        const int64_t deadline = steady_now_ms() + std::max(1, timeout_ms);
+        while (true) {
+            const int64_t rem = deadline - steady_now_ms();
+            if (rem <= 0) return false;
+            pollfd pfd{sock.fd, POLLOUT, 0};
+            const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (pr == 0) continue;
+            if (!(pfd.revents & (POLLOUT | POLLERR | POLLHUP))) return false;
+            break;
+        }
         int so_err = 0;
         socklen_t err_len = sizeof(so_err);
         if (::getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, &so_err, &err_len) != 0 || so_err != 0) {
@@ -352,12 +365,16 @@ struct PosixCompanionService::Impl {
     CompanionStore store_;
     CryptoOps crypto_;
 
+    // Lock order: store_mutex_ -> state_mutex_. Never acquire store_mutex_ while holding state_mutex_.
+    std::mutex store_mutex_;
     mutable std::mutex state_mutex_;
     std::string local_id_;
     CompanionReceiverState receiver_state_;
     std::vector<PairedTv> tvs_;
     ports::CompanionConfig config_;
     ports::CompanionReceiverHandler handler_;
+    std::string cached_lan_ipv4_;
+    int64_t cached_lan_ipv4_at_ms_ = 0;
 
     std::mutex main_mutex_;
     std::deque<std::shared_ptr<MainTask>> main_queue_;
@@ -378,6 +395,8 @@ struct PosixCompanionService::Impl {
     std::atomic<bool> paused_{false};
     std::atomic<uint16_t> bound_tcp_port_{0};
     std::atomic<uint16_t> bound_udp_port_{0};
+    uint16_t resume_tcp_port_ = 0;
+    uint16_t resume_udp_port_ = 0;
 
     int wake_fd_ = -1;
     sockaddr_in wake_addr_{};
@@ -417,11 +436,17 @@ struct PosixCompanionService::Impl {
         receiver_state_.configure(local_id_, config_.tv_label, config_.capabilities);
     }
 
-    bool persist_state_locked() {
-        ensure_local_id_locked();
-        CompanionStoreData data = receiver_state_.export_store_data();
-        data.local_id = local_id_;
-        data.tvs = tvs_;
+    // Serializes disk persistence without holding state_mutex_ across open/write/fsync/rename.
+    bool persist_current_state() {
+        std::lock_guard<std::mutex> store_lock(store_mutex_);
+        CompanionStoreData data;
+        {
+            std::lock_guard<std::mutex> state_lock(state_mutex_);
+            ensure_local_id_locked();
+            data = receiver_state_.export_store_data();
+            data.local_id = local_id_;
+            data.tvs = tvs_;
+        }
         const bool ok = store_.save(data);
         cleanse_store_data(data);
         return ok;
@@ -431,7 +456,30 @@ struct PosixCompanionService::Impl {
         if (!config_.bind_host.empty() && is_valid_ipv4(config_.bind_host)) {
             return config_.bind_host;
         }
-        return select_primary_lan_ipv4();
+        return cached_lan_ipv4_;
+    }
+
+    // Probes primary LAN IPv4 outside state_mutex_ with a bounded cache TTL.
+    void refresh_cached_lan_ipv4(bool force) {
+        const int64_t now = steady_now_ms();
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (!config_.bind_host.empty() && is_valid_ipv4(config_.bind_host)) {
+                cached_lan_ipv4_ = config_.bind_host;
+                cached_lan_ipv4_at_ms_ = now;
+                return;
+            }
+            if (!force && !cached_lan_ipv4_.empty() &&
+                now - cached_lan_ipv4_at_ms_ < kLanIpCacheTtlMs) {
+                return;
+            }
+        }
+        std::string detected = select_primary_lan_ipv4();
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            cached_lan_ipv4_ = std::move(detected);
+            cached_lan_ipv4_at_ms_ = steady_now_ms();
+        }
     }
 
     void wake_worker() {
@@ -600,15 +648,13 @@ struct PosixCompanionService::Impl {
 
     bool open_listener_sockets(std::string *error) {
         ports::CompanionConfig cfg;
-        uint16_t prev_udp = bound_udp_port_.load(std::memory_order_acquire);
-        uint16_t prev_tcp = bound_tcp_port_.load(std::memory_order_acquire);
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             cfg = config_;
         }
 
-        const uint16_t want_udp = cfg.udp_port != 0 ? cfg.udp_port : prev_udp;
-        const uint16_t want_tcp = cfg.tcp_port != 0 ? cfg.tcp_port : prev_tcp;
+        const uint16_t want_udp = cfg.udp_port != 0 ? cfg.udp_port : resume_udp_port_;
+        const uint16_t want_tcp = cfg.tcp_port != 0 ? cfg.tcp_port : resume_tcp_port_;
 
         int ufd = -1;
         uint16_t uport = 0;
@@ -636,6 +682,8 @@ struct PosixCompanionService::Impl {
 
         udp_fd_ = ufd;
         tcp_listen_fd_ = tfd;
+        resume_udp_port_ = uport;
+        resume_tcp_port_ = tport;
         bound_udp_port_.store(uport, std::memory_order_release);
         bound_tcp_port_.store(tport, std::memory_order_release);
         return true;
@@ -659,8 +707,11 @@ struct PosixCompanionService::Impl {
             receiver_state_.configure(local_id_, config_.tv_label, config_.capabilities);
         }
 
+        resume_udp_port_ = 0;
+        resume_tcp_port_ = 0;
         bound_udp_port_.store(0, std::memory_order_release);
         bound_tcp_port_.store(0, std::memory_order_release);
+        refresh_cached_lan_ipv4(true);
 
         // Internal socket-only wake channel (127.0.0.1:0 UDP; compatible with Tizen SOCKFS poll).
         uint16_t wake_port = 0;
@@ -746,6 +797,7 @@ struct PosixCompanionService::Impl {
     }
 
     PairingSessionInfo open_pairing(bool rotate) {
+        refresh_cached_lan_ipv4(true);
         std::lock_guard<std::mutex> lock(state_mutex_);
         ensure_local_id_locked();
         receiver_state_.configure(local_id_, config_.tv_label, config_.capabilities);
@@ -777,33 +829,42 @@ struct PosixCompanionService::Impl {
     }
 
     bool unpair_peer(const std::string &device_id) {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        if (!receiver_state_.unpair_peer(crypto_, device_id)) return false;
-        persist_state_locked();
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (!receiver_state_.unpair_peer(crypto_, device_id)) return false;
+        }
+        persist_current_state();
         return true;
     }
 
     bool forget_tv(const std::string &tv_id) {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        for (auto it = tvs_.begin(); it != tvs_.end(); ++it) {
-            if (it->tv_id == tv_id) {
-                cleanse_string(crypto_, it->shared_secret_hex);
-                tvs_.erase(it);
-                persist_state_locked();
-                return true;
+        bool removed = false;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            for (auto it = tvs_.begin(); it != tvs_.end(); ++it) {
+                if (it->tv_id == tv_id) {
+                    cleanse_string(crypto_, it->shared_secret_hex);
+                    tvs_.erase(it);
+                    removed = true;
+                    break;
+                }
             }
         }
-        return false;
+        if (removed) persist_current_state();
+        return removed;
     }
 
     void wipe_all() {
         {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
-            tvs_.clear();
-            const std::string next_id = generate_random_hex(crypto_, kIdHexLen / 2);
-            if (is_valid_id(next_id)) local_id_ = next_id;
-            receiver_state_.wipe_all(crypto_, local_id_);
+            std::lock_guard<std::mutex> store_lock(store_mutex_);
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
+                tvs_.clear();
+                const std::string next_id = generate_random_hex(crypto_, kIdHexLen / 2);
+                if (is_valid_id(next_id)) local_id_ = next_id;
+                receiver_state_.wipe_all(crypto_, local_id_);
+            }
             store_.wipe();
         }
         auto note = std::make_shared<MainTask>();
@@ -829,6 +890,7 @@ struct PosixCompanionService::Impl {
                 res = receiver_state_.handle_pair_request(crypto_, now_ms, msg.pair_request);
             }
             if (res.status != StatusCode::Ok) {
+                close_after = true;
                 return encode_error_reply({res.status, status_code_name(res.status), res.retry_after_s});
             }
             return encode_pair_challenge(res.challenge);
@@ -836,21 +898,18 @@ struct PosixCompanionService::Impl {
 
         if (msg.type == MessageType::PairConfirm) {
             PairCompleteResult res;
-            bool notify_change = false;
             {
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 res = receiver_state_.handle_pair_confirm(crypto_, now_ms, now_unix_s,
                                                           msg.pair_confirm);
-                if (res.store_dirty) {
-                    persist_state_locked();
-                    notify_change = true;
-                }
             }
-            if (notify_change) {
+            if (res.store_dirty) {
+                persist_current_state();
                 auto note = std::make_shared<MainTask>();
                 note->kind = MainTask::Kind::StateChanged;
                 enqueue_main(std::move(note));
             }
+            close_after = true;
             if (res.status != StatusCode::Ok) {
                 return encode_error_reply({res.status, status_code_name(res.status), res.retry_after_s});
             }
@@ -872,9 +931,10 @@ struct PosixCompanionService::Impl {
             std::lock_guard<std::mutex> lock(state_mutex_);
             dispatch_timeout_ms = config_.main_dispatch_timeout_ms;
             verified = receiver_state_.verify_command(crypto_, now_unix_s, msg.auth_envelope);
-            if (verified.store_dirty) persist_state_locked();
         }
+        if (verified.store_dirty) persist_current_state();
         if (verified.status != StatusCode::Ok) {
+            close_after = true;
             return encode_error_reply({verified.status, status_code_name(verified.status), 0});
         }
 
@@ -922,7 +982,13 @@ struct PosixCompanionService::Impl {
                                      client.outbuf.size() - client.out_off, send_flags());
             if (n < 0) {
                 if (errno == EINTR) continue;
-                if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    if (client.out_off > 0) {
+                        client.outbuf.erase(0, client.out_off);
+                        client.out_off = 0;
+                    }
+                    return;
+                }
                 drop = true;
                 return;
             }
@@ -936,6 +1002,47 @@ struct PosixCompanionService::Impl {
         client.outbuf.clear();
         client.out_off = 0;
         if (client.close_after_write) drop = true;
+    }
+
+    void drain_client_lines(TcpClient &client, bool &drop) {
+        while (!drop && !client.close_after_write) {
+            if (stopping_.load(std::memory_order_acquire) ||
+                paused_.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (client.outbuf.size() - client.out_off >= kMaxTcpFrameBytes) {
+                break;
+            }
+            std::string line;
+            const LineStatus st = take_ndjson_line(client.inbuf, kMaxTcpFrameBytes, line);
+            if (st == LineStatus::NeedMore) break;
+            if (st == LineStatus::TooLarge || st == LineStatus::InvalidChars) {
+                client.inbuf.clear();
+                client.outbuf +=
+                    encode_error_reply({StatusCode::InvalidMessage,
+                                        st == LineStatus::TooLarge ? "frame_too_large"
+                                                                   : "invalid_chars",
+                                        0}) +
+                    "\n";
+                client.close_after_write = true;
+                break;
+            }
+            bool close_after = false;
+            const std::string reply = handle_tcp_line(line, close_after);
+            if (!reply.empty()) {
+                client.outbuf += reply;
+                client.outbuf.push_back('\n');
+            }
+            if (close_after) {
+                client.inbuf.clear();
+                client.close_after_write = true;
+                break;
+            }
+            if (client.outbuf.size() - client.out_off > kMaxClientOutbufBytes) {
+                drop = true;
+                break;
+            }
+        }
     }
 
     void worker_loop() {
@@ -955,6 +1062,8 @@ struct PosixCompanionService::Impl {
                 }
                 if (want_pause && !applied) {
                     close_listener_sockets(clients);
+                    bound_tcp_port_.store(0, std::memory_order_release);
+                    bound_udp_port_.store(0, std::memory_order_release);
                     {
                         std::lock_guard<std::mutex> lock(pause_mutex_);
                         pause_applied_ = true;
@@ -965,6 +1074,10 @@ struct PosixCompanionService::Impl {
                     if (!open_listener_sockets(&err)) {
                         LOGW("companion", "Failed to reopen companion sockets on resume: %s",
                              err.c_str());
+                        bound_tcp_port_.store(0, std::memory_order_release);
+                        bound_udp_port_.store(0, std::memory_order_release);
+                    } else {
+                        refresh_cached_lan_ipv4(true);
                     }
                     {
                         std::lock_guard<std::mutex> lock(pause_mutex_);
@@ -988,13 +1101,18 @@ struct PosixCompanionService::Impl {
             const int64_t wall_now = steady_now_ms();
             int poll_timeout_ms = 250;
             for (auto it = clients.begin(); it != clients.end();) {
+                const size_t pending_out = it->outbuf.size() - it->out_off;
                 const int64_t elapsed = wall_now - it->last_activity_ms;
-                if (elapsed >= idle_timeout_ms) {
+                const bool done_closing = it->close_after_write && pending_out == 0;
+                const bool out_overflow = pending_out > kMaxClientOutbufBytes;
+                if (done_closing || out_overflow || elapsed >= idle_timeout_ms) {
                     ::close(it->fd);
                     it = clients.erase(it);
                 } else {
                     const int64_t rem = idle_timeout_ms - elapsed;
-                    if (rem < poll_timeout_ms) poll_timeout_ms = static_cast<int>(std::max<int64_t>(10, rem));
+                    if (rem < poll_timeout_ms) {
+                        poll_timeout_ms = static_cast<int>(std::max<int64_t>(10, rem));
+                    }
                     ++it;
                 }
             }
@@ -1008,8 +1126,14 @@ struct PosixCompanionService::Impl {
             if (tcp_listen_fd_ >= 0) pfds.push_back({tcp_listen_fd_, POLLIN, 0});
             const size_t clients_base = pfds.size();
             for (const auto &c : clients) {
-                short ev = POLLIN;
-                if (c.out_off < c.outbuf.size()) ev |= POLLOUT;
+                const size_t pending_out = c.outbuf.size() - c.out_off;
+                // Backpressure & busy-spin prevention: never poll POLLIN while closing or backlogged.
+                short ev = 0;
+                if (c.close_after_write || pending_out > 0) {
+                    ev = POLLOUT;
+                } else {
+                    ev = POLLIN;
+                }
                 pfds.push_back({c.fd, ev, 0});
             }
 
@@ -1100,47 +1224,55 @@ struct PosixCompanionService::Impl {
                 if (revents & (POLLERR | POLLNVAL)) {
                     drop = true;
                 }
-                if (!drop && (revents & (POLLIN | POLLHUP)) && !client.close_after_write) {
-                    char buf[2048];
-                    const ssize_t n = ::recv(client.fd, buf, sizeof(buf), 0);
-                    if (n < 0) {
-                        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) drop = true;
-                    } else if (n == 0) {
+                if (!drop && (revents & POLLOUT) && client.out_off < client.outbuf.size()) {
+                    flush_client_output(client, drop);
+                }
+                if (!drop && client.close_after_write) {
+                    if (client.out_off >= client.outbuf.size() || (revents & POLLHUP)) {
                         drop = true;
-                    } else {
-                        client.last_activity_ms = steady_now_ms();
-                        client.inbuf.append(buf, static_cast<size_t>(n));
-                        while (!drop && !client.close_after_write) {
-                            std::string line;
-                            const LineStatus st =
-                                take_ndjson_line(client.inbuf, kMaxTcpFrameBytes, line);
-                            if (st == LineStatus::NeedMore) break;
-                            if (st == LineStatus::TooLarge || st == LineStatus::InvalidChars) {
-                                client.outbuf +=
-                                    encode_error_reply({StatusCode::InvalidMessage,
-                                                        st == LineStatus::TooLarge
-                                                            ? "frame_too_large"
-                                                            : "invalid_chars",
-                                                        0}) +
-                                    "\n";
-                                client.close_after_write = true;
-                                break;
+                    }
+                }
+                if (!drop && !client.close_after_write && client.out_off >= client.outbuf.size()) {
+                    if (!client.inbuf.empty()) {
+                        drain_client_lines(client, drop);
+                    }
+                    if (!drop && !client.close_after_write &&
+                        client.out_off >= client.outbuf.size() && (revents & (POLLIN | POLLHUP))) {
+                        char buf[2048];
+                        const ssize_t n = ::recv(client.fd, buf, sizeof(buf), 0);
+                        if (n < 0) {
+                            if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                                drop = true;
                             }
-                            bool close_after = false;
-                            const std::string reply = handle_tcp_line(line, close_after);
-                            if (!reply.empty()) {
-                                client.outbuf += reply;
-                                client.outbuf.push_back('\n');
-                            }
-                            if (close_after) {
-                                client.close_after_write = true;
-                                break;
-                            }
+                        } else if (n == 0) {
+                            drop = true;
+                        } else {
+                            client.last_activity_ms = steady_now_ms();
+                            client.inbuf.append(buf, static_cast<size_t>(n));
+                            drain_client_lines(client, drop);
                         }
                     }
                 }
                 if (!drop && client.out_off < client.outbuf.size()) {
                     flush_client_output(client, drop);
+                }
+                // Drain remaining buffered lines in bounded steps when output flushed cleanly.
+                for (int extra = 0; extra < 3 && !drop && !client.close_after_write &&
+                                    client.out_off >= client.outbuf.size() &&
+                                    !client.inbuf.empty();
+                     ++extra) {
+                    const size_t before_in = client.inbuf.size();
+                    drain_client_lines(client, drop);
+                    if (!drop && client.out_off < client.outbuf.size()) {
+                        flush_client_output(client, drop);
+                    }
+                    if (client.inbuf.size() == before_in) break;
+                }
+                if (!drop && client.outbuf.size() - client.out_off > kMaxClientOutbufBytes) {
+                    drop = true;
+                }
+                if (!drop && client.close_after_write && client.out_off >= client.outbuf.size()) {
+                    drop = true;
                 }
                 if (drop) dead_fds.push_back(client.fd);
             }
@@ -1158,6 +1290,12 @@ struct PosixCompanionService::Impl {
         }
 
         close_listener_sockets(clients);
+        {
+            std::lock_guard<std::mutex> lock(pause_mutex_);
+            running_.store(false, std::memory_order_release);
+            bound_tcp_port_.store(0, std::memory_order_release);
+            bound_udp_port_.store(0, std::memory_order_release);
+        }
         pause_cv_.notify_all();
     }
 
@@ -1398,8 +1536,8 @@ struct PosixCompanionService::Impl {
                 }
                 tvs_.push_back(tv);
             }
-            persist_state_locked();
         }
+        persist_current_state();
         return tv;
     }
 
@@ -1425,8 +1563,8 @@ struct PosixCompanionService::Impl {
             secret_hex = it->shared_secret_hex;
             seq = std::max<uint64_t>(1, it->next_seq);
             it->next_seq = seq + 1;
-            persist_state_locked();
         }
+        persist_current_state();
 
         AuthEnvelope env;
         env.version = kProtocolVersion;
@@ -1482,7 +1620,8 @@ struct PosixCompanionService::Impl {
             CastReply reply;
             reply.code = res->error_reply.code;
             reply.detail = res->error_reply.detail;
-            reply.retry_after_ms = res->error_reply.retry_after_s * 1000;
+            const int64_t clamped_s = std::clamp<int64_t>(res->error_reply.retry_after_s, 0, 3600);
+            reply.retry_after_ms = static_cast<int>(clamped_s * int64_t{1000});
             return reply;
         }
         if (res->type == MessageType::CastReply) return res->cast_reply;

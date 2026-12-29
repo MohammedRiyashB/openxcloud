@@ -1,6 +1,8 @@
 #include "adapters/storage/file/file_storage.hpp"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,8 +20,16 @@ std::string FileStorage::path_for(const std::string &key) const {
 }
 
 Result<std::optional<std::string>> FileStorage::load(const std::string &key) {
+    return load_bounded(key, kMaxFileBytes);
+}
+
+Result<std::optional<std::string>> FileStorage::load_bounded(const std::string &key,
+                                                             size_t max_bytes) {
     const std::string path = path_for(key);
-    if (path.empty()) return Result<std::optional<std::string>>::failure({"storage.invalid_key", "storage.invalid_key"});
+    if (path.empty()) {
+        return Result<std::optional<std::string>>::failure({"storage.invalid_key", "storage.invalid_key"});
+    }
+    const size_t limit = std::min(max_bytes, kMaxFileBytes);
 
     struct stat lst {};
     if (::lstat(path.c_str(), &lst) != 0) {
@@ -28,6 +38,9 @@ Result<std::optional<std::string>> FileStorage::load(const std::string &key) {
     }
     if (!S_ISREG(lst.st_mode)) {
         return Result<std::optional<std::string>>::failure({"storage.not_regular", "storage.not_regular"});
+    }
+    if (lst.st_size < 0 || static_cast<uintmax_t>(lst.st_size) > static_cast<uintmax_t>(limit)) {
+        return Result<std::optional<std::string>>::failure({"storage.too_large", "storage.too_large"});
     }
 
     int flags = O_RDONLY;
@@ -51,6 +64,10 @@ Result<std::optional<std::string>> FileStorage::load(const std::string &key) {
         ::close(fd);
         return Result<std::optional<std::string>>::failure({"storage.not_regular", "storage.not_regular"});
     }
+    if (fst.st_size < 0 || static_cast<uintmax_t>(fst.st_size) > static_cast<uintmax_t>(limit)) {
+        ::close(fd);
+        return Result<std::optional<std::string>>::failure({"storage.too_large", "storage.too_large"});
+    }
 
     std::string value;
     if (fst.st_size > 0) value.reserve(static_cast<size_t>(fst.st_size));
@@ -63,6 +80,10 @@ Result<std::optional<std::string>> FileStorage::load(const std::string &key) {
             return Result<std::optional<std::string>>::failure({"storage.read_failed", "storage.read_failed"});
         }
         if (n == 0) break;
+        if (static_cast<size_t>(n) > limit - value.size()) {
+            ::close(fd);
+            return Result<std::optional<std::string>>::failure({"storage.too_large", "storage.too_large"});
+        }
         value.append(buf, static_cast<size_t>(n));
     }
     ::close(fd);

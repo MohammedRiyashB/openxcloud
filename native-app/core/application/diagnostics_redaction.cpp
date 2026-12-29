@@ -46,7 +46,8 @@ bool sensitive_key(const std::string &raw) {
         "server_id",     "serverid",     "session_id",   "sessionid",     "session_path",
         "sessionpath",   "transfer_uri", "transferuri",  "tokens",
         "pin",           "pairing_pin",  "pairingpin",   "hmac",          "signature",
-        "nonce",         "shared_secret", "sharedsecret", "companion_key", "companionkey",
+        "nonce",         "nonce_p",      "nonce_t",      "shared_secret", "sharedsecret",
+        "shared_secret_hex", "companion_key", "companionkey",
         "pk_p",          "pk_t",         "phone_proof",  "tv_proof",      "pair_key",
     };
     for (const char *candidate : keys)

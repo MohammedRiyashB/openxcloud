@@ -93,6 +93,11 @@ bool read_companion_file_bounded(const std::string &path, size_t max_bytes, std:
     std::string content;
     content.reserve(static_cast<size_t>(fst.st_size));
     char buf[4096];
+    struct StackBufCleanser {
+        char *ptr;
+        size_t len;
+        ~StackBufCleanser() { openssl_cleanse(ptr, len); }
+    } buf_guard{buf, sizeof(buf)};
     for (;;) {
         const ssize_t n = ::read(fd, buf, sizeof(buf));
         if (n < 0) {
@@ -124,9 +129,11 @@ CompanionStoreData parse_companion_store_text(const std::string &text, bool *val
     if (j.is_discarded() || !j.is_object()) return out;
 
     auto ver = j.find("version");
-    if (ver == j.end() || !ver->is_number_integer() || ver->get<int64_t>() != kProtocolVersion) {
-        return out;
-    }
+    if (ver == j.end() || !ver->is_number_integer()) return out;
+    const bool ver_ok = ver->is_number_unsigned()
+                            ? (ver->get<uint64_t>() == static_cast<uint64_t>(kProtocolVersion))
+                            : (ver->get<int64_t>() == static_cast<int64_t>(kProtocolVersion));
+    if (!ver_ok) return out;
 
     auto lid = j.find("local_id");
     if (lid != j.end()) {
@@ -187,13 +194,21 @@ CompanionStoreData parse_companion_store_text(const std::string &text, bool *val
                 !sec->is_string()) {
                 continue;
             }
-            const int64_t port_val = port->get<int64_t>();
-            if (port_val <= 0 || port_val > 65535) continue;
+            uint16_t parsed_port = 0;
+            if (port->is_number_unsigned()) {
+                const uint64_t pv = port->get<uint64_t>();
+                if (pv == 0 || pv > 65535u) continue;
+                parsed_port = static_cast<uint16_t>(pv);
+            } else {
+                const int64_t pv = port->get<int64_t>();
+                if (pv <= 0 || pv > 65535) continue;
+                parsed_port = static_cast<uint16_t>(pv);
+            }
 
             PairedTv tv;
             tv.tv_id = tid->get<std::string>();
             tv.last_host = host->get<std::string>();
-            tv.tcp_port = static_cast<uint16_t>(port_val);
+            tv.tcp_port = parsed_port;
             tv.shared_secret_hex = sec->get<std::string>();
             if (!is_valid_id(tv.tv_id) || !is_valid_ipv4(tv.last_host) ||
                 !is_valid_key_hex(tv.shared_secret_hex)) {
@@ -263,7 +278,7 @@ std::string serialize_companion_store_text(const CompanionStoreData &data) {
 
 CompanionStoreData CompanionStore::load(bool *valid) {
     if (valid) *valid = false;
-    auto loaded = storage_.load(kCompanionStoreKey);
+    auto loaded = storage_.load_bounded(kCompanionStoreKey, kMaxStoreBytes);
     if (!loaded) {
         LOGW("companion", "Companion store load failed: %s", loaded.error().message_key.c_str());
         return {};

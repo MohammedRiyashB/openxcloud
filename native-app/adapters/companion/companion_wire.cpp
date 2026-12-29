@@ -10,9 +10,45 @@ namespace {
 
 using nlohmann::json;
 
+constexpr int kMaxJsonNestingDepth = 8;
+constexpr int kMaxRetryAfterSeconds = 3600;
+constexpr int kMaxRetryAfterMs = 3600000;
+
+bool exceeds_json_nesting_depth(std::string_view raw, int max_depth) {
+    int depth = 0;
+    bool in_string = false;
+    bool escaped = false;
+    for (char ch : raw) {
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_string = false;
+            }
+            continue;
+        }
+        if (ch == '"') {
+            in_string = true;
+        } else if (ch == '{' || ch == '[') {
+            if (++depth > max_depth) return true;
+        } else if (ch == '}' || ch == ']') {
+            if (depth > 0) --depth;
+        }
+    }
+    return false;
+}
+
 bool read_u16(const json &j, const char *key, uint16_t &out) {
     auto it = j.find(key);
     if (it == j.end() || !it->is_number_integer()) return false;
+    if (it->is_number_unsigned()) {
+        const uint64_t v = it->get<uint64_t>();
+        if (v > 65535u) return false;
+        out = static_cast<uint16_t>(v);
+        return true;
+    }
     const int64_t v = it->get<int64_t>();
     if (v < 0 || v > 65535) return false;
     out = static_cast<uint16_t>(v);
@@ -60,16 +96,22 @@ bool read_i64(const json &j, const char *key, int64_t &out) {
     return true;
 }
 
-bool read_int_opt(const json &j, const char *key, int &out, int fallback) {
+bool read_int_opt(const json &j, const char *key, int &out, int fallback, int max_clamped) {
     auto it = j.find(key);
     if (it == j.end()) {
         out = fallback;
         return true;
     }
     if (!it->is_number_integer()) return false;
+    if (it->is_number_unsigned()) {
+        const uint64_t v = it->get<uint64_t>();
+        if (v > static_cast<uint64_t>(std::numeric_limits<int>::max())) return false;
+        out = static_cast<int>(std::min<uint64_t>(v, static_cast<uint64_t>(max_clamped)));
+        return true;
+    }
     const int64_t v = it->get<int64_t>();
-    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
-    out = static_cast<int>(v);
+    if (v < 0 || v > static_cast<int64_t>(std::numeric_limits<int>::max())) return false;
+    out = static_cast<int>(std::min<int64_t>(v, static_cast<int64_t>(max_clamped)));
     return true;
 }
 
@@ -134,6 +176,7 @@ std::string dump_bounded(const json &j, size_t max_bytes) {
 bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, DecodedMessage &out) {
     out = {};
     if (raw.empty() || raw.size() > max_bytes || has_control_or_nul(raw)) return false;
+    if (exceeds_json_nesting_depth(raw, kMaxJsonNestingDepth)) return false;
     json j = json::parse(raw.begin(), raw.end(), nullptr, false);
     if (j.is_discarded() || !j.is_object()) return false;
 
@@ -261,7 +304,8 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
             if (!read_string_opt(j, "detail", r.detail, 64)) return false;
             if (!read_bool_opt(j, "active_session", r.active_session, false)) return false;
             if (!read_bool_opt(j, "awaiting_controller", r.awaiting_controller, false)) return false;
-            if (!read_int_opt(j, "retry_after_ms", r.retry_after_ms, 0)) return false;
+            if (!read_int_opt(j, "retry_after_ms", r.retry_after_ms, 0, kMaxRetryAfterMs))
+                return false;
             return true;
         }
         case MessageType::StatusReply: {
@@ -289,7 +333,8 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
             if (!read_string(j, "code", code_str, 32)) return false;
             e.code = parse_status_code(code_str);
             if (!read_string_opt(j, "detail", e.detail, 64)) return false;
-            if (!read_int_opt(j, "retry_after_s", e.retry_after_s, 0)) return false;
+            if (!read_int_opt(j, "retry_after_s", e.retry_after_s, 0, kMaxRetryAfterSeconds))
+                return false;
             return true;
         }
         case MessageType::Discover:

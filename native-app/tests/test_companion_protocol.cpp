@@ -863,11 +863,14 @@ static void test_store_crypto_wire_and_redaction() {
         CHECK_EQ(loaded.tvs.size(), size_t{1});
         CHECK_EQ(loaded.tvs[0].next_seq, uint64_t{3});
 
-        // Oversized (> 32 KiB) file rejected cleanly.
+        // Oversized (> 32 KiB) file rejected pre-read by FileStorage::load_bounded & CompanionStore.
         {
             std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
             ofs << "{\"version\":1,\"pad\":\"" << std::string(kMaxStoreBytes + 256, 'x') << "\"}";
         }
+        auto bounded_res = fs.load_bounded(kCompanionStoreKey, kMaxStoreBytes);
+        CHECK(!bounded_res.ok());
+        CHECK_EQ(bounded_res.error().code, std::string("storage.too_large"));
         valid = true;
         auto big = store.load(&valid);
         CHECK(!valid);
@@ -876,6 +879,41 @@ static void test_store_crypto_wire_and_redaction() {
         auto big_direct = CompanionStore::load_from_file(path, &valid);
         CHECK(!valid);
         CHECK(big_direct.peers.empty());
+
+        // Oversized regular file (> 4 MiB) rejected pre-read by FileStorage::load() itself.
+        {
+            const std::string huge_path = dir + "/huge.bin";
+            std::ofstream ofs(huge_path, std::ios::binary | std::ios::trunc);
+            std::string chunk(65536, 'Z');
+            for (size_t written = 0; written < storage::FileStorage::kMaxFileBytes + 1024u;
+                 written += chunk.size()) {
+                ofs.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            }
+            ofs.close();
+            auto huge_res = fs.load("huge.bin");
+            CHECK(!huge_res.ok());
+            CHECK_EQ(huge_res.error().code, std::string("storage.too_large"));
+            ::unlink(huge_path.c_str());
+        }
+
+        // Unsigned JSON integer wrap (18446744073709551615) rejected in store version and tcp_port.
+        {
+            bool wrap_valid = true;
+            (void)parse_companion_store_text(
+                "{\"version\":18446744073709551615,\"local_id\":\"1122334455667788\"}",
+                &wrap_valid);
+            CHECK(!wrap_valid);
+
+            bool port_wrap_valid = false;
+            auto parsed = parse_companion_store_text(
+                std::string("{\"version\":1,\"local_id\":\"1122334455667788\",\"tvs\":[{\"tv_id\":") +
+                    "\"8877665544332211\",\"last_host\":\"192.168.1.42\",\"tcp_port\":" +
+                    "18446744073709551615,\"shared_secret_hex\":\"" + std::string(64, 'a') +
+                    "\"}]}",
+                &port_wrap_valid);
+            CHECK(port_wrap_valid);
+            CHECK(parsed.tvs.empty());
+        }
 
         // Malformed JSON rejected cleanly without crashing.
         {
@@ -929,6 +967,44 @@ static void test_store_crypto_wire_and_redaction() {
         DecodedMessage msg;
         CHECK(!decode_udp_message(std::string(kMaxUdpDatagramBytes + 1, 'a'), msg));
         CHECK(!decode_tcp_message("{\"v\":2,\"type\":\"discover\"}", msg));
+
+        // Signed int overflow / unsigned JSON wrap regression tests (UBSan-verified).
+        CHECK(decode_tcp_message(
+            "{\"v\":1,\"type\":\"error\",\"code\":\"locked_out\",\"detail\":\"rate\","
+            "\"retry_after_s\":2147483647}",
+            msg));
+        CHECK(msg.type == MessageType::Error);
+        CHECK_EQ(msg.error_reply.retry_after_s, 3600);
+        CHECK(!decode_tcp_message(
+            "{\"v\":1,\"type\":\"error\",\"code\":\"locked_out\",\"retry_after_s\":-1}", msg));
+        CHECK(!decode_tcp_message(
+            "{\"v\":1,\"type\":\"error\",\"code\":\"locked_out\","
+            "\"retry_after_s\":18446744073709551615}",
+            msg));
+        CHECK(decode_tcp_message(
+            "{\"v\":1,\"type\":\"cast_reply\",\"code\":\"busy\",\"retry_after_ms\":2147483647}",
+            msg));
+        CHECK_EQ(msg.cast_reply.retry_after_ms, 3600000);
+        CHECK(!decode_tcp_message(
+            "{\"v\":1,\"type\":\"cast_reply\",\"code\":\"busy\",\"retry_after_ms\":-5}", msg));
+        CHECK(!decode_tcp_message(
+            "{\"v\":1,\"type\":\"cast_reply\",\"code\":\"busy\","
+            "\"retry_after_ms\":18446744073709551615}",
+            msg));
+        CHECK(!decode_udp_message(
+            "{\"v\":1,\"type\":\"discover_reply\",\"tv_id\":\"1122334455667788\","
+            "\"label\":\"TV\",\"tcp_port\":18446744073709551615,\"caps\":1,"
+            "\"pairing_open\":false}",
+            msg));
+
+        // Deep JSON nesting stack-overflow guard (> 8 levels rejected pre-parse; braces inside
+        // string literals are ignored).
+        std::string deep_nested = std::string(1000, '[') + std::string(1000, ']');
+        CHECK(!decode_tcp_message(deep_nested, msg));
+        CHECK(!decode_udp_message(std::string(200, '{') + std::string(200, '}'), msg));
+        CHECK(decode_tcp_message(
+            "{\"v\":1,\"type\":\"error\",\"code\":\"busy\",\"detail\":\"{{{{{{{{{{{{\"}", msg));
+        CHECK(msg.type == MessageType::Error);
     }
 
     // LAN enumeration fallback & broadcast targets.
@@ -955,6 +1031,10 @@ static void test_store_crypto_wire_and_redaction() {
                  std::string("nonce=[redacted]"));
         CHECK_EQ(redact_secrets("{\"shared_secret\":\"aaaaaaaaaaaaaaaa\"}"),
                  std::string("{\"shared_secret\":\"[redacted]\"}"));
+        CHECK_EQ(redact_secrets("{\"shared_secret_hex\":\"abcd1234\"}"),
+                 std::string("{\"shared_secret_hex\":\"[redacted]\"}"));
+        CHECK_EQ(redact_secrets("nonce_p=abcd1234 nonce_t=ef567890"),
+                 std::string("nonce_p=[redacted] nonce_t=[redacted]"));
         CHECK_EQ(redact_secrets("companion_key=secret123"), std::string("companion_key=[redacted]"));
         CHECK_EQ(redact_secrets("pk_p=abcdef012345"), std::string("pk_p=[redacted]"));
         CHECK_EQ(redact_secrets("pk_t=fedcba543210"), std::string("pk_t=[redacted]"));

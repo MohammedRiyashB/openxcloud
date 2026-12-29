@@ -697,18 +697,26 @@ void CompanionReceiverState::clear_active_pin(const CryptoOps &crypto) {
 }
 
 bool CompanionReceiverState::rotate_ephemeral_session(const CryptoOps &crypto, int64_t now_ms) {
-    const std::string previous_pin = pin_;
+    std::string previous_pin = pin_;
+    auto cleanse_prev = [&]() { cleanse_string(crypto, previous_pin); };
     clear_active_pin(crypto);
-    if (!crypto.generate_x25519 || !crypto.random_bytes || !crypto.sha256) return false;
+    if (!crypto.generate_x25519 || !crypto.random_bytes || !crypto.sha256) {
+        cleanse_prev();
+        return false;
+    }
 
     KeyPair next_kp{};
-    if (!crypto.generate_x25519(next_kp)) return false;
+    if (!crypto.generate_x25519(next_kp)) {
+        cleanse_prev();
+        return false;
+    }
 
     std::string next_pin;
     for (int i = 0; i < 8; ++i) {
         next_pin = generate_pin(crypto);
         if (is_valid_pin(next_pin) && next_pin != previous_pin) break;
     }
+    cleanse_prev();
     if (!is_valid_pin(next_pin)) {
         cleanse_bytes(crypto, next_kp.priv.data(), next_kp.priv.size());
         return false;
@@ -722,6 +730,7 @@ bool CompanionReceiverState::rotate_ephemeral_session(const CryptoOps &crypto, i
     }
 
     ephemeral_kp_ = next_kp;
+    cleanse_bytes(crypto, next_kp.priv.data(), next_kp.priv.size());
     pk_t_hex_ = bytes_to_hex(ephemeral_kp_.pub.data(), ephemeral_kp_.pub.size());
     fp_ = next_fp;
     pin_ = std::move(next_pin);

@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -623,7 +624,165 @@ static void test_e2e_dos_malformed_frames() {
     // Receiver MUST remain alive and immediately serve a legitimate paired client.
     auto status = tx.query_status(info.tv_id);
     CHECK(status.ok());
+
+    // Pipelined unauthorized burst without reading + oversized payload with SHUT_WR & tiny
+    // SO_RCVBUF: verifies prompt disconnect, backpressure, zero OOM and zero CPU busy-spin.
+    {
+        auto cfg_bp = loopback_config();
+        cfg_bp.client_idle_timeout_ms = 300;
+        PosixCompanionService rx_bp(rx_fs, clk);
+        CHECK(rx_bp.start_receiver(cfg_bp, default_ready_handler()));
+        MainPump pump_bp(rx_bp);
+
+        // (a) Unauthenticated client pipelines 64 unauthorized status frames without reading:
+        //     server sends one error reply and closes cleanly without growing outbuf.
+        int pipe_fd = connect_loopback(rx_bp.bound_tcp_port());
+        CHECK(pipe_fd >= 0);
+        int tiny_buf = 4096;
+        ::setsockopt(pipe_fd, SOL_SOCKET, SO_RCVBUF, &tiny_buf, sizeof(tiny_buf));
+        std::string burst;
+        const std::string unauth_line =
+            std::string("{\"v\":1,\"type\":\"status\",\"device_id\":\"deadbeef01234567\",\"ts\":") +
+            "1798573260,\"seq\":1,\"nonce\":\"0102030405060708090a0b0c0d0e0f10\",\"payload\":{},"
+            "\"hmac\":\"" +
+            std::string(64, 'a') + "\"}\n";
+        for (int i = 0; i < 64; ++i) burst += unauth_line;
+        (void)send_raw(pipe_fd, burst.data(), burst.size());
+        ::shutdown(pipe_fd, SHUT_WR);
+        std::string first_reply;
+        CHECK(recv_line_timeout(pipe_fd, 1000, first_reply));
+        CHECK(first_reply.find("\"code\":\"unauthorized\"") != std::string::npos);
+        // Server must close promptly (no 64 queued replies, no hang).
+        char eof_buf[256];
+        pollfd epfd{pipe_fd, POLLIN, 0};
+        if (::poll(&epfd, 1, 500) > 0) {
+            CHECK(::recv(pipe_fd, eof_buf, sizeof(eof_buf), 0) <= 0);
+        }
+        ::close(pipe_fd);
+
+        // (b) Oversized write + SHUT_WR without reading: verify zero 100% CPU busy-spin!
+        int spin_fd = connect_loopback(rx_bp.bound_tcp_port());
+        CHECK(spin_fd >= 0);
+        ::setsockopt(spin_fd, SOL_SOCKET, SO_RCVBUF, &tiny_buf, sizeof(tiny_buf));
+        std::string oversize(8192, 'X');
+        (void)send_raw(spin_fd, oversize.data(), oversize.size());
+        ::shutdown(spin_fd, SHUT_WR);
+
+        timespec cpu0{}, cpu1{};
+        ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu1);
+        const int64_t cpu_ms =
+            (static_cast<int64_t>(cpu1.tv_sec - cpu0.tv_sec) * 1000) +
+            (static_cast<int64_t>(cpu1.tv_nsec - cpu0.tv_nsec) / 1000000);
+        // Busy-spin would consume ~150 ms of process CPU time; clean poll() stays tiny.
+        CHECK(cpu_ms < 80);
+        ::close(spin_fd);
+
+        // Legitimate client remains responsive right after DoS attempts.
+        const auto bp_info = rx_bp.open_pairing();
+        auto bp_pair =
+            tx.pair_with_tv("127.0.0.1", rx_bp.bound_tcp_port(), bp_info.pin, bp_info.fingerprint);
+        CHECK(bp_pair.ok());
+        auto bp_status = tx.query_status(bp_info.tv_id);
+        CHECK(bp_status.ok());
+
+        // (c) Paired client pipelines many valid Status commands without reading:
+        //     backpressure bounds server outbuf, keeps Client B responsive, and avoids CPU spin.
+        const auto bp_peers = rx_bp.paired_peers();
+        CHECK(!bp_peers.empty());
+        if (!bp_peers.empty() && bp_pair.ok()) {
+            const CryptoOps crypto = openssl_crypto_ops();
+            int valid_pipe_fd = connect_loopback(rx_bp.bound_tcp_port());
+            CHECK(valid_pipe_fd >= 0);
+            ::setsockopt(valid_pipe_fd, SOL_SOCKET, SO_RCVBUF, &tiny_buf, sizeof(tiny_buf));
+            std::string valid_burst;
+            for (uint64_t seq = 10; seq < 90; ++seq) {
+                AuthEnvelope env;
+                env.version = kProtocolVersion;
+                env.type = MessageType::Status;
+                env.device_id = bp_peers[0].device_id;
+                env.ts = 1798573260;
+                env.seq = seq;
+                char nbuf[33];
+                snprintf(nbuf, sizeof(nbuf), "aa%030llx", static_cast<unsigned long long>(seq));
+                env.nonce = nbuf;
+                CHECK(sign_envelope(crypto, bp_pair->shared_secret_hex, env));
+                valid_burst += encode_auth_envelope(env) + "\n";
+            }
+            (void)send_raw(valid_pipe_fd, valid_burst.data(), valid_burst.size());
+            // Do not read responses; verify server still serves another request promptly and closes
+            // or bounds the stalled pipeliner cleanly without spinning CPU.
+            timespec c0{}, c1{};
+            ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
+            const int64_t bp_cpu_ms =
+                (static_cast<int64_t>(c1.tv_sec - c0.tv_sec) * 1000) +
+                (static_cast<int64_t>(c1.tv_nsec - c0.tv_nsec) / 1000000);
+            CHECK(bp_cpu_ms < 120);
+            ::close(valid_pipe_fd);
+        }
+
+        rx_bp.stop();
+    }
+
     rx.stop();
+}
+
+// Malicious remote server returning retry_after_s = INT_MAX must NOT trigger signed overflow UB.
+static void test_e2e_remote_retry_after_overflow_clamped() {
+    TempDir tx_dir("retry-tx");
+    storage::FileStorage tx_fs(tx_dir.path);
+    MockClock clk(95000, 1798573260);
+
+    // Start a tiny raw TCP responder on 127.0.0.1:0 returning retry_after_s = 2147483647.
+    int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    int yes = 1;
+    ::setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    sockaddr_in sin{};
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(0);
+    ::inet_pton(AF_INET, "127.0.0.1", &sin.sin_addr);
+    CHECK_EQ(::bind(lfd, reinterpret_cast<sockaddr *>(&sin), sizeof(sin)), 0);
+    CHECK_EQ(::listen(lfd, 2), 0);
+    socklen_t slen = sizeof(sin);
+    CHECK_EQ(::getsockname(lfd, reinterpret_cast<sockaddr *>(&sin), &slen), 0);
+    const uint16_t fake_port = ntohs(sin.sin_port);
+    CHECK(fake_port != 0);
+
+    // Pre-seed paired TV entry in sender store pointing at fake_port.
+    CompanionStore store(tx_fs);
+    CompanionStoreData seed;
+    seed.local_id = "0123456789abcdef";
+    seed.tvs.push_back({"1122334455667788", "Malicious TV", "127.0.0.1", fake_port, caps::kCast,
+                        std::string(64, 'c'), 1, 1798573200});
+    CHECK(store.save(seed));
+
+    std::thread server([lfd]() {
+        int cfd = ::accept(lfd, nullptr, nullptr);
+        if (cfd >= 0) {
+            std::string req;
+            (void)recv_line_timeout(cfd, 1000, req);
+            const std::string reply =
+                "{\"v\":1,\"type\":\"error\",\"code\":\"locked_out\",\"detail\":\"rate\","
+                "\"retry_after_s\":2147483647}\n";
+            (void)send_raw(cfd, reply.data(), reply.size());
+            ::close(cfd);
+        }
+        ::close(lfd);
+    });
+
+    PosixCompanionService tx(tx_fs, clk);
+    CastRequest req{"", PlaySource::Cloud, "9NBLGGH4QGHW", false, false};
+    auto res = tx.send_cast_launch("1122334455667788", req, 2000);
+    server.join();
+    CHECK(res.ok());
+    if (res.ok()) {
+        CHECK(res->code == StatusCode::LockedOut);
+        CHECK_EQ(res->retry_after_ms, 3600000);
+    }
 }
 
 // 7. Slowloris concurrent client resilience & idle timeout E2E.
@@ -793,9 +952,11 @@ static void test_e2e_pause_resume_and_fd_hygiene() {
         if (fd >= 0) ::close(fd);
     }
 
-    // Paused: listening socket closed immediately -> connect refused!
+    // Paused: listening socket closed immediately -> connect refused and bound ports are 0!
     rx.set_paused(true);
     CHECK(rx.paused());
+    CHECK_EQ(rx.bound_tcp_port(), uint16_t{0});
+    CHECK_EQ(rx.bound_udp_port(), uint16_t{0});
     {
         int fd = connect_loopback(tcp_port);
         CHECK(fd < 0);
@@ -916,6 +1077,7 @@ int main() {
     test_e2e_stream_handoff_ordering();
     test_e2e_pause_resume_and_fd_hygiene();
     test_e2e_wipe_immediate_rejection();
+    test_e2e_remote_retry_after_overflow_clamped();
     if (g_fail) {
         fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

@@ -95,6 +95,10 @@ static void test_redaction() {
              std::string("nonce=[redacted]"));
     CHECK_EQ(redact_secrets("{\"shared_secret\":\"aaaaaaaaaaaaaaaa\"}"),
              std::string("{\"shared_secret\":\"[redacted]\"}"));
+    CHECK_EQ(redact_secrets("{\"shared_secret_hex\":\"abcd1234\"}"),
+             std::string("{\"shared_secret_hex\":\"[redacted]\"}"));
+    CHECK_EQ(redact_secrets("nonce_p=abcd1234 nonce_t=ef567890"),
+             std::string("nonce_p=[redacted] nonce_t=[redacted]"));
     CHECK_EQ(redact_secrets("companion_key=secret123"), std::string("companion_key=[redacted]"));
     CHECK_EQ(redact_secrets("pk_p=abcdef012345 pk_t=fedcba543210"),
              std::string("pk_p=[redacted] pk_t=[redacted]"));

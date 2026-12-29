@@ -33,6 +33,7 @@ void set_video_rect(int x, int y, int w, int h);
 void set_video_canvas_size(int w, int h);
 void set_video_aspect_mode(int mode);
 void set_streaming_orientation(bool streaming);
+void set_streaming_wifi_lock(bool active);
 SafeInsetsPx get_safe_insets_px();
 uint64_t safe_insets_generation();
 void report_startup_failure(const std::string &reason);

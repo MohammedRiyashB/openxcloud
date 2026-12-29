@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/audio_rtp_handoff.hpp"
+#include "adapters/transport/webrtc/rtcp_feedback_handler.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 #include "adapters/transport/webrtc/stream_clock.hpp"
 #include "core/application/controller_input.hpp"
@@ -36,30 +38,6 @@ bool candidate_is_ipv6(const std::string &candidate) {
         if (!(iss >> f)) return false;
     return fields[4].find(':') != std::string::npos;
 }
-
-// Receive-thread endpoint for audio RTP: only pause-gate and enqueue raw packets. Opus header
-// parsing and sink feeding run on the dedicated audio media worker.
-class AudioRtpHandoff final : public rtc::MediaHandler {
-public:
-    using Callback = std::function<void(rtc::message_ptr)>;
-    AudioRtpHandoff(const StreamPauseControl &control, Callback on_packet)
-        : control_(control), on_packet_(std::move(on_packet)) {}
-    void incoming(rtc::message_vector &messages, const rtc::message_callback &) override {
-        if (!application::media_pipeline_allowed(control_.paused())) {
-            messages.clear();
-            return;
-        }
-        for (auto &message : messages) {
-            if (!message || message->type != rtc::Message::Binary) continue;
-            on_packet_(std::move(message));
-        }
-        messages.clear();
-    }
-
-private:
-    const StreamPauseControl &control_;
-    Callback on_packet_;
-};
 
 }  // namespace
 
@@ -528,10 +506,13 @@ void Stream::setup_peer() {
     rtc::Description::Audio audio("0", rtc::Description::Direction::SendRecv);
     audio.addOpusCodec(111, "minptime=10;useinbandfec=1;stereo=1");
     audio_ = pc_->addTrack(audio);
+    RtcpFeedbackHandler::Config audio_rtcp_config;
+    audio_rtcp_config.clock_rate_hz = 48000;
+    audio_rtcp_config.enable_video_feedback = false;
+    auto audio_rtcp = std::make_shared<RtcpFeedbackHandler>(std::move(audio_rtcp_config));
     audio_->setMediaHandler(std::make_shared<AudioRtpHandoff>(
-        pause_control_, [this](rtc::message_ptr message) {
-            enqueue_audio_rtp(std::move(message));
-        }));
+        pause_control_, std::move(audio_rtcp),
+        [this](rtc::message_ptr message) { enqueue_audio_rtp(std::move(message)); }));
 
     std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
     rtc::Description::Video video("1", rtc::Description::Direction::RecvOnly);
@@ -566,7 +547,10 @@ void Stream::setup_peer() {
     });
     RtpReceivePipeline::Config pipeline_config;
     pipeline_config.recovery = recovery;
-    pipeline_config.rtcp = std::make_shared<rtc::RtcpReceivingSession>();
+    RtcpFeedbackHandler::Config video_rtcp_config;
+    video_rtcp_config.clock_rate_hz = 90000;
+    video_rtcp_config.enable_video_feedback = true;
+    pipeline_config.rtcp = std::make_shared<RtcpFeedbackHandler>(std::move(video_rtcp_config));
     pipeline_config.depacketizer = std::make_shared<rtc::H264RtpDepacketizer>();
     pipeline_config.make_depacketizer = [] { return std::make_shared<rtc::H264RtpDepacketizer>(); };
     pipeline_config.max_queued_packets = capable_1080p60_ ? 1024 : 512;

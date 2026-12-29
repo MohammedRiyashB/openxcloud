@@ -49,6 +49,7 @@ def check_manifest():
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.VIBRATE",
+        "android.permission.WAKE_LOCK",
     ):
         assert required in perms, f"missing permission {required}"
 
@@ -150,6 +151,12 @@ def check_resources_and_activity():
     assert "setVideoVisible(" in java, "deferred video surface visibility helper required"
     assert "View.GONE" in java, "video SurfaceView must start GONE during boot"
     assert "reportStartupFailure(" in java, "startup failure diagnostic dialog required"
+    assert "setStreamingWifiLock(" in java, "streaming WifiLock JNI bridge required"
+    assert "WIFI_MODE_FULL_LOW_LATENCY" in java, "API 29+ low-latency WifiLock required"
+    assert "WIFI_MODE_FULL_HIGH_PERF" in java, "API 21-28 high-perf WifiLock fallback required"
+    assert "getApplicationContext()" in java and "Context.WIFI_SERVICE" in java
+    assert "setReferenceCounted(false)" in java, "WifiLock must be non-reference-counted"
+    assert "protected void onPause()" in java, "onPause must release foreground WifiLock"
 
 
 def check_sdl2_java_patch():

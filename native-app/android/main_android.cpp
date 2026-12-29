@@ -480,6 +480,7 @@ int main(int argc, char *argv[]) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
                     jni::set_streaming_orientation(active);
+                    jni::set_streaming_wifi_lock(active);
                     touch_gamepad.reset();
                     shell_gesture.reset();
                     touch_barrier.reset();
@@ -720,6 +721,7 @@ int main(int argc, char *argv[]) {
             SDL_SetEventFilter(nullptr, nullptr);
             boot_chime.stop();
             app.shutdown();
+            jni::set_streaming_wifi_lock(false);
             app_ptr = nullptr;
 
             if (debug_bridge) {

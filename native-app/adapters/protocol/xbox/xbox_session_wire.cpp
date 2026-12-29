@@ -233,17 +233,18 @@ const char *sanitized_candidate_type(const std::string &type) {
 }
 
 int xhome_candidate_tier(const ParsedCandidateInfo &info, bool prefer_ipv6) {
-    if (!info.valid) return 6;
+    if (!info.valid) return 7;
     if (!prefer_ipv6) {
-        if (info.is_teredo) return 5;
+        if (info.is_teredo) return 6;
         if (info.type == "host") {
             if (info.is_private_lan && info.is_ipv4) return 0;
             if (info.is_private_lan && info.is_ipv6) return 1;
-            return 2;
+            if (!info.is_ipv6) return 2;
+            return 3;
         }
-        if (info.type == "srflx" || info.type == "prflx") return 3;
-        if (info.type == "relay") return 4;
-        return 6;
+        if (info.type == "srflx" || info.type == "prflx") return 4;
+        if (info.type == "relay") return 5;
+        return 7;
     }
     if (info.type == "host") {
         if (info.is_private_lan && info.is_ipv6) return 0;
@@ -253,7 +254,34 @@ int xhome_candidate_tier(const ParsedCandidateInfo &info, bool prefer_ipv6) {
     }
     if (info.type == "srflx" || info.type == "prflx") return 4;
     if (info.type == "relay") return 5;
-    return 6;
+    return 7;
+}
+
+// Rewrites xHome remote priorities strictly by tier. Tier 0 stays above libjuice's local
+// host priority (~2.116e9 for AF_INET6 / ~2.115e9 for AF_INET), while Tier 1+ stays below
+// the RFC 8445 host type-preference floor (126 << 24 = 2113929216) so AF_INET6's +8191
+// local-preference bonus cannot outrank an RFC1918 IPv4 LAN pair when prefer_ipv6 is false.
+uint32_t xhome_tier_priority(int tier, size_t index_in_tier) {
+    struct TierRange {
+        uint32_t base;
+        uint32_t floor;
+        uint32_t step;
+    };
+    static constexpr TierRange kRanges[8] = {
+        {2130706431u, 2120000000u, 1000u},                 // Tier 0: preferred private LAN host
+        {2000000000u, 1950000000u, 1000u},                 // Tier 1: secondary private LAN host
+        {1850000000u, 1800000000u, 1000u},                 // Tier 2: preferred public host
+        {1750000000u, 1700000000u, 1000u},                 // Tier 3: secondary public host
+        {1690000000u, 1600000000u, 1000u},                 // Tier 4: srflx / prflx
+        {41800000u, 10000000u, 1000u},                     // Tier 5: relay
+        {kDemotedTeredoIpv6Priority, 600000u, 100u},       // Tier 6: demoted Teredo IPv6
+        {500000u, 1u, 100u},                               // Tier 7: other / unknown
+    };
+    const int clamped = std::clamp(tier, 0, 7);
+    const TierRange r = kRanges[clamped];
+    const uint64_t drop = static_cast<uint64_t>(index_in_tier) * static_cast<uint64_t>(r.step);
+    const uint64_t span = static_cast<uint64_t>(r.base - r.floor);
+    return drop >= span ? r.floor : static_cast<uint32_t>(r.base - drop);
 }
 
 }  // namespace
@@ -895,7 +923,7 @@ std::vector<RemoteCandidate> order_xhome_remote_candidates(
     struct Entry {
         RemoteCandidate rc;
         ParsedCandidateInfo info;
-        int tier = 6;
+        int tier = 7;
     };
     std::vector<Entry> entries;
     entries.reserve(ice_candidates.size() * 2 + console_candidates.size());
@@ -905,10 +933,6 @@ std::vector<RemoteCandidate> order_xhome_remote_candidates(
         if (cand.rfind("a=", 0) == 0) cand = cand.substr(2);
         if (mid.empty()) mid = "0";
         ParsedCandidateInfo info = parse_candidate_info(cand);
-        if (!prefer_ipv6 && info.valid && info.is_teredo && info.priority > kDemotedTeredoIpv6Priority) {
-            cand = candidate_with_priority(cand, kDemotedTeredoIpv6Priority);
-            info.priority = kDemotedTeredoIpv6Priority;
-        }
         const int tier = xhome_candidate_tier(info, prefer_ipv6);
         if (info.valid) {
             for (auto &existing : entries) {
@@ -940,9 +964,17 @@ std::vector<RemoteCandidate> order_xhome_remote_candidates(
         return a.info.priority > b.info.priority;
     });
 
+    size_t tier_counts[8] = {};
     std::vector<RemoteCandidate> out;
     out.reserve(entries.size());
-    for (auto &e : entries) out.push_back(std::move(e.rc));
+    for (auto &e : entries) {
+        if (e.info.valid) {
+            const int clamped_tier = std::clamp(e.tier, 0, 7);
+            const uint32_t rewritten = xhome_tier_priority(clamped_tier, tier_counts[clamped_tier]++);
+            e.rc.candidate = candidate_with_priority(e.rc.candidate, rewritten);
+        }
+        out.push_back(std::move(e.rc));
+    }
     return out;
 }
 

@@ -5,6 +5,11 @@
 #include <exception>
 #include <utility>
 
+#if defined(__ANDROID__)
+#include <cerrno>
+#include <sys/resource.h>
+#endif
+
 #include "core/ports/log_port.hpp"
 
 namespace xs {
@@ -170,6 +175,12 @@ void RtpReceivePipeline::process_messages_locked(rtc::message_vector &messages,
 }
 
 void RtpReceivePipeline::worker_loop() {
+#if defined(__ANDROID__)
+    errno = 0;
+    if (::setpriority(PRIO_PROCESS, 0, -6) != 0 && errno != EACCES && errno != EPERM) {
+        LOGD("rtp", "setpriority(rtp_receive, -6) failed: errno=%d", errno);
+    }
+#endif
     for (;;) {
         rtc::message_vector batch;
         std::vector<int64_t> batch_arrivals;
@@ -206,7 +217,10 @@ void RtpReceivePipeline::worker_loop() {
         std::vector<OutFrame> frames;
         {
             std::lock_guard<std::mutex> lock(chain_mutex_);
-            if (reset) reset_depacketizer_locked();
+            if (reset) {
+                if (config_.rtcp) config_.rtcp->reset();
+                reset_depacketizer_locked();
+            }
             if (stopping_.load(std::memory_order_acquire) ||
                 paused_.load(std::memory_order_acquire) ||
                 epoch_.load(std::memory_order_acquire) != batch_epoch) {

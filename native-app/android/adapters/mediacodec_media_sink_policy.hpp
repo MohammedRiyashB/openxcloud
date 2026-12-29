@@ -73,18 +73,45 @@ enum class AudioQueueDecision : uint8_t {
 struct AudioQueueThresholds {
     uint32_t target_bytes = 0;
     uint32_t prefill_bytes = 0;
+    uint32_t drift_shed_watermark_bytes = 0;
     uint32_t drop_watermark_bytes = 0;
     uint32_t clear_backlog_bytes = 0;
 };
 
+struct AudioQueueRecoveryAction {
+    bool clear_queue = false;
+    bool pause_device = false;
+    bool next_paused = false;
+    bool arm_fade_in = false;
+    bool queue_packet = true;
+};
+
 int clamp_audio_target_ms(int target_ms);
 // device_buffer_bytes is SDL_AudioSpec.size of the opened device (0 = unknown). A device buffer
-// larger than the user target raises prefill (and drop/clear above it) so the SDL callback never
-// pulls more PCM than is queued and zero-pads silence.
+// larger than the user target raises prefill (and drift/drop/clear above it) so the SDL callback
+// never pulls more PCM than is queued and zero-pads silence.
 AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate = 48000, int channels = 2,
                                             uint32_t device_buffer_bytes = 0);
 AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, int sample_rate = 48000,
                                         int channels = 2, uint32_t device_buffer_bytes = 0);
+// Minimum sustained wall-clock duration before consecutive DropIncoming packets may escalate
+// to ClearAndQueue: max(100 ms, 2 * device_buffer_ms) so one AudioTrack drain period cannot
+// trigger a false clear.
+int audio_drop_escalation_min_ms(uint32_t device_buffer_bytes, int sample_rate = 48000,
+                                 int channels = 2);
+// Maps an audio queue decision + current pause state into device actions. Never pauses an
+// already-running device on ClearAndQueue so SDL_RunAudio does not inject a silence block.
+AudioQueueRecoveryAction audio_queue_recovery_action(AudioQueueDecision decision,
+                                                     bool audio_currently_paused);
+// Bounded gentle drift-shedding (~1.5%-3.1%) when queued bytes sit in
+// (drift_shed_watermark_bytes, drop_watermark_bytes]. Returns 0 outside that band.
+int audio_drift_shed_frames(uint32_t queued_bytes, int frames_per_channel, int target_ms,
+                            int sample_rate = 48000, int channels = 2,
+                            uint32_t device_buffer_bytes = 0);
+// Linear-interpolated PCM decimation preserving exact first and last frames for click-free
+// gentle backlog shedding. Returns the number of output frames written.
+int decimate_pcm_linear(const int16_t *in, int in_frames, int channels, int out_frames,
+                        int16_t *out);
 
 // Queued PCM needed before the paused audio device starts: min(target, 100 ms), raised to one
 // 20 ms Opus frame above the device buffer when known, so the device never opens or resumes on a
@@ -119,10 +146,12 @@ public:
     static constexpr int64_t kMinFrameDeltaUs = 4166;    // 240 fps ceiling
     static constexpr int64_t kMaxFrameDeltaUs = 500000;  // 2 fps floor
     static constexpr int kMaxConsecutiveErrors = 8;
-    static constexpr int kMaxConsecutiveAudioDrops = 3;  // 60 ms pinned backlog escalates to one clear
+    static constexpr int kMaxConsecutiveAudioDrops = 3;
+    static constexpr int kMinAudioDropEscalationMs = 100;
     static constexpr uint64_t kCounterCap = 1000000000ull;
     static constexpr int kMinAudioTargetMs = 20;
     static constexpr int kMaxAudioTargetMs = 200;
+    static constexpr int kAudioDriftShedMarginMs = 40;
     static constexpr int kAudioDropMarginMs = 80;  // headroom so Wi-Fi bursts never hard-drop 20 ms PCM
     static constexpr int kAudioClearGapMs = 120;   // clear threshold sits this far above the drop watermark
     static constexpr int kMinAudioClearBacklogMs = 260;
@@ -156,11 +185,12 @@ public:
 
     bool take_keyframe_request();
     bool take_audio_reset_pending();
-    // Stateful audio queue decision: escalates sustained DropIncoming streaks to ClearAndQueue.
-    AudioQueueDecision classify_audio_queue_step(uint32_t queued_bytes, int target_ms,
+    // Stateful audio queue decision: escalates DropIncoming to ClearAndQueue only when BOTH
+    // consecutive drops >= kMaxConsecutiveAudioDrops AND wall-clock elapsed >= max(100ms, 2*dev_ms).
+    AudioQueueDecision classify_audio_queue_step(uint32_t queued_bytes, int target_ms, int64_t now_ms,
                                                  int sample_rate = 48000, int channels = 2,
                                                  uint32_t device_buffer_bytes = 0);
-    void reset_audio_drop_streak() { consecutive_audio_drops_ = 0; }
+    void reset_audio_drop_streak();
     int consecutive_audio_drops() const { return consecutive_audio_drops_; }
 
     bool feed_epoch_current(uint64_t epoch) const { return epoch == feed_epoch_; }
@@ -199,6 +229,8 @@ private:
     bool fatal_ = false;
     int consecutive_errors_ = 0;
     int consecutive_audio_drops_ = 0;
+    bool audio_drop_streak_has_start_ = false;
+    int64_t audio_drop_streak_start_ms_ = 0;
     H264Csd active_csd_;
 
     int64_t video_next_pts_us_ = 0;

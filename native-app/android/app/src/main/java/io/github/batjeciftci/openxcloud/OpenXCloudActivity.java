@@ -20,6 +20,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
@@ -132,6 +133,9 @@ public class OpenXCloudActivity extends SDLActivity {
     private volatile boolean mShowingStartupFailure = false;
     private AlertDialog mStartupFailureDialog = null;
     private AlertDialog mPreviousCrashDialog = null;
+    private WifiManager.WifiLock mWifiLock = null;
+    private boolean mStreamingWifiLockWanted = false;
+    private boolean mInForeground = false;
 
     private static native void nativeSetVideoSurface(Surface surface);
     private static native void nativeSetSafeInsets(int top, int right, int bottom, int left);
@@ -248,7 +252,16 @@ public class OpenXCloudActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        mInForeground = true;
         applyKeepScreenOn();
+        updateStreamingWifiLock();
+    }
+
+    @Override
+    protected void onPause() {
+        mInForeground = false;
+        releaseStreamingWifiLock();
+        super.onPause();
     }
 
     @Override
@@ -357,6 +370,10 @@ public class OpenXCloudActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        mStreamingWifiLockWanted = false;
+        mInForeground = false;
+        releaseStreamingWifiLock();
+        mWifiLock = null;
         mShowingStartupFailure = false;
         if (mStartupFailureDialog != null) {
             try {
@@ -970,6 +987,65 @@ public class OpenXCloudActivity extends SDLActivity {
                 act.applyShellOrientation(streaming);
             }
         });
+    }
+
+    public static void setStreamingWifiLock(final boolean active) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.mStreamingWifiLockWanted = active;
+                act.updateStreamingWifiLock();
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int streamingWifiLockMode() {
+        return Build.VERSION.SDK_INT >= 29
+                ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+    }
+
+    private void updateStreamingWifiLock() {
+        if (mStreamingWifiLockWanted && mInForeground && !isFinishing() && !isDestroyed()) {
+            acquireStreamingWifiLock();
+        } else {
+            releaseStreamingWifiLock();
+        }
+    }
+
+    private void acquireStreamingWifiLock() {
+        try {
+            if (mWifiLock == null) {
+                Context appCtx = getApplicationContext();
+                if (appCtx == null) return;
+                WifiManager wm = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
+                if (wm == null) return;
+                mWifiLock = wm.createWifiLock(streamingWifiLockMode(), "OpenXCloud:Streaming");
+                if (mWifiLock != null) {
+                    mWifiLock.setReferenceCounted(false);
+                }
+            }
+            if (mWifiLock != null && !mWifiLock.isHeld()) {
+                mWifiLock.acquire();
+                Log.i(TAG, "Acquired streaming WifiLock (mode=" + streamingWifiLockMode() + ")");
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to acquire streaming WifiLock: " + e.getMessage());
+        }
+    }
+
+    private void releaseStreamingWifiLock() {
+        try {
+            if (mWifiLock != null && mWifiLock.isHeld()) {
+                mWifiLock.release();
+                Log.i(TAG, "Released streaming WifiLock");
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to release streaming WifiLock: " + e.getMessage());
+        }
     }
 
     public static void reportStartupFailure(final String reason) {

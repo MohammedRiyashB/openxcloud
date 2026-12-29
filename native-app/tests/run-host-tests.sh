@@ -59,6 +59,9 @@ compile media-sink-contract -I . -I core -pthread \
     android/adapters/mediacodec_media_sink_policy.cpp
 compile network -I . -I core \
     tests/test_network_policy.cpp
+compile rtcp-tracker -I . -I core \
+    tests/test_rtcp_tracker.cpp \
+    adapters/transport/webrtc/rtcp_receiver_tracker.cpp
 compile media-queue -I . -I core -pthread \
     tests/test_media_queue.cpp
 compile update -I . -I core \
@@ -169,6 +172,8 @@ if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
         -I third_party/install-host/include \
         -I third_party/libdatachannel/deps/json/include \
         tests/test_rtp_receive_pipeline.cpp \
+        adapters/transport/webrtc/rtcp_feedback_handler.cpp \
+        adapters/transport/webrtc/rtcp_receiver_tracker.cpp \
         adapters/transport/webrtc/rtp_receive_pipeline.cpp \
         adapters/transport/webrtc/rtp_recovery.cpp \
         -Wl,--start-group \
@@ -203,6 +208,7 @@ run_test account-roster
 run_test media-sink
 run_test media-sink-contract
 run_test network
+run_test rtcp-tracker
 run_test media-queue
 run_test update
 run_test diagnostics

@@ -2221,6 +2221,31 @@ static void test_portable_regression_fixes() {
         CHECK_EQ(lib_tile_bottom.y + lib_tile_bottom.h, 1470);
         // Point inside bottom nav bar (y=1510) cannot hit the clipped tile.
         CHECK(!(1510 >= lib_tile_bottom.y && 1510 < lib_tile_bottom.y + lib_tile_bottom.h));
+
+        // PR #133 Review Finding #2: Consoles rotation from non-scrolling landscape (focus=5, scroll_px=0)
+        // to responsive PhonePortrait (cols=1, pitch=172, visible_rows=4, max_scroll=520) starts touch
+        // drag cleanly from the exact rendered offset without jumping back to 0.
+        const int con_rot_px = ui::effective_consoles_portable_scroll_px(
+            true, false, 0, 0, 5, 5, false, 6, 1, 4, 172, 520, -3);
+        CHECK_EQ(con_rot_px, 344);  // row 2 * 172 puts focused row 5 cleanly in view
+        const int con_after_drag =
+            ui::apply_touch_scroll_delta(con_rot_px, -30.0f, 520, ui::LayoutMode::PhonePortrait);
+        CHECK_EQ(con_after_drag, 374);  // smooth +30px from 344, zero snap-to-top!
+
+        // PR #133 Review Finding #4: D-pad Down from focused header on scrolled Consoles & GameDetail
+        // restores visibility so focus never lands on an off-screen clipped card or Play button.
+        CHECK_EQ(ui::sync_scroll_px_for_item(450, 0, 156, 700, 520, 0, ui::LayoutMode::PhonePortrait), 0);
+        // GameDetail Play button at buttons_top - content_top = 340, scrolled down to 450 -> scrolls up cleanly.
+        const int detail_synced =
+            ui::sync_scroll_px_for_item(450, 340, 176, 1200, 600, 16, ui::LayoutMode::PhonePortrait);
+        CHECK_EQ(detail_synced, 324);  // 340 - 16 edge pad brings Play button fully into viewport
+
+        // PR #133 Review Finding #5: wrapped_block_advance_px() matches screens::draw_wrapped()
+        // exact vertical advance (including trailing line_gap per drawn line; zero +4/+12 px drift).
+        CHECK_EQ(ui::wrapped_block_advance_px(0, 30, 6), 0);
+        CHECK_EQ(ui::wrapped_block_advance_px(1, 30, 6), 36);
+        CHECK_EQ(ui::wrapped_block_advance_px(2, 56, 6), 124);
+        CHECK_EQ(ui::wrapped_block_advance_px(11, 28, 6), 374);
     }
 }
 

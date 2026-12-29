@@ -63,10 +63,9 @@ void App::scroll_pointer_logical(float dy_logical) {
                 const auto layout = library_grid_layout_locked();
                 const int max_scroll = layout.max_scroll_px();
                 if (max_scroll <= 0) return;
-                const int base_px =
-                    (library_.touch_scroll_active || library_.scroll_px > 0)
-                        ? library_.scroll_px
-                        : layout.scroll_px_for_row(library_.scroll_row);
+                const int base_px = layout.effective_portable_scroll_px(
+                    false, library_.touch_scroll_active, library_.scroll_px, library_.scroll_row,
+                    library_.focus, library_.saved_focus);
                 const int next_px = ui::apply_touch_scroll_delta(base_px, dy_logical, max_scroll, mode);
                 library_.scroll_px = next_px;
                 library_.scroll_row = layout.first_visible_row_px(next_px);
@@ -97,10 +96,12 @@ void App::scroll_pointer_logical(float dy_logical) {
                 const auto m =
                     screens::consoles_scroll_metrics(ui_, static_cast<int>(consoles_.size()));
                 if (!m.responsive || m.max_scroll_px <= 0) return;
-                const int base_px =
-                    (consoles_view_.touch_scroll_active || consoles_view_.scroll_px > 0)
-                        ? consoles_view_.scroll_px
-                        : std::clamp(consoles_view_.scroll_row * m.pitch, 0, m.max_scroll_px);
+                const int base_px = ui::effective_consoles_portable_scroll_px(
+                    true, consoles_view_.touch_scroll_active, consoles_view_.scroll_px,
+                    consoles_view_.scroll_row, consoles_view_.focus, consoles_view_.saved_focus,
+                    shell_.header_focused, static_cast<int>(consoles_.size()), m.cols,
+                    screens::consoles_responsive_visible_rows(ui_), m.pitch, m.max_scroll_px,
+                    application::kConsolesFocusRefresh);
                 const int next_px = ui::apply_touch_scroll_delta(base_px, dy_logical, m.max_scroll_px, mode);
                 consoles_view_.scroll_px = next_px;
                 consoles_view_.scroll_row = m.pitch > 0 ? (next_px / m.pitch) : 0;

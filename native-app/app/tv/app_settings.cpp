@@ -241,6 +241,12 @@ void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &loc
     }
     refresh_settings_rows();
     sync_settings_selection_locked();
+    if (ui::supports_touch_drag_scroll(ui_.layout_mode())) {
+        const auto sm =
+            screens::settings_scroll_metrics(ui_, settings_rows_, settings_category_, settings_focus_);
+        settings_scroll_px_ = ui::clamp_scroll_px(settings_scroll_px_, sm.max_scroll_px, ui_.layout_mode());
+        if (sm.max_scroll_px <= 0) settings_touch_scroll_active_ = false;
+    }
     if (coop_changed && stream_) {
         LOGI("input", "Local co-op preference changed to %s during active session; restart required to apply input mode",
              settings_.local_coop ? "on" : "off");

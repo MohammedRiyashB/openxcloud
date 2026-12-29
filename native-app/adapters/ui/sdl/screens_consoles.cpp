@@ -220,16 +220,11 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int pitch = sm.pitch;
         const int bottom_lim = sm.bottom_lim;
         const int total_items = n + 1;  // consoles + "Connect a console" card
-        const int focus_item = (!sh.header_focused && c.focus == application::kConsolesFocusRefresh)
-                                   ? n
-                                   : std::clamp(c.focus >= 0 ? c.focus : c.saved_focus, 0, n);
         const int vis_rows = consoles_responsive_visible_rows(ui);
-        const int scroll_row =
-            responsive_scroll_row_for_focus(c.scroll_row, focus_item, total_items, cols, vis_rows);
-        const int scroll_y =
-            (c.touch_scroll_active || c.scroll_px > 0)
-                ? std::clamp(c.scroll_px, 0, sm.max_scroll_px)
-                : std::clamp(scroll_row * pitch, 0, sm.max_scroll_px);
+        const int scroll_y = effective_consoles_portable_scroll_px(
+            true, c.touch_scroll_active, c.scroll_px, c.scroll_row, c.focus, c.saved_focus,
+            sh.header_focused, n, cols, vis_rows, pitch, sm.max_scroll_px,
+            application::kConsolesFocusRefresh);
         const int focus_idx = (!sh.header_focused && c.focus >= 0) ? c.focus : -1;
 
         const int draw_clip_top = (scroll_y > 0) ? sm.top_y : (sm.top_y - 12);
@@ -349,9 +344,26 @@ uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) 
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.scroll_px)));
     hash_mix(k, c.touch_scroll_active ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(n));
-    const int focus_idx = c.focus >= 0 ? c.focus : -1;
-    const auto win = application::consoles_page_window(n, focus_idx, c.saved_focus, kConsolesPerPage);
-    for (int i = win.start; i < win.end; i++) hash_console_tile(k, c.consoles[static_cast<size_t>(i)]);
+    const ConsolesScrollMetrics sm = consoles_scroll_metrics(ui, n);
+    if (sm.responsive && n > 0) {
+        const int vis_rows = consoles_responsive_visible_rows(ui);
+        const int scroll_y = effective_consoles_portable_scroll_px(
+            true, c.touch_scroll_active, c.scroll_px, c.scroll_row, c.focus, c.saved_focus,
+            sh.header_focused, n, sm.cols, vis_rows, sm.pitch, sm.max_scroll_px,
+            application::kConsolesFocusRefresh);
+        const int draw_clip_top = (scroll_y > 0) ? sm.top_y : (sm.top_y - 12);
+        hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(scroll_y)));
+        for (int i = 0; i < n; ++i) {
+            const int row = i / std::max(1, sm.cols);
+            const int y = sm.top_y + row * sm.pitch - scroll_y;
+            if (y + sm.card_h <= draw_clip_top || y >= sm.bottom_lim) continue;
+            hash_console_tile(k, c.consoles[static_cast<size_t>(i)]);
+        }
+    } else {
+        const int focus_idx = c.focus >= 0 ? c.focus : -1;
+        const auto win = application::consoles_page_window(n, focus_idx, c.saved_focus, kConsolesPerPage);
+        for (int i = win.start; i < win.end; i++) hash_console_tile(k, c.consoles[static_cast<size_t>(i)]);
+    }
     return k;
 }
 

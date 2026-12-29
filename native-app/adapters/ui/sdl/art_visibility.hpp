@@ -162,4 +162,18 @@ inline bool should_refilter_library(bool library_active, bool filter_dirty) {
     return library_active && filter_dirty;
 }
 
+// Binds resident cover textures for indices in [vis_start, vis_end) or [next_start, next_end)
+// and clears all out-of-range tiles to nullptr so evicted SDL_Texture* pointers can never dangle.
+template <typename TileVec, typename LookupFn>
+inline void bind_library_art_pointers(TileVec &tiles, int vis_start, int vis_end,
+                                      int next_start, int next_end, LookupFn &&lookup_tile_art) {
+    const int n = static_cast<int>(tiles.size());
+    for (int i = 0; i < n; ++i) {
+        const bool keep = (i >= vis_start && i < vis_end) || (i >= next_start && i < next_end);
+        auto &tile = tiles[static_cast<size_t>(i)];
+        tile.art = keep ? lookup_tile_art(tile.product_id) : nullptr;
+        tile.hero_art = nullptr;
+    }
+}
+
 }  // namespace xs::tv::art

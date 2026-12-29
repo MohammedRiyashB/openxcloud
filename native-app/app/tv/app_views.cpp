@@ -555,6 +555,7 @@ void App::cycle_library_sort_locked() {
     library_.search_mode = false;
     library_.sort = next_library_sort(library_.sort);
     library_.filter_cursor = application::library_filter_nav::kSort;
+    library_.saved_focus = 1;
     library_.scroll_row = 0;
     library_.scroll_px = 0;
     library_.touch_scroll_active = false;
@@ -591,6 +592,7 @@ void App::toggle_library_facet_locked(int facet) {
         library_.saved_focus = 1;
     } else {
         library_.filters ^= library_facet_bit(facet);
+        library_.saved_focus = 1;
         library_.scroll_row = 0;
         library_.scroll_px = 0;
         library_.touch_scroll_active = false;

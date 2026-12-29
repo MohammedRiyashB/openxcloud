@@ -145,10 +145,10 @@ std::vector<std::string> collect_detail_capabilities(const TitleTile &tile, bool
 
 int measure_wrapped_block_h(Ui &ui, const std::string &text, int size, int max_w, int line_gap,
                             Weight w, int max_lines) {
+    if (text.empty() || max_lines <= 0 || max_w <= 0) return 0;
     const WrappedLines lines = wrap_lines(ui, text, size, max_w, w);
     const int count = lines ? std::min<int>(static_cast<int>(lines->size()), max_lines) : 1;
-    const int lh = ui.line_height(size, w);
-    return count * lh + std::max(0, count - 1) * line_gap;
+    return wrapped_block_advance_px(count, ui.line_height(size, w), line_gap);
 }
 
 int measure_capability_pills_h(Ui &ui, const std::vector<std::string> &caps, int max_w, int font_size,

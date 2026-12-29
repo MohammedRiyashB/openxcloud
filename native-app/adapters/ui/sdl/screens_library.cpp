@@ -81,7 +81,9 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
             const int osk_h = (mode == LayoutMode::PhoneLandscape) ? 256 : 300;
             m.section_y = l.keyboard_open ? (search_y + search_h + 14 + osk_h + 14) : (search_y + search_h + 24);
             m.header_h = 44;
+            m.viewport_top = m.section_y + m.header_h;
             m.viewport_bottom = screen_h - safe.bottom - bottom_bar_h - 16;
+            m.render_bottom = screen_h - safe.bottom - bottom_bar_h;
         }
         m.card_w = poster_w;
         m.card_h = poster_h;
@@ -97,20 +99,28 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
             // Top bar -> L2 tabs (72) -> 2-row wrapped filters (148) -> section header (52)
             m.section_y = header_bottom + 8 + 72 + 12 + 140 + 18;
             m.header_h = 52;
+            m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - bottom_bar_h - 12;
+            m.render_bottom = screen_h - safe.bottom - bottom_bar_h;
         } else if (mode == LayoutMode::PhoneLandscape) {
             // Compact bar -> tabs (54) -> filters (50) -> section header (46)
             m.section_y = header_bottom + 8 + 54 + 10 + 50 + 12;
             m.header_h = 46;
+            m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - 12;
+            m.render_bottom = screen_h - safe.bottom;
         } else if (mode == LayoutMode::TabletPortrait) {
             m.section_y = header_bottom + 12 + 64 + 14 + 60 + 22;
             m.header_h = 52;
+            m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - 20;
+            m.render_bottom = screen_h - safe.bottom;
         } else {
             m.section_y = kLibrarySectionY;
             m.header_h = kLibraryGridY - kLibrarySectionY;
+            m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - kLibraryFooterSafe - safe.bottom;
+            m.render_bottom = screen_h - safe.bottom;
         }
         m.card_w = card_w;
         m.card_h = card_h;
@@ -366,14 +376,8 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 const int row_pitch = poster_h + grid_layout.metrics.gap_y;
                 if (!is_tv) {
                     const int max_scroll = editing ? 0 : grid_layout.max_scroll_px();
-                    const int eff_scroll_px =
-                        editing ? 0
-                                : ((l.touch_scroll_active || l.scroll_px > 0)
-                                       ? std::clamp(l.scroll_px, 0, max_scroll)
-                                       : std::clamp(grid_layout.scroll_px_for_row(
-                                                        grid_layout.scroll_row_for_focus(
-                                                            l.scroll_row, focus_idx >= 0 ? focus_idx : saved)),
-                                                    0, max_scroll));
+                    const int eff_scroll_px = grid_layout.effective_portable_scroll_px(
+                        editing, l.touch_scroll_active, l.scroll_px, l.scroll_row, l.focus, l.saved_focus);
                     const int clip_top = grid_y;
                     const int clip_bottom = content_bottom_y(ui);
                     const int draw_clip_top = (eff_scroll_px > 0) ? clip_top : (clip_top - 12);
@@ -835,10 +839,8 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         // Continuous pixel-scrolled clipped grid on portable layouts; exact row-snapped layout on TV.
         if (!is_tv) {
             const int max_scroll = layout.max_scroll_px();
-            const int eff_scroll_px =
-                (l.touch_scroll_active || l.scroll_px > 0)
-                    ? std::clamp(l.scroll_px, 0, max_scroll)
-                    : std::clamp(layout.scroll_px_for_row(scroll_row), 0, max_scroll);
+            const int eff_scroll_px = layout.effective_portable_scroll_px(
+                false, l.touch_scroll_active, l.scroll_px, l.scroll_row, l.focus, l.saved_focus);
             const int clip_top = section_y;
             const int clip_bottom = content_bottom_y(ui);
             const int draw_clip_top = (eff_scroll_px > 0) ? clip_top : (clip_top - 4);
@@ -959,8 +961,9 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
         library_grid_layout(l, ui.height(), -1, ui.width(), ui.safe_insets(), mode);
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? l.focus - 1 : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
-    if (mode != LayoutMode::Tv && !l.keyboard_open && (l.touch_scroll_active || l.scroll_px > 0)) {
-        const int eff_px = std::clamp(l.scroll_px, 0, layout.max_scroll_px());
+    if (mode != LayoutMode::Tv) {
+        const int eff_px = layout.effective_portable_scroll_px(
+            l.keyboard_open, l.touch_scroll_active, l.scroll_px, l.scroll_row, l.focus, l.saved_focus);
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(eff_px)));
         const auto vis = layout.visible_index_range_px(eff_px);
         for (int i = vis.start; i < vis.end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);

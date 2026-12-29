@@ -300,10 +300,11 @@ void App::clamp_portable_scroll_offsets_locked() {
     }
     if (!library_.titles.empty() && !library_.keyboard_open) {
         const auto layout = library_grid_layout_locked();
-        library_.scroll_px = ui::clamp_scroll_px(library_.scroll_px, layout.max_scroll_px(), mode);
-        if (library_.touch_scroll_active || library_.scroll_px > 0) {
-            library_.scroll_row = layout.first_visible_row_px(library_.scroll_px);
-        }
+        const int eff_px = layout.effective_portable_scroll_px(
+            false, library_.touch_scroll_active, library_.scroll_px, library_.scroll_row,
+            library_.focus, library_.saved_focus);
+        library_.scroll_px = eff_px;
+        library_.scroll_row = layout.first_visible_row_px(eff_px);
     } else {
         library_.scroll_px = 0;
         library_.touch_scroll_active = false;
@@ -320,10 +321,14 @@ void App::clamp_portable_scroll_offsets_locked() {
     if (!consoles_.empty()) {
         const auto cm = screens::consoles_scroll_metrics(ui_, static_cast<int>(consoles_.size()));
         if (cm.responsive) {
-            consoles_view_.scroll_px = ui::clamp_scroll_px(consoles_view_.scroll_px, cm.max_scroll_px, mode);
-            if (consoles_view_.touch_scroll_active || consoles_view_.scroll_px > 0) {
-                consoles_view_.scroll_row = cm.pitch > 0 ? (consoles_view_.scroll_px / cm.pitch) : 0;
-            }
+            const int eff_px = ui::effective_consoles_portable_scroll_px(
+                true, consoles_view_.touch_scroll_active, consoles_view_.scroll_px,
+                consoles_view_.scroll_row, consoles_view_.focus, consoles_view_.saved_focus,
+                shell_.header_focused, static_cast<int>(consoles_.size()), cm.cols,
+                screens::consoles_responsive_visible_rows(ui_), cm.pitch, cm.max_scroll_px,
+                application::kConsolesFocusRefresh);
+            consoles_view_.scroll_px = eff_px;
+            consoles_view_.scroll_row = cm.pitch > 0 ? (eff_px / cm.pitch) : 0;
         } else {
             consoles_view_.scroll_px = 0;
             consoles_view_.touch_scroll_active = false;

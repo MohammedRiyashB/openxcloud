@@ -23,6 +23,8 @@ struct LibraryGridMetrics {
     int group_gap_y = 20;
     int columns = 6;
     int viewport_bottom = 1056;
+    int viewport_top = -1;     // < 0 defaults to section_y; portable Search sets section_y + header_h
+    int render_bottom = -1;    // < 0 defaults to viewport_bottom; portable sets content_bottom_y
     bool grouped = false;
 };
 
@@ -115,11 +117,21 @@ struct LibraryGridLayout {
                std::clamp(scroll_px, 0, max_scroll_px());
     }
 
+    int effective_viewport_top() const {
+        return metrics.viewport_top >= 0 ? metrics.viewport_top : metrics.section_y;
+    }
+
+    int effective_render_bottom() const {
+        return metrics.render_bottom >= 0 ? std::max(metrics.viewport_bottom, metrics.render_bottom)
+                                          : metrics.viewport_bottom;
+    }
+
     int first_visible_row_px(int scroll_px) const {
         if (rows.empty()) return 0;
         const int s = std::clamp(scroll_px, 0, max_scroll_px());
+        const int vtop = effective_viewport_top();
         for (int r = 0; r < row_count(); ++r) {
-            if (rows[static_cast<size_t>(r)].y_unscrolled - s + metrics.card_h > metrics.section_y) {
+            if (rows[static_cast<size_t>(r)].y_unscrolled - s + metrics.card_h > vtop) {
                 return r;
             }
         }
@@ -133,14 +145,33 @@ struct LibraryGridLayout {
         int s = std::clamp(current_scroll_px, 0, max_s);
         const int idx = std::clamp(focus_index, 0, item_count - 1);
         const LibraryGridRow &row = rows[static_cast<size_t>(item_visual_row[static_cast<size_t>(idx)])];
-        const int top_y = row.starts_group ? row.header_y_unscrolled : row.y_unscrolled;
+        const bool pinned_heading = metrics.viewport_top >= 0 && metrics.viewport_top > metrics.section_y;
+        const int vtop = effective_viewport_top();
+        const int top_y = (!pinned_heading && row.starts_group) ? row.header_y_unscrolled : row.y_unscrolled;
         const int bot_y = row.y_unscrolled + metrics.card_h;
-        if (top_y - s < metrics.section_y) {
-            s = top_y - metrics.section_y;
+        if (top_y - s < vtop) {
+            s = top_y - vtop;
         } else if (bot_y - s > metrics.viewport_bottom) {
             s = bot_y - metrics.viewport_bottom;
         }
         return std::clamp(s, 0, max_s);
+    }
+
+    // Single-source effective portable scroll_px shared by draw, artwork visibility, backdrop key,
+    // rotation clamp, and pointer scroll so touch drags always start from the exact displayed offset.
+    int effective_portable_scroll_px(bool keyboard_open, bool touch_scroll_active, int scroll_px,
+                                     int scroll_row, int focus, int saved_focus) const {
+        if (keyboard_open || rows.empty() || item_count <= 0) return 0;
+        const int max_s = max_scroll_px();
+        if (max_s <= 0) return 0;
+        if (touch_scroll_active || scroll_px > 0) {
+            return std::clamp(scroll_px, 0, max_s);
+        }
+        if (focus < 1 && scroll_row <= 0) return 0;
+        const int focus_idx = (focus >= 1 && focus <= item_count) ? (focus - 1) : -1;
+        const int saved_idx = std::clamp(std::max(1, saved_focus) - 1, 0, item_count - 1);
+        const int sr = scroll_row_for_focus(scroll_row, focus_idx >= 0 ? focus_idx : saved_idx);
+        return std::clamp(scroll_px_for_row(sr), 0, max_s);
     }
 
     LibraryGridCell cell_for_index_px(int index, int scroll_px) const {
@@ -160,12 +191,14 @@ struct LibraryGridLayout {
     LibraryIndexRange visible_index_range_px(int scroll_px) const {
         if (rows.empty() || item_count <= 0) return {};
         const int s = std::clamp(scroll_px, 0, max_scroll_px());
+        const int vtop = effective_viewport_top();
+        const int rbot = effective_render_bottom();
         int start = item_count;
         int end = 0;
         for (int r = 0; r < row_count(); ++r) {
             const int y = rows[static_cast<size_t>(r)].y_unscrolled - s;
-            if (y + metrics.card_h <= metrics.section_y) continue;
-            if (y >= metrics.viewport_bottom) break;
+            if (y + metrics.card_h <= vtop) continue;
+            if (y >= rbot) break;
             const LibraryGridRow &row = rows[static_cast<size_t>(r)];
             start = std::min(start, row.start_index);
             end = std::max(end, row.start_index + row.count);
@@ -177,9 +210,10 @@ struct LibraryGridLayout {
     LibraryIndexRange next_row_index_range_px(int scroll_px) const {
         if (rows.empty() || item_count <= 0) return {};
         const int s = std::clamp(scroll_px, 0, max_scroll_px());
+        const int rbot = effective_render_bottom();
         for (int r = 0; r < row_count(); ++r) {
             const int y = rows[static_cast<size_t>(r)].y_unscrolled - s;
-            if (y >= metrics.viewport_bottom) {
+            if (y >= rbot) {
                 const LibraryGridRow &row = rows[static_cast<size_t>(r)];
                 return {row.start_index, std::min(item_count, row.start_index + row.count)};
             }

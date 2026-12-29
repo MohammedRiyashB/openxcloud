@@ -299,6 +299,41 @@ static void test_art_visibility() {
     CHECK_EQ(home_jump_tile_count(0), 0);
     CHECK_EQ(home_jump_tile_count(5), 5);
     CHECK_EQ(home_jump_tile_count(8), 8);
+
+    // bind_library_art_pointers(): clears all out-of-range tiles to nullptr so evicted textures
+    // can never dangle, while binding visible + peeking + next-row indices to live pointers.
+    {
+        struct FakeTile {
+            std::string product_id;
+            void *art = nullptr;
+            void *hero_art = nullptr;
+        };
+        int fake_tex_a = 1, fake_tex_b = 2, fake_tex_c = 3;
+        std::vector<FakeTile> tiles;
+        for (int i = 0; i < 12; ++i) {
+            tiles.push_back({"P" + std::to_string(i), &fake_tex_a, &fake_tex_b});
+        }
+        // Only indices [4, 8) (visible + peeking) and [8, 10) (next-row prefetch) remain live;
+        // P0..P3 and P10..P11 are out of range and MUST be cleared to nullptr even if resident.
+        // P6 simulates an evicted/missing texture (lookup returns nullptr).
+        bind_library_art_pointers(tiles, 4, 8, 8, 10, [&](const std::string &pid) -> void * {
+            if (pid == "P6") return nullptr;
+            return &fake_tex_c;
+        });
+        for (int i = 0; i < 4; ++i) {
+            CHECK(tiles[static_cast<size_t>(i)].art == nullptr);
+            CHECK(tiles[static_cast<size_t>(i)].hero_art == nullptr);
+        }
+        for (int i = 4; i < 10; ++i) {
+            if (i == 6) CHECK(tiles[static_cast<size_t>(i)].art == nullptr);
+            else CHECK(tiles[static_cast<size_t>(i)].art == &fake_tex_c);
+            CHECK(tiles[static_cast<size_t>(i)].hero_art == nullptr);
+        }
+        for (int i = 10; i < 12; ++i) {
+            CHECK(tiles[static_cast<size_t>(i)].art == nullptr);
+            CHECK(tiles[static_cast<size_t>(i)].hero_art == nullptr);
+        }
+    }
     CHECK_EQ(home_jump_tile_count(9), 9);
     CHECK_EQ(home_jump_tile_count(15), 9);
 

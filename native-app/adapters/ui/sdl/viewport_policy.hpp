@@ -433,6 +433,35 @@ inline ScrollbarMetrics compute_scrollbar_metrics(int track_y, int track_h, int 
     return out;
 }
 
+// Single-source effective portable scroll_px for responsive Consoles shared across draw,
+// backdrop key, rotation clamp, and pointer scroll so drags always start from the displayed offset.
+inline int effective_consoles_portable_scroll_px(bool responsive, bool touch_scroll_active,
+                                                 int scroll_px, int scroll_row,
+                                                 int focus, int saved_focus,
+                                                 bool header_focused, int console_count,
+                                                 int cols, int visible_rows,
+                                                 int pitch, int max_scroll_px,
+                                                 int refresh_focus_sentinel = -3) {
+    if (!responsive || console_count <= 0 || max_scroll_px <= 0) return 0;
+    if (touch_scroll_active || scroll_px > 0) {
+        return std::clamp(scroll_px, 0, max_scroll_px);
+    }
+    const int total_items = console_count + 1;
+    const int focus_item = (!header_focused && focus == refresh_focus_sentinel)
+                               ? console_count
+                               : std::clamp(focus >= 0 ? focus : saved_focus, 0, console_count);
+    const int sr = responsive_scroll_row_for_focus(scroll_row, focus_item, total_items, cols,
+                                                   visible_rows);
+    return std::clamp(sr * std::max(0, pitch), 0, max_scroll_px);
+}
+
+// Exact vertical advance of screens::draw_wrapped() for `line_count` lines: each drawn line
+// advances by `line_h + line_gap`, matching draw_wrapped()'s return value pixel-for-pixel.
+inline int wrapped_block_advance_px(int line_count, int line_h, int line_gap) {
+    if (line_count <= 0 || line_h <= 0) return 0;
+    return line_count * (line_h + std::max(0, line_gap));
+}
+
 // Single-source stepper slider layout preserving exact TV/landscape metrics at w >= 260
 // while guaranteeing zero chevron/value overlap at narrow portrait widths (e.g. w = 220).
 struct StepperSliderLayout {

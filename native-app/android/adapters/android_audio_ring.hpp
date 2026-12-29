@@ -12,8 +12,9 @@
 namespace xs::android {
 
 // Lock-free single-producer, single-consumer stereo int16 PCM ring buffer.
-// Strict ownership: only the producer writes write_pos_ and trim_target_frames_;
-// only the consumer writes read_pos_. All indices use 32-bit unsigned modular arithmetic.
+// Strict ownership: only the producer writes write_pos_; producer sets trim_target_frames_
+// and consumer atomically consumes/clears it; only the consumer writes read_pos_.
+// All indices use 32-bit unsigned modular arithmetic.
 class SpscAudioRing {
 public:
     static constexpr uint32_t kSampleRate = 48000;

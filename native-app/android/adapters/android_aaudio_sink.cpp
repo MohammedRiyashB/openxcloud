@@ -11,10 +11,112 @@
 namespace xs::android {
 namespace {
 
+struct LoadedAAudioApi {
+    bool loaded = false;
+    // Intentionally retained for process lifetime; never unload libaaudio.so on Android M+.
+    void *handle = nullptr;
+
+    aaudio_result_t (*create_stream_builder)(AAudioStreamBuilder **) = nullptr;
+    aaudio_result_t (*builder_delete)(AAudioStreamBuilder *) = nullptr;
+    aaudio_result_t (*builder_open_stream)(AAudioStreamBuilder *, AAudioStream **) = nullptr;
+    void (*builder_set_direction)(AAudioStreamBuilder *, aaudio_direction_t) = nullptr;
+    void (*builder_set_sample_rate)(AAudioStreamBuilder *, int32_t) = nullptr;
+    void (*builder_set_channel_count)(AAudioStreamBuilder *, int32_t) = nullptr;
+    void (*builder_set_format)(AAudioStreamBuilder *, aaudio_format_t) = nullptr;
+    void (*builder_set_sharing_mode)(AAudioStreamBuilder *, aaudio_sharing_mode_t) = nullptr;
+    void (*builder_set_performance_mode)(AAudioStreamBuilder *, aaudio_performance_mode_t) = nullptr;
+    void (*builder_set_data_callback)(AAudioStreamBuilder *, AAudioStream_dataCallback, void *) = nullptr;
+    void (*builder_set_error_callback)(AAudioStreamBuilder *, AAudioStream_errorCallback, void *) = nullptr;
+    void (*builder_set_usage)(AAudioStreamBuilder *, aaudio_usage_t) = nullptr;
+    void (*builder_set_content_type)(AAudioStreamBuilder *, aaudio_content_type_t) = nullptr;
+
+    aaudio_result_t (*close)(AAudioStream *) = nullptr;
+    aaudio_result_t (*request_start)(AAudioStream *) = nullptr;
+    aaudio_result_t (*request_stop)(AAudioStream *) = nullptr;
+    int32_t (*get_frames_per_burst)(AAudioStream *) = nullptr;
+    aaudio_result_t (*set_buffer_size_in_frames)(AAudioStream *, int32_t) = nullptr;
+    int32_t (*get_buffer_size_in_frames)(AAudioStream *) = nullptr;
+    int32_t (*get_buffer_capacity_in_frames)(AAudioStream *) = nullptr;
+    int32_t (*get_xrun_count)(AAudioStream *) = nullptr;
+    int32_t (*get_sample_rate)(AAudioStream *) = nullptr;
+    int32_t (*get_channel_count)(AAudioStream *) = nullptr;
+    aaudio_format_t (*get_format)(AAudioStream *) = nullptr;
+    aaudio_performance_mode_t (*get_performance_mode)(AAudioStream *) = nullptr;
+    aaudio_sharing_mode_t (*get_sharing_mode)(AAudioStream *) = nullptr;
+    const char *(*convert_result_to_text)(aaudio_result_t) = nullptr;
+};
+
 template <typename Fn>
 bool load_sym(void *handle, const char *name, Fn &out) {
     out = reinterpret_cast<Fn>(dlsym(handle, name));
     return out != nullptr;
+}
+
+const LoadedAAudioApi &load_aaudio_api() {
+    static const LoadedAAudioApi kApi = [] {
+        LoadedAAudioApi api;
+        api.handle = dlopen("libaaudio.so", RTLD_NOW);
+        if (!api.handle) {
+            const char *err = dlerror();
+            LOGW("audio", "dlopen(libaaudio.so) failed (%s); falling back to SDL2 audio",
+                 err ? err : "unknown");
+            return api;
+        }
+
+        const bool ok =
+            load_sym(api.handle, "AAudio_createStreamBuilder", api.create_stream_builder) &&
+            load_sym(api.handle, "AAudioStreamBuilder_delete", api.builder_delete) &&
+            load_sym(api.handle, "AAudioStreamBuilder_openStream", api.builder_open_stream) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setDirection", api.builder_set_direction) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setSampleRate", api.builder_set_sample_rate) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setChannelCount", api.builder_set_channel_count) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setFormat", api.builder_set_format) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setSharingMode", api.builder_set_sharing_mode) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setPerformanceMode", api.builder_set_performance_mode) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setDataCallback", api.builder_set_data_callback) &&
+            load_sym(api.handle, "AAudioStreamBuilder_setErrorCallback", api.builder_set_error_callback) &&
+            load_sym(api.handle, "AAudioStream_close", api.close) &&
+            load_sym(api.handle, "AAudioStream_requestStart", api.request_start) &&
+            load_sym(api.handle, "AAudioStream_requestStop", api.request_stop) &&
+            load_sym(api.handle, "AAudioStream_getFramesPerBurst", api.get_frames_per_burst) &&
+            load_sym(api.handle, "AAudioStream_setBufferSizeInFrames", api.set_buffer_size_in_frames) &&
+            load_sym(api.handle, "AAudioStream_getBufferSizeInFrames", api.get_buffer_size_in_frames) &&
+            load_sym(api.handle, "AAudioStream_getBufferCapacityInFrames", api.get_buffer_capacity_in_frames) &&
+            load_sym(api.handle, "AAudioStream_getXRunCount", api.get_xrun_count) &&
+            load_sym(api.handle, "AAudioStream_getSampleRate", api.get_sample_rate) &&
+            load_sym(api.handle, "AAudioStream_getChannelCount", api.get_channel_count) &&
+            load_sym(api.handle, "AAudioStream_getFormat", api.get_format);
+
+        if (!ok) {
+            LOGW("audio", "Missing required libaaudio.so symbols; falling back to SDL2 audio");
+            // Retain handle without unloading (Android M+ teardown safety per NDK Issue 360 / Oboe).
+            void *retained = api.handle;
+            api = {};
+            api.handle = retained;
+            return api;
+        }
+
+        // Optional API 26 diagnostic symbols.
+        load_sym(api.handle, "AAudioStream_getPerformanceMode", api.get_performance_mode);
+        load_sym(api.handle, "AAudioStream_getSharingMode", api.get_sharing_mode);
+        load_sym(api.handle, "AAudio_convertResultToText", api.convert_result_to_text);
+
+        // Optional API 28 usage/content-type hints (nullable; invocation gated on api_level_ >= 28).
+        load_sym(api.handle, "AAudioStreamBuilder_setUsage", api.builder_set_usage);
+        load_sym(api.handle, "AAudioStreamBuilder_setContentType", api.builder_set_content_type);
+
+        api.loaded = true;
+        return api;
+    }();
+    return kApi;
+}
+
+const char *result_to_text(const LoadedAAudioApi &api, aaudio_result_t rc) {
+    if (api.convert_result_to_text) {
+        const char *text = api.convert_result_to_text(rc);
+        if (text) return text;
+    }
+    return "aaudio_error";
 }
 
 }  // namespace
@@ -22,17 +124,10 @@ bool load_sym(void *handle, const char *name, Fn &out) {
 AndroidAAudioSink::AndroidAAudioSink(int api_level)
     : api_level_(api_level), engine_(std::make_unique<AudioCallbackEngine>()) {}
 
-AndroidAAudioSink::~AndroidAAudioSink() {
-    close();
-    if (lib_handle_) {
-        dlclose(lib_handle_);
-        lib_handle_ = nullptr;
-    }
-}
+AndroidAAudioSink::~AndroidAAudioSink() { close(); }
 
 bool AndroidAAudioSink::eligible() const {
-    if (api_level_ < kMinApiLevel) return false;
-    if (api_load_attempted_ && !api_loaded_) return false;
+    if (api_level_ < kMinApiLevel || api_unavailable_) return false;
     return !recovery_.fallback_latched();
 }
 
@@ -40,166 +135,108 @@ uint32_t AndroidAAudioSink::underrun_count() const {
     return engine_ ? engine_->underrun_count() : 0u;
 }
 
-const char *AndroidAAudioSink::result_to_text(aaudio_result_t rc) const {
-    if (api_.convert_result_to_text) {
-        const char *text = api_.convert_result_to_text(rc);
-        if (text) return text;
-    }
-    return "aaudio_error";
-}
-
-bool AndroidAAudioSink::ensure_api_loaded() {
-    if (api_loaded_) return true;
-    if (api_load_attempted_) {
-        recovery_.latch_fallback();
-        return false;
-    }
-    api_load_attempted_ = true;
-
-    if (api_level_ < kMinApiLevel) {
-        recovery_.latch_fallback();
-        return false;
-    }
-
-    lib_handle_ = dlopen("libaaudio.so", RTLD_NOW);
-    if (!lib_handle_) {
-        LOGW("audio", "dlopen(libaaudio.so) failed (%s); falling back to SDL2 audio",
-             dlerror() ? dlerror() : "unknown");
-        recovery_.latch_fallback();
-        return false;
-    }
-
-    const bool ok =
-        load_sym(lib_handle_, "AAudio_createStreamBuilder", api_.create_stream_builder) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_delete", api_.builder_delete) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_openStream", api_.builder_open_stream) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setDirection", api_.builder_set_direction) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setSampleRate", api_.builder_set_sample_rate) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setChannelCount", api_.builder_set_channel_count) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setFormat", api_.builder_set_format) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setSharingMode", api_.builder_set_sharing_mode) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setPerformanceMode", api_.builder_set_performance_mode) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setDataCallback", api_.builder_set_data_callback) &&
-        load_sym(lib_handle_, "AAudioStreamBuilder_setErrorCallback", api_.builder_set_error_callback) &&
-        load_sym(lib_handle_, "AAudioStream_close", api_.close) &&
-        load_sym(lib_handle_, "AAudioStream_requestStart", api_.request_start) &&
-        load_sym(lib_handle_, "AAudioStream_requestStop", api_.request_stop) &&
-        load_sym(lib_handle_, "AAudioStream_getFramesPerBurst", api_.get_frames_per_burst) &&
-        load_sym(lib_handle_, "AAudioStream_setBufferSizeInFrames", api_.set_buffer_size_in_frames) &&
-        load_sym(lib_handle_, "AAudioStream_getBufferSizeInFrames", api_.get_buffer_size_in_frames) &&
-        load_sym(lib_handle_, "AAudioStream_getBufferCapacityInFrames", api_.get_buffer_capacity_in_frames) &&
-        load_sym(lib_handle_, "AAudioStream_getXRunCount", api_.get_xrun_count) &&
-        load_sym(lib_handle_, "AAudioStream_getSampleRate", api_.get_sample_rate) &&
-        load_sym(lib_handle_, "AAudioStream_getChannelCount", api_.get_channel_count) &&
-        load_sym(lib_handle_, "AAudioStream_getFormat", api_.get_format);
-
-    if (!ok) {
-        LOGW("audio", "Missing required libaaudio.so symbols; falling back to SDL2 audio");
-        api_ = {};
-        dlclose(lib_handle_);
-        lib_handle_ = nullptr;
-        recovery_.latch_fallback();
-        return false;
-    }
-
-    // Optional API 26 diagnostic symbols.
-    load_sym(lib_handle_, "AAudioStream_getPerformanceMode", api_.get_performance_mode);
-    load_sym(lib_handle_, "AAudioStream_getSharingMode", api_.get_sharing_mode);
-    load_sym(lib_handle_, "AAudio_convertResultToText", api_.convert_result_to_text);
-
-    // Optional API 28 usage/content-type hints.
-    if (api_level_ >= 28) {
-        load_sym(lib_handle_, "AAudioStreamBuilder_setUsage", api_.builder_set_usage);
-        load_sym(lib_handle_, "AAudioStreamBuilder_setContentType", api_.builder_set_content_type);
-    }
-
-    api_loaded_ = true;
-    return true;
-}
-
-void AndroidAAudioSink::stop_and_close_stream() {
-    if (stream_) {
-        // AAudioStream_close() waits for any active data/error callback to finish before returning.
-        api_.request_stop(stream_);
-        api_.close(stream_);
-        stream_ = nullptr;
-    }
+void AndroidAAudioSink::clear_stream_state() {
     disconnect_pending_.store(false, std::memory_order_relaxed);
     pending_error_.store(0, std::memory_order_relaxed);
     device_buffer_frames_ = 0;
     last_xrun_poll_ms_ = 0;
 }
 
+void AndroidAAudioSink::stop_and_close_stream() {
+    if (stream_) {
+        const LoadedAAudioApi &api = load_aaudio_api();
+        if (api.loaded) {
+            // AAudioStream_close() waits for any active data/error callback to finish before returning.
+            api.request_stop(stream_);
+            api.close(stream_);
+        }
+        stream_ = nullptr;
+    }
+    clear_stream_state();
+}
+
 bool AndroidAAudioSink::open_stream(int64_t now_ms) {
-    if (!ensure_api_loaded()) return false;
+    if (api_level_ < kMinApiLevel || api_unavailable_) {
+        recovery_.latch_fallback();
+        return false;
+    }
+
+    const LoadedAAudioApi &api = load_aaudio_api();
+    if (!api.loaded) {
+        api_unavailable_ = true;
+        recovery_.latch_fallback();
+        return false;
+    }
 
     stop_and_close_stream();
     engine_->reset();
     tuner_.reset();
 
     AAudioStreamBuilder *builder = nullptr;
-    aaudio_result_t rc = api_.create_stream_builder(&builder);
+    aaudio_result_t rc = api.create_stream_builder(&builder);
     if (rc != AAUDIO_OK || !builder) {
         LOGW("audio", "AAudio_createStreamBuilder failed (%d: %s)", static_cast<int>(rc),
-             result_to_text(rc));
+             result_to_text(api, rc));
         recovery_.on_open_failure(now_ms);
         return false;
     }
 
-    api_.builder_set_direction(builder, AAUDIO_DIRECTION_OUTPUT);
-    api_.builder_set_sample_rate(builder, static_cast<int32_t>(AudioCallbackEngine::kSampleRate));
-    api_.builder_set_channel_count(builder, static_cast<int32_t>(AudioCallbackEngine::kChannels));
-    api_.builder_set_format(builder, AAUDIO_FORMAT_PCM_I16);
-    api_.builder_set_sharing_mode(builder, AAUDIO_SHARING_MODE_SHARED);
-    api_.builder_set_performance_mode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    api.builder_set_direction(builder, AAUDIO_DIRECTION_OUTPUT);
+    api.builder_set_sample_rate(builder, static_cast<int32_t>(AudioCallbackEngine::kSampleRate));
+    api.builder_set_channel_count(builder, static_cast<int32_t>(AudioCallbackEngine::kChannels));
+    api.builder_set_format(builder, AAUDIO_FORMAT_PCM_I16);
+    api.builder_set_sharing_mode(builder, AAUDIO_SHARING_MODE_SHARED);
+    api.builder_set_performance_mode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     // Intentionally omit setFramesPerDataCallback() so AAudio chooses optimal lowest-latency bursts.
     if (api_level_ >= 28) {
-        if (api_.builder_set_usage) api_.builder_set_usage(builder, AAUDIO_USAGE_GAME);
-        if (api_.builder_set_content_type) {
-            api_.builder_set_content_type(builder, AAUDIO_CONTENT_TYPE_SONIFICATION);
+        if (api.builder_set_usage) api.builder_set_usage(builder, AAUDIO_USAGE_GAME);
+        if (api.builder_set_content_type) {
+            api.builder_set_content_type(builder, AAUDIO_CONTENT_TYPE_SONIFICATION);
         }
     }
-    api_.builder_set_data_callback(builder, &AndroidAAudioSink::data_callback, engine_.get());
-    api_.builder_set_error_callback(builder, &AndroidAAudioSink::error_callback, this);
+    api.builder_set_data_callback(builder, &AndroidAAudioSink::data_callback, engine_.get());
+    api.builder_set_error_callback(builder, &AndroidAAudioSink::error_callback, this);
 
     AAudioStream *stream = nullptr;
-    rc = api_.builder_open_stream(builder, &stream);
-    api_.builder_delete(builder);
+    rc = api.builder_open_stream(builder, &stream);
+    api.builder_delete(builder);
     if (rc != AAUDIO_OK || !stream) {
         LOGW("audio", "AAudioStreamBuilder_openStream failed (%d: %s)", static_cast<int>(rc),
-             result_to_text(rc));
+             result_to_text(api, rc));
         recovery_.on_open_failure(now_ms);
         return false;
     }
 
-    const int32_t rate = api_.get_sample_rate(stream);
-    const int32_t ch = api_.get_channel_count(stream);
-    const aaudio_format_t fmt = api_.get_format(stream);
+    const int32_t rate = api.get_sample_rate(stream);
+    const int32_t ch = api.get_channel_count(stream);
+    const aaudio_format_t fmt = api.get_format(stream);
     if (rate != static_cast<int32_t>(AudioCallbackEngine::kSampleRate) ||
         ch != static_cast<int32_t>(AudioCallbackEngine::kChannels) ||
         fmt != AAUDIO_FORMAT_PCM_I16) {
         LOGW("audio", "AAudio format mismatch (rate=%d ch=%d fmt=%d); falling back to SDL2 audio",
              static_cast<int>(rate), static_cast<int>(ch), static_cast<int>(fmt));
-        api_.close(stream);
+        api.close(stream);
+        clear_stream_state();
         recovery_.latch_fallback();
         return false;
     }
 
-    const int32_t raw_burst = api_.get_frames_per_burst(stream);
-    const int32_t cap = api_.get_buffer_capacity_in_frames(stream);
-    const int32_t init_xruns = api_.get_xrun_count(stream);
+    const int32_t raw_burst = api.get_frames_per_burst(stream);
+    const int32_t cap = api.get_buffer_capacity_in_frames(stream);
+    const int32_t init_xruns = api.get_xrun_count(stream);
     const int32_t target_buf = tuner_.configure(raw_burst, cap, init_xruns, now_ms);
-    const aaudio_result_t set_rc = api_.set_buffer_size_in_frames(stream, target_buf);
+    const aaudio_result_t set_rc = api.set_buffer_size_in_frames(stream, target_buf);
     const int32_t actual_buf =
-        set_rc > 0 ? static_cast<int32_t>(set_rc) : api_.get_buffer_size_in_frames(stream);
+        set_rc > 0 ? static_cast<int32_t>(set_rc) : api.get_buffer_size_in_frames(stream);
     tuner_.note_actual_buffer_size(actual_buf);
     device_buffer_frames_ = actual_buf > 0 ? actual_buf : target_buf;
 
-    rc = api_.request_start(stream);
+    rc = api.request_start(stream);
     if (rc != AAUDIO_OK) {
         LOGW("audio", "AAudioStream_requestStart failed (%d: %s)", static_cast<int>(rc),
-             result_to_text(rc));
-        api_.close(stream);
+             result_to_text(api, rc));
+        api.close(stream);
+        clear_stream_state();
         recovery_.on_open_failure(now_ms);
         return false;
     }
@@ -209,9 +246,9 @@ bool AndroidAAudioSink::open_stream(int64_t now_ms) {
     recovery_.on_open_success(now_ms);
 
     const int32_t perf =
-        api_.get_performance_mode ? static_cast<int32_t>(api_.get_performance_mode(stream_)) : -1;
+        api.get_performance_mode ? static_cast<int32_t>(api.get_performance_mode(stream_)) : -1;
     const int32_t sharing =
-        api_.get_sharing_mode ? static_cast<int32_t>(api_.get_sharing_mode(stream_)) : -1;
+        api.get_sharing_mode ? static_cast<int32_t>(api.get_sharing_mode(stream_)) : -1;
     LOGI("audio",
          "Android AAudio opened (48000 Hz, 2 ch, burst=%d, buf=%d/%d frames, perf=%d, sharing=%d)",
          static_cast<int>(tuner_.burst_frames()), static_cast<int>(device_buffer_frames_),
@@ -221,16 +258,19 @@ bool AndroidAAudioSink::open_stream(int64_t now_ms) {
 
 void AndroidAAudioSink::poll_xrun_tuning(int64_t now_ms, FeedTimingCounter *buffer_query_timing) {
     if (!stream_) return;
+    const LoadedAAudioApi &api = load_aaudio_api();
+    if (!api.loaded) return;
+
     const int32_t xruns =
         buffer_query_timing
-            ? timed_debug_call(*buffer_query_timing, [&] { return api_.get_xrun_count(stream_); })
-            : api_.get_xrun_count(stream_);
+            ? timed_debug_call(*buffer_query_timing, [&] { return api.get_xrun_count(stream_); })
+            : api.get_xrun_count(stream_);
     const int32_t next_buf = tuner_.on_xrun_sample(xruns, now_ms);
     if (next_buf <= 0) return;
 
-    const aaudio_result_t set_rc = api_.set_buffer_size_in_frames(stream_, next_buf);
+    const aaudio_result_t set_rc = api.set_buffer_size_in_frames(stream_, next_buf);
     const int32_t actual =
-        set_rc > 0 ? static_cast<int32_t>(set_rc) : api_.get_buffer_size_in_frames(stream_);
+        set_rc > 0 ? static_cast<int32_t>(set_rc) : api.get_buffer_size_in_frames(stream_);
     if (actual > 0) {
         tuner_.note_actual_buffer_size(actual);
         device_buffer_frames_ = actual;
@@ -250,15 +290,22 @@ AAudioPushOutcome AndroidAAudioSink::push_pcm(const int16_t *pcm, int frames_per
     }
 
     if (disconnect_pending_.exchange(false, std::memory_order_acq_rel)) {
-        const auto err = static_cast<aaudio_result_t>(pending_error_.load(std::memory_order_relaxed));
-        LOGW("audio", "Android AAudio stream error (%d: %s); closing off-callback",
-             static_cast<int>(err), result_to_text(err));
-        stop_and_close_stream();
-        engine_->reset();
-        if (!recovery_.on_disconnect(now_ms)) {
-            LOGW("audio", "Android AAudio reopen attempts exhausted; falling back to SDL2 audio");
-            out.status = AAudioPushOutcome::Status::FallbackToSdl;
-            return out;
+        if (stream_) {
+            const LoadedAAudioApi &api = load_aaudio_api();
+            const auto err =
+                static_cast<aaudio_result_t>(pending_error_.load(std::memory_order_relaxed));
+            LOGW("audio", "Android AAudio stream error (%d: %s); closing off-callback",
+                 static_cast<int>(err), result_to_text(api, err));
+            stop_and_close_stream();
+            engine_->reset();
+            if (!recovery_.on_disconnect(now_ms)) {
+                LOGW("audio", "Android AAudio reopen attempts exhausted; falling back to SDL2 audio");
+                out.status = AAudioPushOutcome::Status::FallbackToSdl;
+                return out;
+            }
+        } else {
+            // Discard stale flag silently when no stream is active so failed opens are not double-counted.
+            pending_error_.store(0, std::memory_order_relaxed);
         }
     }
 

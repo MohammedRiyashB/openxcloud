@@ -272,6 +272,28 @@ void test_underrun_fade_continuity() {
     }
     CHECK_EQ(mid_rec[144u * 2u], kLeft);
     CHECK_EQ(mid_rec[144u * 2u + 1u], kRight);
+
+    // Boundary callback sizes: 0 and negative num_frames are safe no-ops; oversized bursts
+    // (> kRingCapacityFrames) pop safely, fade out cleanly, and zero-fill the tail.
+    std::vector<int16_t> sentinel(8, 1234);
+    const uint32_t underruns_before_noop = engine->underrun_count();
+    engine->render_callback(sentinel.data(), 0);
+    engine->render_callback(sentinel.data(), -1);
+    CHECK_EQ(engine->underrun_count(), underruns_before_noop);
+    for (int16_t s : sentinel) CHECK_EQ(s, static_cast<int16_t>(1234));
+
+    const uint32_t oversized_frames = SpscAudioRing::kRingCapacityFrames + 512u;
+    std::vector<int16_t> oversized(static_cast<size_t>(oversized_frames) * 2u, 999);
+    const uint32_t rem_before = engine->queued_frames();
+    CHECK(rem_before > 0u && rem_before < oversized_frames);
+    engine->render_callback(oversized.data(), static_cast<int32_t>(oversized_frames));
+    CHECK_EQ(engine->queued_frames(), 0u);
+    CHECK_EQ(engine->underrun_count(), underruns_before_noop + 1u);
+    // Boundary at rem_before -> fade-out stays smooth and final tail is zero-filled.
+    CHECK(std::abs(oversized[static_cast<size_t>(rem_before) * 2u] -
+                   oversized[static_cast<size_t>(rem_before - 1u) * 2u]) <= kMaxSlopeL);
+    CHECK_EQ(oversized[static_cast<size_t>(oversized_frames - 1u) * 2u], static_cast<int16_t>(0));
+    CHECK_EQ(oversized[static_cast<size_t>(oversized_frames - 1u) * 2u + 1u], static_cast<int16_t>(0));
 }
 
 void test_multithreaded_spsc_stress() {
@@ -374,6 +396,18 @@ void test_burst_latency_tuner() {
     CHECK_EQ(tuner.burst_frames(), 48);
     CHECK_EQ(tuner.configure(99999, 16384, 0, 0), 4096);
     CHECK_EQ(tuner.burst_frames(), 2048);
+
+    // HAL actual buffer size clamping via note_actual_buffer_size().
+    CHECK_EQ(tuner.configure(192, 2048, 0, 1000), 384);
+    tuner.note_actual_buffer_size(0);
+    tuner.note_actual_buffer_size(-50);
+    CHECK_EQ(tuner.current_buffer_frames(), 384);
+    tuner.note_actual_buffer_size(512);
+    CHECK_EQ(tuner.current_buffer_frames(), 512);
+    CHECK_EQ(tuner.on_xrun_sample(1, 1000), 704);  // 512 + 192 <= 768
+    tuner.note_actual_buffer_size(9999);           // clamped to capacity_frames_ (2048)
+    CHECK_EQ(tuner.current_buffer_frames(), 2048);
+    CHECK_EQ(tuner.on_xrun_sample(2, 2000), 0);    // already above max_buffer_frames_ (768)
 }
 
 void test_aaudio_recovery_policy() {

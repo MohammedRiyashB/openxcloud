@@ -62,52 +62,17 @@ public:
     uint32_t underrun_count() const;
 
 private:
-    struct ApiTable {
-        aaudio_result_t (*create_stream_builder)(AAudioStreamBuilder **) = nullptr;
-        aaudio_result_t (*builder_delete)(AAudioStreamBuilder *) = nullptr;
-        aaudio_result_t (*builder_open_stream)(AAudioStreamBuilder *, AAudioStream **) = nullptr;
-        void (*builder_set_direction)(AAudioStreamBuilder *, aaudio_direction_t) = nullptr;
-        void (*builder_set_sample_rate)(AAudioStreamBuilder *, int32_t) = nullptr;
-        void (*builder_set_channel_count)(AAudioStreamBuilder *, int32_t) = nullptr;
-        void (*builder_set_format)(AAudioStreamBuilder *, aaudio_format_t) = nullptr;
-        void (*builder_set_sharing_mode)(AAudioStreamBuilder *, aaudio_sharing_mode_t) = nullptr;
-        void (*builder_set_performance_mode)(AAudioStreamBuilder *, aaudio_performance_mode_t) = nullptr;
-        void (*builder_set_data_callback)(AAudioStreamBuilder *, AAudioStream_dataCallback, void *) = nullptr;
-        void (*builder_set_error_callback)(AAudioStreamBuilder *, AAudioStream_errorCallback, void *) = nullptr;
-        void (*builder_set_usage)(AAudioStreamBuilder *, aaudio_usage_t) = nullptr;
-        void (*builder_set_content_type)(AAudioStreamBuilder *, aaudio_content_type_t) = nullptr;
-
-        aaudio_result_t (*close)(AAudioStream *) = nullptr;
-        aaudio_result_t (*request_start)(AAudioStream *) = nullptr;
-        aaudio_result_t (*request_stop)(AAudioStream *) = nullptr;
-        int32_t (*get_frames_per_burst)(AAudioStream *) = nullptr;
-        aaudio_result_t (*set_buffer_size_in_frames)(AAudioStream *, int32_t) = nullptr;
-        int32_t (*get_buffer_size_in_frames)(AAudioStream *) = nullptr;
-        int32_t (*get_buffer_capacity_in_frames)(AAudioStream *) = nullptr;
-        int32_t (*get_xrun_count)(AAudioStream *) = nullptr;
-        int32_t (*get_sample_rate)(AAudioStream *) = nullptr;
-        int32_t (*get_channel_count)(AAudioStream *) = nullptr;
-        aaudio_format_t (*get_format)(AAudioStream *) = nullptr;
-        aaudio_performance_mode_t (*get_performance_mode)(AAudioStream *) = nullptr;
-        aaudio_sharing_mode_t (*get_sharing_mode)(AAudioStream *) = nullptr;
-        const char *(*convert_result_to_text)(aaudio_result_t) = nullptr;
-    };
-
-    bool ensure_api_loaded();
     bool open_stream(int64_t now_ms);
     void stop_and_close_stream();
+    void clear_stream_state();
     void poll_xrun_tuning(int64_t now_ms, FeedTimingCounter *buffer_query_timing);
-    const char *result_to_text(aaudio_result_t rc) const;
 
     static aaudio_data_callback_result_t data_callback(AAudioStream *stream, void *user_data,
                                                        void *audio_data, int32_t num_frames);
     static void error_callback(AAudioStream *stream, void *user_data, aaudio_result_t error);
 
     int api_level_ = 21;
-    void *lib_handle_ = nullptr;
-    bool api_load_attempted_ = false;
-    bool api_loaded_ = false;
-    ApiTable api_{};
+    bool api_unavailable_ = false;
 
     std::unique_ptr<AudioCallbackEngine> engine_;
     AAudioStream *stream_ = nullptr;

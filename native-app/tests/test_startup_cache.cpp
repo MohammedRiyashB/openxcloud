@@ -368,7 +368,8 @@ public:
             active_meta++;
             cv.notify_all();
             if (block_meta) {
-                while (block_meta) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (block_meta && std::chrono::steady_clock::now() < deadline) {
                     if (cancel && cancel()) {
                         cancel_observed = true;
                         block_meta = false;
@@ -397,7 +398,13 @@ public:
         image_calls++;
         image_entered = true;
         cv.notify_all();
-        if (block_image) cv.wait(lock, [this] { return release_image; });
+        if (block_image) {
+            // Bounded so a lost wakeup fails the test instead of hanging stop()'s join.
+            const bool released = cv.wait_for(lock, std::chrono::seconds(5), [this] {
+                return release_image || (cancel && cancel());
+            });
+            if (!released) return Result<ports::ImageBytes>::failure(DomainError{"test", "image_wait_timeout"});
+        }
         return ports::ImageBytes{"image", true};
     }
 
@@ -675,7 +682,8 @@ public:
         std::unique_lock<std::mutex> lock(mutex);
         entered = true;
         cv.notify_all();
-        cv.wait(lock, [this] { return !block; });
+        if (!cv.wait_for(lock, std::chrono::seconds(5), [this] { return !block; }))
+            return Result<std::vector<ports::ArtworkMeta>>::failure(DomainError{"test", "meta_wait_timeout"});
         if (return_error)
             return Result<std::vector<ports::ArtworkMeta>>::failure(DomainError{"network", "meta_failed"});
         return std::vector<ports::ArtworkMeta>{};

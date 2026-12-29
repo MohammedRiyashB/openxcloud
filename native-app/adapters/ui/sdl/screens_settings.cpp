@@ -83,21 +83,24 @@ struct SettingRowLayout {
 void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive,
                      float progress = 1.0f) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
     const float p = motion::clamp01(progress);
     const int slide_y = static_cast<int>(std::lround((1.0f - p) * 20.0f));
-    const int lw = kSettingsLeftW;  // 456
+    const int usable_w = std::max(320, W - safe.left - safe.right);
+    const bool show_help = usable_w >= 1550;
+    const int lw = (show_help ? kSettingsLeftW : std::max(280, usable_w * 28 / 100)) + safe.left;
 
-    // 1. Base surface + 456px #17191B left navigation rail.
+    // 1. Base surface + left navigation rail.
     ui.fill(0, 0, W, H, kStage);
     ui.fill(0, slide_y, lw, H, kSidebar);
     ui.fill(lw - 1, slide_y, 1, H, kHairline);
 
-    ui.text(T("Settings"), 44, slide_y + 56, kTypePageTitle, kText, Weight::Bold);
+    ui.text(T("Settings"), safe.left + 44, slide_y + 56, kTypePageTitle, kText, Weight::Bold);
 
     const int cat_y0 = slide_y + 152;
     const int cat_h = 64, cat_gap = 12;
     for (int g = 0; g < kSettingCategories; g++) {
-        const int rx = 36, ry = cat_y0 + g * (cat_h + cat_gap), rw = lw - 72;
+        const int rx = safe.left + 36, ry = cat_y0 + g * (cat_h + cat_gap), rw = lw - safe.left - 72;
         const bool selected = v.category == g;
         const bool focused = v.category_focus && selected;
         const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_h);
@@ -120,9 +123,12 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     }
 
     // 2. Right Detail Pane heading + Close X.
-    const int list_x = 520;
-    const int list_w = 876;  // 520..1396 leaves 1444..1868 for right help card & PiP clearance
-    const int close_s = 56, close_x = W - 52 - close_s, close_y = slide_y + 52;
+    const int right_pad = 52 + safe.right;
+    const int list_x = lw + 64;
+    const int hx = W - right_pad - 424;
+    const int list_w = show_help ? std::max(360, hx - 48 - list_x)
+                                 : std::max(360, W - right_pad - list_x);
+    const int close_s = 56, close_x = W - right_pad - close_s, close_y = slide_y + 52;
     const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, close_y, close_s, close_s);
     if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, hov_close ? kText : kTextSoft);
@@ -204,10 +210,10 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         }
     }
 
-    // 4. Right-side contextual Help Card [1444, 156, 424, 384] r=24 (#17191B), strictly above PiP.
+    // 4. Right-side contextual Help Card (exact [1444,156,424,384] at W=1920), hidden on narrow tablets.
     const int sel = std::clamp(v.focus, 0, std::max(0, static_cast<int>(rows.size()) - 1));
-    if (!rows.empty()) {
-        const int hx = 1444, hy = slide_y + 156, hw = W - 52 - hx, hh = 384;
+    if (show_help && !rows.empty()) {
+        const int hy = slide_y + 156, hw = W - right_pad - hx, hh = 384;
         ui.rounded(hx, hy, hw, hh, 24, kSidebar);
         ui.rounded_outline(hx, hy, hw, hh, 24, 1, kHairline);
         ui.icon(Icon::Info, hx + 38, hy + 42, 26, kAccentHighlight);

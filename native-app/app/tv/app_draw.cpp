@@ -171,7 +171,11 @@ void App::draw(App::Screen screen, double t) {
         const auto now = std::chrono::steady_clock::now();
         const int64_t now_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-        const bool active_hint = !have_toasts && stream_started_.time_since_epoch().count() != 0 &&
+        const bool touch_only_no_pad =
+            ports::should_bypass_controller_preflight(platform_.capabilities()) &&
+            physical_pads_mask_.load(std::memory_order_acquire) == 0;
+        const bool active_hint = !have_toasts && !touch_only_no_pad &&
+                                 stream_started_.time_since_epoch().count() != 0 &&
                                  now - stream_started_ < std::chrono::seconds(6);
         const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
         const bool hud_refresh_due =
@@ -277,6 +281,10 @@ void App::draw(App::Screen screen, double t) {
         ui_.set_hover_enabled(false);
     }
     shell_.session_active = session_overlay_;
+    shell_.portable_shell = ports::is_portable_form_factor(platform_.capabilities().form_factor);
+    shell_.show_back_button = shell_.portable_shell &&
+                              (screen == Screen::Library || screen == Screen::Consoles ||
+                               screen == Screen::GameDetail);
     const bool entering_detail =
         screen == Screen::GameDetail && motion_.last_screen_id != static_cast<int>(Screen::GameDetail);
     if (entering_detail) motion_.note_detail_enter(t);
@@ -331,6 +339,7 @@ void App::draw(App::Screen screen, double t) {
             const auto caps = platform_.capabilities();
             s.can_open_browser = ports::can_open_signin_in_browser(caps, s.code);
             s.portable_form_factor = ports::is_portable_form_factor(caps.form_factor);
+            s.hint_pad = shell_.hint_pad;
             if (!s.can_open_browser && s.can_cancel) s.focus = 1;
             else if (s.can_open_browser && !s.can_cancel) s.focus = 0;
             else s.focus = std::clamp(s.focus, 0, 1);
@@ -438,6 +447,7 @@ void App::draw(App::Screen screen, double t) {
             p.pad_playstation = last_input_ps_.load(std::memory_order_acquire);
             p.pad_name = pad_draw_snapshot.pad_name;
             p.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
+            p.show_back_button = shell_.portable_shell;
             if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0) {
                 const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())

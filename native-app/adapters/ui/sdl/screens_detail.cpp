@@ -58,17 +58,25 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
 
 void draw_detail_loading(Ui &ui, const Shell *shell, double t, bool fluid) {
     const int W = ui.width();
+    const SafeInsets safe = ui.safe_insets();
+    const int m_l = kMargin + safe.left;
+    const int right = W - kMargin - safe.right;
+    const int cw = std::max(320, right - m_l);
+    const int card_w_r = std::min(421, cw / 3);
+    const int card_x = right - card_w_r;
     const float shimmer = motion::shimmer_phase(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
     ui.radial_wash(0, 0, W, 920, 0.65f, 0.25f, 0.50f, 0.65f, Color{72, 80, 92, 95});
-    ui.shimmer_rect(80, 300, 680, 76, 12, shimmer);
-    ui.shimmer_rect(80, 392, 420, 48, 10, shimmer - 0.06f);
-    ui.shimmer_rect(80, 460, 310, 28, 8, shimmer - 0.10f);
-    ui.shimmer_rect(80, 508, 460, 28, 8, shimmer - 0.12f);
-    ui.shimmer_rect(80, 574, 458, 95, kRadiusCard, shimmer - 0.15f);
-    ui.shimmer_rect(1419, 478, 421, 191, kRadiusDialog, shimmer - 0.20f);
-    ui.shimmer_rect(80, 734, 180, 30, 8, shimmer - 0.22f);
+    ui.shimmer_rect(m_l, 300, std::min(680, card_x - m_l - 40), 76, 12, shimmer);
+    ui.shimmer_rect(m_l, 392, std::min(420, card_x - m_l - 40), 48, 10, shimmer - 0.06f);
+    ui.shimmer_rect(m_l, 460, std::min(310, cw / 3), 28, 8, shimmer - 0.10f);
+    ui.shimmer_rect(m_l, 508, std::min(460, cw / 2), 28, 8, shimmer - 0.12f);
+    ui.shimmer_rect(m_l, 574, std::min(458, cw / 3), 95, kRadiusCard, shimmer - 0.15f);
+    ui.shimmer_rect(card_x, 478, card_w_r, 191, kRadiusDialog, shimmer - 0.20f);
+    ui.shimmer_rect(m_l, 734, 180, 30, 8, shimmer - 0.22f);
+    const int sk_gap = 16;
+    const int sk_w = (cw - 3 * sk_gap) / 4;
     for (int i = 0; i < 4; ++i) {
-        ui.shimmer_rect(80 + i * 444, 792, 428, 220, kRadiusCard,
+        ui.shimmer_rect(m_l + i * (sk_w + sk_gap), 792, sk_w, 220, kRadiusCard,
                         shimmer - 0.24f - static_cast<float>(i) * 0.06f);
     }
     if (shell) draw_header(ui, *shell, 0);
@@ -78,7 +86,12 @@ void draw_detail_loading(Ui &ui, const Shell *shell, double t, bool fluid) {
 
 void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t, const Shell *shell) {
     const int W = ui.width(), H = ui.height();
-    const int M = kMargin;
+    const SafeInsets safe = ui.safe_insets();
+    const int M = kMargin + safe.left;
+    const int right = W - kMargin - safe.right;
+    const int cw = std::max(320, right - M);
+    const int card_w_r = std::min(421, cw / 3);
+    const int card_x = right - card_w_r;
     const TitleTile &tile = d.tile;
     const bool fluid = motion && motion->is_fluid(t);
     const float page_p = motion ? motion->detail_enter_progress(t) : 1.0f;
@@ -98,13 +111,15 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         return;
     }
 
-    // 1. Full-bleed hero artwork [320, 0, 1600, 900] + dual smooth scrims blending into #060709.
+    // 1. Full-bleed hero artwork + dual smooth scrims blending into #060709.
     SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;
     if (bg) {
         const float art_alpha =
             fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
-        ds::cover_image(ui, bg, 320, 0, W - 320, 900, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
-        ui.horizontal_scrim(0, 0, 1360, 960, kStage, 0.22f, 0.56f, 1.0f, 255, 200, 0);
+        const int hero_x = std::min(320, W / 6);
+        const int scrim_w = std::min(1360, W * 71 / 100);
+        ds::cover_image(ui, bg, hero_x, 0, W - hero_x, 900, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
+        ui.horizontal_scrim(0, 0, scrim_w, 960, kStage, 0.22f, 0.56f, 1.0f, 255, 200, 0);
         ui.vertical_scrim(0, 320, W, H - 320, 0.0f, 0.55f, 0.90f, 0, 165, 255);
         ui.vertical_scrim(0, 0, W, 180, 0.0f, 0.55f, 1.0f, 185, 90, 0);
     } else {
@@ -115,7 +130,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
 
     // 2. Hero H1 title: 96px Bold bottom-aligned above publisher row (y=456), up to 2 lines.
     const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
-    const int title_w = 1180;
+    const int title_w = std::min(1180, std::max(320, card_x - M - 40));
     int title_fs = kTypeDisplay;
     auto h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
     if (h1_lines && h1_lines->size() > 2) {
@@ -193,10 +208,10 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                 fit_text_raw(ui, time_str, mx, my, kTypeBody, 16, 360, muted_color(ui), Weight::Regular);
             mx += tw + 28;
         }
-        if (tile.capabilities.cloud_saves && mx < 1260) {
+        if (tile.capabilities.cloud_saves && mx < card_x - 80) {
             ui.icon(Icon::Cloud, mx + 12, cy, 22, muted_color(ui));
             mx += 30;
-            fit_text_raw(ui, T("Cloud Saves"), mx, my, kTypeBody, 16, 1340 - mx, muted_color(ui),
+            fit_text_raw(ui, T("Cloud Saves"), mx, my, kTypeBody, 16, card_x - 40 - mx, muted_color(ui),
                          Weight::Regular);
         }
     }
@@ -212,8 +227,11 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const int fav_text_w = std::max(ui.measure_raw(fav_label_off, kTypeTitle, Weight::Bold),
                                     ui.measure_raw(fav_label_on, kTypeTitle, Weight::Bold));
     const int fav_w = std::clamp(fav_text_w + 24 + 12 + 56, 232, 340);
+    const int play_w = std::min(458, std::max(280, cw / 3));
+    const int fav_w_clamped = std::min(fav_w, std::max(180, cw / 4));
+    const int back_w = std::min(220, std::max(140, cw / 6));
     const detail_layout::ActionButtons btns =
-        detail_layout::compute_buttons(M, 574, 458, fav_w, 220, 95, 16);
+        detail_layout::compute_buttons(M, 574, play_w, fav_w_clamped, back_w, 95, 16);
     const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
     const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
     draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
@@ -227,9 +245,9 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                            fluid, focus_p);
     }
 
-    // 6. Right-side frosted rating card [1419, 478, 421, 191] r=32.
+    // 6. Right-side frosted rating card anchored to right safe edge (exact [1419,478,421,191] at 1920).
     if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
-        const int card_x = 1419, card_y_r = 478, card_w_r = 421, card_h_r = 191;
+        const int card_y_r = 478, card_h_r = 191;
         ui.rounded(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, Color{19, 21, 22, 184});
         ui.rounded_outline(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, 1,
                            Color{255, 255, 255, 38});
@@ -264,9 +282,10 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
 
     // 7. Lower section: "About" description + XDS pill "Capabilities" chips.
     const int lower_y = 734;
+    const int about_w = tile.description.empty() ? 0 : std::min(940, cw * 53 / 100);
     if (!tile.description.empty()) {
         ui.text(T("About"), M, lower_y, kTypeSection, kText, Weight::Bold);
-        draw_wrapped(ui, tile.description, M, lower_y + 52, kTypeTitle, 940, 8, muted_color(ui),
+        draw_wrapped(ui, tile.description, M, lower_y + 52, kTypeTitle, about_w, 8, muted_color(ui),
                      Weight::Regular, Align::Left, 4);
     }
 
@@ -279,8 +298,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     if (tile.capabilities.mouse_keyboard) caps.emplace_back(T("Mouse & Keyboard"));
     if (tile.capabilities.touch_controls) caps.emplace_back(T("Touch"));
     if (!caps.empty()) {
-        const int cap_x = tile.description.empty() ? M : 1080;
-        const int cap_max_x = W - M;
+        const int cap_x = tile.description.empty() ? M : (M + about_w + 60);
+        const int cap_max_x = right;
         ui.text(T("Capabilities"), cap_x, lower_y, kTypeSection, kText, Weight::Bold);
         int px = cap_x;
         int py = lower_y + 56;

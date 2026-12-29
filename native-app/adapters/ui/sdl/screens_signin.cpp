@@ -27,25 +27,32 @@ std::string display_uri(std::string uri) {
 
 void sign_in(Ui &ui, const SignIn &s, double t) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const int usable_w = std::max(320, W - safe.left - safe.right);
     stage_bg(ui);
     ui.radial_wash(0, 0, W, H, 0.50f, 0.16f, 0.45f, 0.58f, Color{0, 135, 70, 96});
 
     // Centered 136x136 monochrome white Arched Cloud X mark.
-    brand_mark(ui, W / 2 - 68, 96, 136);
+    brand_mark(ui, W / 2 - 68, 96 + safe.top, 136);
 
     const char *page_title =
         s.portable_form_factor ? T("Sign in to Xbox") : T("Sign in on another device");
-    fit_text(ui, page_title, W / 2, 240, kTypePageTitle, 32, W - 160, kText, Weight::Bold, Align::Center);
+    fit_text(ui, page_title, W / 2, 240 + safe.top, kTypePageTitle, 32, usable_w - 80, kText, Weight::Bold,
+             Align::Center);
 
     // Centered elevated sheet; grows slightly when one-tap browser sign-in button is shown.
     const bool show_browser_btn = s.can_open_browser && !s.code.empty();
-    const int px = 480, py = 336, pw = 960, ph = show_browser_btn ? 500 : 464;
+    const int pw = std::min(960, usable_w - 96);
+    const int ph = show_browser_btn ? 500 : 464;
+    const int px = safe.left + (usable_w - pw) / 2;
+    const int py = 336 + safe.top;
     ds::sheet_panel(ui, px, py, pw, ph, kRadiusDialog, kOverlay, 160, kHairline);
 
     const std::string base_uri = s.uri.empty() ? "https://www.microsoft.com/link" : s.uri;
     const std::string url = display_uri(base_uri);
     const int lx = px + 60;
-    const int left_w = 500;
+    const int qr_size = std::min(256, std::max(180, pw / 3 - 20));
+    const int left_w = std::max(240, pw - 120 - qr_size - 84);
     const int line1_y = py + (show_browser_btn ? 52 : 58);
     const int line2_y = py + (show_browser_btn ? 98 : 110);
 
@@ -54,9 +61,9 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     fit_text(ui, T("2. Enter this code on your phone or PC:"), lx, line2_y, kTypeTitle, 18, left_w,
              muted_color(ui), Weight::Regular);
 
-    // High-contrast device pairing code box [540, code_y, 440, code_h] r=16.
+    // High-contrast device pairing code box r=16.
     const int code_x = lx, code_y = py + (show_browser_btn ? 150 : 170);
-    const int code_w = 440, code_h = show_browser_btn ? 104 : 108;
+    const int code_w = std::min(440, left_w), code_h = show_browser_btn ? 104 : 108;
     ui.rounded(code_x, code_y, code_w, code_h, kRadiusCard, kSurfaceRaised);
     ui.rounded_outline(code_x, code_y, code_w, code_h, kRadiusCard, 2, kAccentCta);
     if (s.code.empty()) {
@@ -112,8 +119,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
                  left_w - 42, muted_color(ui), Weight::Regular);
     }
 
-    // Right column: real scannable QR code (256x256) + "Or scan QR code".
-    const int qr_size = 256;
+    // Right column: real scannable QR code + "Or scan QR code".
     const int qr_x = px + pw - 60 - qr_size;
     const int qr_y = py + (show_browser_btn ? 88 : 76);
     if (!s.code.empty()) {
@@ -130,7 +136,8 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
              qr_size + 40, muted_color(ui), Weight::Regular, Align::Center);
 
     if (s.can_cancel) {
-        const char *back_hint = T("Press Back to return");
+        const char *back_hint =
+            (s.portable_form_factor && !s.hint_pad) ? T("Cancel") : T("Press Back to return");
         const int bh = 48;
         const int tw = ui.measure_raw(back_hint, kTypeMeta, Weight::Regular);
         const int bw = std::clamp(tw + 76, 260, pw);
@@ -211,8 +218,9 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     // 2. Bottom-only fade starting at y=594 (55%) to solid #060709 by y=857..1080.
     ui.vertical_fade(0, 0, W, H, kStage, 594.0f / 1080.0f, 772.0f / 1080.0f, 857.0f / 1080.0f, 0, 178, 255);
 
-    // 3. Top-left focusable frosted glass OpenXCloud Guide button [32, 32, 65, 65] r=12.
-    const int bx = 32, by = 32, bs = 65;
+    // 3. Top-left focusable frosted glass OpenXCloud Guide button [32+safe.left, 32+safe.top, 65, 65] r=12.
+    const SafeInsets safe = ui.safe_insets();
+    const int bx = 32 + safe.left, by = 32 + safe.top, bs = 65;
     const bool guide_hov = ui.hover(hit::kBusyGuide, bx, by, bs, bs);
     ui.vertical_gradient_rounded(bx, by, bs, bs, kRadiusIcon, Color{72, 78, 88, 228},
                                  Color{37, 40, 44, 238});
@@ -222,8 +230,14 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         ds::focus_ring(ui, bx, by, bs, bs, kRadiusIcon, 1.0f, kFocusRing);
     }
 
-    // 4. Bottom-anchored loader container: primary [80, 856], secondary [80, 902], bar [80, 952, 1760, 16],
-    //    and optional live cloud queue wait-time indicator cleanly below the bar at [80, 984].
+    // 4. Bottom-anchored loader container relative to H and safe margins.
+    const int m_l = 80 + safe.left;
+    const int m_r = 80 + safe.right;
+    const int cw = std::max(320, W - m_l - m_r);
+    const int y_primary = H - 224 - safe.bottom;
+    const int y_secondary = H - 178 - safe.bottom;
+    const int y_bar = H - 128 - safe.bottom;
+    const int y_queue = H - 96 - safe.bottom;
     const std::string raw_queue = ctx->queue_detail;
     const std::string queue_detail = !raw_queue.empty() ? std::string(T(raw_queue.c_str())) : std::string{};
     std::string primary_status;
@@ -252,26 +266,26 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         }
     }
 
-    int secondary_max_w = 1760;
+    int secondary_max_w = cw;
     if (!remote && ctx->remaining_playtime_seconds > 0) {
         const std::string playtime = format_remaining_ui(ctx->remaining_playtime_seconds);
         if (!playtime.empty()) {
             const int pw = ui.measure_raw(playtime, kTypeTitle, Weight::Bold);
-            ui.text_raw(playtime, W - 80, 902, kTypeTitle, kText, Weight::Bold, Align::Right);
-            secondary_max_w = std::max(600, 1760 - pw - 48);
+            ui.text_raw(playtime, W - m_r, y_secondary, kTypeTitle, kText, Weight::Bold, Align::Right);
+            secondary_max_w = std::max(240, cw - pw - 48);
         }
     }
 
-    fit_text_raw(ui, primary_status, 80, 856, kTypeSection, 22, 1760, kText, Weight::Bold);
-    fit_text_raw(ui, secondary_status, 80, 902, kTypeTitle, 18, secondary_max_w, muted_color(ui),
+    fit_text_raw(ui, primary_status, m_l, y_primary, kTypeSection, 22, cw, kText, Weight::Bold);
+    fit_text_raw(ui, secondary_status, m_l, y_secondary, kTypeTitle, 18, secondary_max_w, muted_color(ui),
                  Weight::Regular);
 
-    // 5. Full-width [80, 952, 1760, 16] pure-white pill progress bar with soft leading comet glow.
+    // 5. Full-width pure-white pill progress bar with soft leading comet glow.
     ui::LaunchProgress progress =
         ui::evaluate_launch_progress(ctx->is_remote_play, title, detail, ctx->queue_detail);
     float bar_p = (ctx->progress >= 0.0f) ? ctx->progress : progress.progress;
     bar_p = std::clamp(bar_p, 0.06f, 1.0f);
-    ui.comet_progress_bar(80, 952, W - 160, 16, bar_p);
+    ui.comet_progress_bar(m_l, y_bar, cw, 16, bar_p);
 
     // 6. Live cloud queue wait-time indicator cleanly below the monotonic progress bar.
     if (!remote && !queue_detail.empty()) {
@@ -282,8 +296,8 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         } else {
             wait_line = std::string(T("Waiting in cloud queue")) + " (" + queue_detail + ")";
         }
-        ui.icon(Icon::Clock, 92, 996, 20, kAccentHighlight);
-        fit_text_raw(ui, wait_line, 112, 984, kTypeMeta, 15, W - 192, kTextSoft, Weight::Bold);
+        ui.icon(Icon::Clock, m_l + 12, y_queue + 12, 20, kAccentHighlight);
+        fit_text_raw(ui, wait_line, m_l + 32, y_queue, kTypeMeta, 15, cw - 32, kTextSoft, Weight::Bold);
     }
 }
 
@@ -291,13 +305,14 @@ void error(Ui &ui, const std::string &title, const std::string &message,
            const std::vector<std::string> &log_lines, const char *ok_label, const char *alt_label,
            int focus) {
     const int W = ui.width(), H = ui.height(), CX = W / 2;
+    const SafeInsets safe = ui.safe_insets();
     stage_bg(ui);
     const bool logs = !log_lines.empty();
 
-    const int sw = logs ? 1160 : 780;
-    const int sh = logs ? 780 : 480;
-    const int sx = (W - sw) / 2;
-    const int sy = (H - sh) / 2;
+    const int sw = std::min(logs ? 1160 : 780, std::max(320, W - safe.left - safe.right - 64));
+    const int sh = std::min(logs ? 780 : 480, std::max(320, H - safe.top - safe.bottom - 64));
+    const int sx = safe.left + (W - safe.left - safe.right - sw) / 2;
+    const int sy = safe.top + (H - safe.top - safe.bottom - sh) / 2;
     ds::sheet_panel(ui, sx, sy, sw, sh, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
 
     const int pad = 48;

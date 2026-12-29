@@ -80,15 +80,20 @@ bool annex_b_has_idr(const uint8_t *data, size_t size) {
 }
 
 VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w, int logical_h,
-                                    int surface_w, int surface_h, VideoAspectMode aspect_mode) {
+                                    int surface_w, int surface_h, VideoAspectMode aspect_mode,
+                                    int canvas_w, int canvas_h) {
     VideoDisplayRect out;
     if (surface_w <= 0 || surface_h <= 0) {
         out.fullscreen = true;
         return out;
     }
+    const int cw_i = canvas_w > 0 ? canvas_w : 1920;
+    const int ch_i = canvas_h > 0 ? canvas_h : 1080;
+    const double cw = static_cast<double>(cw_i);
+    const double ch = static_cast<double>(ch_i);
     const bool is_fullscreen =
         (logical_w <= 0 || logical_h <= 0 ||
-         (logical_x <= 0 && logical_y <= 0 && logical_w >= 1920 && logical_h >= 1080));
+         (logical_x <= 0 && logical_y <= 0 && logical_w >= cw_i && logical_h >= ch_i));
     if (is_fullscreen) {
         if (aspect_mode == VideoAspectMode::Stretch) {
             out.x = 0;
@@ -110,12 +115,12 @@ VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w,
         return out;
     }
 
-    // Match SDL_RenderSetLogicalSize(1920, 1080) viewport scaling inside non-16:9 containers.
-    const double scale_x = static_cast<double>(surface_w) / 1920.0;
-    const double scale_y = static_cast<double>(surface_h) / 1080.0;
+    // Match SDL_RenderSetLogicalSize(canvas_w, canvas_h) viewport scaling inside the container.
+    const double scale_x = static_cast<double>(surface_w) / cw;
+    const double scale_y = static_cast<double>(surface_h) / ch;
     const double scale = std::min(scale_x, scale_y);
-    const double view_w = 1920.0 * scale;
-    const double view_h = 1080.0 * scale;
+    const double view_w = cw * scale;
+    const double view_h = ch * scale;
     const double off_x = (static_cast<double>(surface_w) - view_w) * 0.5;
     const double off_y = (static_cast<double>(surface_h) - view_h) * 0.5;
 

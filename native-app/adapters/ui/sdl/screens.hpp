@@ -29,6 +29,7 @@ struct SignIn {
     bool can_cancel = false;  // true when adding an account from an active signed-in session
     bool can_open_browser = false;      // true when platform can launch browser and code is ready
     bool portable_form_factor = false;  // true on Phone, Tablet or Desktop
+    bool hint_pad = false;              // true when gamepad prompts should be shown
     bool browser_opened = false;        // true after the user launches sign-in in the browser
     bool code_copied = false;           // true when the sign-in code was copied to clipboard
     int focus = 0;                      // 0 = Open in browser, 1 = Back/Cancel
@@ -210,6 +211,8 @@ struct Shell {
     bool hint_pad = false;
     bool suppress_hints = false;
     bool session_active = false;
+    bool portable_shell = false;
+    bool show_back_button = false;
     Overlay overlay = Overlay::None;
     int overlay_focus = guide_focus::kHome;
     int guide_tab = guide_tab::kPrimary;
@@ -261,7 +264,9 @@ struct LibraryState {
 void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false,
              ui::MotionState *motion = nullptr, double t = 0.0);
 application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h,
-                                                   int64_t now_epoch_override = -1);
+                                                   int64_t now_epoch_override = -1,
+                                                   int screen_w = 1920,
+                                                   ui::SafeInsets safe = {});
 
 struct ConsolesState {
     std::vector<ConsoleTile> consoles;
@@ -346,6 +351,7 @@ struct PairState {
     std::string last_button;
     double last_button_age_s = 999.0;
     bool hint_pad = false;
+    bool show_back_button = false;
     bool confirm_unpair = false;
     int confirm_focus = 1;            // 0 = Unpair, 1 = Cancel
     std::string confirm_name;
@@ -407,6 +413,7 @@ constexpr int kHeaderLibrary = 323;
 constexpr int kHeaderControllers = 324;
 constexpr int kHeaderProfile = 325;
 constexpr int kHeaderSearch = 326;
+constexpr int kHeaderBack = 327;
 constexpr int kProfileRowBase = 330;      // + fixed profile row (330..334)
 constexpr int kProfileAddAccount = 335;   // Profile overlay "Add account" row
 constexpr int kGuideProfile = 340;
@@ -477,6 +484,7 @@ static_assert(kDialogConfirm < kTitleBase && kDialogCancel < kTitleBase,
 static_assert(kSettingClose >= kSettingRowBase + 32,
               "settings close must stay outside the dispatched setting row range");
 static_assert(kHeaderSearch < kProfileRowBase, "header search must not alias profile rows");
+static_assert(kHeaderBack < kProfileRowBase, "header back must not alias profile rows");
 static_assert(kGuideTabProfile < kSearchField, "guide utility/tab hits must not alias search field");
 static_assert(kGuideClose < kGuideRowBase || kGuideClose >= kGuideRowBase + 5,
               "guide close must not alias a Guide row hit");

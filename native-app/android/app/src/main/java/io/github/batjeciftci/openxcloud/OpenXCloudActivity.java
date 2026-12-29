@@ -13,6 +13,7 @@ import android.content.res.AssetManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.PixelFormat;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -23,6 +24,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.util.Log;
+import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -111,6 +113,7 @@ public class OpenXCloudActivity extends SDLActivity {
 
     private static volatile OpenXCloudActivity sInstance = null;
     private static volatile boolean sCrashHandlerInstalled = false;
+    private static final boolean ALLOW_PORTRAIT_SHELL = false;
 
     private SurfaceView mVideoSurface = null;
     private View.OnLayoutChangeListener mLayoutChangeListener = null;
@@ -118,13 +121,20 @@ public class OpenXCloudActivity extends SDLActivity {
     private int mVideoLogicalY = 0;
     private int mVideoLogicalW = 1920;
     private int mVideoLogicalH = 1080;
+    private int mVideoCanvasW = 1920;
+    private int mVideoCanvasH = 1080;
     private int mVideoAspectMode = 0; // 0 = Fit (16:9), 1 = Stretch
+    private int mLastInsetTop = -1;
+    private int mLastInsetRight = -1;
+    private int mLastInsetBottom = -1;
+    private int mLastInsetLeft = -1;
     private volatile boolean mDebugDiagnosticsRequested = false;
     private volatile boolean mShowingStartupFailure = false;
     private AlertDialog mStartupFailureDialog = null;
     private AlertDialog mPreviousCrashDialog = null;
 
     private static native void nativeSetVideoSurface(Surface surface);
+    private static native void nativeSetSafeInsets(int top, int right, int bottom, int left);
 
     @Override
     protected String[] getLibraries() {
@@ -153,6 +163,8 @@ public class OpenXCloudActivity extends SDLActivity {
         updateDebugFlagFromIntent(getIntent());
         if (isTv()) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        } else {
+            applyShellOrientation(false);
         }
         extractBundledAssets();
         super.onCreate(savedInstanceState);
@@ -199,6 +211,14 @@ public class OpenXCloudActivity extends SDLActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
         mLayout.addView(mVideoSurface, 0, params);
+        mLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                WindowInsets result = v.onApplyWindowInsets(insets);
+                pushSafeInsets();
+                return result;
+            }
+        });
         mLayoutChangeListener = new View.OnLayoutChangeListener() {
             @Override
             public void onLayoutChange(View v, int left, int top, int right, int bottom,
@@ -210,10 +230,12 @@ public class OpenXCloudActivity extends SDLActivity {
                 if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
                     applyVideoSurfaceLayout();
                 }
+                pushSafeInsets();
             }
         };
         mLayout.addOnLayoutChangeListener(mLayoutChangeListener);
         applyVideoSurfaceLayout();
+        pushSafeInsets();
     }
 
     @Override
@@ -235,6 +257,7 @@ public class OpenXCloudActivity extends SDLActivity {
         if (hasFocus) {
             applyKeepScreenOn();
             applyImmersiveMode();
+            pushSafeInsets();
         }
     }
 
@@ -249,8 +272,59 @@ public class OpenXCloudActivity extends SDLActivity {
         if (window == null) return;
         if (Build.VERSION.SDK_INT >= 30) {
             Api30InsetsHelper.apply(window);
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            Api28CutoutHelper.apply(window);
+            applyLegacyImmersiveMode(window);
         } else {
             applyLegacyImmersiveMode(window);
+        }
+    }
+
+    private void applyShellOrientation(boolean streaming) {
+        if (isTv()) return;
+        int mode = streaming
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : (ALLOW_PORTRAIT_SHELL
+                        ? ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                        : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        if (getRequestedOrientation() != mode) {
+            setRequestedOrientation(mode);
+        }
+    }
+
+    private void pushSafeInsets() {
+        if (mBrokenLibraries || mLayout == null) return;
+        int top = 0;
+        int right = 0;
+        int bottom = 0;
+        int left = 0;
+        if (!isTv()) {
+            int[] insets;
+            if (Build.VERSION.SDK_INT >= 30) {
+                insets = Api30InsetsHelper.readSafeInsets(mLayout);
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                insets = Api28CutoutHelper.readSafeInsets(mLayout);
+            } else {
+                insets = null;
+            }
+            if (insets != null && insets.length == 4) {
+                top = Math.max(0, insets[0]);
+                right = Math.max(0, insets[1]);
+                bottom = Math.max(0, insets[2]);
+                left = Math.max(0, insets[3]);
+            }
+        }
+        if (top == mLastInsetTop && right == mLastInsetRight &&
+                bottom == mLastInsetBottom && left == mLastInsetLeft) {
+            return;
+        }
+        mLastInsetTop = top;
+        mLastInsetRight = right;
+        mLastInsetBottom = bottom;
+        mLastInsetLeft = left;
+        try {
+            nativeSetSafeInsets(top, right, bottom, left);
+        } catch (UnsatisfiedLinkError ignored) {
         }
     }
 
@@ -269,10 +343,8 @@ public class OpenXCloudActivity extends SDLActivity {
 
     @Override
     public void setOrientationBis(int w, int h, boolean resizable, String hint) {
-        if (isTv()) {
-            return;
-        }
-        super.setOrientationBis(w, h, resizable, hint);
+        // Orientation is managed explicitly by applyShellOrientation() / setStreamingOrientation().
+        return;
     }
 
     @Override
@@ -872,6 +944,31 @@ public class OpenXCloudActivity extends SDLActivity {
         });
     }
 
+    public static void setVideoCanvasSize(final int canvasW, final int canvasH) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null || canvasW <= 0 || canvasH <= 0) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (act.mVideoCanvasW == canvasW && act.mVideoCanvasH == canvasH) return;
+                act.mVideoCanvasW = canvasW;
+                act.mVideoCanvasH = canvasH;
+                act.applyVideoSurfaceLayout();
+            }
+        });
+    }
+
+    public static void setStreamingOrientation(final boolean streaming) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null || isTv()) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.applyShellOrientation(streaming);
+            }
+        });
+    }
+
     public static void reportStartupFailure(final String reason) {
         final String cleanReason = sanitizeDiagnosticText(reason, 240);
         final String summary = !cleanReason.isEmpty()
@@ -934,9 +1031,14 @@ public class OpenXCloudActivity extends SDLActivity {
         int containerH = mLayout.getHeight();
         if (containerW <= 0 || containerH <= 0) return;
 
+        int cwI = mVideoCanvasW > 0 ? mVideoCanvasW : 1920;
+        int chI = mVideoCanvasH > 0 ? mVideoCanvasH : 1080;
+        double cw = (double) cwI;
+        double ch = (double) chI;
+
         boolean isFullscreen = (mVideoLogicalW <= 0 || mVideoLogicalH <= 0 ||
                 (mVideoLogicalX <= 0 && mVideoLogicalY <= 0 &&
-                        mVideoLogicalW >= 1920 && mVideoLogicalH >= 1080));
+                        mVideoLogicalW >= cwI && mVideoLogicalH >= chI));
 
         int targetW;
         int targetH;
@@ -957,11 +1059,11 @@ public class OpenXCloudActivity extends SDLActivity {
                 targetTop = (containerH - targetH) / 2;
             }
         } else {
-            double scaleX = (double) containerW / 1920.0;
-            double scaleY = (double) containerH / 1080.0;
+            double scaleX = (double) containerW / cw;
+            double scaleY = (double) containerH / ch;
             double scale = Math.min(scaleX, scaleY);
-            double offX = ((double) containerW - 1920.0 * scale) * 0.5;
-            double offY = ((double) containerH - 1080.0 * scale) * 0.5;
+            double offX = ((double) containerW - cw * scale) * 0.5;
+            double offY = ((double) containerH - ch * scale) * 0.5;
 
             int x0 = clamp((int) Math.round(offX + mVideoLogicalX * scale), 0, containerW);
             int y0 = clamp((int) Math.round(offY + mVideoLogicalY * scale), 0, containerH);
@@ -994,15 +1096,62 @@ public class OpenXCloudActivity extends SDLActivity {
         return Math.max(lo, Math.min(hi, value));
     }
 
+    // Isolated class so API 21-27 ART/Dalvik never loads API 28 DisplayCutout symbols.
+    private static final class Api28CutoutHelper {
+        static void apply(Window window) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            if (lp == null) return;
+            if (lp.layoutInDisplayCutoutMode !=
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(lp);
+            }
+        }
+
+        static int[] readSafeInsets(View view) {
+            WindowInsets wi = view.getRootWindowInsets();
+            if (wi == null) return null;
+            DisplayCutout dc = wi.getDisplayCutout();
+            if (dc == null) return new int[] {0, 0, 0, 0};
+            return new int[] {
+                dc.getSafeInsetTop(),
+                dc.getSafeInsetRight(),
+                dc.getSafeInsetBottom(),
+                dc.getSafeInsetLeft()
+            };
+        }
+    }
+
     // Isolated class so API 21-29 ART/Dalvik never loads API 30 WindowInsetsController symbols.
     private static final class Api30InsetsHelper {
         static void apply(Window window) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            if (lp != null && lp.layoutInDisplayCutoutMode !=
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                window.setAttributes(lp);
+            }
             window.getDecorView();
             WindowInsetsController controller = window.getInsetsController();
             if (controller == null) return;
             controller.setSystemBarsBehavior(
                     WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+        }
+
+        static int[] readSafeInsets(View view) {
+            WindowInsets wi = view.getRootWindowInsets();
+            if (wi == null) return null;
+            Insets cutout = wi.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+            Insets bars = wi.getInsets(WindowInsets.Type.systemBars());
+            return new int[] {
+                Math.max(cutout.top, bars.top),
+                Math.max(cutout.right, bars.right),
+                Math.max(cutout.bottom, bars.bottom),
+                Math.max(cutout.left, bars.left)
+            };
         }
     }
 

@@ -214,7 +214,7 @@ void MediaCodecMediaSink::close() {
     audio_feed_timing_.reset();
     audio_buffer_query_timing_.reset();
     jni::set_video_visible(false);
-    jni::set_video_rect(0, 0, 1920, 1080);
+    jni::set_video_rect(0, 0, 0, 0);
 }
 
 void MediaCodecMediaSink::set_wake_callback(std::function<void()> cb) {

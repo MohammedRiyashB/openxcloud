@@ -131,22 +131,39 @@ void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h, const std::string
 void pairing(Ui &ui, const PairState &s, bool pip) {
     (void)pip;
     const int W = ui.width(), H = ui.height();
-    const int M = kMargin, right = W - M, cw = right - M;
+    const SafeInsets safe = ui.safe_insets();
+    const int M = kMargin + safe.left, right = W - kMargin - safe.right, cw = std::max(320, right - M);
     stage_bg(ui);
     ui.radial_wash(0, 0, W, H, 0.50f, 0.08f, 0.65f, 0.55f, Color{0, 135, 70, 68});
     const bool modal = s.confirm_unpair;
     ui.set_hover_enabled(!modal);
 
-    ui.text(T("Controllers"), M, 84, kTypePageTitle, kText, Weight::Bold);
+    int title_x = M;
+    const int title_y = 84 + safe.top;
+    if (s.show_back_button) {
+        const std::string back_lbl = T("Back");
+        const int bh = 56;
+        const int tw = ui.measure_raw(back_lbl, kTypeMeta, Weight::Bold);
+        const int bw = std::clamp(tw + 64, 124, 200);
+        const int by = title_y + (ui.line_height(kTypePageTitle, Weight::Bold) - bh) / 2;
+        const bool hov_back = !modal && ui.hover(hit::kHeaderBack, M, by, bw, bh);
+        ui.rounded(M, by, bw, bh, kRadiusPill, hov_back ? kGlassButtonHover : kGlassButton);
+        ui.rounded_outline(M, by, bw, bh, kRadiusPill, 1, kGlassBorderBright);
+        ui.icon(Icon::ChevronLeft, M + 26, by + bh / 2, 22, kText);
+        fit_text_raw(ui, back_lbl, M + 44, vcenter(ui, by, bh, kTypeMeta, Weight::Bold), kTypeMeta,
+                     14, bw - 58, kText, Weight::Bold);
+        title_x += bw + 20;
+    }
+    ui.text(T("Controllers"), title_x, title_y, kTypePageTitle, kText, Weight::Bold);
     {
         char meta[64];
         snprintf(meta, sizeof meta, "%d %s", static_cast<int>(s.connected.size()), T("Connected"));
         ui.text(s.scanning ? T("Scanning") : meta, right,
-                vcenter(ui, 84, ui.line_height(kTypePageTitle, Weight::Bold), kTypeSmall, Weight::Regular),
+                vcenter(ui, title_y, ui.line_height(kTypePageTitle, Weight::Bold), kTypeSmall, Weight::Regular),
                 kTypeSmall, s.scanning ? kAccentHighlight : muted_color(ui), Weight::Regular, Align::Right);
     }
 
-    const int card_y = scaled(162);
+    const int card_y = scaled(162) + safe.top;
     const int card_h = scaled(118);
     draw_controller_status_card(ui, s, M, card_y, cw, card_h);
 

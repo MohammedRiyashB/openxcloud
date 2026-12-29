@@ -34,4 +34,5 @@ target_compile_options(main PRIVATE -Wall -Wextra -ffunction-sections -fdata-sec
 target_link_options(main PRIVATE
     -Wl,--gc-sections
     -Wl,-u,Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface
+    -Wl,-u,Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets
     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map)

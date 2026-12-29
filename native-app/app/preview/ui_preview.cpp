@@ -15,6 +15,7 @@
 
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens.hpp"
+#include "adapters/ui/sdl/viewport_policy.hpp"
 #include "core/application/preview_identity.hpp"
 #include "core/application/shell_focus.hpp"
 
@@ -31,34 +32,75 @@ void clear_transparent(ui::Ui &ui) { ui.clear({0, 0, 0, 0}); }
 }  // namespace
 
 int main(int argc, char *argv[]) {
-    if (argc < 3) {
-        fprintf(stderr, "usage: %s <font dir> <output dir> [avatar] [logo] [art dir]\n", argv[0]);
+    bool portable = false;
+    int opt_width = 0;
+    int opt_height = 0;
+    int safe_left = 0;
+    int safe_right = 0;
+    std::vector<std::string> only_shots;
+    std::vector<const char *> pos;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--portable") {
+            portable = true;
+        } else if (a == "--width" && i + 1 < argc) {
+            opt_width = std::atoi(argv[++i]);
+        } else if (a == "--height" && i + 1 < argc) {
+            opt_height = std::atoi(argv[++i]);
+        } else if (a == "--safe-left" && i + 1 < argc) {
+            safe_left = std::max(0, std::atoi(argv[++i]));
+        } else if (a == "--safe-right" && i + 1 < argc) {
+            safe_right = std::max(0, std::atoi(argv[++i]));
+        } else if (a == "--only" && i + 1 < argc) {
+            std::string list = argv[++i];
+            size_t start = 0;
+            while (start <= list.size()) {
+                const size_t comma = list.find(',', start);
+                const std::string tok = comma == std::string::npos ? list.substr(start)
+                                                                   : list.substr(start, comma - start);
+                if (!tok.empty()) only_shots.push_back(tok);
+                if (comma == std::string::npos) break;
+                start = comma + 1;
+            }
+        } else {
+            pos.push_back(argv[i]);
+        }
+    }
+    if (pos.size() < 2) {
+        fprintf(stderr,
+                "usage: %s [--width W] [--height H] [--portable] [--safe-left L] [--safe-right R] "
+                "[--only a,b] <font dir> <output dir> [avatar] [logo] [art dir] [logo mask]\n",
+                argv[0]);
         return 2;
     }
     const bool small = getenv("XS_PREVIEW_720") != nullptr;
-    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, small ? 1280 : 1920, small ? 720 : 1080, 32,
-                                                       SDL_PIXELFORMAT_ARGB8888);
+    const int out_w = opt_width > 0 ? opt_width : (small ? 1280 : 1920);
+    const int out_h = opt_height > 0 ? opt_height : (small ? 720 : 1080);
+    const ui::LogicalViewport vp = ui::compute_logical_viewport(
+        portable ? ports::FormFactor::Phone : ports::FormFactor::Tv, out_w, out_h);
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, out_w, out_h, 32, SDL_PIXELFORMAT_ARGB8888);
     if (!surf) return 1;
     SDL_Renderer *ren = SDL_CreateSoftwareRenderer(surf);
     if (!ren) {
         SDL_FreeSurface(surf);
         return 1;
     }
-    SDL_RenderSetLogicalSize(ren, 1920, 1080);
+    SDL_RenderSetLogicalSize(ren, vp.width, vp.height);
 
     int ret = 0;
     {
-        ui::Ui ui(ren, {argv[1], "/usr/share/fonts/truetype/dejavu"});
+        ui::Ui ui(ren, {pos[0], "/usr/share/fonts/truetype/dejavu"});
+        ui.set_safe_insets_logical({0, safe_right, 0, safe_left});
 
         SDL_Texture *avatar = nullptr;
         SDL_Texture *logo = nullptr;
         SDL_Texture *logo_mask = nullptr;
-        if (argc > 3 && argv[3][0]) {
-            std::string bytes = read_file(argv[3]);
+        if (pos.size() > 2 && pos[2][0]) {
+            std::string bytes = read_file(pos[2]);
             if (!bytes.empty()) avatar = ui.load_image(bytes, true);
         }
-        if (argc > 4 && argv[4][0]) {
-            std::string bytes = read_file(argv[4]);
+        if (pos.size() > 3 && pos[3][0]) {
+            std::string bytes = read_file(pos[3]);
             if (!bytes.empty()) {
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
                 logo = ui.load_image(bytes, false);
@@ -67,8 +109,8 @@ int main(int argc, char *argv[]) {
 #endif
             }
         }
-        if (argc > 6 && argv[6][0]) {
-            std::string bytes = read_file(argv[6]);
+        if (pos.size() > 5 && pos[5][0]) {
+            std::string bytes = read_file(pos[5]);
             if (!bytes.empty()) logo_mask = ui.load_image_white(bytes, false);
         }
         screens::set_logo(logo);
@@ -77,16 +119,16 @@ int main(int argc, char *argv[]) {
         std::vector<SDL_Texture *> art;
         std::vector<SDL_Texture *> hero;
         std::vector<SDL_Texture *> owned;
-        if (argc > 5 && argv[5][0]) {
+        if (pos.size() > 4 && pos[4][0]) {
             for (int i = 0; i < 28; i++) {
-                std::string bytes = read_file(std::string(argv[5]) + "/art" + std::to_string(i) + ".png");
+                std::string bytes = read_file(std::string(pos[4]) + "/art" + std::to_string(i) + ".png");
                 if (bytes.empty()) continue;
                 SDL_Texture *t = ui.load_image(bytes, false);
                 if (t) owned.push_back(t);
                 art.push_back(t);
             }
             for (int i = 0; i < static_cast<int>(art.size()); i++) {
-                std::string bytes = read_file(std::string(argv[5]) + "/hero" + std::to_string(i) + ".png");
+                std::string bytes = read_file(std::string(pos[4]) + "/hero" + std::to_string(i) + ".png");
                 if (bytes.empty()) {
                     hero.push_back(nullptr);
                     continue;
@@ -156,6 +198,7 @@ int main(int argc, char *argv[]) {
         base_shell.has_last_played = true;
         base_shell.cloud_count = 120;
         base_shell.console_count = 3;
+        base_shell.portable_shell = portable;
 
         screens::Home base_home;
         base_home.titles.assign(all_tiles.begin(), all_tiles.begin() + 12);
@@ -248,6 +291,7 @@ int main(int argc, char *argv[]) {
         screens::PairState base_pair;
         base_pair.devices = {{"DualSense Wireless Controller", "AA:BB:CC:DD:EE:FF", false, false, 0}};
         base_pair.paired = {{"Xbox Wireless Controller", "11:22:33:44:55:66", true, true, 0}};
+        base_pair.show_back_button = portable;
         base_pair.connected = {"Xbox Wireless Controller"};
         base_pair.pad_present = true;
         base_pair.pad_name = "Xbox Wireless Controller";
@@ -575,6 +619,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"library", [&] {
             screens::Shell sh = base_shell;
             sh.header_cursor = screens::shell_focus::kLibrary;
+            sh.show_back_button = portable;
             screens::library(ui, base_library, sh);
         }});
         shots.push_back({"library-filters", [&] {
@@ -1076,7 +1121,9 @@ int main(int argc, char *argv[]) {
             d.pad_present = true;
             d.pad_name = "Xbox Wireless Controller";
             d.hint_pad = true;
-            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
+            screens::Shell sh = base_shell;
+            sh.show_back_button = portable;
+            screens::game_detail(ui, d, nullptr, 0.0, &sh);
         }});
         shots.push_back({"game-detail-unavailable", [&] {
             screens::GameDetailState d;
@@ -1195,7 +1242,11 @@ int main(int argc, char *argv[]) {
             screens::controller_disconnected_overlay(ui, true);
         }});
         shots.push_back({"signin", [&] {
-            screens::sign_in(ui, {"https://www.microsoft.com/link", "ABCD1234", 872, ""}, 0.3);
+            screens::SignIn s{"https://www.microsoft.com/link", "ABCD1234", 872, ""};
+            s.portable_form_factor = portable;
+            s.can_cancel = portable;
+            s.can_open_browser = portable;
+            screens::sign_in(ui, s, 0.3);
         }});
         shots.push_back({"signin-wait", [&] { screens::sign_in(ui, {"", "", 0, ""}, 0.3); }});
         shots.push_back({"connecting", [&] { screens::busy(ui, "Connecting", "Starting the stream", 0.5); }});
@@ -1308,7 +1359,9 @@ int main(int argc, char *argv[]) {
             d.pad_present = true;
             d.pad_name = "Xbox Wireless Controller";
             d.hint_pad = true;
-            screens::game_detail(ui, d, nullptr, 0.0, &base_shell);
+            screens::Shell sh = base_shell;
+            sh.show_back_button = portable;
+            screens::game_detail(ui, d, nullptr, 0.0, &sh);
         }});
 
         shots.push_back({"stream-menu", [&] {
@@ -1430,12 +1483,16 @@ int main(int argc, char *argv[]) {
         }});
 
         for (auto &[name, draw] : shots) {
+            if (!only_shots.empty() &&
+                std::find(only_shots.begin(), only_shots.end(), name) == only_shots.end()) {
+                continue;
+            }
             SDL_SetRenderDrawColor(ren, 5, 7, 12, 255);
             SDL_RenderClear(ren);
             draw();
             if (name.rfind("boot-intro-", 0) != 0) screens::preview_watermark(ui);
             SDL_RenderPresent(ren);
-            std::string path = std::string(argv[2]) + "/" + name + ".bmp";
+            std::string path = std::string(pos[1]) + "/" + name + ".bmp";
             SDL_SaveBMP(surf, path.c_str());
             printf("%s\n", path.c_str());
             if (name.find("-pip") != std::string::npos && name.find("-paused") == std::string::npos) {

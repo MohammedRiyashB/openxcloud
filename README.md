@@ -402,6 +402,8 @@ Bug reports, real-TV testing (especially webOS 3.5-4.10.2, Samsung Tizen 5.5+, a
 with [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
 [SECURITY.md](SECURITY.md).
 
+OpenXCloud is free and open source; optional support is also possible via [GitHub Sponsors](https://github.com/sponsors/batjeciftci).
+
 ## Community
 
 Russian-language overview and installation thread on webOS Forums:

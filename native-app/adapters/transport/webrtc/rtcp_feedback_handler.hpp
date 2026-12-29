@@ -47,7 +47,7 @@ private:
     static rtc::message_ptr make_pli_message(uint32_t sender_ssrc, uint32_t media_ssrc);
     static rtc::message_ptr make_fir_message(uint32_t sender_ssrc,
                                              const std::vector<rtc::RtcpFirFci> &fcis);
-    static void try_send(const rtc::message_callback &send, rtc::message_ptr message,
+    static bool try_send(const rtc::message_callback &send, rtc::message_ptr message,
                          const char *what);
 
     Config config_;

@@ -17,6 +17,7 @@
 
 #include <rtc/rtc.hpp>
 
+#include "adapters/transport/webrtc/audio_rtp_handoff.hpp"
 #include "adapters/transport/webrtc/rtcp_feedback_handler.hpp"
 #include "adapters/transport/webrtc/rtp_receive_pipeline.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
@@ -638,6 +639,16 @@ void test_rtcp_feedback_handler_video_and_audio() {
     }
     CHECK(video_rtcp.requestBitrate(8000000, vsent.callback()));
     CHECK_EQ(vsent.count_pt(206), size_t(1));
+    CHECK(video_rtcp.requestKeyframe({}, false, vsent.callback()));
+    CHECK_EQ(vsent.count_pt(206), size_t(2));
+
+    // Throwing transport send must return false so Stream REMB (250 ms) and keyframe (20 ms)
+    // retry loops stay armed instead of falsely marking the send as succeeded.
+    const rtc::message_callback throwing_send = [](rtc::message_ptr) {
+        throw std::runtime_error("Track is not open");
+    };
+    CHECK(!video_rtcp.requestBitrate(8000000, throwing_send));
+    CHECK(!video_rtcp.requestKeyframe({}, false, throwing_send));
 
     // SR at t+100 ms emits RR #1 (LSR set, DLSR=0) and refreshes REMB.
     fake_us = 1100000;
@@ -647,7 +658,7 @@ void test_rtcp_feedback_handler_video_and_audio() {
         CHECK(msgs.empty());  // control consumed
     }
     CHECK_EQ(vsent.count_pt(201), size_t(1));
-    CHECK_EQ(vsent.count_pt(206), size_t(2));
+    CHECK_EQ(vsent.count_pt(206), size_t(3));
 
     // Periodic RR fires 1000 ms later on incoming RTP with DLSR = 1.0 s (65536).
     fake_us = 2100000;
@@ -708,6 +719,83 @@ void test_rtcp_feedback_handler_video_and_audio() {
     }
 }
 
+void test_audio_handoff_resets_rtcp_across_silent_pause() {
+    StreamPauseControl pause_control;
+    int64_t fake_us = 1000000;
+    RtcpFeedbackHandler::Config acfg;
+    acfg.clock_rate_hz = 48000;
+    acfg.local_ssrc = 0x30303030u;
+    acfg.enable_video_feedback = false;
+    acfg.now_us_fn = [&] { return fake_us; };
+    auto audio_rtcp = std::make_shared<RtcpFeedbackHandler>(std::move(acfg));
+
+    size_t forwarded = 0;
+    AudioRtpHandoff handoff(pause_control, audio_rtcp,
+                            [&](rtc::message_ptr) { ++forwarded; });
+    SentCapture sent;
+
+    // Pre-pause audio RTP + SR establishes sequence baseline and LSR.
+    {
+        rtc::message_vector msgs = {
+            make_rtp(100, 111, 48000, 0x4444u, false, {0xF8, 0x01}),
+            make_rtp(101, 111, 48960, 0x4444u, false, {0xF8, 0x02}),
+            make_rtp(102, 111, 49920, 0x4444u, false, {0xF8, 0x03}),
+            make_rtcp_sr(0x4444u, 0xAABBCCDDEEFF0011ull),
+        };
+        handoff.incoming(msgs, sent.callback());
+        CHECK(msgs.empty());
+    }
+    CHECK_EQ(forwarded, size_t(3));
+    CHECK_EQ(sent.count_pt(201), size_t(1));
+
+    // Pause and resume with ZERO packets arriving while paused.
+    CHECK(pause_control.set_background(true) == StreamPauseControl::Transition::Paused);
+    CHECK(pause_control.set_background(false) == StreamPauseControl::Transition::Resumed);
+
+    // Post-resume RTP jumps across a 397-packet gap; RTCP must have reset cleanly (0 loss, LSR/DLSR=0).
+    fake_us = 2000000;
+    {
+        rtc::message_vector msgs = {make_rtp(500, 111, 240000, 0x4444u, false, {0xF8, 0x04})};
+        handoff.incoming(msgs, sent.callback());
+    }
+    CHECK_EQ(forwarded, size_t(4));
+    CHECK_EQ(sent.count_pt(201), size_t(1));
+
+    fake_us = 3000000;  // +1000 ms -> triggers periodic audio RR #2
+    {
+        rtc::message_vector msgs = {make_rtp(501, 111, 240960, 0x4444u, false, {0xF8, 0x05})};
+        handoff.incoming(msgs, sent.callback());
+    }
+    CHECK_EQ(forwarded, size_t(5));
+    const auto rrs = sent.messages_with_pt(201);
+    CHECK_EQ(rrs.size(), size_t(2));
+    if (rrs.size() == 2) {
+        CHECK_EQ(rrs[1]->size(), kRtcpRrPacketBytes);
+        const auto *b = reinterpret_cast<const uint8_t *>(rrs[1]->data());
+        uint32_t source = 0, lost_word = 0, ext_seq = 0, lsr = 0, dlsr = 0;
+        memcpy(&source, b + 8, 4);
+        memcpy(&lost_word, b + 12, 4);
+        memcpy(&ext_seq, b + 16, 4);
+        memcpy(&lsr, b + 24, 4);
+        memcpy(&dlsr, b + 28, 4);
+        CHECK_EQ(ntohl(source), 0x4444u);
+        CHECK_EQ(ntohl(lost_word), 0u);  // fraction_lost=0 and cumulative_lost=0
+        CHECK_EQ(ntohl(ext_seq), 501u);
+        CHECK_EQ(ntohl(lsr), 0u);
+        CHECK_EQ(ntohl(dlsr), 0u);
+    }
+
+    // Packets arriving while paused are dropped without forwarding or emitting RRs.
+    CHECK(pause_control.set_background(true) == StreamPauseControl::Transition::Paused);
+    fake_us = 5000000;
+    {
+        rtc::message_vector msgs = {make_rtp(600, 111, 300000, 0x4444u, false, {0xF8, 0x06})};
+        handoff.incoming(msgs, sent.callback());
+    }
+    CHECK_EQ(forwarded, size_t(5));
+    CHECK_EQ(sent.count_pt(201), size_t(2));
+}
+
 }  // namespace
 
 int main() {
@@ -719,6 +807,7 @@ int main() {
     test_receive_timestamps_preserved_across_batches();
     test_real_chain_order_nack_rtcp_and_pause();
     test_rtcp_feedback_handler_video_and_audio();
+    test_audio_handoff_resets_rtcp_across_silent_pause();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

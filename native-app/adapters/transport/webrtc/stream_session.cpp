@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/audio_rtp_handoff.hpp"
 #include "adapters/transport/webrtc/rtcp_feedback_handler.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 #include "adapters/transport/webrtc/stream_clock.hpp"
@@ -37,42 +38,6 @@ bool candidate_is_ipv6(const std::string &candidate) {
         if (!(iss >> f)) return false;
     return fields[4].find(':') != std::string::npos;
 }
-
-// Receive-thread endpoint for audio RTP/RTCP: pause-gates traffic, drives RFC 3550 audio
-// Receiver Reports via RtcpFeedbackHandler, and enqueues raw audio RTP packets for the
-// dedicated audio media worker (Opus depacketization and sink feeding run off this thread).
-class AudioRtpHandoff final : public rtc::MediaHandler {
-public:
-    using Callback = std::function<void(rtc::message_ptr)>;
-    AudioRtpHandoff(const StreamPauseControl &control, std::shared_ptr<RtcpFeedbackHandler> rtcp,
-                    Callback on_packet)
-        : control_(control), rtcp_(std::move(rtcp)), on_packet_(std::move(on_packet)) {}
-    void media(const rtc::Description::Media &desc) override {
-        if (rtcp_) rtcp_->media(desc);
-    }
-    void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override {
-        if (!application::media_pipeline_allowed(control_.paused())) {
-            if (rtcp_ && !was_paused_.exchange(true, std::memory_order_acq_rel)) {
-                rtcp_->reset();
-            }
-            messages.clear();
-            return;
-        }
-        was_paused_.store(false, std::memory_order_release);
-        if (rtcp_) rtcp_->incoming(messages, send);
-        for (auto &message : messages) {
-            if (!message || message->type != rtc::Message::Binary) continue;
-            on_packet_(std::move(message));
-        }
-        messages.clear();
-    }
-
-private:
-    const StreamPauseControl &control_;
-    std::shared_ptr<RtcpFeedbackHandler> rtcp_;
-    std::atomic<bool> was_paused_{false};
-    Callback on_packet_;
-};
 
 }  // namespace
 

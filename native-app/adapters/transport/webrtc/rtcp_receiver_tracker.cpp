@@ -61,7 +61,7 @@ bool parse_rtcp_sr(const uint8_t *data, size_t size, ParsedRtcpSr &out, uint32_t
         const uint8_t pt = data[offset + 1];
         const uint16_t words = read_be16(data + offset + 2);
         const size_t pkt_bytes = (static_cast<size_t>(words) + 1u) * 4u;
-        if (pkt_bytes < 4 || offset + pkt_bytes > size) break;
+        if (pkt_bytes < 4 || pkt_bytes > size - offset) break;
         if (pt == kRtcpPtSr && pkt_bytes >= 28) {
             ParsedRtcpSr sr{};
             sr.sender_ssrc = read_be32(data + offset + 4);

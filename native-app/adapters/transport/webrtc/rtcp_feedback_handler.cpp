@@ -71,13 +71,15 @@ rtc::message_ptr RtcpFeedbackHandler::make_fir_message(uint32_t sender_ssrc,
     return message;
 }
 
-void RtcpFeedbackHandler::try_send(const rtc::message_callback &send, rtc::message_ptr message,
+bool RtcpFeedbackHandler::try_send(const rtc::message_callback &send, rtc::message_ptr message,
                                    const char *what) {
-    if (!send || !message) return;
+    if (!send || !message) return false;
     try {
         send(std::move(message));
+        return true;
     } catch (const std::exception &e) {
         LOGW("rtcp", "%s send failed: %s", what ? what : "RTCP", e.what());
+        return false;
     }
 }
 
@@ -128,7 +130,7 @@ void RtcpFeedbackHandler::incoming(rtc::message_vector &messages, const rtc::mes
 
     messages.swap(forward);
     for (auto &ctrl : outgoing_ctrl) {
-        try_send(send, std::move(ctrl), "RTCP RR/REMB");
+        (void)try_send(send, std::move(ctrl), "RTCP RR/REMB");
     }
 }
 
@@ -165,8 +167,7 @@ bool RtcpFeedbackHandler::requestKeyframe(const std::vector<rtc::SSRC> &targetSS
             pkt = make_pli_message(config_.local_ssrc, target);
         }
     }
-    try_send(send, std::move(pkt), "RTCP PLI/FIR");
-    return true;
+    return try_send(send, std::move(pkt), "RTCP PLI/FIR");
 }
 
 bool RtcpFeedbackHandler::requestBitrate(unsigned int bitrate, const rtc::message_callback &send) {
@@ -178,9 +179,8 @@ bool RtcpFeedbackHandler::requestBitrate(unsigned int bitrate, const rtc::messag
         media_ssrc = tracker_.media_ssrc();
     }
     if (media_ssrc == 0) return false;
-    try_send(send, make_remb_message(config_.local_ssrc, media_ssrc, static_cast<uint32_t>(bitrate)),
-             "RTCP REMB");
-    return true;
+    return try_send(send, make_remb_message(config_.local_ssrc, media_ssrc, static_cast<uint32_t>(bitrate)),
+                    "RTCP REMB");
 }
 
 }  // namespace xs

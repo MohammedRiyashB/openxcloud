@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 
 namespace xs {
 
@@ -16,6 +17,7 @@ public:
         const bool was = paused_.exchange(enabled);
         if (was == enabled) return Transition::None;
         if (enabled) {
+            pause_generation_.fetch_add(1, std::memory_order_acq_rel);
             cap_reapply_pending_.store(false);
             window_reset_pending_.store(false);
             return Transition::Paused;
@@ -26,6 +28,9 @@ public:
     }
 
     bool paused() const { return paused_.load(); }
+    // Monotonic 32-bit pause counter (Tizen 5.5 WASM safe) so media handlers reset RTCP state
+    // even when zero packets arrive while paused.
+    uint32_t pause_generation() const { return pause_generation_.load(std::memory_order_acquire); }
     // Incoming RTP/RTCP gate and keyframe/cap decisions are allowed only while active.
     bool media_allowed() const { return !paused_.load(); }
     bool cap_reapply_pending() const { return !paused_.load() && cap_reapply_pending_.load(); }
@@ -43,6 +48,7 @@ public:
 
 private:
     std::atomic<bool> paused_{false};
+    std::atomic<uint32_t> pause_generation_{0};
     std::atomic<bool> cap_reapply_pending_{false};
     std::atomic<bool> window_reset_pending_{false};
 };

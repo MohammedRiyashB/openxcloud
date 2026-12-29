@@ -138,6 +138,44 @@ void test_sequence_wraparound_and_wire_encoding() {
     CHECK_EQ(b2.cumulative_lost, 0);
 }
 
+void test_wraparound_late_reorder_and_bad_seq_resync() {
+    // Late out-of-order packet 65535 arriving after wraparound to 0 must NOT double-increment cycles.
+    RtcpReceiverTracker reorder(90000, 1u);
+    reorder.on_rtp_packet(0x1111u, 65534, 1000, 0);
+    reorder.on_rtp_packet(0x1111u, 0, 4600, 40000);
+    CHECK_EQ(reorder.extended_highest_seq(), 0x00010000u);
+    reorder.on_rtp_packet(0x1111u, 65535, 2800, 45000);  // late packet from previous cycle
+    CHECK_EQ(reorder.extended_highest_seq(), 0x00010000u);
+    CHECK_EQ(reorder.received_packets(), 3u);
+    reorder.on_rtp_packet(0x1111u, 1, 6400, 60000);
+    CHECK_EQ(reorder.extended_highest_seq(), 0x00010001u);
+    CHECK_EQ(reorder.received_packets(), 4u);
+    const RtcpReportBlockData rb = reorder.build_report_block(60000);
+    CHECK_EQ(rb.extended_highest_seq, 0x00010001u);
+    CHECK_EQ(rb.fraction_lost, uint8_t{0});
+    CHECK_EQ(rb.cumulative_lost, 0);
+
+    // Two-packet bad_seq resync across a jump larger than kMaxDropout (3000).
+    RtcpReceiverTracker resync(90000, 1u);
+    resync.on_rtp_packet(0x2222u, 100, 0, 0);
+    resync.on_rtp_packet(0x2222u, 101, 1800, 20000);
+    resync.on_rtp_packet(0x2222u, 102, 3600, 40000);
+    // First rogue jump packet (> kMaxDropout) arms bad_seq without mutating received/max_seq.
+    resync.on_rtp_packet(0x2222u, 10000, 900000, 60000);
+    CHECK_EQ(resync.extended_highest_seq(), 102u);
+    CHECK_EQ(resync.received_packets(), 3u);
+    // Second sequential jump packet confirms sender restart and resets base_seq/cycles/jitter.
+    resync.on_rtp_packet(0x2222u, 10001, 901800, 80000);
+    CHECK_EQ(resync.extended_highest_seq(), 10001u);
+    CHECK_EQ(resync.received_packets(), 1u);
+    CHECK_EQ(resync.jitter(), 0u);
+    resync.on_rtp_packet(0x2222u, 10002, 903600, 100000);
+    const RtcpReportBlockData post = resync.build_report_block(100000);
+    CHECK_EQ(post.extended_highest_seq, 10002u);
+    CHECK_EQ(post.fraction_lost, uint8_t{0});
+    CHECK_EQ(post.cumulative_lost, 0);
+}
+
 void test_loss_fraction_cumulative_and_negative_clamping() {
     RtcpReceiverTracker tracker(90000, 1u);
     // Interval 1: seq 100..109 with 103 and 107 missing -> 10 expected, 8 received, 2 lost.
@@ -334,6 +372,7 @@ void test_periodic_and_sr_rate_limiting_and_rtp_parser() {
 int main() {
     test_first_packet_high_seq_zero_loss();
     test_sequence_wraparound_and_wire_encoding();
+    test_wraparound_late_reorder_and_bad_seq_resync();
     test_loss_fraction_cumulative_and_negative_clamping();
     test_interarrival_jitter_video_and_audio();
     test_sr_parsing_lsr_dlsr_and_compound_packets();

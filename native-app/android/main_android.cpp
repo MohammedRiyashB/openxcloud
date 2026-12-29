@@ -549,11 +549,17 @@ int main(int argc, char *argv[]) {
                 if (events.empty() && !query_menu_now && !menu_check) return false;
 
                 const bool streaming = in_streaming.load(std::memory_order_acquire);
+                const uint64_t rev_before = touch_gamepad.revision();
                 bool menu_open = false;
                 if (streaming) {
                     const auto st = app.build_diagnostics_state();
                     menu_open = st.stream.menu_open;
-                    if (menu_may_be_open && !menu_open) {
+                    if (!menu_may_be_open && menu_open) {
+                        // Guide overlay just opened (e.g. via Guide hold); drop held touch controls
+                        // immediately so kGuide is released and the overlay stops drawing over it.
+                        touch_gamepad.reset();
+                        last_drawn_overlay = false;
+                    } else if (menu_may_be_open && !menu_open) {
                         // Guide overlay just closed; redraw touch controls on top of the cleared plane.
                         force_overlay_redraw = true;
                         last_drawn_rev = UINT64_MAX;
@@ -561,11 +567,10 @@ int main(int argc, char *argv[]) {
                     menu_may_be_open = menu_open;
                 }
 
-                if (events.empty()) return false;
+                if (events.empty()) return touch_gamepad.revision() != rev_before;
                 sync_touch_aspect();
 
                 bool touch_state_changed = false;
-                const uint64_t rev_before = touch_gamepad.revision();
                 int out_w = 0;
                 int out_h = 0;
                 SDL_GetRendererOutputSize(window.renderer(), &out_w, &out_h);
@@ -634,7 +639,8 @@ int main(int argc, char *argv[]) {
                 if (streaming && stream_enter_s < 0.0) {
                     stream_enter_s = t;
                 }
-                const bool touch_changed = process_touch_events(streaming && menu_may_be_open);
+                const bool touch_changed = process_touch_events(
+                    streaming && (menu_may_be_open || touch_gamepad.is_control_pressed(TouchControlId::Guide)));
                 if (touch_changed && streaming) {
                     gamepads.poll();
                 }

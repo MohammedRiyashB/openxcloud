@@ -1370,12 +1370,18 @@ static void test_emss_mime_and_upward_reopen() {
     CHECK(a_post.decision == EmssAudioDecision::Accept);
     CHECK(near(a_post.timing.pts, 0.0));
 
-    // Cooldown rejects rapid follow-up upward jumps before kTrackReopenCooldownMs.
+    // Cooldown rejects rapid follow-up upward jumps before kTrackReopenCooldownMs, and
+    // ReopenTrack re-arms await_keyframe_ so follow-up oversized deltas hit DropGate + arm PLI.
+    CHECK(!up.take_keyframe_request());
     auto jump2 = up.offer_video(4, true, 7000, 3200, 1080, 51);
     CHECK(jump2.decision == EmssVideoDecision::ReopenTrack);
+    CHECK(up.awaiting_keyframe());
     CHECK(!up.try_schedule_reopen(3200, 1080, 51, kT0 + EmssMediaSinkPolicy::kTrackReopenCooldownMs - 1,
                                   target_w, target_h, target_lvl));
     CHECK_EQ(up.reopen_count(), 1);
+    CHECK(up.awaiting_keyframe());
+    CHECK(up.offer_video(4, false, 7500, 0, 0, 60).decision == EmssVideoDecision::DropGate);
+    CHECK(up.take_keyframe_request());
 
     // After cooldown, monotonic max preserves previous height (max(1080, 1440) = 1440).
     CHECK(up.try_schedule_reopen(3200, 1080, 51, kT0 + EmssMediaSinkPolicy::kTrackReopenCooldownMs,
@@ -1383,20 +1389,43 @@ static void test_emss_mime_and_upward_reopen() {
     CHECK_EQ(target_w, uint32_t{3200});
     CHECK_EQ(target_h, uint32_t{1440});
     CHECK_EQ(up.reopen_count(), 2);
-    // Cancelling a pending reopen (e.g. background transition) clears the pending latch.
+    // Once reopen close starts (note_source_closed), a background -> resume cycle before
+    // finish_close() must keep video_ready() and audio_ready() false until recycle + new open.
+    up.note_source_closed();
+    up.set_background(true);
     up.cancel_pending_reopen();
-    CHECK(!up.reopen_pending());
+    up.set_background(false);
+    CHECK(!up.video_ready());
+    CHECK(!up.audio_ready());
+    CHECK(up.offer_video(4, true, 8000, 2560, 1440, 60).decision == EmssVideoDecision::DropNotOpen);
+    CHECK(up.offer_audio(4, 960).decision == EmssAudioDecision::DropNotOpen);
+    up.note_source_recycled();
+    up.note_video_track_configured(static_cast<int>(target_w), static_cast<int>(target_h), 60);
+    open_all(up);
+    CHECK(up.video_ready());
+    CHECK(up.audio_ready());
+    auto v3200 = up.offer_video(4, true, 8500, 3200, 1440, 60);
+    CHECK(v3200.decision == EmssVideoDecision::Accept);
+    up.note_video_fed(8500, v3200.timing, v3200.dimensions);
 
-    // Third reopen reaches kMaxTrackReopens; fourth is permanently capped for this session.
+    // Third reopen reaches kMaxTrackReopens; fourth is permanently capped for this session and
+    // keeps await_keyframe_ armed so follow-up oversized deltas are rejected by DropGate.
     const int64_t kT3 = kT0 + 2 * EmssMediaSinkPolicy::kTrackReopenCooldownMs;
     CHECK(up.try_schedule_reopen(3840, 2160, 51, kT3, target_w, target_h, target_lvl));
     CHECK_EQ(up.reopen_count(), EmssMediaSinkPolicy::kMaxTrackReopens);
     up.note_source_recycled();
     up.note_video_track_configured(3840, 2160, 60);
     open_all(up);
+    auto v3840 = up.offer_video(4, true, 8800, 3840, 2160, 60);
+    CHECK(v3840.decision == EmssVideoDecision::Accept);
+    up.note_video_fed(8800, v3840.timing, v3840.dimensions);
+    CHECK(!up.awaiting_keyframe());
     CHECK(up.offer_video(4, true, 9000, 4096, 2160, 60).decision == EmssVideoDecision::ReopenTrack);
+    CHECK(up.awaiting_keyframe());
     CHECK(!up.try_schedule_reopen(4096, 2160, 51, kT3 + 10000, target_w, target_h, target_lvl));
     CHECK_EQ(up.reopen_count(), EmssMediaSinkPolicy::kMaxTrackReopens);
+    CHECK(up.awaiting_keyframe());
+    CHECK(up.offer_video(4, false, 9500, 0, 0, 60).decision == EmssVideoDecision::DropGate);
 
     // Full session reset() restores the reopen budget for the next game session.
     up.reset();

@@ -202,7 +202,16 @@ void EmssMediaSink::recycle_source() {
         }
     }
     source_.reset();
+    // Invalidate the previous generation token before creating the next source so queued
+    // JS/IPC callbacks from retired source/track listeners cannot reach the new pipeline.
+    rotate_alive_token();
     create_source();
+}
+
+void EmssMediaSink::rotate_alive_token() {
+    std::lock_guard<std::mutex> lock(alive_mutex_);
+    if (alive_) alive_->store(false, std::memory_order_release);
+    alive_ = std::make_shared<std::atomic<bool>>(true);
 }
 
 std::shared_ptr<std::atomic<bool>> EmssMediaSink::alive_token() const {
@@ -239,6 +248,10 @@ EmssMediaSink::~EmssMediaSink() {
     }
     close_requested_.store(true, std::memory_order_release);
     source_open_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(policy_mutex_);
+        policy_.note_source_closed();
+    }
     detach_listeners();
     // The element keeps a raw pointer to source_, which is destroyed before media_.
     if (source_ && media_.IsValid() && media_.HasSrc()) {
@@ -536,6 +549,10 @@ void EmssMediaSink::begin_close_on_main_thread(bool for_reopen) {
         token = alive_;
     }
     source_open_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(policy_mutex_);
+        policy_.note_source_closed();
+    }
     detach_listeners();
     const auto pause_result = media_.Pause();
     if (!result_ok(pause_result))
@@ -728,6 +745,7 @@ void EmssMediaSink::on_append_error(bool video, int error) {
 }
 
 void EmssMediaSink::on_session_id_changed(bool video, int32_t session_id) {
+    if (!callbacks_accepted()) return;
     if (video) {
         video_session_id_.store(session_id, std::memory_order_release);
     } else {
@@ -793,7 +811,12 @@ void EmssMediaSink::pump() {
         video_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
         audio_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
         remove_retired_tracks();
-        if (source_used_) recycle_source();
+        if (source_used_) {
+            recycle_source();
+        } else {
+            rotate_alive_token();
+            listeners_stale_.store(true, std::memory_order_release);
+        }
         {
             std::lock_guard<std::mutex> lock(config_mutex_);
             if (reopen_requested_ && !background_.load(std::memory_order_acquire) &&
@@ -821,11 +844,6 @@ void EmssMediaSink::pump() {
     if (width == 0 || height == 0) return;
     if (!is_alive_now()) return;
     if (!source_ && !create_source()) return;
-    {
-        std::lock_guard<std::mutex> lock(config_mutex_);
-        if (!pending_open_ || !video_info_received_) return;
-        pending_open_ = false;
-    }
 
     bool has_active_tracks = false;
     bool has_retired_tracks = false;
@@ -879,6 +897,12 @@ void EmssMediaSink::pump() {
 
     if (close_requested_.load(std::memory_order_acquire)) return;
     pipeline_started_.store(true, std::memory_order_release);
+    {
+        // Clear pending_open_ only after pipeline_started_ is visible so a racing IDR cannot
+        // re-arm a dangling pending_open_ while AddTrack/Open is in flight.
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        pending_open_ = false;
+    }
     auto token = alive_token();
     if (!token || !token->load(std::memory_order_acquire)) {
         pipeline_started_.store(false, std::memory_order_release);
@@ -957,10 +981,12 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     }
     uint32_t target_fps = 0;
     bool video_info_ready = false;
+    bool open_armed = false;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
         target_fps = video_fps_ > 0 ? static_cast<uint32_t>(video_fps_) : 0u;
         video_info_ready = video_info_received_;
+        open_armed = pending_open_ || reopen_requested_;
     }
     EmssVideoOffer offer;
     EmssTrackFallback fallback;
@@ -986,7 +1012,7 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
             not_open_drops = policy_.video_dropped_not_open();
             source_open = policy_.source_open();
             track_open = policy_.video_track_open();
-            if (epoch_ok && !keyframe && video_info_ready &&
+            if (epoch_ok && !keyframe && video_info_ready && !open_armed &&
                 !pipeline_started_.load(std::memory_order_acquire) &&
                 !closing_.load(std::memory_order_acquire) &&
                 !close_requested_.load(std::memory_order_acquire)) {
@@ -1078,7 +1104,8 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     bool ok = false;
     {
         std::lock_guard<std::mutex> lock(video_track_mutex_);
-        if (!token->load(std::memory_order_acquire)) return false;
+        if (!token->load(std::memory_order_acquire) || !source_open_.load(std::memory_order_acquire))
+            return false;
         {
             // A close racing this append is not an error: no error count, no keyframe request.
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);

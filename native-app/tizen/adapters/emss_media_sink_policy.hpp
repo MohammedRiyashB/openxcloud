@@ -354,9 +354,11 @@ public:
             }
         }
         // Upward resolution jumps above the initial AddTrack allocation cannot be safely stamped
-        // dynamically on legacy Tizen 5.5 EMSS; trigger a clean track reopen instead.
+        // dynamically on legacy Tizen 5.5 EMSS; re-arm the IDR gate (so throttled/capped follow-up
+        // deltas hit DropGate instead of leaking into the smaller track) and trigger a reopen.
         if (width > 0 && height > 0 && track_max_width_ > 0 && track_max_height_ > 0 &&
             (width > track_max_width_ || height > track_max_height_)) {
+            await_keyframe_ = true;
             out.decision = EmssVideoDecision::ReopenTrack;
             return out;
         }

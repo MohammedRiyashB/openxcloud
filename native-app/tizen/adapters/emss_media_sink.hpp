@@ -76,6 +76,7 @@ private:
 
     std::shared_ptr<std::atomic<bool>> alive_token() const;
     bool is_alive_now() const;
+    void rotate_alive_token();
     // Caller holds both track mutexes (video first).
     void retire_active_tracks_locked();
     void attach_listeners();

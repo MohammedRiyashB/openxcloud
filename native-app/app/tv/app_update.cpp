@@ -33,6 +33,7 @@ bool App::toast_visible_locked() const {
     switch (screen_) {
         case Screen::Home:
         case Screen::Consoles:
+        case Screen::SignIn:
             return true;
         case Screen::GameDetail:
             return !preflight_state_.open;
@@ -61,6 +62,7 @@ void App::close_update_dialog_locked() {
     update_dialog_focus_ = 0;
     update_latest_version_.clear();
     update_dialog_url_.clear();
+    update_release_notes_.clear();
 }
 
 void App::apply_update_result_dialog_locked(const application::UpdateCheckResult &result) {
@@ -68,16 +70,19 @@ void App::apply_update_result_dialog_locked(const application::UpdateCheckResult
         update_dialog_ = screens::update_dialog::kAvailable;
         update_latest_version_ = result.info.latest_version;
         update_dialog_url_ = result.info.release_url;
+        update_release_notes_ = result.info.release_notes;
     } else if (result.status == application::UpdateCheckStatus::UpToDate) {
         update_dialog_ = screens::update_dialog::kUpToDate;
         update_latest_version_ = result.info.current_version;
         update_dialog_url_.clear();
+        update_release_notes_.clear();
     } else {
         update_dialog_ = (result.error_code == "update.network" || result.error_code == "update.http")
                              ? screens::update_dialog::kNetworkError
                              : screens::update_dialog::kServerError;
         update_latest_version_.clear();
         update_dialog_url_.clear();
+        update_release_notes_.clear();
     }
     // Two-button dialogs default to the safe secondary action (Close).
     update_dialog_focus_ = screens::update_dialog::two_buttons(update_dialog_) ? 1 : 0;
@@ -140,6 +145,7 @@ void App::start_manual_update_check() {
             update_dialog_focus_ = 0;
             update_latest_version_.clear();
             update_dialog_url_.clear();
+            update_release_notes_.clear();
             start_new = application::should_start_manual_update_check(gate);
         }
     }
@@ -229,11 +235,12 @@ void App::maybe_auto_update_check() {
         gate.check_in_flight = update_check_running_.load();
         gate.home_screen = screen_ == Screen::Home;
         gate.home_idle = worker_.finished() && !after_cancel_;
+        gate.signin_screen = screen_ == Screen::SignIn && !after_cancel_;
         gate.modal_or_overlay =
             shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
         gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy ||
-                                 screen_ == Screen::SignIn || screen_ == Screen::Pair ||
-                                 screen_ == Screen::Error;
+                                 screen_ == Screen::Pair || screen_ == Screen::Error ||
+                                 screen_ == Screen::BootIntro;
         gate.active_session = application::session_is_active(session_activity_locked());
         if (!application::should_start_auto_update_check(gate)) return;
         auto_update_attempted_ = true;

@@ -43,7 +43,12 @@ Result<ports::LatestRelease> parse_homebrew_apps_json(const std::string &body, p
         if (version == manifest->end() || !version->is_string()) return parse_error();
         const std::string text = version->get<std::string>();
         if (text.empty()) return parse_error();
-        return ports::LatestRelease{text};
+        std::string release_notes;
+        const auto notes = manifest->find("releaseNotes");
+        if (notes != manifest->end() && notes->is_string()) {
+            release_notes = notes->get<std::string>();
+        }
+        return ports::LatestRelease{text, std::move(release_notes)};
     }
     return not_found_error();
 }

@@ -467,6 +467,7 @@ private:
     int update_dialog_focus_ = 0;
     std::string update_latest_version_;
     std::string update_dialog_url_;
+    std::string update_release_notes_;
     bool rollback_dialog_ = false;
     int rollback_dialog_focus_ = 1;  // 0 = Open Releases, 1 = Close (safe default)
     std::string rollback_version_;

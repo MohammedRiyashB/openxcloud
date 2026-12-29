@@ -11,7 +11,8 @@ namespace xs::ports {
 enum class UpdateChannel { Release, Preview };
 
 struct LatestRelease {
-    std::string version;  // raw version string as published by the channel manifest
+    std::string version;        // raw version string as published by the channel manifest
+    std::string release_notes;  // optional compact plain-text summary from the manifest
 };
 
 class UpdatePort {

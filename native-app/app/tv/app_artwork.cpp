@@ -139,9 +139,15 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         const auto layout = library_grid_layout_locked();
         const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
         const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
-        const int scroll_row =
-            library_.keyboard_open ? 0 : layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved);
-        const auto vis = layout.visible_index_range(scroll_row);
+        const bool use_px = ui::supports_touch_drag_scroll(ui_.layout_mode()) && !library_.keyboard_open &&
+                            (library_.touch_scroll_active || library_.scroll_px > 0);
+        const auto vis =
+            use_px ? layout.visible_index_range_px(library_.scroll_px)
+                   : layout.visible_index_range(library_.keyboard_open
+                                                    ? 0
+                                                    : layout.scroll_row_for_focus(
+                                                          library_.scroll_row,
+                                                          focus_idx >= 0 ? focus_idx : saved));
         for (int i = vis.start; i < vis.end; i++)
             add(library_.titles[static_cast<size_t>(i)].product_id, false);
     }
@@ -162,8 +168,12 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         const auto layout = library_grid_layout_locked();
         const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
         const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
-        const int scroll_row = layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved);
-        const auto next = layout.next_row_index_range(scroll_row);
+        const bool use_px = ui::supports_touch_drag_scroll(ui_.layout_mode()) &&
+                            (library_.touch_scroll_active || library_.scroll_px > 0);
+        const auto next =
+            use_px ? layout.next_row_index_range_px(library_.scroll_px)
+                   : layout.next_row_index_range(
+                         layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved));
         for (int i = next.start; i < next.end; i++)
             add_lookahead(library_.titles[static_cast<size_t>(i)].product_id, false);
     }
@@ -218,9 +228,15 @@ void App::refresh_art_pointers_locked() {
         const auto layout = library_grid_layout_locked();
         const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
         const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
-        const int scroll_row =
-            library_.keyboard_open ? 0 : layout.scroll_row_for_focus(library_.scroll_row, focus_idx >= 0 ? focus_idx : saved);
-        const auto vis = layout.visible_index_range(scroll_row);
+        const bool use_px = ui::supports_touch_drag_scroll(ui_.layout_mode()) && !library_.keyboard_open &&
+                            (library_.touch_scroll_active || library_.scroll_px > 0);
+        const auto vis =
+            use_px ? layout.visible_index_range_px(library_.scroll_px)
+                   : layout.visible_index_range(library_.keyboard_open
+                                                    ? 0
+                                                    : layout.scroll_row_for_focus(
+                                                          library_.scroll_row,
+                                                          focus_idx >= 0 ? focus_idx : saved));
         for (int i = vis.start; i < vis.end; i++) {
             auto &tile = library_.titles[static_cast<size_t>(i)];
             tile.art = art_texture(tile.product_id, false);
@@ -298,6 +314,7 @@ void App::request_visible_art_locked(bool force) {
     state.library_focus = library_.focus;
     state.library_saved_focus = library_.saved_focus;
     state.library_scroll_row = library_.scroll_row;
+    state.library_scroll_px = ui::supports_touch_drag_scroll(ui_.layout_mode()) ? library_.scroll_px : 0;
     state.library_title_count = static_cast<int>(library_.titles.size());
     state.library_keyboard_open = library_.keyboard_open;
     state.library_filters = static_cast<unsigned>(library_.filters);

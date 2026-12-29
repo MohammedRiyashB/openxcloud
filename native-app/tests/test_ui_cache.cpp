@@ -271,6 +271,7 @@ static void test_art_visibility() {
     changes([](ViewState &v) { v.home_title_count = 11; });
     changes([](ViewState &v) { v.library_focus = 5; });
     changes([](ViewState &v) { v.library_scroll_row = 1; });
+    changes([](ViewState &v) { v.library_scroll_px = 180; });
     changes([](ViewState &v) { v.library_keyboard_open = true; });
     changes([](ViewState &v) { v.library_filters = 2; });
     changes([](ViewState &v) { v.library_query = "sea "; });

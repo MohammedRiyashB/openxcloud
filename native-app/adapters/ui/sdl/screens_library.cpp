@@ -364,39 +364,96 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 const int focus_idx = (l.focus >= 1 && l.focus <= n && !editing) ? (l.focus - 1) : -1;
                 const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
                 const int row_pitch = poster_h + grid_layout.metrics.gap_y;
-                const int scroll_row =
-                    editing ? 0 : grid_layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
-                const int vis_rows = editing ? 1 : grid_layout.visible_row_span(scroll_row);
-                const int start = scroll_row * cols;
-                const int end = std::min(n, start + vis_rows * cols);
-                int focus_draw = -1;
+                if (!is_tv) {
+                    const int max_scroll = editing ? 0 : grid_layout.max_scroll_px();
+                    const int eff_scroll_px =
+                        editing ? 0
+                                : ((l.touch_scroll_active || l.scroll_px > 0)
+                                       ? std::clamp(l.scroll_px, 0, max_scroll)
+                                       : std::clamp(grid_layout.scroll_px_for_row(
+                                                        grid_layout.scroll_row_for_focus(
+                                                            l.scroll_row, focus_idx >= 0 ? focus_idx : saved)),
+                                                    0, max_scroll));
+                    const int clip_top = grid_y;
+                    const int clip_bottom = content_bottom_y(ui);
+                    const int draw_clip_top = (eff_scroll_px > 0) ? clip_top : (clip_top - 12);
+                    int focus_draw = -1;
+                    application::LibraryGridCell focus_cell{};
+                    {
+                        ScopedClipRect clip(ui, 0, draw_clip_top, W,
+                                            std::max(0, clip_bottom - draw_clip_top));
+                        const int max_rows = editing ? std::min(1, grid_layout.row_count())
+                                                     : grid_layout.row_count();
+                        for (int r = 0; r < max_rows; ++r) {
+                            const auto &row = grid_layout.rows[static_cast<size_t>(r)];
+                            const int py = grid_layout.row_y_px(r, eff_scroll_px);
+                            if (py + poster_h <= draw_clip_top) continue;
+                            if (py >= clip_bottom) break;
+                            for (int c = 0; c < row.count; ++c) {
+                                const int idx = row.start_index + c;
+                                const auto cell = grid_layout.cell_for_index_px(idx, eff_scroll_px);
+                                if (idx == focus_idx) {
+                                    focus_draw = idx;
+                                    focus_cell = cell;
+                                    continue;
+                                }
+                                const bool hov =
+                                    !editing && hover_clipped(ui, hit::kTitleBase + idx, cell.x, cell.y,
+                                                              cell.w, cell.h, clip_top, clip_bottom);
+                                draw_search_poster_tile(ui, l.titles[static_cast<size_t>(idx)], cell.x,
+                                                        cell.y, cell.w, cell.h, false, hov, kStage, motion, t);
+                            }
+                        }
+                        if (focus_draw >= 0) {
+                            hover_clipped(ui, hit::kTitleBase + focus_draw, focus_cell.x, focus_cell.y,
+                                          focus_cell.w, focus_cell.h, clip_top, clip_bottom);
+                            draw_search_poster_tile(ui, l.titles[static_cast<size_t>(focus_draw)],
+                                                    focus_cell.x, focus_cell.y, focus_cell.w, focus_cell.h,
+                                                    true, false, kStage, motion, t);
+                        }
+                    }
+                    if (!editing && max_scroll > 0) {
+                        const int content_h = std::max(0, grid_layout.content_bottom_unscrolled() - grid_y);
+                        const int viewport_h = std::max(1, grid_layout.metrics.viewport_bottom - grid_y);
+                        const int sb_x = std::min(W - safe.right - 8, right + 8);
+                        draw_slim_scrollbar(ui, sb_x, grid_y, std::max(40, clip_bottom - grid_y - 8),
+                                            viewport_h, content_h, eff_scroll_px);
+                    }
+                } else {
+                    const int scroll_row =
+                        editing ? 0 : grid_layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+                    const int vis_rows = editing ? 1 : grid_layout.visible_row_span(scroll_row);
+                    const int start = scroll_row * cols;
+                    const int end = std::min(n, start + vis_rows * cols);
+                    int focus_draw = -1;
 
-                const bool show_secondary_heading = is_tv && !editing && l.query.empty() && scroll_row == 0 && n > cols;
-                for (int i = start; i < end; i++) {
-                    const int row = (i / cols) - scroll_row;
-                    const int col = i % cols;
-                    const int px = M + col * (poster_w + gap_x);
-                    const int py = grid_y + row * (show_secondary_heading ? (row_pitch + 108) : row_pitch);
-                    if (py >= content_bottom_y(ui)) break;
-                    if (row == 1 && col == 0 && show_secondary_heading) {
-                        ui.text(T("Recently added"), M, py - 68, kTypeSection, kText, Weight::Bold);
+                    const bool show_secondary_heading = is_tv && !editing && l.query.empty() && scroll_row == 0 && n > cols;
+                    for (int i = start; i < end; i++) {
+                        const int row = (i / cols) - scroll_row;
+                        const int col = i % cols;
+                        const int px = M + col * (poster_w + gap_x);
+                        const int py = grid_y + row * (show_secondary_heading ? (row_pitch + 108) : row_pitch);
+                        if (py >= content_bottom_y(ui)) break;
+                        if (row == 1 && col == 0 && show_secondary_heading) {
+                            ui.text(T("Recently added"), M, py - 68, kTypeSection, kText, Weight::Bold);
+                        }
+                        if (i == focus_idx) {
+                            focus_draw = i;
+                            continue;
+                        }
+                        const bool hov = !editing && ui.hover(hit::kTitleBase + i, px, py, poster_w, poster_h);
+                        draw_search_poster_tile(ui, l.titles[static_cast<size_t>(i)], px, py,
+                                                poster_w, poster_h, false, hov, kStage, motion, t);
                     }
-                    if (i == focus_idx) {
-                        focus_draw = i;
-                        continue;
+                    if (focus_draw >= 0) {
+                        const int row = (focus_draw / cols) - scroll_row;
+                        const int col = focus_draw % cols;
+                        const int px = M + col * (poster_w + gap_x);
+                        const int py = grid_y + row * (show_secondary_heading ? (row_pitch + 108) : row_pitch);
+                        ui.hover(hit::kTitleBase + focus_draw, px, py, poster_w, poster_h);
+                        draw_search_poster_tile(ui, l.titles[static_cast<size_t>(focus_draw)], px, py,
+                                                poster_w, poster_h, true, false, kStage, motion, t);
                     }
-                    const bool hov = !editing && ui.hover(hit::kTitleBase + i, px, py, poster_w, poster_h);
-                    draw_search_poster_tile(ui, l.titles[static_cast<size_t>(i)], px, py,
-                                            poster_w, poster_h, false, hov, kStage, motion, t);
-                }
-                if (focus_draw >= 0) {
-                    const int row = (focus_draw / cols) - scroll_row;
-                    const int col = focus_draw % cols;
-                    const int px = M + col * (poster_w + gap_x);
-                    const int py = grid_y + row * (show_secondary_heading ? (row_pitch + 108) : row_pitch);
-                    ui.hover(hit::kTitleBase + focus_draw, px, py, poster_w, poster_h);
-                    draw_search_poster_tile(ui, l.titles[static_cast<size_t>(focus_draw)], px, py,
-                                            poster_w, poster_h, true, false, kStage, motion, t);
                 }
             }
         }
@@ -775,47 +832,102 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             return recency_bucket_heading(layout.groups[static_cast<size_t>(grp_idx)].bucket);
         };
 
-        // Sticky section heading when scrolled onto a continuation row inside a group.
-        if (scroll_row < layout.row_count() && !layout.rows[static_cast<size_t>(scroll_row)].starts_group) {
-            const int g = layout.rows[static_cast<size_t>(scroll_row)].group_index;
-            ui.text_raw(heading_for_group(g), M, section_y, kTypeTitle, muted_color(ui), Weight::Bold);
-        }
+        // Continuous pixel-scrolled clipped grid on portable layouts; exact row-snapped layout on TV.
+        if (!is_tv) {
+            const int max_scroll = layout.max_scroll_px();
+            const int eff_scroll_px =
+                (l.touch_scroll_active || l.scroll_px > 0)
+                    ? std::clamp(l.scroll_px, 0, max_scroll)
+                    : std::clamp(layout.scroll_px_for_row(scroll_row), 0, max_scroll);
+            const int clip_top = section_y;
+            const int clip_bottom = content_bottom_y(ui);
+            const int draw_clip_top = (eff_scroll_px > 0) ? clip_top : (clip_top - 4);
+            int focus_draw = -1;
+            application::LibraryGridCell focus_cell{};
+            {
+                ScopedClipRect clip(ui, 0, draw_clip_top, W, std::max(0, clip_bottom - draw_clip_top));
+                for (int r = 0; r < layout.row_count(); ++r) {
+                    const auto &row = layout.rows[static_cast<size_t>(r)];
+                    const int row_y = layout.row_y_px(r, eff_scroll_px);
+                    const int hy = row.starts_group ? layout.row_header_y_px(r, eff_scroll_px) : row_y;
+                    if (row_y + card_h <= draw_clip_top) continue;
+                    if ((row.starts_group ? hy : row_y) >= clip_bottom) break;
+                    if (row.starts_group && hy + 40 > draw_clip_top && hy < clip_bottom) {
+                        ui.text_raw(heading_for_group(row.group_index), M, hy, kTypeTitle,
+                                    muted_color(ui), Weight::Bold);
+                    }
+                    for (int c = 0; c < row.count; ++c) {
+                        const int idx = row.start_index + c;
+                        const auto cell = layout.cell_for_index_px(idx, eff_scroll_px);
+                        if (idx == focus_idx) {
+                            focus_draw = idx;
+                            focus_cell = cell;
+                            continue;
+                        }
+                        const bool hov = hover_clipped(ui, hit::kTitleBase + idx, cell.x, cell.y,
+                                                       cell.w, cell.h, clip_top, clip_bottom);
+                        home_jump_card_meta(ui, l.titles[static_cast<size_t>(idx)], cell.x, cell.y,
+                                            cell.w, cell.h, false, hov, kStage, meta_now, motion, t);
+                    }
+                }
+                if (focus_draw >= 0) {
+                    hover_clipped(ui, hit::kTitleBase + focus_draw, focus_cell.x, focus_cell.y,
+                                  focus_cell.w, focus_cell.h, clip_top, clip_bottom);
+                    home_jump_card_meta(ui, l.titles[static_cast<size_t>(focus_draw)], focus_cell.x,
+                                        focus_cell.y, focus_cell.w, focus_cell.h, true, false, kStage,
+                                        meta_now, motion, t);
+                }
+            }
+            if (max_scroll > 0) {
+                const int content_h = std::max(0, layout.content_bottom_unscrolled() - section_y);
+                const int viewport_h = std::max(1, layout.metrics.viewport_bottom - section_y);
+                const int sb_x = std::min(W - safe.right - 8, right + 8);
+                draw_slim_scrollbar(ui, sb_x, section_y, std::max(40, clip_bottom - section_y - 8),
+                                    viewport_h, content_h, eff_scroll_px);
+            }
+        } else {
+            // Sticky section heading when scrolled onto a continuation row inside a group.
+            if (scroll_row < layout.row_count() && !layout.rows[static_cast<size_t>(scroll_row)].starts_group) {
+                const int g = layout.rows[static_cast<size_t>(scroll_row)].group_index;
+                ui.text_raw(heading_for_group(g), M, section_y, kTypeTitle, muted_color(ui), Weight::Bold);
+            }
 
-        int focus_draw = -1;
-        application::LibraryGridCell focus_cell{};
-        const int draw_bottom = is_tv ? (H + 24) : content_bottom_y(ui);
-        for (int r = scroll_row; r < layout.row_count(); ++r) {
-            const auto &row = layout.rows[static_cast<size_t>(r)];
-            const int row_y = layout.row_y(r, scroll_row);
-            if (row_y >= draw_bottom) break;
-            if (row.starts_group) {
-                const int hy = layout.row_header_y(r, scroll_row);
-                if (hy >= section_y - 4 && hy < draw_bottom) {
-                    ui.text_raw(heading_for_group(row.group_index), M, hy, kTypeTitle, muted_color(ui),
-                                Weight::Bold);
+            int focus_draw = -1;
+            application::LibraryGridCell focus_cell{};
+            const int draw_bottom = H + 24;
+            for (int r = scroll_row; r < layout.row_count(); ++r) {
+                const auto &row = layout.rows[static_cast<size_t>(r)];
+                const int row_y = layout.row_y(r, scroll_row);
+                if (row_y >= draw_bottom) break;
+                if (row.starts_group) {
+                    const int hy = layout.row_header_y(r, scroll_row);
+                    if (hy >= section_y - 4 && hy < draw_bottom) {
+                        ui.text_raw(heading_for_group(row.group_index), M, hy, kTypeTitle, muted_color(ui),
+                                    Weight::Bold);
+                    }
+                }
+                for (int c = 0; c < row.count; ++c) {
+                    const int idx = row.start_index + c;
+                    const auto cell = layout.cell_for_index(idx, scroll_row);
+                    if (idx == focus_idx) {
+                        focus_draw = idx;
+                        focus_cell = cell;
+                        continue;
+                    }
+                    const bool hov = ui.hover(hit::kTitleBase + idx, cell.x, cell.y, cell.w, cell.h);
+                    home_jump_card_meta(ui, l.titles[static_cast<size_t>(idx)], cell.x, cell.y, cell.w, cell.h,
+                                        false, hov, kStage, meta_now, motion, t);
                 }
             }
-            for (int c = 0; c < row.count; ++c) {
-                const int idx = row.start_index + c;
-                const auto cell = layout.cell_for_index(idx, scroll_row);
-                if (idx == focus_idx) {
-                    focus_draw = idx;
-                    focus_cell = cell;
-                    continue;
-                }
-                const bool hov = ui.hover(hit::kTitleBase + idx, cell.x, cell.y, cell.w, cell.h);
-                home_jump_card_meta(ui, l.titles[static_cast<size_t>(idx)], cell.x, cell.y, cell.w, cell.h,
-                                    false, hov, kStage, meta_now, motion, t);
+            if (focus_draw >= 0) {
+                ui.hover(hit::kTitleBase + focus_draw, focus_cell.x, focus_cell.y, focus_cell.w, focus_cell.h);
+                home_jump_card_meta(ui, l.titles[static_cast<size_t>(focus_draw)], focus_cell.x, focus_cell.y,
+                                    focus_cell.w, focus_cell.h, true, false, kStage, meta_now, motion, t);
             }
-        }
-        if (focus_draw >= 0) {
-            ui.hover(hit::kTitleBase + focus_draw, focus_cell.x, focus_cell.y, focus_cell.w, focus_cell.h);
-            home_jump_card_meta(ui, l.titles[static_cast<size_t>(focus_draw)], focus_cell.x, focus_cell.y,
-                                focus_cell.w, focus_cell.h, true, false, kStage, meta_now, motion, t);
         }
     }
 
-    if (l.scroll_row > 0) {
+    if (is_tv && l.scroll_row > 0) {
         ui.vertical_scrim(0, 0, W, kHeaderGradientH, 0.0f, 0.65f, 1.0f, 220, 140, 0);
     }
     draw_header(ui, sh, 3);
@@ -829,6 +941,8 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.saved_focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.scroll_row)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.scroll_px)));
+    hash_mix(k, l.touch_scroll_active ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.filter_cursor)));
     hash_mix(k, l.search_mode ? 1u : 0u);
     hash_mix(k, l.keyboard_open ? 1u : 0u);
@@ -840,15 +954,23 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     for (int i = 0; i < 7; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));
     hash_text(k, l.query);
+    const LayoutMode mode = ui.layout_mode();
     const application::LibraryGridLayout layout =
-        library_grid_layout(l, ui.height(), -1, ui.width(), ui.safe_insets(), ui.layout_mode());
+        library_grid_layout(l, ui.height(), -1, ui.width(), ui.safe_insets(), mode);
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? l.focus - 1 : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
-    const int scroll_row =
-        l.keyboard_open ? 0 : layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
-    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(scroll_row)));
-    const auto vis = layout.visible_index_range(scroll_row);
-    for (int i = vis.start; i < vis.end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);
+    if (mode != LayoutMode::Tv && !l.keyboard_open && (l.touch_scroll_active || l.scroll_px > 0)) {
+        const int eff_px = std::clamp(l.scroll_px, 0, layout.max_scroll_px());
+        hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(eff_px)));
+        const auto vis = layout.visible_index_range_px(eff_px);
+        for (int i = vis.start; i < vis.end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);
+    } else {
+        const int scroll_row =
+            l.keyboard_open ? 0 : layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+        hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(scroll_row)));
+        const auto vis = layout.visible_index_range(scroll_row);
+        for (int i = vis.start; i < vis.end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);
+    }
     return k;
 }
 

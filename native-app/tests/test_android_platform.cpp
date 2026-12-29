@@ -1189,27 +1189,55 @@ static void test_touch_gamepad() {
     CHECK_EQ(lx, 1919);
     CHECK_EQ(ly, 540);
 
-    // 9. Shell touch swipe gesture thresholds (60px threshold, tap vs swipe separation).
+    // 9. Shell touch gesture recognizer: tap slop, continuous vertical ScrollDelta/ScrollEnd,
+    //    horizontal swipe separation, and multi-finger safety.
     ShellTouchGesture gesture;
+    // Tap within kTapSlopLogical (16px) emits Tap on lift.
     gesture.on_down(1, 500, 500);
-    CHECK(gesture.on_motion(1, 520, 525).kind == ShellGestureKind::None);
-    const auto tap = gesture.on_up(1, 520, 525);
+    CHECK(gesture.on_motion(1, 506, 509).kind == ShellGestureKind::None);  // ~10.8px < 16px
+    CHECK(!gesture.dragging());
+    const auto tap = gesture.on_up(1, 506, 509);
     CHECK(tap.kind == ShellGestureKind::Tap);
-    CHECK_EQ(tap.x, 520);
-    CHECK_EQ(tap.y, 525);
+    CHECK_EQ(tap.x, 506);
+    CHECK_EQ(tap.y, 509);
 
+    // Continuous vertical drag past kTapSlopLogical emits natural-direction ScrollDelta and ScrollEnd,
+    // and NEVER emits Tap on lift (even if finger moves back to original down coordinate).
     gesture.on_down(2, 500, 500);
-    CHECK(gesture.on_motion(2, 505, 460).kind == ShellGestureKind::None);  // 40px < 60px
-    CHECK(gesture.on_motion(2, 505, 430).kind == ShellGestureKind::SwipeUp);  // 70px >= 60px
-    CHECK(gesture.on_motion(2, 505, 360).kind == ShellGestureKind::SwipeUp);  // step scroll again!
-    CHECK(gesture.on_up(2, 505, 360).kind == ShellGestureKind::None);  // no accidental tap after swipe
+    CHECK(gesture.on_motion(2, 502, 490).kind == ShellGestureKind::None);  // 10px < 16px
+    const auto sd1 = gesture.on_motion(2, 502, 476);                       // total dy = -24
+    CHECK(sd1.kind == ShellGestureKind::ScrollDelta);
+    CHECK(std::fabs(sd1.dy - (-24.0f)) < 1e-4f);  // dragging finger UP -> negative dy (scroll down)
+    CHECK(gesture.dragging());
+    // Second finger touching/moving/lifting during drag MUST be ignored without disrupting finger 2.
+    gesture.on_down(99, 100, 100);
+    CHECK(gesture.on_motion(99, 100, 250).kind == ShellGestureKind::None);
+    CHECK(gesture.on_up(99, 100, 250).kind == ShellGestureKind::None);
+    CHECK(gesture.dragging());
+    const auto sd2 = gesture.on_motion(2, 504, 446);  // incremental dy = -30
+    CHECK(sd2.kind == ShellGestureKind::ScrollDelta);
+    CHECK(std::fabs(sd2.dy - (-30.0f)) < 1e-4f);
+    // Horizontal wiggle while dragging vertically must stay in ScrollDelta, never HorizontalSwipe.
+    const auto sd3 = gesture.on_motion(2, 620, 500);  // back to y=500 (+54)
+    CHECK(sd3.kind == ShellGestureKind::ScrollDelta);
+    CHECK(std::fabs(sd3.dy - 54.0f) < 1e-4f);  // dragging finger DOWN -> positive dy (scroll up)
+    const auto send = gesture.on_up(2, 500, 500);
+    CHECK(send.kind == ShellGestureKind::ScrollEnd);
+    CHECK(!gesture.active());
+    CHECK(!gesture.dragging());
 
+    // Horizontal drag past tap slop but below swipe threshold suppresses Tap on lift.
     gesture.on_down(3, 500, 500);
-    CHECK(gesture.on_motion(3, 580, 500).kind == ShellGestureKind::SwipeRight);
-    CHECK(gesture.on_up(3, 580, 500).kind == ShellGestureKind::None);
+    CHECK(gesture.on_motion(3, 530, 502).kind == ShellGestureKind::None);  // 30px >= 16px, < 60px
+    CHECK(gesture.on_up(3, 530, 502).kind == ShellGestureKind::None);
 
+    // Horizontal swipe >= 60px emits SwipeRight/SwipeLeft and suppresses Tap on lift.
     gesture.on_down(4, 500, 500);
-    CHECK(gesture.on_motion(4, 420, 500).kind == ShellGestureKind::SwipeLeft);
+    CHECK(gesture.on_motion(4, 580, 500).kind == ShellGestureKind::SwipeRight);
+    CHECK(gesture.on_up(4, 580, 500).kind == ShellGestureKind::None);
+
+    gesture.on_down(5, 500, 500);
+    CHECK(gesture.on_motion(5, 420, 500).kind == ShellGestureKind::SwipeLeft);
     gesture.reset();
     CHECK(!gesture.active());
 }
@@ -2122,6 +2150,77 @@ static void test_portable_regression_fixes() {
             // Both columns empty: Up from any footer button stays safely on footer.
             CHECK_EQ(ui::cast_picker_step_focus(land, 0, 0, {2, 0}, 0, -1).focus, 2);
         }
+    }
+
+    // 10. Continuous portable touch drag-scroll math: natural direction, [0, max_scroll] clamping,
+    //     resize re-clamp, D-pad focus sync, scrollbar metrics, TV zero-mutation invariant, and
+    //     clipped hit-rects under non-zero scroll_px across Library, Settings, Consoles, GameDetail.
+    {
+        CHECK(!ui::supports_touch_drag_scroll(ui::LayoutMode::Tv));
+        CHECK(ui::supports_touch_drag_scroll(ui::LayoutMode::PhonePortrait));
+        CHECK(ui::supports_touch_drag_scroll(ui::LayoutMode::PhoneLandscape));
+        CHECK(ui::supports_touch_drag_scroll(ui::LayoutMode::TabletPortrait));
+        CHECK(ui::supports_touch_drag_scroll(ui::LayoutMode::TabletLandscape));
+
+        // Natural scroll direction: finger UP (dy < 0) increases scroll_px; finger DOWN (dy > 0) decreases.
+        CHECK_EQ(ui::apply_touch_scroll_delta(0, -120.0f, 600, ui::LayoutMode::PhonePortrait), 120);
+        CHECK_EQ(ui::apply_touch_scroll_delta(120, -80.0f, 600, ui::LayoutMode::PhonePortrait), 200);
+        CHECK_EQ(ui::apply_touch_scroll_delta(200, 60.0f, 600, ui::LayoutMode::PhonePortrait), 140);
+        // Clamped strictly to [0, max_scroll].
+        CHECK_EQ(ui::apply_touch_scroll_delta(550, -200.0f, 600, ui::LayoutMode::PhonePortrait), 600);
+        CHECK_EQ(ui::apply_touch_scroll_delta(40, 200.0f, 600, ui::LayoutMode::PhonePortrait), 0);
+        // Non-overflowing content (max_scroll <= 0) and non-finite deltas never produce invalid offsets.
+        CHECK_EQ(ui::apply_touch_scroll_delta(0, -100.0f, 0, ui::LayoutMode::PhonePortrait), 0);
+        CHECK_EQ(ui::apply_touch_scroll_delta(50, -100.0f, -10, ui::LayoutMode::PhonePortrait), 0);
+        CHECK_EQ(ui::apply_touch_scroll_delta(150, std::numeric_limits<float>::quiet_NaN(), 600,
+                                              ui::LayoutMode::PhonePortrait),
+                 150);
+        // TV zero-mutation invariant: FormFactor::Tv MUST always stay 0!
+        CHECK_EQ(ui::apply_touch_scroll_delta(0, -150.0f, 600, ui::LayoutMode::Tv), 0);
+        CHECK_EQ(ui::apply_touch_scroll_delta(200, -50.0f, 600, ui::LayoutMode::Tv), 0);
+        CHECK_EQ(ui::clamp_scroll_px(250, 600, ui::LayoutMode::Tv), 0);
+        CHECK_EQ(ui::sync_scroll_px_for_item(250, 500, 90, 400, 600, 12, ui::LayoutMode::Tv), 0);
+
+        // Resize / rotation re-clamp when viewport grows and max_scroll shrinks.
+        CHECK_EQ(ui::clamp_scroll_px(540, 320, ui::LayoutMode::PhoneLandscape), 320);
+        CHECK_EQ(ui::clamp_scroll_px(540, 0, ui::LayoutMode::TabletLandscape), 0);
+
+        // D-pad focus sync after touch drag: visible item does not jump; off-screen item scrolls minimally.
+        CHECK_EQ(ui::sync_scroll_px_for_item(200, 260, 90, 400, 800, 12, ui::LayoutMode::PhonePortrait), 200);
+        CHECK_EQ(ui::sync_scroll_px_for_item(400, 120, 90, 400, 800, 12, ui::LayoutMode::PhonePortrait), 108);
+        CHECK_EQ(ui::sync_scroll_px_for_item(100, 560, 90, 400, 800, 12, ui::LayoutMode::PhonePortrait), 262);
+        CHECK_EQ(ui::sync_scroll_px_for_item(100, 0, 90, 400, 800, 12, ui::LayoutMode::PhonePortrait), 0);
+
+        // Slim scrollbar metrics: hidden when no overflow, clamped thumb within track when overflowing.
+        CHECK(!ui::compute_scrollbar_metrics(200, 500, 500, 480, 0).visible);
+        const auto sb_top = ui::compute_scrollbar_metrics(200, 500, 500, 1000, 0);
+        CHECK(sb_top.visible);
+        CHECK_EQ(sb_top.thumb_y, 200);
+        CHECK_EQ(sb_top.thumb_h, 250);
+        const auto sb_bot = ui::compute_scrollbar_metrics(200, 500, 500, 1000, 500);
+        CHECK_EQ(sb_bot.thumb_y + sb_bot.thumb_h, 700);
+
+        // Clipped hit-rect verification under non-zero scroll_px:
+        // Scrolled-out GameDetail Play button above header_bottom (156) cannot steal taps from Back pill;
+        // scrolled-out bottom tile below content_bottom_y (1470) cannot steal taps from bottom nav bar.
+        const auto detail_btn_scrolled_out =
+            ui::clip_hit_rect_vertical(24, 540 - 480, 672, 86, 156, 1470);  // y=60..146 < 156
+        CHECK(detail_btn_scrolled_out.empty());
+        const auto detail_btn_partial =
+            ui::clip_hit_rect_vertical(24, 540 - 420, 672, 86, 156, 1470);  // y=120..206 -> clipped [156, 206]
+        CHECK(!detail_btn_partial.empty());
+        CHECK_EQ(detail_btn_partial.y, 156);
+        CHECK_EQ(detail_btn_partial.h, 50);
+        // Point on pinned Back pill (y=100) is strictly outside the clipped Play button rect.
+        CHECK(!(100 >= detail_btn_partial.y && 100 < detail_btn_partial.y + detail_btn_partial.h));
+        // Bottom Library tile overlapping bottom nav bar [1470, 1600] clips strictly at 1470.
+        const auto lib_tile_bottom =
+            ui::clip_hit_rect_vertical(24, 1380, 328, 328, 350, 1470);
+        CHECK(!lib_tile_bottom.empty());
+        CHECK_EQ(lib_tile_bottom.y, 1380);
+        CHECK_EQ(lib_tile_bottom.y + lib_tile_bottom.h, 1470);
+        // Point inside bottom nav bar (y=1510) cannot hit the clipped tile.
+        CHECK(!(1510 >= lib_tile_bottom.y && 1510 < lib_tile_bottom.y + lib_tile_bottom.h));
     }
 }
 

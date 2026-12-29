@@ -455,6 +455,8 @@ void App::draw(App::Screen screen, double t) {
             sv.diagnostics_dialog = diagnostics_dialog_;
             sv.diagnostics_text = diagnostics_card_text_;
             sv.toast_height = toast_height;
+            sv.scroll_px = settings_scroll_px_;
+            sv.touch_scroll_active = settings_touch_scroll_active_;
             screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t, &motion_);
             motion_.had_active = motion_.active(t);
             break;

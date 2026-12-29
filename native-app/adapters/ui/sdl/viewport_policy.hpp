@@ -361,6 +361,78 @@ inline ClippedRect clip_hit_rect_vertical(int x, int y, int w, int h, int clip_t
     return {x, y0, w, y1 - y0};
 }
 
+// Pure continuous vertical touch/wheel scroll math (portable form factors only; TV stays at 0).
+inline bool supports_touch_drag_scroll(LayoutMode mode) { return mode != LayoutMode::Tv; }
+
+inline int clamp_scroll_px(int scroll_px, int max_scroll_px, LayoutMode mode = LayoutMode::PhonePortrait) {
+    if (mode == LayoutMode::Tv) return 0;
+    const int cap = std::max(0, max_scroll_px);
+    return std::clamp(scroll_px, 0, cap);
+}
+
+// Natural vertical scrolling: dragging finger UP (dy_logical < 0) scrolls content DOWN (+scroll_px);
+// dragging finger DOWN (dy_logical > 0) scrolls content UP (-scroll_px). Never mutates TV layouts.
+inline int apply_touch_scroll_delta(int current_px, float dy_logical, int max_scroll_px,
+                                    LayoutMode mode = LayoutMode::PhonePortrait) {
+    if (mode == LayoutMode::Tv) return 0;
+    const int cap = std::max(0, max_scroll_px);
+    if (cap <= 0) return 0;
+    const int base = std::clamp(current_px, 0, cap);
+    if (!std::isfinite(dy_logical) || dy_logical == 0.0f) return base;
+    const long next = static_cast<long>(base) + std::lround(static_cast<double>(-dy_logical));
+    return static_cast<int>(std::clamp(next, 0L, static_cast<long>(cap)));
+}
+
+// Minimally adjusts continuous pixel scroll so an item [item_top, item_top + item_h] sits inside
+// the visible viewport [scroll_px, scroll_px + viewport_h] when switching back to D-pad navigation.
+inline int sync_scroll_px_for_item(int current_scroll_px, int item_top_unscrolled, int item_h,
+                                   int viewport_h, int max_scroll_px, int edge_pad = 0,
+                                   LayoutMode mode = LayoutMode::PhonePortrait) {
+    if (mode == LayoutMode::Tv) return 0;
+    const int cap = std::max(0, max_scroll_px);
+    if (cap <= 0 || viewport_h <= 0) return 0;
+    int s = std::clamp(current_scroll_px, 0, cap);
+    const int pad = std::max(0, edge_pad);
+    const int top = item_top_unscrolled - pad;
+    const int bottom = item_top_unscrolled + std::max(0, item_h) + pad;
+    if (top < s) {
+        s = top;
+    } else if (bottom > s + viewport_h) {
+        s = bottom - viewport_h;
+    }
+    return std::clamp(s, 0, cap);
+}
+
+// Single-source slim scrollbar geometry shared by all scrollable portable screens.
+struct ScrollbarMetrics {
+    bool visible = false;
+    int track_y = 0;
+    int track_h = 0;
+    int thumb_y = 0;
+    int thumb_h = 0;
+};
+
+inline ScrollbarMetrics compute_scrollbar_metrics(int track_y, int track_h, int viewport_h,
+                                                  int content_h, int scroll_px,
+                                                  int min_thumb_h = 32) {
+    ScrollbarMetrics out;
+    if (track_h <= 0 || viewport_h <= 0 || content_h <= viewport_h) return out;
+    const int max_scroll = content_h - viewport_h;
+    const int clamped = std::clamp(scroll_px, 0, max_scroll);
+    out.visible = true;
+    out.track_y = track_y;
+    out.track_h = track_h;
+    const int raw_thumb = static_cast<int>(
+        std::lround(static_cast<double>(track_h) * static_cast<double>(viewport_h) /
+                    static_cast<double>(content_h)));
+    out.thumb_h = std::clamp(raw_thumb, std::min(min_thumb_h, track_h), track_h);
+    const int travel = std::max(0, track_h - out.thumb_h);
+    out.thumb_y = track_y + static_cast<int>(
+        std::lround(static_cast<double>(travel) * static_cast<double>(clamped) /
+                    static_cast<double>(max_scroll)));
+    return out;
+}
+
 // Single-source stepper slider layout preserving exact TV/landscape metrics at w >= 260
 // while guaranteeing zero chevron/value overlap at narrow portrait widths (e.g. w = 220).
 struct StepperSliderLayout {

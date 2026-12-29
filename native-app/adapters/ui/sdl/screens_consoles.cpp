@@ -96,18 +96,36 @@ void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool
 
 }  // namespace
 
-int consoles_responsive_visible_rows(Ui &ui) {
+ConsolesScrollMetrics consoles_scroll_metrics(Ui &ui, int console_count) {
+    ConsolesScrollMetrics m;
     const LayoutMode mode = ui.layout_mode();
+    m.responsive = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait ||
+                    mode == LayoutMode::PhoneLandscape);
+    m.cols = consoles_columns_for_mode(mode);
+    if (!m.responsive) return m;
     const ShellChromeMetrics cm = shell_chrome_metrics(ui);
     const int title_y = cm.header_bottom + (mode == LayoutMode::PhoneLandscape ? 12 : 24);
     const int title_fs = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape)
                              ? 38
                              : kTypePageTitle;
-    const int top_y = title_y + ui.line_height(title_fs, Weight::Bold) + 28;
-    const int card_h = (mode == LayoutMode::PhonePortrait) ? 156 : (mode == LayoutMode::PhoneLandscape ? 240 : 300);
-    const int pitch = card_h + kConsolesGap;
-    const int bottom_lim = content_bottom_y(ui) - 12;
-    return std::max(1, (bottom_lim - top_y + kConsolesGap) / pitch);
+    m.top_y = title_y + ui.line_height(title_fs, Weight::Bold) + 28;
+    m.card_h = (mode == LayoutMode::PhonePortrait) ? 156 : (mode == LayoutMode::PhoneLandscape ? 240 : 300);
+    m.pitch = m.card_h + kConsolesGap;
+    m.bottom_lim = content_bottom_y(ui) - 12;
+    m.avail_h = std::max(1, m.bottom_lim - m.top_y);
+    if (console_count > 0) {
+        const int total_items = console_count + 1;
+        const int total_rows = (total_items + m.cols - 1) / std::max(1, m.cols);
+        m.content_h = total_rows * m.card_h + std::max(0, total_rows - 1) * kConsolesGap;
+        m.max_scroll_px = std::max(0, m.content_h - m.avail_h);
+    }
+    return m;
+}
+
+int consoles_responsive_visible_rows(Ui &ui) {
+    const ConsolesScrollMetrics m = consoles_scroll_metrics(ui, 1);
+    if (!m.responsive || m.pitch <= 0) return 1;
+    return std::max(1, (m.bottom_lim - m.top_y + kConsolesGap) / m.pitch);
 }
 
 void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints,
@@ -195,11 +213,12 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                      kAccentCtaInk, Weight::Bold, Align::Center);
         if (focused) ds::focus_ring(ui, rbx, rby, bw, bh, kRadiusPill, 1.0f, kFocusRing);
     } else if (responsive) {
-        const int cols = consoles_columns_for_mode(mode);
+        const ConsolesScrollMetrics sm = consoles_scroll_metrics(ui, n);
+        const int cols = sm.cols;
         const int card_w = (cw - (cols - 1) * kConsolesGap) / cols;
-        const int card_h = (mode == LayoutMode::PhonePortrait) ? 156 : (mode == LayoutMode::PhoneLandscape ? 240 : 300);
-        const int pitch = card_h + kConsolesGap;
-        const int bottom_lim = content_bottom_y(ui) - 12;
+        const int card_h = sm.card_h;
+        const int pitch = sm.pitch;
+        const int bottom_lim = sm.bottom_lim;
         const int total_items = n + 1;  // consoles + "Connect a console" card
         const int focus_item = (!sh.header_focused && c.focus == application::kConsolesFocusRefresh)
                                    ? n
@@ -207,62 +226,72 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int vis_rows = consoles_responsive_visible_rows(ui);
         const int scroll_row =
             responsive_scroll_row_for_focus(c.scroll_row, focus_item, total_items, cols, vis_rows);
-        const int scroll_y = scroll_row * pitch;
+        const int scroll_y =
+            (c.touch_scroll_active || c.scroll_px > 0)
+                ? std::clamp(c.scroll_px, 0, sm.max_scroll_px)
+                : std::clamp(scroll_row * pitch, 0, sm.max_scroll_px);
         const int focus_idx = (!sh.header_focused && c.focus >= 0) ? c.focus : -1;
 
-        const int clip_top = top_y - 12;
-        ScopedClipRect clip(ui, M - 16, clip_top, cw + 32, std::max(0, bottom_lim - clip_top));
-        for (int idx = 0; idx < total_items; ++idx) {
-            const int row = idx / cols;
-            const int col = idx % cols;
-            const int x = M + col * (card_w + kConsolesGap);
-            const int y = top_y + row * pitch - scroll_y;
-            if (y + card_h <= clip_top || y >= bottom_lim) continue;
-            if (idx < n) {
-                const bool focused = focus_idx == idx;
-                const bool hov =
-                    hover_clipped(ui, hit::kConsoleCardBase + idx, x, y, card_w, card_h, clip_top, bottom_lim);
-                if (mode == LayoutMode::PhonePortrait) {
-                    const auto &con = c.consoles[static_cast<size_t>(idx)];
-                    ui.rounded(x, y, card_w, card_h, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
-                    const Color sheen = (con.status == ConsoleStatus::Unavailable)
-                                            ? Color{90, 96, 108, 42}
-                                            : Color{0, 135, 70, 56};
-                    ui.radial_wash(x, y, 160, card_h, 0.50f, 0.50f, 0.65f, 0.65f, sheen);
-                    ui.icon(console_type_icon(con.type), x + 76, y + card_h / 2, 76,
-                            (con.status == ConsoleStatus::Unavailable) ? kTextDim : kText);
-                    const Color dot_c = (con.status == ConsoleStatus::Online)
-                                            ? kAccentHighlight
-                                            : ((con.status == ConsoleStatus::Standby) ? kAccentBright : kDividerSubtle);
-                    ui.rounded(x + card_w - 30, y + 22, 12, 12, 6, dot_c);
-                    fit_optional(ui, con.name, "Xbox console", x + 148, y + 40, kTypeSection, 20,
-                                 card_w - 196, kText, Weight::Bold);
-                    const PowerInfo pi = pretty_power(ui, con.status);
-                    fit_text_raw(ui, pi.label, x + 148, y + 84, kTypeBody, 16, card_w - 180,
-                                 muted_color(ui), Weight::Regular);
-                    if (focused) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+        const int draw_clip_top = (scroll_y > 0) ? sm.top_y : (sm.top_y - 12);
+        {
+            ScopedClipRect clip(ui, M - 16, draw_clip_top, cw + 32, std::max(0, bottom_lim - draw_clip_top));
+            for (int idx = 0; idx < total_items; ++idx) {
+                const int row = idx / cols;
+                const int col = idx % cols;
+                const int x = M + col * (card_w + kConsolesGap);
+                const int y = sm.top_y + row * pitch - scroll_y;
+                if (y + card_h <= draw_clip_top || y >= bottom_lim) continue;
+                if (idx < n) {
+                    const bool focused = focus_idx == idx;
+                    const bool hov = hover_clipped(ui, hit::kConsoleCardBase + idx, x, y, card_w, card_h,
+                                                   sm.top_y, bottom_lim);
+                    if (mode == LayoutMode::PhonePortrait) {
+                        const auto &con = c.consoles[static_cast<size_t>(idx)];
+                        ui.rounded(x, y, card_w, card_h, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
+                        const Color sheen = (con.status == ConsoleStatus::Unavailable)
+                                                ? Color{90, 96, 108, 42}
+                                                : Color{0, 135, 70, 56};
+                        ui.radial_wash(x, y, 160, card_h, 0.50f, 0.50f, 0.65f, 0.65f, sheen);
+                        ui.icon(console_type_icon(con.type), x + 76, y + card_h / 2, 76,
+                                (con.status == ConsoleStatus::Unavailable) ? kTextDim : kText);
+                        const Color dot_c = (con.status == ConsoleStatus::Online)
+                                                ? kAccentHighlight
+                                                : ((con.status == ConsoleStatus::Standby) ? kAccentBright : kDividerSubtle);
+                        ui.rounded(x + card_w - 30, y + 22, 12, 12, 6, dot_c);
+                        fit_optional(ui, con.name, "Xbox console", x + 148, y + 40, kTypeSection, 20,
+                                     card_w - 196, kText, Weight::Bold);
+                        const PowerInfo pi = pretty_power(ui, con.status);
+                        fit_text_raw(ui, pi.label, x + 148, y + 84, kTypeBody, 16, card_w - 180,
+                                     muted_color(ui), Weight::Regular);
+                        if (focused) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+                    } else {
+                        console_card(ui, c.consoles[static_cast<size_t>(idx)], x, y, card_w, card_h, focused, hov,
+                                     kStage, motion, t);
+                    }
                 } else {
-                    console_card(ui, c.consoles[static_cast<size_t>(idx)], x, y, card_w, card_h, focused, hov,
-                                 kStage, motion, t);
-                }
-            } else {
-                const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
-                const bool hov_add =
-                    hover_clipped(ui, hit::kConsolesRefresh, x, y, card_w, card_h, clip_top, bottom_lim);
-                if (mode == LayoutMode::PhonePortrait) {
-                    ui.rounded(x, y, card_w, card_h, kRadiusCard, focused_add || hov_add ? kSurfaceRaised : kCard);
-                    ui.rounded_outline(x, y, card_w, card_h, kRadiusCard, 1, kHairline);
-                    ui.rounded(x + 36, y + (card_h - 76) / 2, 76, 76, 38, kGlassButton);
-                    ui.icon(Icon::Plus, x + 74, y + card_h / 2, 34, kText);
-                    fit_text_raw(ui, T("Connect a console"), x + 148, y + 40, kTypeSection, 20,
-                                 card_w - 176, kText, Weight::Bold);
-                    fit_text_raw(ui, T("Enable remote features on your console to connect"), x + 148, y + 84,
-                                 kTypeMeta, 15, card_w - 176, muted_color(ui), Weight::Regular);
-                    if (focused_add) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
-                } else {
-                    connect_console_card(ui, x, y, card_w, card_h, focused_add, hov_add, kStage, motion, t);
+                    const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
+                    const bool hov_add =
+                        hover_clipped(ui, hit::kConsolesRefresh, x, y, card_w, card_h, sm.top_y, bottom_lim);
+                    if (mode == LayoutMode::PhonePortrait) {
+                        ui.rounded(x, y, card_w, card_h, kRadiusCard, focused_add || hov_add ? kSurfaceRaised : kCard);
+                        ui.rounded_outline(x, y, card_w, card_h, kRadiusCard, 1, kHairline);
+                        ui.rounded(x + 36, y + (card_h - 76) / 2, 76, 76, 38, kGlassButton);
+                        ui.icon(Icon::Plus, x + 74, y + card_h / 2, 34, kText);
+                        fit_text_raw(ui, T("Connect a console"), x + 148, y + 40, kTypeSection, 20,
+                                     card_w - 176, kText, Weight::Bold);
+                        fit_text_raw(ui, T("Enable remote features on your console to connect"), x + 148, y + 84,
+                                     kTypeMeta, 15, card_w - 176, muted_color(ui), Weight::Regular);
+                        if (focused_add) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+                    } else {
+                        connect_console_card(ui, x, y, card_w, card_h, focused_add, hov_add, kStage, motion, t);
+                    }
                 }
             }
+        }
+        if (sm.max_scroll_px > 0) {
+            const int sb_x = std::min(W - safe.right - 8, M + cw + 8);
+            draw_slim_scrollbar(ui, sb_x, sm.top_y, std::max(40, bottom_lim - sm.top_y), sm.avail_h,
+                                sm.content_h, scroll_y);
         }
     } else {
         const int card_w = card_w_eff;
@@ -317,6 +346,8 @@ uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) 
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.saved_focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.scroll_row)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.scroll_px)));
+    hash_mix(k, c.touch_scroll_active ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(n));
     const int focus_idx = c.focus >= 0 ? c.focus : -1;
     const auto win = application::consoles_page_window(n, focus_idx, c.saved_focus, kConsolesPerPage);

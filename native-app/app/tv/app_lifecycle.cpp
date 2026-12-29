@@ -286,11 +286,62 @@ void App::request_stream_overlay_redraw() {
     wake_ui();
 }
 
+void App::clamp_portable_scroll_offsets_locked() {
+    const ui::LayoutMode mode = ui_.layout_mode();
+    if (!ui::supports_touch_drag_scroll(mode)) {
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
+        settings_scroll_px_ = 0;
+        settings_touch_scroll_active_ = false;
+        consoles_view_.scroll_px = 0;
+        consoles_view_.touch_scroll_active = false;
+        detail_.scroll_px = 0;
+        return;
+    }
+    if (!library_.titles.empty() && !library_.keyboard_open) {
+        const auto layout = library_grid_layout_locked();
+        library_.scroll_px = ui::clamp_scroll_px(library_.scroll_px, layout.max_scroll_px(), mode);
+        if (library_.touch_scroll_active || library_.scroll_px > 0) {
+            library_.scroll_row = layout.first_visible_row_px(library_.scroll_px);
+        }
+    } else {
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
+    }
+    if (!settings_rows_.empty()) {
+        const auto sm =
+            screens::settings_scroll_metrics(ui_, settings_rows_, settings_category_, settings_focus_);
+        settings_scroll_px_ = ui::clamp_scroll_px(settings_scroll_px_, sm.max_scroll_px, mode);
+        if (sm.max_scroll_px <= 0) settings_touch_scroll_active_ = false;
+    } else {
+        settings_scroll_px_ = 0;
+        settings_touch_scroll_active_ = false;
+    }
+    if (!consoles_.empty()) {
+        const auto cm = screens::consoles_scroll_metrics(ui_, static_cast<int>(consoles_.size()));
+        if (cm.responsive) {
+            consoles_view_.scroll_px = ui::clamp_scroll_px(consoles_view_.scroll_px, cm.max_scroll_px, mode);
+            if (consoles_view_.touch_scroll_active || consoles_view_.scroll_px > 0) {
+                consoles_view_.scroll_row = cm.pitch > 0 ? (consoles_view_.scroll_px / cm.pitch) : 0;
+            }
+        } else {
+            consoles_view_.scroll_px = 0;
+            consoles_view_.touch_scroll_active = false;
+        }
+    } else {
+        consoles_view_.scroll_px = 0;
+        consoles_view_.touch_scroll_active = false;
+    }
+    const auto dm = screens::detail_scroll_metrics(ui_, detail_);
+    detail_.scroll_px = dm.scrollable ? ui::clamp_scroll_px(detail_.scroll_px, dm.max_scroll_px, mode) : 0;
+}
+
 void App::on_viewport_changed() {
     ui_.refresh_render_state();
     ui::ViewportVideoResyncMode resync_mode = ui::ViewportVideoResyncMode::None;
     {
         std::lock_guard<std::mutex> lock(m_);
+        clamp_portable_scroll_offsets_locked();
         resync_mode = ui::resolve_viewport_video_resync(ui_.form_factor(), stream_ != nullptr,
                                                         session_overlay_, pip_live_, pip_paused_);
     }
@@ -1441,6 +1492,19 @@ bool App::handle_sdl_event(const SDL_Event &e) {
             !stream_pad_lost_overlay_.load(std::memory_order_acquire))
             return true;
         set_pointer_from_window(e.motion.x, e.motion.y, e.motion.windowID);
+        return true;
+    }
+    if (e.type == SDL_MOUSEWHEEL) {
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !cast_modal_open_atomic_.load(std::memory_order_acquire) &&
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            return true;
+        int wy = e.wheel.y;
+        if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy;
+        if (wy != 0) {
+            // Positive wheel.y scrolls content up (same sign as dragging finger down = positive dy).
+            scroll_pointer_logical(static_cast<float>(wy) * 96.0f);
+        }
         return true;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {

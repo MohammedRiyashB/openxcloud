@@ -502,43 +502,92 @@ void ShellTouchGesture::on_down(TouchFingerId id, int lx, int ly) {
     if (active_) return;
     active_ = true;
     finger_id_ = id;
-    anchor_x_ = lx;
-    anchor_y_ = ly;
-    swiped_ = false;
+    down_x_ = lx;
+    down_y_ = ly;
+    last_x_ = lx;
+    last_y_ = ly;
+    horiz_anchor_x_ = lx;
+    mode_ = Mode::Pending;
+    moved_past_slop_ = false;
 }
 
 ShellGestureEvent ShellTouchGesture::on_motion(TouchFingerId id, int lx, int ly) {
     if (!active_ || id != finger_id_) return {};
-    const float dx = static_cast<float>(lx - anchor_x_);
-    const float dy = static_cast<float>(ly - anchor_y_);
-    const float adx = std::fabs(dx);
-    const float ady = std::fabs(dy);
-    if (adx < kSwipeThresholdPx && ady < kSwipeThresholdPx) return {};
 
-    swiped_ = true;
-    anchor_x_ = lx;
-    anchor_y_ = ly;
-    if (ady >= adx) {
-        return {dy < 0.0f ? ShellGestureKind::SwipeUp : ShellGestureKind::SwipeDown, lx, ly};
+    if (mode_ == Mode::VerticalScroll) {
+        const float step_dy = static_cast<float>(ly - last_y_);
+        last_x_ = lx;
+        last_y_ = ly;
+        if (step_dy == 0.0f) return {};
+        return {ShellGestureKind::ScrollDelta, lx, ly, step_dy};
     }
-    return {dx < 0.0f ? ShellGestureKind::SwipeLeft : ShellGestureKind::SwipeRight, lx, ly};
+
+    if (mode_ == Mode::HorizontalSwipe) {
+        const float hdx = static_cast<float>(lx - horiz_anchor_x_);
+        last_x_ = lx;
+        last_y_ = ly;
+        if (std::fabs(hdx) < kSwipeThresholdPx) return {};
+        horiz_anchor_x_ = lx;
+        return {hdx < 0.0f ? ShellGestureKind::SwipeLeft : ShellGestureKind::SwipeRight, lx, ly, 0.0f};
+    }
+
+    const float total_dx = static_cast<float>(lx - down_x_);
+    const float total_dy = static_cast<float>(ly - down_y_);
+    const float adx = std::fabs(total_dx);
+    const float ady = std::fabs(total_dy);
+    if (std::hypot(total_dx, total_dy) >= kTapSlopLogical) {
+        moved_past_slop_ = true;
+    }
+
+    // Enter continuous vertical drag-scroll once vertical travel reaches tap slop and dominates.
+    if (ady >= kTapSlopLogical && ady >= adx) {
+        mode_ = Mode::VerticalScroll;
+        moved_past_slop_ = true;
+        const float step_dy = static_cast<float>(ly - last_y_);
+        last_x_ = lx;
+        last_y_ = ly;
+        return {ShellGestureKind::ScrollDelta, lx, ly, step_dy};
+    }
+
+    // Horizontal swipe only when horizontal travel dominates and no vertical drag is active.
+    if (adx >= kSwipeThresholdPx && adx > ady) {
+        mode_ = Mode::HorizontalSwipe;
+        moved_past_slop_ = true;
+        horiz_anchor_x_ = lx;
+        last_x_ = lx;
+        last_y_ = ly;
+        return {total_dx < 0.0f ? ShellGestureKind::SwipeLeft : ShellGestureKind::SwipeRight, lx, ly, 0.0f};
+    }
+
+    return {};
 }
 
 ShellGestureEvent ShellTouchGesture::on_up(TouchFingerId id, int lx, int ly) {
     if (!active_ || id != finger_id_) return {};
-    const bool was_swiped = swiped_;
-    active_ = false;
-    swiped_ = false;
-    if (was_swiped) return {};
-    return {ShellGestureKind::Tap, lx, ly};
+    const Mode prev_mode = mode_;
+    const bool exceeded_slop =
+        moved_past_slop_ ||
+        std::hypot(static_cast<float>(lx - down_x_), static_cast<float>(ly - down_y_)) >= kTapSlopLogical;
+    reset();
+    if (prev_mode == Mode::VerticalScroll) {
+        return {ShellGestureKind::ScrollEnd, lx, ly, 0.0f};
+    }
+    if (prev_mode == Mode::HorizontalSwipe || exceeded_slop) {
+        return {};
+    }
+    return {ShellGestureKind::Tap, lx, ly, 0.0f};
 }
 
 void ShellTouchGesture::reset() {
     active_ = false;
     finger_id_ = 0;
-    anchor_x_ = 0;
-    anchor_y_ = 0;
-    swiped_ = false;
+    down_x_ = 0;
+    down_y_ = 0;
+    last_x_ = 0;
+    last_y_ = 0;
+    horiz_anchor_x_ = 0;
+    mode_ = Mode::Pending;
+    moved_past_slop_ = false;
 }
 
 void StreamMenuTouchBarrier::reset() {

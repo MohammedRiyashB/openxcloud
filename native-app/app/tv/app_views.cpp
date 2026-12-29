@@ -267,9 +267,19 @@ void App::apply_filter_locked() {
     library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
     if (n == 0 || library_.focus < 1 || library_.keyboard_open) {
         library_.scroll_row = 0;
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
     } else {
         const auto layout = library_grid_layout_locked();
-        library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, library_.focus - 1);
+        if (ui_.layout_mode() == ui::LayoutMode::Tv) {
+            library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, library_.focus - 1);
+            library_.scroll_px = 0;
+            library_.touch_scroll_active = false;
+        } else {
+            library_.scroll_px = layout.scroll_px_for_focus(library_.scroll_px, library_.focus - 1);
+            library_.scroll_row = layout.first_visible_row_px(library_.scroll_px);
+            library_.touch_scroll_active = false;
+        }
     }
 }
 
@@ -315,14 +325,25 @@ void App::set_consoles(const std::vector<Console> &consoles) {
     }
     const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
     if (n > 0 && resp_cols <= 2) {
-        const int focus_item = (consoles_view_.focus == application::kConsolesFocusRefresh)
-                                   ? n
-                                   : std::clamp(consoles_view_.focus, 0, n - 1);
-        consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
-            consoles_view_.scroll_row, focus_item, n + 1, resp_cols,
-            screens::consoles_responsive_visible_rows(ui_));
+        const auto cm = screens::consoles_scroll_metrics(ui_, n);
+        if (consoles_view_.touch_scroll_active) {
+            consoles_view_.scroll_px =
+                ui::clamp_scroll_px(consoles_view_.scroll_px, cm.max_scroll_px, ui_.layout_mode());
+            consoles_view_.scroll_row = cm.pitch > 0 ? (consoles_view_.scroll_px / cm.pitch) : 0;
+        } else {
+            const int focus_item = (consoles_view_.focus == application::kConsolesFocusRefresh)
+                                       ? n
+                                       : std::clamp(consoles_view_.focus, 0, n - 1);
+            consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
+                consoles_view_.scroll_row, focus_item, n + 1, resp_cols,
+                screens::consoles_responsive_visible_rows(ui_));
+            consoles_view_.scroll_px = ui::clamp_scroll_px(
+                consoles_view_.scroll_row * cm.pitch, cm.max_scroll_px, ui_.layout_mode());
+        }
     } else {
         consoles_view_.scroll_row = 0;
+        consoles_view_.scroll_px = 0;
+        consoles_view_.touch_scroll_active = false;
     }
     const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
     const int lower_n = hl.clamped_lower_count(n + static_cast<int>(home_.featured.size()));
@@ -395,15 +416,30 @@ void App::open_library_locked(bool search_ready) {
         library_.keyboard_open = true;
         library_.key_focus = std::clamp(library_.key_focus, 0, 39);
         library_.scroll_row = 0;
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
     } else {
         library_.keyboard_open = false;
         library_.focus = n > 0 ? std::clamp(std::max(1, library_.saved_focus), 1, n)
                                : screens::kLibraryFocusFilters;
         if (n > 0) {
             const auto layout = library_grid_layout_locked();
-            library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, library_.focus - 1);
+            if (ui_.layout_mode() == ui::LayoutMode::Tv) {
+                library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, library_.focus - 1);
+                library_.scroll_px = 0;
+                library_.touch_scroll_active = false;
+            } else if (library_.touch_scroll_active) {
+                library_.scroll_px =
+                    ui::clamp_scroll_px(library_.scroll_px, layout.max_scroll_px(), ui_.layout_mode());
+                library_.scroll_row = layout.first_visible_row_px(library_.scroll_px);
+            } else {
+                library_.scroll_px = layout.scroll_px_for_focus(library_.scroll_px, library_.focus - 1);
+                library_.scroll_row = layout.first_visible_row_px(library_.scroll_px);
+            }
         } else {
             library_.scroll_row = 0;
+            library_.scroll_px = 0;
+            library_.touch_scroll_active = false;
         }
     }
 }
@@ -421,11 +457,22 @@ void App::open_consoles_locked() {
     consoles_view_.focus = n > 0 ? std::clamp(consoles_view_.saved_focus, 0, n - 1) : 0;
     const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
     if (n > 0 && resp_cols <= 2) {
-        consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
-            consoles_view_.scroll_row, consoles_view_.focus, n + 1, resp_cols,
-            screens::consoles_responsive_visible_rows(ui_));
+        const auto cm = screens::consoles_scroll_metrics(ui_, n);
+        if (consoles_view_.touch_scroll_active) {
+            consoles_view_.scroll_px =
+                ui::clamp_scroll_px(consoles_view_.scroll_px, cm.max_scroll_px, ui_.layout_mode());
+            consoles_view_.scroll_row = cm.pitch > 0 ? (consoles_view_.scroll_px / cm.pitch) : 0;
+        } else {
+            consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
+                consoles_view_.scroll_row, consoles_view_.focus, n + 1, resp_cols,
+                screens::consoles_responsive_visible_rows(ui_));
+            consoles_view_.scroll_px = ui::clamp_scroll_px(
+                consoles_view_.scroll_row * cm.pitch, cm.max_scroll_px, ui_.layout_mode());
+        }
     } else {
         consoles_view_.scroll_row = 0;
+        consoles_view_.scroll_px = 0;
+        consoles_view_.touch_scroll_active = false;
     }
     normalize_shell_focus_locked();
 }
@@ -445,6 +492,8 @@ void App::open_settings_locked() {
     settings_category_ = settings_rows_.empty() ? 0 : settings_rows_[0].group;
     settings_category_focus_ = false;
     settings_editing_ = false;
+    settings_scroll_px_ = 0;
+    settings_touch_scroll_active_ = false;
     settings_confirm_action_ = 0;
     settings_dialog_focus_ = 1;
     shell_.header_focused = false;
@@ -460,6 +509,8 @@ void App::close_settings_locked() {
     settings_confirm_action_ = 0;
     settings_dialog_focus_ = 1;
     settings_editing_ = false;
+    settings_scroll_px_ = 0;
+    settings_touch_scroll_active_ = false;
     close_update_dialog_locked();
     close_rollback_dialog_locked();
     close_diagnostics_dialog_locked();
@@ -505,6 +556,8 @@ void App::cycle_library_sort_locked() {
     library_.sort = next_library_sort(library_.sort);
     library_.filter_cursor = application::library_filter_nav::kSort;
     library_.scroll_row = 0;
+    library_.scroll_px = 0;
+    library_.touch_scroll_active = false;
     settings_.library_sort = static_cast<int>(library_.sort);
     settings_.save(storage_);
     apply_filter_locked();
@@ -521,17 +574,26 @@ void App::toggle_library_facet_locked(int facet) {
         // Top-level tabs (Recently played, My games, Owned) are mutually exclusive.
         library_.filters = (library_.filters & ~catalog_filter::kOwned) | catalog_filter::kRecent;
         library_.scroll_row = 0;
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
         library_.saved_focus = 1;
     } else if (facet == 1) {
         library_.filters = catalog_filter::kAll;
         library_.scroll_row = 0;
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
         library_.saved_focus = 1;
     } else if (facet == 5) {
         library_.filters = (library_.filters & ~catalog_filter::kRecent) | catalog_filter::kOwned;
         library_.scroll_row = 0;
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
         library_.saved_focus = 1;
     } else {
         library_.filters ^= library_facet_bit(facet);
+        library_.scroll_row = 0;
+        library_.scroll_px = 0;
+        library_.touch_scroll_active = false;
     }
     library_.filter_cursor = facet;
     apply_filter_locked();
@@ -544,6 +606,8 @@ void App::clear_library_query_locked() {
     library_.saved_focus = 1;
     library_.focus = screens::kLibraryFocusSearch;
     library_.scroll_row = 0;
+    library_.scroll_px = 0;
+    library_.touch_scroll_active = false;
     apply_filter_locked();
 }
 

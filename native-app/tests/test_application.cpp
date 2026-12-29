@@ -3670,6 +3670,59 @@ static void test_companion_cast_ui_policies_and_settings() {
         }
     }
     i18n::set_language(prev_lang);
+
+    // 6. Continuous pixel-scroll math on LibraryGridLayout (flat + grouped):
+    //    clamping, visible/next-row artwork ranges, D-pad focus sync, and viewport clipping.
+    {
+        // PhonePortrait 2-column flat grid: 16 tiles (8 rows), section_y=360, viewport_bottom=1450.
+        application::LibraryGridMetrics pm;
+        pm.origin_x = 24;
+        pm.section_y = 360;
+        pm.header_h = 52;
+        pm.card_w = 328;
+        pm.card_h = 328;
+        pm.gap_x = 16;
+        pm.gap_y = 16;
+        pm.group_gap_y = 20;
+        pm.columns = 2;
+        pm.viewport_bottom = 1450;
+        pm.grouped = false;
+        std::vector<int64_t> flat_epochs(16, 0);
+        const auto pl = application::build_library_grid_layout(flat_epochs, 0, pm);
+        const int max_s = pl.max_scroll_px();
+        CHECK(max_s > 1000);
+        // At scroll_px == 0: row 0 starts at 412, rows 0..3 intersect [360, 1450) -> indices [0, 8), prefetch [8, 10).
+        CHECK_EQ(pl.cell_for_index_px(0, 0).y, 412);
+        const auto vis0 = pl.visible_index_range_px(0);
+        CHECK_EQ(vis0.start, 0);
+        CHECK_EQ(vis0.end, 8);
+        const auto nxt0 = pl.next_row_index_range_px(0);
+        CHECK_EQ(nxt0.start, 8);
+        CHECK_EQ(nxt0.end, 10);
+
+        // Dragging finger up by 420px (scroll_px = 420): row 0 is completely above section_y (412 - 420 + 328 = 320 <= 360),
+        // row 1 becomes first visible row, and newly visible rows 4..5 enter visible_index_range_px immediately!
+        const int scroll_px = 420;
+        CHECK_EQ(pl.first_visible_row_px(scroll_px), 1);
+        const auto cell0 = pl.cell_for_index_px(0, scroll_px);
+        CHECK(cell0.y + cell0.h <= pm.section_y);  // scrolled completely above pinned filter bar!
+        const auto vis_scrolled = pl.visible_index_range_px(scroll_px);
+        CHECK_EQ(vis_scrolled.start, 2);
+        CHECK(vis_scrolled.end >= 10);
+        const auto nxt_scrolled = pl.next_row_index_range_px(scroll_px);
+        CHECK_EQ(nxt_scrolled.start, vis_scrolled.end);
+        CHECK(nxt_scrolled.end > nxt_scrolled.start);
+
+        // Clamped beyond max_scroll_px: last row bottom aligns exactly with viewport_bottom.
+        const auto last_cell = pl.cell_for_index_px(15, max_s + 9999);
+        CHECK_EQ(last_cell.y + last_cell.h, pm.viewport_bottom);
+
+        // D-pad focus sync brings off-screen focused tile back into view cleanly.
+        CHECK_EQ(pl.scroll_px_for_focus(scroll_px, 0), 0);
+        CHECK(pl.scroll_px_for_focus(0, 15) == max_s);
+        // Focused tile already inside viewport does not jump scroll_px.
+        CHECK_EQ(pl.scroll_px_for_focus(scroll_px, 4), scroll_px);
+    }
 }
 
 int main() {

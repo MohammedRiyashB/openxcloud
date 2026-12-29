@@ -104,8 +104,20 @@ struct GameDetailState {
     bool supports_cast = false;
     int total_playtime_minutes = 0;
     int64_t now_epoch = 0;
+    int scroll_px = 0;  // continuous vertical scroll offset on portable layouts (0 on TV)
     bool loading = false;
 };
+struct DetailScrollMetrics {
+    bool scrollable = false;
+    int content_top = 0;
+    int view_bottom = 0;
+    int viewport_h = 0;
+    int content_h = 0;
+    int max_scroll_px = 0;
+    int buttons_top = 0;
+    int buttons_h = 0;
+};
+DetailScrollMetrics detail_scroll_metrics(ui::Ui &ui, const GameDetailState &d);
 struct Shell;
 void game_detail(ui::Ui &ui, const GameDetailState &d, ui::MotionState *motion = nullptr, double t = 0.0,
                  const Shell *shell = nullptr);
@@ -263,6 +275,8 @@ struct LibraryState {
     int focus = 1;                             // -4 search, -3 filters, >=1 card (1-based)
     int saved_focus = 1;
     int scroll_row = 0;                        // first visible grid row
+    int scroll_px = 0;                         // continuous pixel scroll offset (portable touch/wheel; 0 on TV)
+    bool touch_scroll_active = false;          // true while portable touch/wheel owns scroll position
     int64_t now_epoch = 0;
     bool loading = false;
 };
@@ -279,9 +293,23 @@ struct ConsolesState {
     int focus = 0;       // -2 header, >=0 console index
     int saved_focus = 0;
     int scroll_row = 0;  // first visible row in responsive portrait/phone-landscape grid
+    int scroll_px = 0;   // continuous pixel scroll offset on responsive portable layouts (0 on TV)
+    bool touch_scroll_active = false;
     bool loading = false;
 };
+struct ConsolesScrollMetrics {
+    bool responsive = false;
+    int cols = 6;
+    int top_y = 0;
+    int bottom_lim = 0;
+    int avail_h = 0;
+    int card_h = 0;
+    int pitch = 0;
+    int content_h = 0;
+    int max_scroll_px = 0;
+};
 int consoles_responsive_visible_rows(ui::Ui &ui);
+ConsolesScrollMetrics consoles_scroll_metrics(ui::Ui &ui, int console_count);
 void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false,
               ui::MotionState *motion = nullptr, double t = 0.0);
 
@@ -322,7 +350,23 @@ struct SettingsState {
     bool diagnostics_dialog = false;
     std::string diagnostics_text;
     int toast_height = 0;  // stacked toast height reserved above the footer hints
+    int scroll_px = 0;     // continuous vertical scroll offset on portable layouts (0 on TV)
+    bool touch_scroll_active = false;
 };
+
+struct SettingsScrollMetrics {
+    int list_top = 0;
+    int bottom_lim = 0;
+    int avail_h = 0;
+    int content_h = 0;
+    int max_scroll_px = 0;
+    int focus_row_y = 0;
+    int focus_row_h = 0;
+    int focus_centered_scroll_px = 0;
+    bool has_focus_row = false;
+};
+SettingsScrollMetrics settings_scroll_metrics(ui::Ui &ui, const std::vector<SettingRow> &rows,
+                                              int category, int focus);
 
 // English source string for platform-specific rollback instructions (pass through xs::i18n::tr).
 const char *rollback_instruction_key(std::string_view platform_id);

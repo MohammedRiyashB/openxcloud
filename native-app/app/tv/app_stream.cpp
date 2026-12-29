@@ -681,6 +681,8 @@ void App::clear_account_state_locked() {
     consoles_view_ = {};
     detail_ = {};
     detail_game_ = {};
+    settings_scroll_px_ = 0;
+    settings_touch_scroll_active_ = false;
     shell_ = {};
     shell_.supports_cast = companion_sender_enabled();
     shell_.has_paired_tv =

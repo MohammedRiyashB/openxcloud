@@ -91,6 +91,7 @@ struct ViewState {
     int library_focus = 1;
     int library_saved_focus = 1;
     int library_scroll_row = 0;
+    int library_scroll_px = 0;
     int library_title_count = 0;
     bool library_keyboard_open = false;
     unsigned library_filters = 0;
@@ -129,6 +130,7 @@ inline uint64_t view_fingerprint(const ViewState &v) {
     h = mix_value(h, static_cast<uint64_t>(v.library_focus));
     h = mix_value(h, static_cast<uint64_t>(v.library_saved_focus));
     h = mix_value(h, static_cast<uint64_t>(v.library_scroll_row));
+    h = mix_value(h, static_cast<uint64_t>(static_cast<int64_t>(v.library_scroll_px)));
     h = mix_value(h, static_cast<uint64_t>(v.library_title_count));
     h = mix_value(h, v.library_keyboard_open ? 1u : 0u);
     h = mix_value(h, v.library_filters);

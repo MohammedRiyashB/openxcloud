@@ -196,11 +196,13 @@ private:
     uint64_t revision_ = 0;
 };
 
-// Shell menu touch gesture recognizer: converts taps and vertical/horizontal drags (>= 60px in
-// logical 1920x1080 space) into click or D-pad scroll steps.
+// Shell menu touch gesture recognizer: distinguishes taps (< kTapSlopLogical), continuous
+// vertical drag-scrolls (incremental ScrollDelta + ScrollEnd), and horizontal swipes (>= 60px).
 enum class ShellGestureKind : uint8_t {
     None = 0,
     Tap,
+    ScrollDelta,
+    ScrollEnd,
     SwipeUp,
     SwipeDown,
     SwipeLeft,
@@ -211,10 +213,12 @@ struct ShellGestureEvent {
     ShellGestureKind kind = ShellGestureKind::None;
     int x = 0;
     int y = 0;
+    float dy = 0.0f;  // Incremental vertical motion in logical px (negative = finger up -> scroll down).
 };
 
 class ShellTouchGesture {
 public:
+    static constexpr float kTapSlopLogical = 16.0f;
     static constexpr float kSwipeThresholdPx = 60.0f;
 
     void on_down(TouchFingerId id, int lx, int ly);
@@ -222,13 +226,20 @@ public:
     ShellGestureEvent on_up(TouchFingerId id, int lx, int ly);
     void reset();
     bool active() const { return active_; }
+    bool dragging() const { return active_ && mode_ == Mode::VerticalScroll; }
 
 private:
+    enum class Mode : uint8_t { Pending = 0, VerticalScroll, HorizontalSwipe };
+
     bool active_ = false;
     TouchFingerId finger_id_ = 0;
-    int anchor_x_ = 0;
-    int anchor_y_ = 0;
-    bool swiped_ = false;
+    int down_x_ = 0;
+    int down_y_ = 0;
+    int last_x_ = 0;
+    int last_y_ = 0;
+    int horiz_anchor_x_ = 0;
+    Mode mode_ = Mode::Pending;
+    bool moved_past_slop_ = false;
 };
 
 // Suppresses forwarding touches to AndroidTouchGamepad across a Stream Quick Menu close

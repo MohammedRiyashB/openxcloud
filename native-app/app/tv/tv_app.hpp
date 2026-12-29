@@ -154,6 +154,7 @@ public:
     void set_pointer_logical(int lx, int ly);
     void set_pointer_from_window(int wx, int wy, Uint32 window_id);
     void click_pointer_logical(int lx, int ly);
+    void scroll_pointer_logical(float dy_logical);
     void click_hit_target(int hit_id);
     void virtual_stream_action(UiAction action);
     void dispatch_virtual_input(const ports::InputEvent &ev);
@@ -298,6 +299,7 @@ private:
     void quick_launch_focused();
     void resume_preflight_launch();
     bool modal_owns_input_locked() const;
+    void clamp_portable_scroll_offsets_locked();
     void dispatch_pointer(int hit_id);
     void set_ndl_display_rect(const screens::PipRect &r);
     void set_ndl_fullscreen();
@@ -630,6 +632,8 @@ private:
     int settings_category_ = 0;
     bool settings_category_focus_ = false;
     bool settings_editing_ = false;
+    int settings_scroll_px_ = 0;
+    bool settings_touch_scroll_active_ = false;
     int guide_dock_focus_ = 0;
     int settings_confirm_action_ = 0;
     int settings_dialog_focus_ = 1;

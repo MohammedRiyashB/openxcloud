@@ -94,6 +94,99 @@ struct LibraryGridLayout {
         return rows[static_cast<size_t>(visual_row)].header_y_unscrolled - scroll_px_for_row(scroll_row);
     }
 
+    int content_bottom_unscrolled() const {
+        if (rows.empty()) return metrics.section_y;
+        return rows.back().y_unscrolled + metrics.card_h;
+    }
+
+    int max_scroll_px() const {
+        if (rows.empty()) return 0;
+        return std::max(0, content_bottom_unscrolled() - metrics.viewport_bottom);
+    }
+
+    int row_y_px(int visual_row, int scroll_px) const {
+        if (visual_row < 0 || visual_row >= row_count()) return metrics.section_y;
+        return rows[static_cast<size_t>(visual_row)].y_unscrolled - std::clamp(scroll_px, 0, max_scroll_px());
+    }
+
+    int row_header_y_px(int visual_row, int scroll_px) const {
+        if (visual_row < 0 || visual_row >= row_count()) return metrics.section_y;
+        return rows[static_cast<size_t>(visual_row)].header_y_unscrolled -
+               std::clamp(scroll_px, 0, max_scroll_px());
+    }
+
+    int first_visible_row_px(int scroll_px) const {
+        if (rows.empty()) return 0;
+        const int s = std::clamp(scroll_px, 0, max_scroll_px());
+        for (int r = 0; r < row_count(); ++r) {
+            if (rows[static_cast<size_t>(r)].y_unscrolled - s + metrics.card_h > metrics.section_y) {
+                return r;
+            }
+        }
+        return row_count() - 1;
+    }
+
+    int scroll_px_for_focus(int current_scroll_px, int focus_index) const {
+        if (rows.empty() || item_count <= 0) return 0;
+        const int max_s = max_scroll_px();
+        if (max_s <= 0) return 0;
+        int s = std::clamp(current_scroll_px, 0, max_s);
+        const int idx = std::clamp(focus_index, 0, item_count - 1);
+        const LibraryGridRow &row = rows[static_cast<size_t>(item_visual_row[static_cast<size_t>(idx)])];
+        const int top_y = row.starts_group ? row.header_y_unscrolled : row.y_unscrolled;
+        const int bot_y = row.y_unscrolled + metrics.card_h;
+        if (top_y - s < metrics.section_y) {
+            s = top_y - metrics.section_y;
+        } else if (bot_y - s > metrics.viewport_bottom) {
+            s = bot_y - metrics.viewport_bottom;
+        }
+        return std::clamp(s, 0, max_s);
+    }
+
+    LibraryGridCell cell_for_index_px(int index, int scroll_px) const {
+        LibraryGridCell c;
+        if (index < 0 || index >= item_count) return c;
+        c.index = index;
+        c.group_index = item_group[static_cast<size_t>(index)];
+        c.visual_row = item_visual_row[static_cast<size_t>(index)];
+        c.col = item_col[static_cast<size_t>(index)];
+        c.x = metrics.origin_x + c.col * (metrics.card_w + metrics.gap_x);
+        c.y = row_y_px(c.visual_row, scroll_px);
+        c.w = metrics.card_w;
+        c.h = metrics.card_h;
+        return c;
+    }
+
+    LibraryIndexRange visible_index_range_px(int scroll_px) const {
+        if (rows.empty() || item_count <= 0) return {};
+        const int s = std::clamp(scroll_px, 0, max_scroll_px());
+        int start = item_count;
+        int end = 0;
+        for (int r = 0; r < row_count(); ++r) {
+            const int y = rows[static_cast<size_t>(r)].y_unscrolled - s;
+            if (y + metrics.card_h <= metrics.section_y) continue;
+            if (y >= metrics.viewport_bottom) break;
+            const LibraryGridRow &row = rows[static_cast<size_t>(r)];
+            start = std::min(start, row.start_index);
+            end = std::max(end, row.start_index + row.count);
+        }
+        if (start >= end) return {};
+        return {start, std::min(item_count, end)};
+    }
+
+    LibraryIndexRange next_row_index_range_px(int scroll_px) const {
+        if (rows.empty() || item_count <= 0) return {};
+        const int s = std::clamp(scroll_px, 0, max_scroll_px());
+        for (int r = 0; r < row_count(); ++r) {
+            const int y = rows[static_cast<size_t>(r)].y_unscrolled - s;
+            if (y >= metrics.viewport_bottom) {
+                const LibraryGridRow &row = rows[static_cast<size_t>(r)];
+                return {row.start_index, std::min(item_count, row.start_index + row.count)};
+            }
+        }
+        return {};
+    }
+
     bool row_fits_in_viewport(int visual_row, int scroll_row) const {
         if (visual_row < scroll_row || visual_row >= row_count()) return false;
         const int y = row_y(visual_row, scroll_row);

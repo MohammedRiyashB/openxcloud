@@ -84,6 +84,24 @@ static void test_redaction() {
     CHECK_EQ(redact_secrets("Gamertag Player#1234 signed in", {"Player#1234"}),
              std::string("Gamertag [redacted] signed in"));
     CHECK_EQ(redact_secrets("code abcd efgh and ABCD", {"abcd"}), std::string("code [redacted] efgh and [redacted]"));
+
+    // Companion Cast-to-TV secrets and pairing URI query strings.
+    CHECK_EQ(redact_secrets("pin=482917"), std::string("pin=[redacted]"));
+    CHECK_EQ(redact_secrets("{\"pairing_pin\":\"482917\"}"),
+             std::string("{\"pairing_pin\":\"[redacted]\"}"));
+    CHECK_EQ(redact_secrets("hmac=0123456789abcdef"), std::string("hmac=[redacted]"));
+    CHECK_EQ(redact_secrets("signature=deadbeef"), std::string("signature=[redacted]"));
+    CHECK_EQ(redact_secrets("nonce=9f8e7d6c5b4a39281716151413121110"),
+             std::string("nonce=[redacted]"));
+    CHECK_EQ(redact_secrets("{\"shared_secret\":\"aaaaaaaaaaaaaaaa\"}"),
+             std::string("{\"shared_secret\":\"[redacted]\"}"));
+    CHECK_EQ(redact_secrets("companion_key=secret123"), std::string("companion_key=[redacted]"));
+    CHECK_EQ(redact_secrets("pk_p=abcdef012345 pk_t=fedcba543210"),
+             std::string("pk_p=[redacted] pk_t=[redacted]"));
+    CHECK_EQ(redact_secrets("openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917&fp=deadbeef01234567"),
+             std::string("openxcloud-cast://v1?[redacted]"));
+    CHECK_EQ(redact_secrets("uri=\"openxcloud-cast://v1?h=10.0.0.5&pin=123456\""),
+             std::string("uri=\"openxcloud-cast://v1?[redacted]\""));
 }
 
 static void test_protocol() {

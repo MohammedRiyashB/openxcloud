@@ -61,6 +61,7 @@ tizen/adapters:adapters/platform/atomic64.hpp'
 
 adapter_module() {
     case "$1" in
+        adapters/companion/*) printf '%s' "adapters/companion" ;;
         adapters/*) printf '%s' "$1" | cut -d/ -f1-3 ;;
         webos/adapters/*) printf '%s' "webos/adapters" ;;
         tizen/adapters/*) printf '%s' "tizen/adapters" ;;

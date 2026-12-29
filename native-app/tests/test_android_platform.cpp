@@ -73,6 +73,8 @@ static void test_platform_info() {
     CHECK(!c21.list_paired_bluetooth);
     CHECK(!c21.exclusive_gamepad_hint);
     CHECK(c21.form_factor == ports::FormFactor::Tv);
+    CHECK(c21.supports_companion_receiver);
+    CHECK(!c21.supports_companion_sender);
     CHECK(!c21.has_touchscreen);
     CHECK_EQ(format_android_release(tv21), std::string("Android TV API 21"));
 
@@ -102,6 +104,8 @@ static void test_platform_info() {
     CHECK(c36.supports_rumble);
     CHECK(c36.supports_browser_open);
     CHECK(c36.form_factor == ports::FormFactor::Phone);
+    CHECK(!c36.supports_companion_receiver);
+    CHECK(c36.supports_companion_sender);
     CHECK(c36.has_touchscreen);
     CHECK(ports::should_bypass_controller_preflight(c36));
     CHECK_EQ(format_android_release(phone36), std::string("Android API 36"));
@@ -109,6 +113,8 @@ static void test_platform_info() {
     const AndroidDeviceInfo tablet34{34, false, true, 800};
     const auto c_tab = android_capabilities(tablet34);
     CHECK(c_tab.form_factor == ports::FormFactor::Tablet);
+    CHECK(!c_tab.supports_companion_receiver);
+    CHECK(c_tab.supports_companion_sender);
     CHECK(c_tab.has_touchscreen);
     CHECK(ports::should_bypass_controller_preflight(c_tab));
 
@@ -124,6 +130,8 @@ static void test_platform_info() {
     CHECK(!c19.supports_fluid_motion);
     CHECK(!c19.supports_rumble);
     CHECK(!c19.supports_browser_open);
+    CHECK(!c19.supports_companion_receiver);
+    CHECK(!c19.supports_companion_sender);
     CHECK(c19.form_factor == ports::FormFactor::Tv);
 }
 

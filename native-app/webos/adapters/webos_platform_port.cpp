@@ -36,6 +36,8 @@ WebosPlatformPort::WebosPlatformPort(std::string release) {
     caps_.supports_full_screenshot = true;
     caps_.supports_audio_buffer_query = true;
     caps_.supports_remote_exit_menu = true;
+    caps_.supports_companion_receiver = true;
+    caps_.supports_companion_sender = false;
     caps_.form_factor = ports::FormFactor::Tv;
     caps_.has_touchscreen = false;
     if (caps_.exclusive_gamepad_hint) LOGI("main", "webOS >= 8.3: cloudgame_active available while streaming");

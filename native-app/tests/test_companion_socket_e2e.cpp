@@ -1,0 +1,925 @@
+// Exhaustive real POSIX loopback (127.0.0.1:0) + real OpenSSL E2E tests for Cast-to-TV:
+//   1. Discovery E2E (UDP Discover -> unicast DiscoverReply, zero PII)
+//   2. Full X25519 + PIN Pairing E2E (incl. QR fp MITM abort + 0600 mode check)
+//   3. Brute-Force Lockout E2E over real TCP (5 bad PINs -> LockedOut -> +31s clock -> rotated PIN)
+//   4. Tampered HMAC & tampered payload rejection E2E over real TCP
+//   5. Replay rejection E2E over real TCP (exact raw frame replay)
+//   6. Oversized (5000 B no newline), embedded NUL & invalid JSON DoS resilience E2E
+//   7. Slowloris concurrent client resilience & idle timeout E2E
+//   8. Stream Handoff ordering E2E (SessionTeardown 150ms DELETE <= TV CastLaunch + NotSignedIn safe)
+//   9. Background Pause/Resume, /proc/self/fd leak check & < 100 ms stop E2E
+//  10. Unpair / Sign-Out wipe E2E (conf/companion.json deleted + immediate Unauthorized)
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "adapters/companion/companion_crypto.hpp"
+#include "adapters/companion/companion_store.hpp"
+#include "adapters/companion/companion_wire.hpp"
+#include "adapters/companion/posix_companion_service.hpp"
+#include "adapters/storage/file/file_storage.hpp"
+#include "adapters/transport/webrtc/session_teardown.hpp"
+#include "core/application/companion_protocol.hpp"
+#include "core/ports/clock_port.hpp"
+
+using namespace xs;
+using namespace xs::companion;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+namespace {
+
+// Thread-safe controllable clock (zero 64-bit atomics; mutex-guarded).
+class MockClock : public ports::ClockPort {
+public:
+    MockClock(int64_t mono_ms, int64_t unix_s) : mono_ms_(mono_ms), unix_s_(unix_s) {}
+
+    int64_t monotonic_ms() override {
+        std::lock_guard<std::mutex> lock(m_);
+        return mono_ms_;
+    }
+    double unix_seconds() override {
+        std::lock_guard<std::mutex> lock(m_);
+        return static_cast<double>(unix_s_);
+    }
+    void sleep_ms(int ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+    void advance_ms(int64_t delta_ms) {
+        std::lock_guard<std::mutex> lock(m_);
+        mono_ms_ += delta_ms;
+        unix_s_ += delta_ms / 1000;
+    }
+
+private:
+    std::mutex m_;
+    int64_t mono_ms_ = 0;
+    int64_t unix_s_ = 0;
+};
+
+struct TempDir {
+    std::string path;
+    explicit TempDir(const char *tag) {
+        std::string tmpl = std::string("/tmp/xc-comp-e2e-") + tag + "-XXXXXX";
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        char *d = ::mkdtemp(buf.data());
+        if (d) path = d;
+    }
+    ~TempDir() {
+        if (path.empty()) return;
+        ::unlink((path + "/companion.json").c_str());
+        ::unlink((path + "/companion.json.tmp").c_str());
+        ::rmdir(path.c_str());
+    }
+};
+
+struct MainPump {
+    PosixCompanionService &svc;
+    std::atomic<bool> stop{false};
+    std::thread thread;
+    explicit MainPump(PosixCompanionService &s) : svc(s) {
+        thread = std::thread([this] {
+            while (!stop.load(std::memory_order_acquire)) {
+                svc.poll_main();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            svc.poll_main();
+        });
+    }
+    ~MainPump() {
+        stop.store(true, std::memory_order_release);
+        if (thread.joinable()) thread.join();
+    }
+};
+
+int connect_loopback(uint16_t port) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool send_raw(int fd, const char *data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = ::send(fd, data + off, len - off, MSG_NOSIGNAL);
+        if (n <= 0) return false;
+        off += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool recv_line_timeout(int fd, int timeout_ms, std::string &line_out) {
+    line_out.clear();
+    std::string buf;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (true) {
+        auto nl = buf.find('\n');
+        if (nl != std::string::npos) {
+            line_out = buf.substr(0, nl);
+            return true;
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return false;
+        int rem = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        pollfd pfd{fd, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, std::max(1, rem));
+        if (pr <= 0) continue;
+        char tmp[4096];
+        ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) return false;
+        buf.append(tmp, static_cast<size_t>(n));
+    }
+}
+
+int count_open_fds() {
+    DIR *d = ::opendir("/proc/self/fd");
+    if (!d) return -1;
+    int count = 0;
+    while (::readdir(d) != nullptr) ++count;
+    ::closedir(d);
+    return count;
+}
+
+ports::CompanionConfig loopback_config(const std::string &label = "OpenXCloud TV (Loopback)") {
+    ports::CompanionConfig cfg;
+    cfg.bind_host = "127.0.0.1";
+    cfg.udp_port = 0;
+    cfg.tcp_port = 0;
+    cfg.tv_label = label;
+    cfg.device_label = "Android Phone";
+    cfg.capabilities = caps::kCast;
+    cfg.client_idle_timeout_ms = 3000;
+    cfg.main_dispatch_timeout_ms = 1500;
+    return cfg;
+}
+
+ports::CompanionReceiverHandler default_ready_handler(std::atomic<int> *launch_count = nullptr,
+                                                      std::atomic<int> *prepare_count = nullptr) {
+    ports::CompanionReceiverHandler h;
+    h.get_status = []() {
+        TvStatusSnapshot st;
+        st.signed_in = true;
+        st.busy = false;
+        st.active_session = false;
+        return st;
+    };
+    h.on_cast_prepare = [prepare_count](const CastRequest &) {
+        if (prepare_count) prepare_count->fetch_add(1, std::memory_order_relaxed);
+        CastReply r;
+        r.code = StatusCode::Ok;
+        r.detail = "ready";
+        return r;
+    };
+    h.on_cast_launch = [launch_count](const CastRequest &) {
+        if (launch_count) launch_count->fetch_add(1, std::memory_order_relaxed);
+        CastReply r;
+        r.code = StatusCode::Ok;
+        r.detail = "launching";
+        return r;
+    };
+    h.on_cast_stop = [](const std::string &) {
+        CastReply r;
+        r.code = StatusCode::Ok;
+        r.detail = "stopped";
+        return r;
+    };
+    return h;
+}
+
+}  // namespace
+
+// 1. Discovery E2E: UDP Discover -> unicast DiscoverReply, verifies bound port, caps & zero PII.
+static void test_e2e_discovery() {
+    TempDir rx_dir("disc-rx"), tx_dir("disc-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(10000, 1798573260);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+
+    std::string err;
+    CHECK(rx.start_receiver(loopback_config("OpenXCloud TV (webOS)"), default_ready_handler(), &err));
+    CHECK(rx.running());
+    CHECK(rx.bound_udp_port() != 0);
+    CHECK(rx.bound_tcp_port() != 0);
+
+    auto found = tx.discover_tvs(300, "127.0.0.1", rx.bound_udp_port());
+    CHECK_EQ(found.size(), size_t{1});
+    if (!found.empty()) {
+        CHECK(is_valid_id(found[0].tv_id));
+        CHECK_EQ(found[0].label, std::string("OpenXCloud TV (webOS)"));
+        CHECK_EQ(found[0].host, std::string("127.0.0.1"));
+        CHECK_EQ(found[0].tcp_port, rx.bound_tcp_port());
+        CHECK_EQ(found[0].caps, caps::kCast);
+        CHECK(!found[0].pairing_open);
+    }
+
+    // Open pairing modal -> pairing_open flips to true in raw UDP reply, with zero PII keys.
+    auto pin_info = rx.open_pairing();
+    CHECK(pin_info.active);
+    int raw_udp = ::socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(raw_udp >= 0);
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(rx.bound_udp_port());
+    ::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+    const std::string probe = encode_discover();
+    CHECK(::sendto(raw_udp, probe.data(), probe.size(), 0,
+                   reinterpret_cast<sockaddr *>(&dst), sizeof(dst)) > 0);
+    pollfd pfd{raw_udp, POLLIN, 0};
+    CHECK(::poll(&pfd, 1, 1000) > 0);
+    char reply_buf[1024] = {};
+    ssize_t n = ::recvfrom(raw_udp, reply_buf, sizeof(reply_buf) - 1, 0, nullptr, nullptr);
+    ::close(raw_udp);
+    CHECK(n > 0);
+    std::string raw_reply(reply_buf, static_cast<size_t>(n));
+    CHECK(raw_reply.find("\"pairing_open\":true") != std::string::npos);
+    CHECK(raw_reply.find("pin") == std::string::npos);
+    CHECK(raw_reply.find("token") == std::string::npos);
+    CHECK(raw_reply.find("email") == std::string::npos);
+    CHECK(raw_reply.find("gamertag") == std::string::npos);
+    CHECK(raw_reply.find("shared_secret") == std::string::npos);
+
+    // UDP discovery rate-limiter (<= 10 replies/sec burst cap).
+    {
+        int flood = ::socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(flood >= 0);
+        for (int i = 0; i < 20; ++i) {
+            (void)::sendto(flood, probe.data(), probe.size(), 0,
+                           reinterpret_cast<sockaddr *>(&dst), sizeof(dst));
+        }
+        int replies = 0;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+        while (std::chrono::steady_clock::now() < deadline) {
+            pollfd rpfd{flood, POLLIN, 0};
+            if (::poll(&rpfd, 1, 20) > 0 && (rpfd.revents & POLLIN)) {
+                char tmp[1024];
+                if (::recvfrom(flood, tmp, sizeof(tmp), 0, nullptr, nullptr) > 0) ++replies;
+            }
+        }
+        ::close(flood);
+        CHECK(replies >= 1 && replies <= kDiscoveryRateLimitPerSec + 1);
+    }
+
+    rx.stop();
+}
+
+// 2. Full X25519 + PIN Pairing E2E + QR fp MITM abort + 0600 file permission check.
+static void test_e2e_pairing_and_mitm_and_perms() {
+    TempDir rx_dir("pair-rx"), tx_dir("pair-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(20000, 1798573260);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler()));
+    MainPump pump(rx);
+
+    const auto info = rx.open_pairing();
+    CHECK(info.active);
+    CHECK(is_valid_pin(info.pin));
+    CHECK(is_valid_fingerprint(info.fingerprint));
+
+    // MITM simulation: wrong QR fingerprint MUST abort before PairConfirm and leave TV unpaired.
+    std::string bad_fp = info.fingerprint;
+    bad_fp[0] = (bad_fp[0] == 'a') ? 'b' : 'a';
+    auto mitm = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, bad_fp, "Phone");
+    CHECK(!mitm.ok());
+    CHECK_EQ(mitm.error().code, std::string("fingerprint_mismatch"));
+    CHECK(rx.paired_peers().empty());
+    CHECK(tx.paired_tvs().empty());
+
+    // Real pairing with valid QR fingerprint succeeds end-to-end.
+    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint,
+                                  "Pixel Phone");
+    CHECK(paired.ok());
+    if (paired.ok()) {
+        CHECK_EQ(paired->tv_id, info.tv_id);
+        CHECK_EQ(paired->tcp_port, rx.bound_tcp_port());
+        CHECK(is_valid_key_hex(paired->shared_secret_hex));
+    }
+    CHECK_EQ(rx.paired_peers().size(), size_t{1});
+    CHECK_EQ(tx.paired_tvs().size(), size_t{1});
+
+    // Verify 0600 file permissions on BOTH receiver and sender conf/companion.json!
+    struct stat rx_st {}, tx_st {};
+    CHECK_EQ(::stat((rx_dir.path + "/companion.json").c_str(), &rx_st), 0);
+    CHECK_EQ(static_cast<int>(rx_st.st_mode & 0777), 0600);
+    CHECK_EQ(::stat((tx_dir.path + "/companion.json").c_str(), &tx_st), 0);
+    CHECK_EQ(static_cast<int>(tx_st.st_mode & 0777), 0600);
+
+    // Authenticated Status RPC works over real TCP with the paired secret.
+    auto status = tx.query_status(info.tv_id);
+    CHECK(status.ok());
+    if (status.ok()) {
+        CHECK(status->signed_in);
+        CHECK_EQ(status->tv_id, info.tv_id);
+    }
+
+    rx.stop();
+}
+
+// 3. Brute-Force Lockout E2E over real TCP.
+static void test_e2e_bruteforce_lockout() {
+    TempDir rx_dir("lock-rx"), tx_dir("lock-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(30000, 1798573260);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler()));
+
+    const auto initial = rx.open_pairing();
+    const std::string wrong_pin = (initial.pin == "000000") ? "111111" : "000000";
+
+    for (int i = 0; i < 4; ++i) {
+        auto r = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), wrong_pin, "", "Attacker");
+        CHECK(!r.ok());
+        CHECK_EQ(r.error().code, std::string("auth_failed"));
+    }
+    // 5th bad PIN triggers lockout + PIN rotation.
+    auto fifth = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), wrong_pin, "", "Attacker");
+    CHECK(!fifth.ok());
+    CHECK_EQ(fifth.error().code, std::string("locked_out"));
+
+    const auto rotated = rx.pairing_info();
+    CHECK(rotated.locked_out);
+    CHECK(rotated.pin != initial.pin);
+
+    // 6th attempt with the rotated (correct!) PIN during lockout returns locked_out.
+    auto sixth = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), rotated.pin, rotated.fingerprint,
+                                 "Owner");
+    CHECK(!sixth.ok());
+    CHECK_EQ(sixth.error().code, std::string("locked_out"));
+
+    // Advance mock clock 31s -> old PIN fails, rotated PIN succeeds!
+    clk.advance_ms(31000);
+    auto old_try = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), initial.pin, "", "Owner");
+    CHECK(!old_try.ok());
+    CHECK_EQ(old_try.error().code, std::string("auth_failed"));
+
+    auto good_try = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), rotated.pin,
+                                    rotated.fingerprint, "Owner");
+    CHECK(good_try.ok());
+    rx.stop();
+}
+
+// 4 & 5. Tampered HMAC rejection E2E + Replay rejection E2E over real TCP.
+static void test_e2e_tamper_and_replay() {
+    TempDir rx_dir("tamper-rx"), tx_dir("tamper-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(40000, 1798573260);
+    std::atomic<int> launch_count{0};
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler(&launch_count)));
+    MainPump pump(rx);
+
+    const auto info = rx.open_pairing();
+    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint);
+    CHECK(paired.ok());
+    const auto peers = rx.paired_peers();
+    CHECK_EQ(peers.size(), size_t{1});
+
+    const CryptoOps crypto = openssl_crypto_ops();
+    AuthEnvelope valid_env;
+    valid_env.version = kProtocolVersion;
+    valid_env.type = MessageType::CastLaunch;
+    valid_env.device_id = peers[0].device_id;
+    valid_env.ts = 1798573260;
+    valid_env.seq = 1;
+    valid_env.nonce = "0102030405060708090a0b0c0d0e0f10";
+    valid_env.target_source = PlaySource::Cloud;
+    valid_env.target_id = "9NBLGGH4QGHW";
+    CHECK(sign_envelope(crypto, paired->shared_secret_hex, valid_env));
+    const std::string valid_wire = encode_auth_envelope(valid_env) + "\n";
+
+    // 4a. Flip 1 hex char in hmac -> Unauthorized, launch_count stays 0.
+    {
+        AuthEnvelope bad_hmac = valid_env;
+        bad_hmac.hmac[0] = (bad_hmac.hmac[0] == 'a') ? 'b' : 'a';
+        const std::string wire = encode_auth_envelope(bad_hmac) + "\n";
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        CHECK(send_raw(fd, wire.data(), wire.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 2000, resp));
+        ::close(fd);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::Error);
+        CHECK(dec.error_reply.code == StatusCode::Unauthorized);
+        CHECK_EQ(launch_count.load(), 0);
+    }
+
+    // 4b. Flip 1 char in target_id (keeping original hmac) -> Unauthorized, launch_count stays 0.
+    {
+        AuthEnvelope bad_target = valid_env;
+        bad_target.target_id = "9NBLGGH4QGHZ";
+        const std::string wire = encode_auth_envelope(bad_target) + "\n";
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        CHECK(send_raw(fd, wire.data(), wire.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 2000, resp));
+        ::close(fd);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::Error);
+        CHECK(dec.error_reply.code == StatusCode::Unauthorized);
+        CHECK_EQ(launch_count.load(), 0);
+    }
+
+    // 5a. Send valid raw CastLaunch -> Ok, launch_count == 1.
+    {
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        CHECK(send_raw(fd, valid_wire.data(), valid_wire.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 2000, resp));
+        ::close(fd);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::CastReply);
+        CHECK(dec.cast_reply.code == StatusCode::Ok);
+        CHECK_EQ(launch_count.load(), 1);
+    }
+
+    // 5b. Replay EXACT same raw wire bytes on fresh TCP connection -> ReplayRejected, count stays 1!
+    {
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        CHECK(send_raw(fd, valid_wire.data(), valid_wire.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 2000, resp));
+        ::close(fd);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::Error);
+        CHECK(dec.error_reply.code == StatusCode::ReplayRejected);
+        CHECK_EQ(launch_count.load(), 1);
+    }
+
+    // 5c. Reboot persistence: restart receiver from conf/companion.json -> replaying seq=1 is STILL
+    //     rejected across restarts, while seq=2 succeeds!
+    rx.stop();
+    {
+        PosixCompanionService rx2(rx_fs, clk);
+        CHECK(rx2.start_receiver(loopback_config(), default_ready_handler(&launch_count)));
+        MainPump pump2(rx2);
+        CHECK_EQ(rx2.paired_peers().size(), size_t{1});
+        CHECK_EQ(rx2.paired_peers()[0].last_seq, uint64_t{1});
+
+        int fd = connect_loopback(rx2.bound_tcp_port());
+        CHECK(fd >= 0);
+        CHECK(send_raw(fd, valid_wire.data(), valid_wire.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 2000, resp));
+        ::close(fd);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::Error);
+        CHECK(dec.error_reply.code == StatusCode::ReplayRejected);
+        CHECK_EQ(launch_count.load(), 1);
+
+        // Fresh seq=2 succeeds after restart.
+        AuthEnvelope seq2 = valid_env;
+        seq2.seq = 2;
+        seq2.nonce = "1112131415161718191a1b1c1d1e1f20";
+        CHECK(sign_envelope(crypto, paired->shared_secret_hex, seq2));
+        const std::string wire2 = encode_auth_envelope(seq2) + "\n";
+        int fd2 = connect_loopback(rx2.bound_tcp_port());
+        CHECK(fd2 >= 0);
+        CHECK(send_raw(fd2, wire2.data(), wire2.size()));
+        CHECK(recv_line_timeout(fd2, 2000, resp));
+        ::close(fd2);
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::CastReply);
+        CHECK(dec.cast_reply.code == StatusCode::Ok);
+        CHECK_EQ(launch_count.load(), 2);
+
+        // Reserved v2 command with valid HMAC returns Unsupported over real TCP.
+        AuthEnvelope v2 = valid_env;
+        v2.type = MessageType::ControllerBind;
+        v2.seq = 3;
+        v2.nonce = "2122232425262728292a2b2c2d2e2f30";
+        CHECK(sign_envelope(crypto, paired->shared_secret_hex, v2));
+        const std::string wire_v2 = encode_auth_envelope(v2) + "\n";
+        int fd3 = connect_loopback(rx2.bound_tcp_port());
+        CHECK(fd3 >= 0);
+        CHECK(send_raw(fd3, wire_v2.data(), wire_v2.size()));
+        CHECK(recv_line_timeout(fd3, 2000, resp));
+        ::close(fd3);
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::Error);
+        CHECK(dec.error_reply.code == StatusCode::Unsupported);
+
+        rx2.stop();
+    }
+}
+
+// 6. Oversized (5000 B without newline), embedded NUL & malformed JSON DoS E2E.
+static void test_e2e_dos_malformed_frames() {
+    TempDir rx_dir("dos-rx"), tx_dir("dos-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(50000, 1798573260);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler()));
+    MainPump pump(rx);
+
+    const auto info = rx.open_pairing();
+    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint);
+    CHECK(paired.ok());
+
+    // 5,000-byte payload without newline -> rejected & closed immediately.
+    {
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        std::string huge(5000, 'A');
+        (void)send_raw(fd, huge.data(), huge.size());
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 1000, resp));
+        CHECK(resp.find("\"code\":\"invalid_message\"") != std::string::npos);
+        char extra = 0;
+        pollfd pfd{fd, POLLIN, 0};
+        if (::poll(&pfd, 1, 500) > 0) {
+            CHECK(::recv(fd, &extra, 1, 0) <= 0);
+        }
+        ::close(fd);
+    }
+
+    // Embedded NUL payload -> rejected & closed.
+    {
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        std::string nul_frame("{\"v\":1}", 7);
+        nul_frame.push_back('\0');
+        nul_frame += "{\"v\":1}\n";
+        (void)send_raw(fd, nul_frame.data(), nul_frame.size());
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 1000, resp));
+        CHECK(resp.find("\"code\":\"invalid_message\"") != std::string::npos);
+        ::close(fd);
+    }
+
+    // Invalid JSON -> rejected cleanly.
+    {
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        const std::string bad = "{not valid json\n";
+        CHECK(send_raw(fd, bad.data(), bad.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 1000, resp));
+        CHECK(resp.find("\"code\":\"invalid_message\"") != std::string::npos);
+        ::close(fd);
+    }
+
+    // Receiver MUST remain alive and immediately serve a legitimate paired client.
+    auto status = tx.query_status(info.tv_id);
+    CHECK(status.ok());
+    rx.stop();
+}
+
+// 7. Slowloris concurrent client resilience & idle timeout E2E.
+static void test_e2e_slowloris_resilience() {
+    TempDir rx_dir("slow-rx"), tx_dir("slow-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(60000, 1798573260);
+
+    auto cfg = loopback_config();
+    cfg.client_idle_timeout_ms = 350;  // fast deterministic timeout for E2E
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(cfg, default_ready_handler()));
+    MainPump pump(rx);
+
+    const auto info = rx.open_pairing();
+    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint);
+    CHECK(paired.ok());
+
+    // Client A connects, sends 10 partial bytes and stalls.
+    int slow_fd = connect_loopback(rx.bound_tcp_port());
+    CHECK(slow_fd >= 0);
+    const char partial[10] = {'{', '"', 'v', '"', ':', '1', ',', '"', 't', 'y'};
+    CHECK(send_raw(slow_fd, partial, sizeof(partial)));
+
+    // Client B concurrently gets an immediate response while Client A is stalled.
+    auto t0 = std::chrono::steady_clock::now();
+    auto status = tx.query_status(info.tv_id);
+    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+    CHECK(status.ok());
+    CHECK(elapsed_ms < 250);
+
+    // Wait for Client A to be closed by the receiver's idle timeout.
+    pollfd pfd{slow_fd, POLLIN, 0};
+    int pr = ::poll(&pfd, 1, 1500);
+    CHECK(pr > 0);
+    char buf[16];
+    ssize_t n = ::recv(slow_fd, buf, sizeof(buf), 0);
+    CHECK(n <= 0);
+    ::close(slow_fd);
+
+    // Concurrent client cap (kMaxConcurrentClients = 4): 5th client gets Busy immediately.
+    std::vector<int> held;
+    for (size_t i = 0; i < kMaxConcurrentClients; ++i) {
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        if (fd >= 0) held.push_back(fd);
+    }
+    // Give poll() a moment to accept all 4 held sockets.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    int fifth = connect_loopback(rx.bound_tcp_port());
+    CHECK(fifth >= 0);
+    if (fifth >= 0) {
+        std::string busy_resp;
+        CHECK(recv_line_timeout(fifth, 1000, busy_resp));
+        CHECK(busy_resp.find("\"code\":\"busy\"") != std::string::npos);
+        ::close(fifth);
+    }
+    for (int fd : held) ::close(fd);
+    rx.stop();
+}
+
+// 8. Stream Handoff ordering E2E (SessionTeardown 150ms DELETE finishes BEFORE TV CastLaunch,
+//    and failed CastPrepare leaves phone stream running untouched).
+static void test_e2e_stream_handoff_ordering() {
+    TempDir rx_dir("handoff-rx"), tx_dir("handoff-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(70000, 1798573260);
+
+    std::atomic<bool> tv_signed_in{true};
+    std::atomic<int> launch_count{0};
+    std::atomic<int> delete_count{0};
+    std::mutex ts_mutex;
+    std::chrono::steady_clock::time_point t_delete_finished{};
+    std::chrono::steady_clock::time_point t_tv_received_cast_launch{};
+
+    ports::CompanionReceiverHandler h;
+    h.on_cast_prepare = [&](const CastRequest &req) {
+        TvAdmissionContext ctx;
+        ctx.signed_in = tv_signed_in.load(std::memory_order_acquire);
+        ctx.target_available = true;
+        return evaluate_cast_admission(ctx, req, false).reply;
+    };
+    h.on_cast_launch = [&](const CastRequest &req) {
+        {
+            std::lock_guard<std::mutex> lock(ts_mutex);
+            t_tv_received_cast_launch = std::chrono::steady_clock::now();
+        }
+        launch_count.fetch_add(1, std::memory_order_relaxed);
+        TvAdmissionContext ctx;
+        ctx.signed_in = tv_signed_in.load(std::memory_order_acquire);
+        ctx.target_available = true;
+        return evaluate_cast_admission(ctx, req, true).reply;
+    };
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), std::move(h)));
+    MainPump pump(rx);
+
+    const auto info = rx.open_pairing();
+    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint);
+    CHECK(paired.ok());
+
+    SessionTeardown teardown([&](const SessionDeleteRequest &, const SessionTeardown::CancelCheck &) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        {
+            std::lock_guard<std::mutex> lock(ts_mutex);
+            t_delete_finished = std::chrono::steady_clock::now();
+        }
+        delete_count.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    auto run_handoff = [&](const CastRequest &req) -> bool {
+        auto prep = tx.send_cast_prepare(info.tv_id, req);
+        if (!prep.ok() || prep->code != StatusCode::Ok) return false;
+        // Stop phone stream and strictly quiesce Xbox session DELETE before CastLaunch!
+        teardown.enqueue({"https://xbox.local/v5/sessions/cloud/1", {}, false, false, {}});
+        teardown.quiesce();
+        auto launch = tx.send_cast_launch(info.tv_id, req);
+        return launch.ok() && launch->code == StatusCode::Ok;
+    };
+
+    // Case A: TV signed out -> CastPrepare returns NotSignedIn -> phone stream is NOT stopped!
+    tv_signed_in.store(false, std::memory_order_release);
+    CastRequest req{"", PlaySource::Cloud, "9NBLGGH4QGHW", false, true};
+    CHECK(!run_handoff(req));
+    CHECK_EQ(delete_count.load(), 0);
+    CHECK_EQ(launch_count.load(), 0);
+
+    // Case B: TV signed in -> CastPrepare Ready -> DELETE completes (150 ms) BEFORE CastLaunch!
+    tv_signed_in.store(true, std::memory_order_release);
+    CHECK(run_handoff(req));
+    CHECK_EQ(delete_count.load(), 1);
+    CHECK_EQ(launch_count.load(), 1);
+    {
+        std::lock_guard<std::mutex> lock(ts_mutex);
+        CHECK(t_delete_finished <= t_tv_received_cast_launch);
+    }
+
+    teardown.shutdown();
+    rx.stop();
+}
+
+// 9. Background Pause/Resume, /proc/self/fd leak check & < 100 ms stop E2E.
+static void test_e2e_pause_resume_and_fd_hygiene() {
+    TempDir rx_dir("pause-rx"), tx_dir("pause-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(80000, 1798573260);
+
+    const int baseline_fds = count_open_fds();
+    CHECK(baseline_fds > 0);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler()));
+    const uint16_t tcp_port = rx.bound_tcp_port();
+    CHECK(tcp_port != 0);
+
+    // Active: TCP connect succeeds.
+    {
+        int fd = connect_loopback(tcp_port);
+        CHECK(fd >= 0);
+        if (fd >= 0) ::close(fd);
+    }
+
+    // Paused: listening socket closed immediately -> connect refused!
+    rx.set_paused(true);
+    CHECK(rx.paused());
+    {
+        int fd = connect_loopback(tcp_port);
+        CHECK(fd < 0);
+        if (fd >= 0) ::close(fd);
+    }
+
+    // Resumed: listening socket reopened -> reachable again!
+    rx.set_paused(false);
+    CHECK(!rx.paused());
+    const uint16_t resumed_port = rx.bound_tcp_port();
+    CHECK(resumed_port != 0);
+    {
+        int fd = connect_loopback(resumed_port);
+        CHECK(fd >= 0);
+        if (fd >= 0) ::close(fd);
+    }
+
+    // Stop completes in < 100 ms and returns /proc/self/fd count to exact baseline!
+    auto t0 = std::chrono::steady_clock::now();
+    rx.stop();
+    auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - t0)
+                       .count();
+    CHECK(!rx.running());
+    CHECK(stop_ms < 100);
+
+    const int after_fds = count_open_fds();
+    CHECK_EQ(after_fds, baseline_fds);
+}
+
+// 10. Unpair / Sign-Out Wipe E2E: deletes conf/companion.json & rejects subsequent HMAC commands.
+static void test_e2e_wipe_immediate_rejection() {
+    TempDir rx_dir("wipe-rx"), tx_dir("wipe-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(90000, 1798573260);
+    std::atomic<int> launch_count{0};
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler(&launch_count)));
+    MainPump pump(rx);
+
+    const auto info = rx.open_pairing();
+    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint);
+    CHECK(paired.ok());
+
+    const std::string store_file = rx_dir.path + "/companion.json";
+    CHECK_EQ(::access(store_file.c_str(), F_OK), 0);
+
+    // Valid command succeeds before wipe.
+    CastRequest req{"", PlaySource::Cloud, "9NBLGGH4QGHW", false, false};
+    auto ok_reply = tx.send_cast_launch(info.tv_id, req);
+    CHECK(ok_reply.ok());
+    CHECK(ok_reply->code == StatusCode::Ok);
+    CHECK_EQ(launch_count.load(), 1);
+
+    // Wipe deletes conf/companion.json and immediately invalidates previously paired client!
+    rx.wipe_all();
+    CHECK(::access(store_file.c_str(), F_OK) != 0);
+    CHECK(rx.paired_peers().empty());
+
+    auto rejected = tx.send_cast_launch(info.tv_id, req);
+    CHECK(rejected.ok());
+    CHECK(rejected->code == StatusCode::Unauthorized);
+    CHECK_EQ(launch_count.load(), 1);
+
+    // Re-pair (wipe_all rotated tv_id), test CastStop and authenticated send_unpair RPC end-to-end.
+    const auto info2 = rx.open_pairing();
+    CHECK(info2.tv_id != info.tv_id);
+    CHECK(tx.forget_tv(info.tv_id));
+    auto paired2 = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info2.pin, info2.fingerprint);
+    CHECK(paired2.ok());
+    auto stop_reply = tx.send_cast_stop(info2.tv_id);
+    CHECK(stop_reply.ok());
+    CHECK(stop_reply->code == StatusCode::Ok);
+    auto unpair_res = tx.send_unpair(info2.tv_id);
+    CHECK(unpair_res.ok());
+    CHECK(rx.paired_peers().empty());
+    CHECK(tx.paired_tvs().empty());
+
+    // Calling set_paused(true) while a MainTask is waiting (UI pump stopped) must NOT stall 1500 ms.
+    rx.stop();
+    {
+        PosixCompanionService rx_stall(rx_fs, clk);
+        std::atomic<int> wake_count{0};
+        rx_stall.set_wake_callback([&] { wake_count.fetch_add(1, std::memory_order_relaxed); });
+        CHECK(rx_stall.start_receiver(loopback_config(), default_ready_handler()));
+        const auto pinfo = rx_stall.open_pairing();
+        auto p = tx.pair_with_tv("127.0.0.1", rx_stall.bound_tcp_port(), pinfo.pin, pinfo.fingerprint);
+        CHECK(p.ok());
+        // Intentionally do NOT pump poll_main(): issue a Status call on a background thread.
+        std::thread caller([&] { (void)tx.query_status(pinfo.tv_id, 2000); });
+        // Wait briefly until wake_callback fires (meaning MainTask is queued & worker is waiting).
+        auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (wake_count.load(std::memory_order_acquire) < 2 &&
+               std::chrono::steady_clock::now() < wait_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        auto t0 = std::chrono::steady_clock::now();
+        rx_stall.set_paused(true);
+        auto pause_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        CHECK(pause_ms < 200);
+        caller.join();
+        rx_stall.set_wake_callback({});
+        rx_stall.stop();
+    }
+}
+
+int main() {
+    test_e2e_discovery();
+    test_e2e_pairing_and_mitm_and_perms();
+    test_e2e_bruteforce_lockout();
+    test_e2e_tamper_and_replay();
+    test_e2e_dos_malformed_frames();
+    test_e2e_slowloris_resilience();
+    test_e2e_stream_handoff_ordering();
+    test_e2e_pause_resume_and_fd_hygiene();
+    test_e2e_wipe_immediate_rejection();
+    if (g_fail) {
+        fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
+        return 1;
+    }
+    printf("companion-socket-e2e: %d checks passed\n", g_checks);
+    return 0;
+}

@@ -31,6 +31,10 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.supports_fluid_motion = supported;
     caps.supports_rumble = supported;
     caps.form_factor = android_form_factor(info.is_tv, info.has_touchscreen, info.smallest_width_dp);
+    caps.supports_companion_receiver = supported && caps.form_factor == ports::FormFactor::Tv;
+    caps.supports_companion_sender =
+        supported && (caps.form_factor == ports::FormFactor::Phone ||
+                      caps.form_factor == ports::FormFactor::Tablet);
     caps.has_touchscreen = info.has_touchscreen;
     return caps;
 }

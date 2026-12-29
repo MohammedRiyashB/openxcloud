@@ -1,0 +1,983 @@
+// Exhaustive pure-logic & adapter unit tests for Cast-to-TV companion protocol:
+//  1. Canonical signing & HMAC-SHA256 tamper rejection (every field)
+//  2. Pairing PIN lifecycle (format, 180s TTL, single-use invalidation, modal close, handshake TTL)
+//  3. Brute-force lockout (5-fail/30s lockout, PIN+key rotation, modal reopen persistence)
+//  4. Replay & timestamp defense (monotonic seq, 64-nonce ring, +/-300s clock, unsynced TV fallback)
+//  5. TV cast admission state machine (all states + replace_active + controller preflight)
+//  6. openxcloud-cast://v1 URI round-trip/validation & discovery sanitization/dedup/15s TTL
+//  7. CompanionStore (32 KiB cap, O_NOFOLLOW symlink rejection, malformed JSON, 0600 mode),
+//     OpenSSL X25519 RFC 7748 + low-order point rejection, wire framing, LAN ioctl & redaction.
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "adapters/companion/companion_crypto.hpp"
+#include "adapters/companion/companion_lan_addrs.hpp"
+#include "adapters/companion/companion_store.hpp"
+#include "adapters/companion/companion_wire.hpp"
+#include "adapters/fake/fake_ports.hpp"
+#include "adapters/storage/file/file_storage.hpp"
+#include "core/application/companion_protocol.hpp"
+#include "core/application/diagnostics_redaction.hpp"
+
+using namespace xs;
+using namespace xs::companion;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+namespace {
+
+std::string make_temp_dir(const char *tag) {
+    std::string tmpl = std::string("/tmp/xc-comp-unit-") + tag + "-XXXXXX";
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    char *dir = ::mkdtemp(buf.data());
+    return dir ? std::string(dir) : std::string();
+}
+
+void remove_tree_simple(const std::string &dir, const std::vector<std::string> &files) {
+    for (const auto &f : files) ::unlink((dir + "/" + f).c_str());
+    ::rmdir(dir.c_str());
+}
+
+// Helper: executes a full protocol-level pairing handshake against CompanionReceiverState.
+bool run_protocol_pairing(const CryptoOps &crypto, CompanionReceiverState &rx, int64_t now_ms,
+                          int64_t now_unix_s, const std::string &device_id,
+                          const std::string &device_label, const std::string &pin,
+                          const std::string &expected_fp, std::string &shared_secret_out,
+                          StatusCode &status_out, int *retry_after_out = nullptr) {
+    shared_secret_out.clear();
+    status_out = StatusCode::Ok;
+    if (retry_after_out) *retry_after_out = 0;
+
+    KeyPair phone_kp{};
+    PairRequestMessage req;
+    if (!build_pair_request(crypto, device_id, device_label, phone_kp, req)) {
+        status_out = StatusCode::InternalError;
+        return false;
+    }
+
+    auto ch = rx.handle_pair_request(crypto, now_ms, req);
+    if (ch.status != StatusCode::Ok) {
+        status_out = ch.status;
+        if (retry_after_out) *retry_after_out = ch.retry_after_s;
+        return false;
+    }
+
+    PairConfirmMessage confirm;
+    std::array<uint8_t, kKeyBytes> pair_key{};
+    StatusCode err = StatusCode::Ok;
+    if (!build_pair_confirm(crypto, phone_kp, device_id, req.nonce_p, pin, expected_fp,
+                            ch.challenge, confirm, pair_key, err)) {
+        status_out = err;
+        return false;
+    }
+
+    auto comp = rx.handle_pair_confirm(crypto, now_ms, now_unix_s, confirm);
+    if (comp.status != StatusCode::Ok) {
+        status_out = comp.status;
+        if (retry_after_out) *retry_after_out = comp.retry_after_s;
+        return false;
+    }
+
+    if (!verify_pair_complete(crypto, phone_kp, device_id, req.nonce_p, ch.challenge, pair_key,
+                              comp.complete, shared_secret_out)) {
+        status_out = StatusCode::AuthFailed;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+// 1. Canonical signing & MAC verification (every field tamper check).
+static void test_canonical_signing_and_tamper() {
+    const CryptoOps crypto = openssl_crypto_ops();
+    const std::string secret(64, 'a');
+
+    AuthEnvelope env;
+    env.version = kProtocolVersion;
+    env.type = MessageType::CastLaunch;
+    env.device_id = "0123456789abcdef";
+    env.ts = 1798573260;
+    env.seq = 42;
+    env.nonce = "9f8e7d6c5b4a39281716151413121110";
+    env.target_source = PlaySource::Cloud;
+    env.target_id = "9NBLGGH4QGHW";
+    env.replace_active = false;
+    env.handoff = true;
+
+    CHECK_EQ(canonical_payload(env), std::string("cloud|9NBLGGH4QGHW|0|1"));
+    CHECK_EQ(canonical_signing_input(env),
+             std::string("oxc-v1\ncast_launch\n0123456789abcdef\n1798573260\n42\n"
+                         "9f8e7d6c5b4a39281716151413121110\ncloud|9NBLGGH4QGHW|0|1"));
+
+    AuthEnvelope status_env = env;
+    status_env.type = MessageType::Status;
+    CHECK_EQ(canonical_payload(status_env), std::string(""));
+    CHECK_EQ(canonical_signing_input(status_env),
+             std::string("oxc-v1\nstatus\n0123456789abcdef\n1798573260\n42\n"
+                         "9f8e7d6c5b4a39281716151413121110\n"));
+
+    CHECK(sign_envelope(crypto, secret, env));
+    CHECK(is_valid_key_hex(env.hmac));
+    CHECK(verify_envelope_hmac(crypto, secret, env));
+
+    // Bit flip in EVERY single signed field MUST fail verification.
+    {
+        AuthEnvelope t = env;
+        t.type = MessageType::CastPrepare;
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.device_id[0] = '1';
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.ts += 1;
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.seq += 1;
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.nonce[0] = (t.nonce[0] == 'a') ? 'b' : 'a';
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.target_source = PlaySource::Console;
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.target_id.back() = 'X';
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.replace_active = true;
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.handoff = false;
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        AuthEnvelope t = env;
+        t.hmac[0] = (t.hmac[0] == '0') ? '1' : '0';
+        CHECK(!verify_envelope_hmac(crypto, secret, t));
+    }
+    {
+        std::string wrong_secret(64, 'b');
+        CHECK(!verify_envelope_hmac(crypto, wrong_secret, env));
+    }
+}
+
+// 2. Pairing PIN lifecycle: format, 180s TTL, single-use invalidation, modal close, handshake TTL.
+static void test_pairing_pin_lifecycle() {
+    const CryptoOps crypto = openssl_crypto_ops();
+    CHECK(is_valid_pin("000000"));
+    CHECK(is_valid_pin("482917"));
+    CHECK(!is_valid_pin("12345"));
+    CHECK(!is_valid_pin("1234567"));
+    CHECK(!is_valid_pin("12345a"));
+    CHECK(!is_valid_pin("123 45"));
+
+    for (int i = 0; i < 32; ++i) {
+        const std::string p = generate_pin(crypto);
+        CHECK(is_valid_pin(p));
+    }
+
+    // 180s expiry rejects late PairConfirm and PairRequest.
+    {
+        CompanionReceiverState rx;
+        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        const auto info = rx.open_pairing(crypto, 1000, "192.168.1.42", kDefaultPort);
+        CHECK(info.active);
+        CHECK(is_valid_pin(info.pin));
+        CHECK(is_valid_fingerprint(info.fingerprint));
+        CHECK_EQ(info.expires_in_ms, kPinTtlMs);
+        CHECK(!info.qr_uri.empty());
+
+        // Start PairRequest at t=1000, then let 180s expire before PairConfirm.
+        KeyPair phone_kp{};
+        PairRequestMessage req;
+        CHECK(build_pair_request(crypto, "a1b2c3d4e5f60718", "Phone", phone_kp, req));
+        auto ch = rx.handle_pair_request(crypto, 1000, req);
+        CHECK(ch.status == StatusCode::Ok);
+
+        PairConfirmMessage confirm;
+        std::array<uint8_t, kKeyBytes> pair_key{};
+        StatusCode err = StatusCode::Ok;
+        CHECK(build_pair_confirm(crypto, phone_kp, req.device_id, req.nonce_p, info.pin,
+                                 info.fingerprint, ch.challenge, confirm, pair_key, err));
+        auto late = rx.handle_pair_confirm(crypto, 1000 + kPinTtlMs, 1798573260, confirm);
+        CHECK(late.status == StatusCode::PairingClosed);
+        CHECK(!rx.pairing_info(1000 + kPinTtlMs, "192.168.1.42", kDefaultPort).active);
+    }
+
+    // Handshake 30s TTL expires pending slot even while PIN is still alive.
+    {
+        CompanionReceiverState rx;
+        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        const auto info = rx.open_pairing(crypto, 1000, "192.168.1.42", kDefaultPort);
+        KeyPair phone_kp{};
+        PairRequestMessage req;
+        CHECK(build_pair_request(crypto, "a1b2c3d4e5f60718", "Phone", phone_kp, req));
+        auto ch = rx.handle_pair_request(crypto, 1000, req);
+        CHECK(ch.status == StatusCode::Ok);
+
+        PairConfirmMessage confirm;
+        std::array<uint8_t, kKeyBytes> pair_key{};
+        StatusCode err = StatusCode::Ok;
+        CHECK(build_pair_confirm(crypto, phone_kp, req.device_id, req.nonce_p, info.pin,
+                                 info.fingerprint, ch.challenge, confirm, pair_key, err));
+        auto expired_hs = rx.handle_pair_confirm(crypto, 1000 + kHandshakeTtlMs, 1798573260, confirm);
+        CHECK(expired_hs.status == StatusCode::AuthFailed);
+        CHECK(rx.is_pairing_open(1000 + kHandshakeTtlMs));  // PIN itself still open
+    }
+
+    // Single-use invalidation: after 1 successful pair, old PIN is immediately invalidated.
+    {
+        CompanionReceiverState rx;
+        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        const auto info = rx.open_pairing(crypto, 2000, "192.168.1.42", kDefaultPort);
+        std::string secret;
+        StatusCode st = StatusCode::Ok;
+        CHECK(run_protocol_pairing(crypto, rx, 2000, 1798573260, "a1b2c3d4e5f60718", "Phone 1",
+                                   info.pin, info.fingerprint, secret, st));
+        CHECK(is_valid_key_hex(secret));
+        CHECK_EQ(rx.paired_peers().size(), size_t{1});
+        CHECK(!rx.is_pairing_open(2001));
+
+        // Second phone attempting to reuse the same PIN fails immediately.
+        std::string secret2;
+        StatusCode st2 = StatusCode::Ok;
+        CHECK(!run_protocol_pairing(crypto, rx, 2001, 1798573261, "b1b2c3d4e5f60718", "Phone 2",
+                                    info.pin, "", secret2, st2));
+        CHECK(st2 == StatusCode::PairingClosed);
+    }
+
+    // Closing modal immediately clears active PIN and rejects in-flight confirm.
+    {
+        CompanionReceiverState rx;
+        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        const auto info = rx.open_pairing(crypto, 3000, "192.168.1.42", kDefaultPort);
+        KeyPair phone_kp{};
+        PairRequestMessage req;
+        CHECK(build_pair_request(crypto, "a1b2c3d4e5f60718", "Phone", phone_kp, req));
+        auto ch = rx.handle_pair_request(crypto, 3000, req);
+        CHECK(ch.status == StatusCode::Ok);
+
+        rx.close_pairing(crypto);
+        CHECK(!rx.is_pairing_open(3001));
+        CHECK(rx.pairing_info(3001, "192.168.1.42", kDefaultPort).pin.empty());
+
+        PairConfirmMessage confirm;
+        std::array<uint8_t, kKeyBytes> pair_key{};
+        StatusCode err = StatusCode::Ok;
+        CHECK(build_pair_confirm(crypto, phone_kp, req.device_id, req.nonce_p, info.pin,
+                                 info.fingerprint, ch.challenge, confirm, pair_key, err));
+        auto closed_res = rx.handle_pair_confirm(crypto, 3001, 1798573260, confirm);
+        CHECK(closed_res.status == StatusCode::PairingClosed);
+    }
+
+    // Explicit rotate=true ("New PIN") immediately rotates PIN and keypair, invalidating old PIN.
+    {
+        CompanionReceiverState rx;
+        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        const auto first = rx.open_pairing(crypto, 4000, "192.168.1.42", kDefaultPort, false);
+        const auto rotated = rx.open_pairing(crypto, 4100, "192.168.1.42", kDefaultPort, true);
+        CHECK(rotated.active);
+        CHECK(rotated.pin != first.pin);
+        CHECK(rotated.fingerprint != first.fingerprint);
+        std::string secret;
+        StatusCode st = StatusCode::Ok;
+        CHECK(!run_protocol_pairing(crypto, rx, 4100, 1798573260, "a1b2c3d4e5f60718", "Phone",
+                                    first.pin, "", secret, st));
+        CHECK(st == StatusCode::AuthFailed);
+        CHECK(run_protocol_pairing(crypto, rx, 4200, 1798573261, "a1b2c3d4e5f60718", "Phone",
+                                   rotated.pin, rotated.fingerprint, secret, st));
+    }
+
+    // Pairing cap (kMaxPairedDevices = 8): 9th device evicts oldest paired_at_s.
+    {
+        CompanionReceiverState rx;
+        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        for (size_t i = 0; i < kMaxPairedDevices + 1; ++i) {
+            const auto info = rx.open_pairing(crypto, 5000 + static_cast<int64_t>(i) * 100,
+                                              "192.168.1.42", kDefaultPort, true);
+            char id_buf[17];
+            snprintf(id_buf, sizeof(id_buf), "aa000000000000%02zu", i);
+            std::string secret;
+            StatusCode st = StatusCode::Ok;
+            CHECK(run_protocol_pairing(crypto, rx, 5000 + static_cast<int64_t>(i) * 100,
+                                       1798573200 + static_cast<int64_t>(i), id_buf, "Phone",
+                                       info.pin, info.fingerprint, secret, st));
+        }
+        const auto peers = rx.paired_peers();
+        CHECK_EQ(peers.size(), kMaxPairedDevices);
+        bool has_oldest = false;
+        bool has_newest = false;
+        for (const auto &p : peers) {
+            if (p.device_id == "aa00000000000000") has_oldest = true;
+            if (p.device_id == "aa00000000000008") has_newest = true;
+        }
+        CHECK(!has_oldest);
+        CHECK(has_newest);
+    }
+}
+
+// 3. Brute-force lockout: 4 AuthFailed, 5th triggers 30s LockedOut + PIN rotation, persists across
+//    close/reopen, after 30s old PIN fails while rotated PIN succeeds.
+static void test_bruteforce_lockout_and_rotation() {
+    const CryptoOps crypto = openssl_crypto_ops();
+    CompanionReceiverState rx;
+    rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+    const auto initial = rx.open_pairing(crypto, 10000, "192.168.1.42", kDefaultPort);
+    const std::string wrong_pin = (initial.pin == "000000") ? "999999" : "000000";
+
+    for (int i = 0; i < 4; ++i) {
+        std::string secret;
+        StatusCode st = StatusCode::Ok;
+        CHECK(!run_protocol_pairing(crypto, rx, 10000 + i * 100, 1798573260, "a1b2c3d4e5f60718",
+                                    "Attacker", wrong_pin, "", secret, st));
+        CHECK(st == StatusCode::AuthFailed);
+    }
+
+    // 5th wrong PIN triggers 30s lockout + immediate PIN & keypair rotation.
+    std::string secret;
+    StatusCode st = StatusCode::Ok;
+    int retry_s = 0;
+    CHECK(!run_protocol_pairing(crypto, rx, 10500, 1798573260, "a1b2c3d4e5f60718", "Attacker",
+                                wrong_pin, "", secret, st, &retry_s));
+    CHECK(st == StatusCode::LockedOut);
+    CHECK_EQ(retry_s, 30);
+
+    const auto during = rx.pairing_info(10600, "192.168.1.42", kDefaultPort);
+    CHECK(during.locked_out);
+    CHECK(during.lockout_remaining_ms > 29000);
+    CHECK(during.active);
+    CHECK(is_valid_pin(during.pin));
+    CHECK(during.pin != initial.pin);
+    CHECK(during.fingerprint != initial.fingerprint);
+
+    // Valid attempt with newly rotated PIN during lockout MUST fail with LockedOut.
+    CHECK(!run_protocol_pairing(crypto, rx, 20000, 1798573270, "b1b2c3d4e5f60718", "Owner",
+                                during.pin, during.fingerprint, secret, st, &retry_s));
+    CHECK(st == StatusCode::LockedOut);
+    CHECK(retry_s >= 20 && retry_s <= 21);
+
+    // Closing and reopening modal during lockout MUST NOT bypass the 30s lockout.
+    rx.close_pairing(crypto);
+    const auto reopened = rx.open_pairing(crypto, 25000, "192.168.1.42", kDefaultPort);
+    CHECK(reopened.locked_out);
+    CHECK(!run_protocol_pairing(crypto, rx, 25000, 1798573275, "b1b2c3d4e5f60718", "Owner",
+                                reopened.pin, reopened.fingerprint, secret, st, &retry_s));
+    CHECK(st == StatusCode::LockedOut);
+
+    // After 30s lockout expires (t = 10500 + 30000 = 40500): old PIN fails, rotated PIN succeeds!
+    const auto after = rx.pairing_info(40500, "192.168.1.42", kDefaultPort);
+    CHECK(!after.locked_out);
+    CHECK(after.active);
+    CHECK(!run_protocol_pairing(crypto, rx, 40500, 1798573290, "b1b2c3d4e5f60718", "Owner",
+                                initial.pin, "", secret, st));
+    CHECK(st == StatusCode::AuthFailed);
+    CHECK(run_protocol_pairing(crypto, rx, 40600, 1798573291, "b1b2c3d4e5f60718", "Owner",
+                               after.pin, after.fingerprint, secret, st));
+    CHECK(st == StatusCode::Ok);
+    CHECK(is_valid_key_hex(secret));
+}
+
+// 4. Replay & timestamp protection (seq, 64-nonce ring, +/-300s clock, unsynced TV fallback).
+static void test_replay_and_timestamp_protection() {
+    const CryptoOps crypto = openssl_crypto_ops();
+    CompanionReceiverState rx;
+    rx.configure("1122334455667788", "TV", caps::kCast);
+    const auto info = rx.open_pairing(crypto, 1000, "192.168.1.42", kDefaultPort);
+    std::string secret;
+    StatusCode pair_st = StatusCode::Ok;
+    CHECK(run_protocol_pairing(crypto, rx, 1000, 1798573260, "a1b2c3d4e5f60718", "Phone",
+                               info.pin, info.fingerprint, secret, pair_st));
+
+    const int64_t now_s = 1798573260;
+    auto make_signed = [&](MessageType type, uint64_t seq, int64_t ts, const std::string &nonce) {
+        AuthEnvelope env;
+        env.version = kProtocolVersion;
+        env.type = type;
+        env.device_id = "a1b2c3d4e5f60718";
+        env.ts = ts;
+        env.seq = seq;
+        env.nonce = nonce;
+        if (type == MessageType::CastLaunch || type == MessageType::CastPrepare) {
+            env.target_source = PlaySource::Cloud;
+            env.target_id = "9NBLGGH4QGHW";
+        }
+        CHECK(sign_envelope(crypto, secret, env));
+        return env;
+    };
+
+    auto nonce_for = [](uint64_t n) {
+        char buf[33];
+        snprintf(buf, sizeof(buf), "%032llx", static_cast<unsigned long long>(n));
+        return std::string(buf);
+    };
+
+    // seq == 0 rejected.
+    CHECK(rx.verify_command(crypto, now_s, make_signed(MessageType::Status, 0, now_s, nonce_for(0)))
+              .status == StatusCode::ReplayRejected);
+
+    // Tampered HMAC MUST fail with Unauthorized and MUST NOT advance last_seq or nonce ring.
+    {
+        AuthEnvelope bad = make_signed(MessageType::Status, 10, now_s, nonce_for(10));
+        bad.hmac[0] = (bad.hmac[0] == '0') ? '1' : '0';
+        CHECK(rx.verify_command(crypto, now_s, bad).status == StatusCode::Unauthorized);
+    }
+
+    // Clock skew > 300s rejected when TV clock is synced; MUST NOT mutate replay state.
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 10, now_s - 301, nonce_for(10)))
+              .status == StatusCode::ClockSkew);
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 10, now_s + 301, nonce_for(10)))
+              .status == StatusCode::ClockSkew);
+
+    // Exact +/-300s boundary succeeds, and seq 10 / nonce 10 were NOT polluted by earlier failures.
+    auto ok10 = rx.verify_command(crypto, now_s,
+                                  make_signed(MessageType::Status, 10, now_s - 300, nonce_for(10)));
+    CHECK(ok10.status == StatusCode::Ok);
+    CHECK(ok10.store_dirty);
+
+    // seq == last_seq rejected; seq < last_seq rejected.
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 10, now_s, nonce_for(11)))
+              .status == StatusCode::ReplayRejected);
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 9, now_s, nonce_for(12)))
+              .status == StatusCode::ReplayRejected);
+
+    // Duplicate nonce rejected even with strictly higher seq!
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 11, now_s, nonce_for(10)))
+              .status == StatusCode::ReplayRejected);
+
+    // Unsynced TV clock (now < 1700000000): skips wall-clock skew, enforces strict seq + nonce.
+    CHECK(rx.verify_command(crypto, 1000,
+                            make_signed(MessageType::Status, 11, 1798573260, nonce_for(11)))
+              .status == StatusCode::Ok);
+    CHECK(rx.verify_command(crypto, 1000,
+                            make_signed(MessageType::Status, 11, 1798573260, nonce_for(99)))
+              .status == StatusCode::ReplayRejected);
+    CHECK(rx.verify_command(crypto, 1000,
+                            make_signed(MessageType::Status, 12, 1798573260, nonce_for(11)))
+              .status == StatusCode::ReplayRejected);
+
+    // 64-nonce ring capacity: fill 64 distinct nonces (starting at seq 100) and verify all 64
+    // are rejected if reused, while the 65th evicts only the oldest entry.
+    for (uint64_t i = 0; i < kNonceRingSize; ++i) {
+        CHECK(rx.verify_command(crypto, now_s,
+                                make_signed(MessageType::Status, 100 + i, now_s,
+                                            nonce_for(1000 + i)))
+                  .status == StatusCode::Ok);
+    }
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 200, now_s, nonce_for(1000)))
+              .status == StatusCode::ReplayRejected);
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 200, now_s,
+                                        nonce_for(1000 + kNonceRingSize - 1)))
+              .status == StatusCode::ReplayRejected);
+    // Insert one fresh nonce to evict nonce_for(1000).
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 201, now_s, nonce_for(5000)))
+              .status == StatusCode::Ok);
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 202, now_s, nonce_for(1000)))
+              .status == StatusCode::Ok);
+
+    // Reserved v2 command: bad HMAC -> Unauthorized (no oracle), valid HMAC -> Unsupported.
+    {
+        AuthEnvelope v2 = make_signed(MessageType::ControllerBind, 203, now_s, nonce_for(5001));
+        AuthEnvelope v2_bad = v2;
+        v2_bad.hmac[0] = (v2_bad.hmac[0] == 'a') ? 'b' : 'a';
+        CHECK(rx.verify_command(crypto, now_s, v2_bad).status == StatusCode::Unauthorized);
+        CHECK(rx.verify_command(crypto, now_s, v2).status == StatusCode::Unsupported);
+    }
+
+    // Authenticated Unpair removes peer immediately.
+    auto unpair = rx.verify_command(crypto, now_s,
+                                    make_signed(MessageType::Unpair, 204, now_s, nonce_for(5002)));
+    CHECK(unpair.status == StatusCode::Ok);
+    CHECK(unpair.peer_unpaired);
+    CHECK(rx.paired_peers().empty());
+    CHECK(rx.verify_command(crypto, now_s,
+                            make_signed(MessageType::Status, 205, now_s, nonce_for(5003)))
+              .status == StatusCode::Unauthorized);
+}
+
+// 5. Full TV cast admission state machine.
+static void test_admission_state_machine() {
+    CastRequest cloud_req{"a1b2c3d4e5f60718", PlaySource::Cloud, "9NBLGGH4QGHW", false, false};
+    CastRequest console_req{"a1b2c3d4e5f60718", PlaySource::Console, "FD0011223344", false, false};
+
+    // Receiver disabled -> Reject.
+    {
+        TvAdmissionContext ctx;
+        ctx.receiver_enabled = false;
+        ctx.signed_in = true;
+        ctx.target_available = true;
+        auto d = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(d.action == AdmissionAction::Reject);
+        CHECK(d.reply.code == StatusCode::Unauthorized);
+    }
+
+    // Not signed in -> NotSignedIn.
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = false;
+        auto d = evaluate_cast_admission(ctx, cloud_req, false);
+        CHECK(d.action == AdmissionAction::Reject);
+        CHECK(d.reply.code == StatusCode::NotSignedIn);
+    }
+
+    // Busy (boot intro / startup cold load / Screen::Busy / add_account_active_) -> Busy + retry.
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = true;
+        ctx.busy = true;
+        ctx.target_available = true;
+        auto d = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(d.action == AdmissionAction::Reject);
+        CHECK(d.reply.code == StatusCode::Busy);
+        CHECK_EQ(d.reply.retry_after_ms, 2000);
+    }
+
+    // Missing/unplayable cloud GameId -> TitleUnavailable.
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = true;
+        ctx.target_available = false;
+        auto d = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(d.action == AdmissionAction::Reject);
+        CHECK(d.reply.code == StatusCode::TitleUnavailable);
+    }
+
+    // Missing ConsoleId -> ConsoleUnavailable.
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = true;
+        ctx.target_available = false;
+        auto d = evaluate_cast_admission(ctx, console_req, true);
+        CHECK(d.action == AdmissionAction::Reject);
+        CHECK(d.reply.code == StatusCode::ConsoleUnavailable);
+    }
+
+    // Active stream same target: PiP -> ResumeExisting ("resumed"), fullscreen -> "already_playing".
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = true;
+        ctx.active_session = true;
+        ctx.active_pip = true;
+        ctx.active_source = PlaySource::Cloud;
+        ctx.active_target_id = "9NBLGGH4QGHW";
+        auto launch = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(launch.action == AdmissionAction::ResumeExisting);
+        CHECK(launch.reply.code == StatusCode::Ok);
+        CHECK_EQ(launch.reply.detail, std::string("resumed"));
+        CHECK(launch.reply.active_session);
+
+        ctx.active_pip = false;
+        auto full = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(full.action == AdmissionAction::ResumeExisting);
+        CHECK_EQ(full.reply.detail, std::string("already_playing"));
+
+        auto prep = evaluate_cast_admission(ctx, cloud_req, false);
+        CHECK(prep.action == AdmissionAction::Ready);
+        CHECK(prep.reply.code == StatusCode::Ok);
+    }
+
+    // Active stream different target: replace=false -> Busy(active_session=true); replace=true ->
+    // Launch (or TitleUnavailable if replacement target isn't playable on TV!).
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = true;
+        ctx.active_session = true;
+        ctx.active_source = PlaySource::Cloud;
+        ctx.active_target_id = "OTHER_GAME_1";
+        ctx.target_available = true;
+        ctx.has_physical_controller = true;
+
+        auto no_replace = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(no_replace.action == AdmissionAction::Reject);
+        CHECK(no_replace.reply.code == StatusCode::Busy);
+        CHECK(no_replace.reply.active_session);
+
+        CastRequest replace_req = cloud_req;
+        replace_req.replace_active = true;
+        auto do_replace = evaluate_cast_admission(ctx, replace_req, true);
+        CHECK(do_replace.action == AdmissionAction::Launch);
+        CHECK(do_replace.reply.code == StatusCode::Ok);
+        CHECK(!do_replace.reply.awaiting_controller);
+
+        ctx.target_available = false;
+        auto bad_replace = evaluate_cast_admission(ctx, replace_req, true);
+        CHECK(bad_replace.action == AdmissionAction::Reject);
+        CHECK(bad_replace.reply.code == StatusCode::TitleUnavailable);
+    }
+
+    // Idle ready TV without physical controller -> awaiting_controller = true.
+    {
+        TvAdmissionContext ctx;
+        ctx.signed_in = true;
+        ctx.target_available = true;
+        ctx.has_physical_controller = false;
+        auto prep = evaluate_cast_admission(ctx, cloud_req, false);
+        CHECK(prep.action == AdmissionAction::Ready);
+        CHECK(prep.reply.code == StatusCode::Ok);
+        CHECK(prep.reply.awaiting_controller);
+        auto launch = evaluate_cast_admission(ctx, cloud_req, true);
+        CHECK(launch.action == AdmissionAction::Launch);
+        CHECK(launch.reply.awaiting_controller);
+    }
+}
+
+// 6. openxcloud-cast://v1 URI & discovery sanitization/dedup/15s TTL.
+static void test_uri_and_discovery() {
+    PairingUri in{"192.168.1.42", 47961, "0123456789abcdef", "482917", "deadbeef01234567"};
+    const std::string encoded = encode_pairing_uri(in);
+    CHECK_EQ(encoded,
+             std::string("openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&"
+                         "pin=482917&fp=deadbeef01234567"));
+
+    PairingUri out;
+    CHECK(parse_pairing_uri(encoded, out));
+    CHECK_EQ(out.host, in.host);
+    CHECK_EQ(out.port, in.port);
+    CHECK_EQ(out.tv_id, in.tv_id);
+    CHECK_EQ(out.pin, in.pin);
+    CHECK_EQ(out.fingerprint, in.fingerprint);
+
+    // Optional fp omitted.
+    PairingUri no_fp_in{"10.0.0.5", 12345, "abcdef0123456789", "000123", ""};
+    const std::string no_fp_uri = encode_pairing_uri(no_fp_in);
+    CHECK(parse_pairing_uri(no_fp_uri, out));
+    CHECK(out.fingerprint.empty());
+    CHECK_EQ(out.port, uint16_t{12345});
+
+    // Reject bad scheme, non-IPv4, port 0, port > 65535, bad PIN, bad fp, control chars, oversize.
+    const char *bad_uris[] = {
+        "http://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v2?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=tv.local&p=47961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.01.42&p=47961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.999&p=47961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.42&p=0&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.42&p=65536&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.42&p=047961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=48291",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=48291a",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789ABCDEF&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917&fp=DEADBEEF01234567",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917&fp=short",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917&fp=",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917&extra=1",
+        "openxcloud-cast://v1?h=192.168.1.42&h=10.0.0.1&p=47961&id=0123456789abcdef&pin=482917",
+        "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917\n",
+    };
+    for (const char *u : bad_uris) {
+        CHECK(!parse_pairing_uri(u, out));
+    }
+    std::string oversized = encoded + "&pad=" + std::string(300, 'a');
+    CHECK(!parse_pairing_uri(oversized, out));
+
+    // Discovery deduplication, label sanitization and 15s TTL pruning.
+    DiscoveryTable table;
+    DiscoverReplyMessage r1;
+    r1.tv_id = "1122334455667788";
+    r1.label = "  \x01Living\nRoom\x7fTV 0123456789abcdefghijklmnopqrstuvwxyz  ";
+    r1.tcp_port = 47961;
+    r1.caps = caps::kCast;
+    r1.pairing_open = false;
+
+    CHECK(table.observe(r1, "192.168.1.42", 1000));
+    CHECK_EQ(table.entries().size(), size_t{1});
+    CHECK(table.entries()[0].label.size() <= kMaxLabelBytes);
+    CHECK(!has_control_or_nul(table.entries()[0].label));
+    CHECK_EQ(table.entries()[0].host, std::string("192.168.1.42"));
+
+    // Same tv_id updates in place (deduplication).
+    r1.pairing_open = true;
+    r1.tcp_port = 47999;
+    CHECK(table.observe(r1, "192.168.1.43", 5000));
+    CHECK_EQ(table.entries().size(), size_t{1});
+    CHECK(table.entries()[0].pairing_open);
+    CHECK_EQ(table.entries()[0].tcp_port, uint16_t{47999});
+    CHECK_EQ(table.entries()[0].host, std::string("192.168.1.43"));
+
+    // Second TV seen at t=2000; invalid messages rejected.
+    DiscoverReplyMessage r2 = r1;
+    r2.tv_id = "8877665544332211";
+    r2.label = "Bedroom TV";
+    CHECK(table.observe(r2, "192.168.1.50", 2000));
+    CHECK_EQ(table.entries().size(), size_t{2});
+
+    DiscoverReplyMessage bad_r = r2;
+    bad_r.tcp_port = 0;
+    CHECK(!table.observe(bad_r, "192.168.1.50", 2000));
+    CHECK(!table.observe(r2, "not-an-ip", 2000));
+
+    // At t=16999 (14999ms after r2), both still alive; at t=17000 (15000ms after r2), r2 pruned!
+    table.prune(16999);
+    CHECK_EQ(table.entries().size(), size_t{2});
+    table.prune(17000);
+    CHECK_EQ(table.entries().size(), size_t{1});
+    CHECK_EQ(table.entries()[0].tv_id, std::string("1122334455667788"));
+    table.prune(20000);
+    CHECK(table.entries().empty());
+
+    // Multi-byte UTF-8 clamping never splits a UTF-8 codepoint at byte 32.
+    {
+        std::string utf8_label;
+        for (int i = 0; i < 15; ++i) utf8_label += "\xc3\xa9";  // 15 * 2 = 30 bytes
+        utf8_label += "\xe2\x82\xac";                            // +3 bytes = 33 bytes -> must drop whole 3-byte char!
+        const std::string clamped = sanitize_label(utf8_label, "TV");
+        CHECK_EQ(clamped.size(), size_t{30});
+    }
+
+    // Discovery table cap (kMaxDiscoveredTvs = 16): 17th evicts oldest last_seen_ms.
+    for (size_t i = 0; i < kMaxDiscoveredTvs + 1; ++i) {
+        DiscoverReplyMessage r;
+        char id_buf[17];
+        snprintf(id_buf, sizeof(id_buf), "bb000000000000%02zu", i);
+        r.tv_id = id_buf;
+        r.label = "TV";
+        r.tcp_port = 47961;
+        r.caps = caps::kCast;
+        CHECK(table.observe(r, "192.168.1.42", 1000 + static_cast<int64_t>(i)));
+    }
+    CHECK_EQ(table.entries().size(), kMaxDiscoveredTvs);
+    bool has_evicted = false;
+    for (const auto &e : table.entries()) {
+        if (e.tv_id == "bb00000000000000") has_evicted = true;
+    }
+    CHECK(!has_evicted);
+}
+
+// 7. Storage limits/symlinks/corruption, OpenSSL X25519 low-order rejection, wire & redaction.
+static void test_store_crypto_wire_and_redaction() {
+    // OpenSSL RFC 7748 X25519 vector + low-order all-zero rejection.
+    {
+        std::array<uint8_t, kKeyBytes> alice_priv{};
+        std::array<uint8_t, kKeyBytes> bob_pub{};
+        std::array<uint8_t, kKeyBytes> expected{};
+        CHECK(hex_to_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+                           alice_priv.data(), alice_priv.size()));
+        CHECK(hex_to_bytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+                           bob_pub.data(), bob_pub.size()));
+        CHECK(hex_to_bytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+                           expected.data(), expected.size()));
+        std::array<uint8_t, kKeyBytes> shared{};
+        CHECK(openssl_x25519_derive(alice_priv, bob_pub, shared));
+        CHECK(openssl_constant_time_eq(shared.data(), expected.data(), expected.size()));
+
+        // Canonical Curve25519 low-order points MUST be rejected!
+        const char *low_order_hex[] = {
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        };
+        for (const char *bad_hex : low_order_hex) {
+            std::array<uint8_t, kKeyBytes> bad_pub{};
+            CHECK(hex_to_bytes(bad_hex, bad_pub.data(), bad_pub.size()));
+            std::array<uint8_t, kKeyBytes> out{};
+            CHECK(!openssl_x25519_derive(alice_priv, bad_pub, out));
+        }
+    }
+
+    // CompanionStore via real FileStorage: round-trip, 0600 perms, >32 KiB cap, O_NOFOLLOW symlink,
+    // malformed JSON, and wipe.
+    {
+        const std::string dir = make_temp_dir("store");
+        CHECK(!dir.empty());
+        storage::FileStorage fs(dir);
+        CompanionStore store(fs);
+
+        CompanionStoreData data;
+        data.local_id = "1122334455667788";
+        data.peers.push_back(
+            {"a1b2c3d4e5f60718", "My Phone", std::string(64, 'c'), 7, 1798573200});
+        data.tvs.push_back({"8877665544332211", "Living Room TV", "192.168.1.42", 47961,
+                            caps::kCast, std::string(64, 'd'), 3, 1798573201});
+        CHECK(store.save(data));
+
+        const std::string path = dir + "/" + kCompanionStoreKey;
+        struct stat st {};
+        CHECK_EQ(::stat(path.c_str(), &st), 0);
+        CHECK_EQ(static_cast<int>(st.st_mode & 0777), 0600);
+
+        bool valid = false;
+        CompanionStoreData loaded = store.load(&valid);
+        CHECK(valid);
+        CHECK_EQ(loaded.local_id, data.local_id);
+        CHECK_EQ(loaded.peers.size(), size_t{1});
+        CHECK_EQ(loaded.peers[0].last_seq, uint64_t{7});
+        CHECK_EQ(loaded.tvs.size(), size_t{1});
+        CHECK_EQ(loaded.tvs[0].next_seq, uint64_t{3});
+
+        // Oversized (> 32 KiB) file rejected cleanly.
+        {
+            std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+            ofs << "{\"version\":1,\"pad\":\"" << std::string(kMaxStoreBytes + 256, 'x') << "\"}";
+        }
+        valid = true;
+        auto big = store.load(&valid);
+        CHECK(!valid);
+        CHECK(big.peers.empty());
+        valid = true;
+        auto big_direct = CompanionStore::load_from_file(path, &valid);
+        CHECK(!valid);
+        CHECK(big_direct.peers.empty());
+
+        // Malformed JSON rejected cleanly without crashing.
+        {
+            std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+            ofs << "{not-json";
+        }
+        valid = true;
+        (void)store.load(&valid);
+        CHECK(!valid);
+
+        // Symlink MUST be rejected via O_NOFOLLOW (both through FileStorage and load_from_file).
+        const std::string target_path = dir + "/real.json";
+        {
+            std::ofstream ofs(target_path, std::ios::binary | std::ios::trunc);
+            ofs << serialize_companion_store_text(data);
+        }
+        ::unlink(path.c_str());
+        CHECK_EQ(::symlink(target_path.c_str(), path.c_str()), 0);
+        valid = true;
+        auto sym_via_fs = store.load(&valid);
+        CHECK(!valid);
+        CHECK(sym_via_fs.peers.empty());
+        valid = true;
+        auto sym_direct = CompanionStore::load_from_file(path, &valid);
+        CHECK(!valid);
+        CHECK(sym_direct.peers.empty());
+
+        CHECK(store.wipe());
+        CHECK(::lstat(path.c_str(), &st) != 0);
+        remove_tree_simple(dir, {"real.json", kCompanionStoreKey});
+    }
+
+    // Wire framing & bounds.
+    {
+        std::string buf = "hello\nworld\r\n";
+        std::string line;
+        CHECK(take_ndjson_line(buf, kMaxTcpFrameBytes, line) == LineStatus::Line);
+        CHECK_EQ(line, std::string("hello"));
+        CHECK(take_ndjson_line(buf, kMaxTcpFrameBytes, line) == LineStatus::Line);
+        CHECK_EQ(line, std::string("world"));
+        CHECK(buf.empty());
+
+        std::string with_nul("{\"v\":1}", 7);
+        with_nul.push_back('\0');
+        with_nul += "\n";
+        CHECK(take_ndjson_line(with_nul, kMaxTcpFrameBytes, line) == LineStatus::InvalidChars);
+
+        std::string huge(kMaxTcpFrameBytes + 10, 'x');
+        CHECK(take_ndjson_line(huge, kMaxTcpFrameBytes, line) == LineStatus::TooLarge);
+
+        DecodedMessage msg;
+        CHECK(!decode_udp_message(std::string(kMaxUdpDatagramBytes + 1, 'a'), msg));
+        CHECK(!decode_tcp_message("{\"v\":2,\"type\":\"discover\"}", msg));
+    }
+
+    // LAN enumeration fallback & broadcast targets.
+    {
+        const auto ioctl_ifaces = enumerate_lan_ipv4_via_ioctl();
+        for (const auto &iface : ioctl_ifaces) {
+            CHECK(is_valid_ipv4(iface.ipv4));
+            CHECK(iface.ipv4.rfind("127.", 0) != 0);
+        }
+        const auto targets = discovery_broadcast_targets();
+        CHECK(!targets.empty());
+        CHECK_EQ(targets[0], std::string("255.255.255.255"));
+    }
+
+    // Diagnostics redaction for companion secrets & openxcloud-cast:// query strings.
+    {
+        using application::redact_secrets;
+        CHECK_EQ(redact_secrets("pin=482917"), std::string("pin=[redacted]"));
+        CHECK_EQ(redact_secrets("{\"pairing_pin\":\"482917\"}"),
+                 std::string("{\"pairing_pin\":\"[redacted]\"}"));
+        CHECK_EQ(redact_secrets("hmac=0123456789abcdef"), std::string("hmac=[redacted]"));
+        CHECK_EQ(redact_secrets("signature=deadbeef"), std::string("signature=[redacted]"));
+        CHECK_EQ(redact_secrets("nonce=9f8e7d6c5b4a39281716151413121110"),
+                 std::string("nonce=[redacted]"));
+        CHECK_EQ(redact_secrets("{\"shared_secret\":\"aaaaaaaaaaaaaaaa\"}"),
+                 std::string("{\"shared_secret\":\"[redacted]\"}"));
+        CHECK_EQ(redact_secrets("companion_key=secret123"), std::string("companion_key=[redacted]"));
+        CHECK_EQ(redact_secrets("pk_p=abcdef012345"), std::string("pk_p=[redacted]"));
+        CHECK_EQ(redact_secrets("pk_t=fedcba543210"), std::string("pk_t=[redacted]"));
+        CHECK_EQ(redact_secrets("pair openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917&fp=deadbeef01234567 now"),
+                 std::string("pair openxcloud-cast://v1?[redacted] now"));
+        const std::string redacted_ip = redact_secrets("cast target 192.168.1.42:47961");
+        CHECK(redacted_ip.find("192.168.1.42") == std::string::npos);
+        CHECK(redacted_ip.find("[redacted-ip]") != std::string::npos);
+    }
+}
+
+int main() {
+    test_canonical_signing_and_tamper();
+    test_pairing_pin_lifecycle();
+    test_bruteforce_lockout_and_rotation();
+    test_replay_and_timestamp_protection();
+    test_admission_state_machine();
+    test_uri_and_discovery();
+    test_store_crypto_wire_and_redaction();
+    if (g_fail) {
+        fprintf(stderr, "companion-protocol: %d/%d checks failed\n", g_fail, g_checks);
+        return 1;
+    }
+    printf("companion-protocol: %d checks passed\n", g_checks);
+    return 0;
+}

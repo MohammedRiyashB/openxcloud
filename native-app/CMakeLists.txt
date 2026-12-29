@@ -76,6 +76,7 @@ if (XC_TARGET_TIZEN)
     string(APPEND CMAKE_CXX_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
     string(APPEND CMAKE_EXE_LINKER_FLAGS " -lidbfs.js")
     add_library(CURL::libcurl INTERFACE IMPORTED)
+    add_library(OpenSSL::Crypto INTERFACE IMPORTED)
     add_library(LibDataChannel::LibDataChannel STATIC IMPORTED)
     set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
         IMPORTED_LOCATION "${TP}/install-tizen/lib/libdatachannel.a"
@@ -136,6 +137,7 @@ endif ()
 add_library(xc_core STATIC
     core/application/background_policy.cpp
     core/application/catalog_use_case.cpp
+    core/application/companion_protocol.cpp
     core/application/diagnostics_redaction.cpp
     core/application/startup_cache.cpp
     core/application/ui_automation.cpp
@@ -190,13 +192,21 @@ add_library(xc_shared STATIC
     adapters/diagnostics/local/diagnostics_local.cpp
     adapters/diagnostics/local/diagnostics_protocol.cpp
     adapters/diagnostics/local/diagnostics_ring.cpp
+    adapters/companion/companion_crypto.cpp
+    adapters/companion/companion_lan_addrs.cpp
+    adapters/companion/companion_wire.cpp
+    adapters/companion/companion_store.cpp
+    adapters/companion/posix_companion_service.cpp
     adapters/input/controller/controller_input_router.cpp
     adapters/input/virtual/virtual_input.cpp)
 target_include_directories(xc_shared PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${TP}/libdatachannel/deps/json/include)
 target_link_libraries(xc_shared PUBLIC
-    xc_core ${XC_CURL_LIB} LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
+    xc_core ${XC_CURL_LIB} OpenSSL::Crypto LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
+if (XC_TARGET_ANDROID)
+    target_link_libraries(xc_shared PUBLIC dl)
+endif ()
 target_compile_options(xc_shared PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
 if (NOT XC_TARGET_WEBOS AND NOT XC_TARGET_TIZEN AND NOT XC_TARGET_ANDROID)

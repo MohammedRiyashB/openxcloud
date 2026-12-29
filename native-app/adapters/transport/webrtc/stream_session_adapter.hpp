@@ -33,6 +33,9 @@ public:
     int remaining_playtime_seconds() const;
     // Cancels and joins the tracked session-DELETE worker before process/static teardown.
     void shutdown_teardown();
+    // Blocks only on the calling worker until queued/in-flight session DELETEs finish; never
+    // call on the UI thread.
+    void quiesce_teardown() { teardown_.quiesce(); }
 
     // SessionPort
     Result<Session> start_cloud(const GameId &game_id) override;

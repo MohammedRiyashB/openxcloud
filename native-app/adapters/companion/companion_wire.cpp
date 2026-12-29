@@ -1,0 +1,453 @@
+#include "adapters/companion/companion_wire.hpp"
+
+#include <limits>
+#include <nlohmann/json.hpp>
+
+#include "core/application/companion_protocol.hpp"
+
+namespace xs::companion {
+namespace {
+
+using nlohmann::json;
+
+bool read_u16(const json &j, const char *key, uint16_t &out) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return false;
+    const int64_t v = it->get<int64_t>();
+    if (v < 0 || v > 65535) return false;
+    out = static_cast<uint16_t>(v);
+    return true;
+}
+
+bool read_u32(const json &j, const char *key, uint32_t &out) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return false;
+    if (it->is_number_unsigned()) {
+        const uint64_t v = it->get<uint64_t>();
+        if (v > std::numeric_limits<uint32_t>::max()) return false;
+        out = static_cast<uint32_t>(v);
+        return true;
+    }
+    const int64_t v = it->get<int64_t>();
+    if (v < 0 || v > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+
+bool read_u64(const json &j, const char *key, uint64_t &out) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return false;
+    if (it->is_number_unsigned()) {
+        out = it->get<uint64_t>();
+        return true;
+    }
+    const int64_t v = it->get<int64_t>();
+    if (v < 0) return false;
+    out = static_cast<uint64_t>(v);
+    return true;
+}
+
+bool read_i64(const json &j, const char *key, int64_t &out) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return false;
+    if (it->is_number_unsigned()) {
+        const uint64_t v = it->get<uint64_t>();
+        if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return false;
+        out = static_cast<int64_t>(v);
+        return true;
+    }
+    out = it->get<int64_t>();
+    return true;
+}
+
+bool read_int_opt(const json &j, const char *key, int &out, int fallback) {
+    auto it = j.find(key);
+    if (it == j.end()) {
+        out = fallback;
+        return true;
+    }
+    if (!it->is_number_integer()) return false;
+    const int64_t v = it->get<int64_t>();
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+bool read_bool(const json &j, const char *key, bool &out) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_boolean()) return false;
+    out = it->get<bool>();
+    return true;
+}
+
+bool read_bool_opt(const json &j, const char *key, bool &out, bool fallback) {
+    auto it = j.find(key);
+    if (it == j.end()) {
+        out = fallback;
+        return true;
+    }
+    if (!it->is_boolean()) return false;
+    out = it->get<bool>();
+    return true;
+}
+
+bool read_string(const json &j, const char *key, std::string &out, size_t max_len) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_string()) return false;
+    std::string val = it->get<std::string>();
+    if (val.size() > max_len || has_control_or_nul(val)) return false;
+    out = std::move(val);
+    return true;
+}
+
+bool read_string_opt(const json &j, const char *key, std::string &out, size_t max_len) {
+    auto it = j.find(key);
+    if (it == j.end()) {
+        out.clear();
+        return true;
+    }
+    if (!it->is_string()) return false;
+    std::string val = it->get<std::string>();
+    if (val.size() > max_len || has_control_or_nul(val)) return false;
+    out = std::move(val);
+    return true;
+}
+
+bool parse_play_source(std::string_view s, PlaySource &out) {
+    if (s == "cloud") {
+        out = PlaySource::Cloud;
+        return true;
+    }
+    if (s == "console") {
+        out = PlaySource::Console;
+        return true;
+    }
+    return false;
+}
+
+std::string dump_bounded(const json &j, size_t max_bytes) {
+    std::string s = j.dump();
+    if (s.size() > max_bytes || has_control_or_nul(s)) return {};
+    return s;
+}
+
+bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, DecodedMessage &out) {
+    out = {};
+    if (raw.empty() || raw.size() > max_bytes || has_control_or_nul(raw)) return false;
+    json j = json::parse(raw.begin(), raw.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+
+    uint16_t version = 0;
+    if (!read_u16(j, "v", version) || version != kProtocolVersion) return false;
+    std::string type_str;
+    if (!read_string(j, "type", type_str, 32)) return false;
+    const MessageType type = parse_message_type(type_str);
+    if (type == MessageType::Unknown) return false;
+
+    out.type = type;
+
+    if (udp) {
+        if (type == MessageType::Discover) {
+            out.discover.version = version;
+            return true;
+        }
+        if (type == MessageType::DiscoverReply) {
+            auto &m = out.discover_reply;
+            m.version = version;
+            if (!read_string(j, "tv_id", m.tv_id, kIdHexLen) || !is_valid_id(m.tv_id)) return false;
+            std::string raw_label;
+            if (!read_string(j, "label", raw_label, 128)) return false;
+            m.label = sanitize_label(raw_label, "OpenXCloud TV");
+            if (!read_u16(j, "tcp_port", m.tcp_port) || m.tcp_port == 0) return false;
+            if (!read_u32(j, "caps", m.caps)) return false;
+            if (!read_bool(j, "pairing_open", m.pairing_open)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    // TCP messages
+    switch (type) {
+        case MessageType::PairRequest: {
+            auto &m = out.pair_request;
+            m.version = version;
+            if (!read_string(j, "device_id", m.device_id, kIdHexLen) || !is_valid_id(m.device_id))
+                return false;
+            std::string raw_label;
+            if (!read_string(j, "device_label", raw_label, 128)) return false;
+            m.device_label = sanitize_label(raw_label, "Companion");
+            if (!read_string(j, "pk_p", m.pk_p, kKeyHexLen) || !is_valid_key_hex(m.pk_p))
+                return false;
+            if (!read_string(j, "nonce_p", m.nonce_p, kNonceHexLen) || !is_valid_nonce(m.nonce_p))
+                return false;
+            return true;
+        }
+        case MessageType::PairChallenge: {
+            auto &m = out.pair_challenge;
+            m.version = version;
+            if (!read_string(j, "tv_id", m.tv_id, kIdHexLen) || !is_valid_id(m.tv_id)) return false;
+            std::string raw_label;
+            if (!read_string(j, "label", raw_label, 128)) return false;
+            m.label = sanitize_label(raw_label, "OpenXCloud TV");
+            if (!read_string(j, "pk_t", m.pk_t, kKeyHexLen) || !is_valid_key_hex(m.pk_t))
+                return false;
+            if (!read_string(j, "nonce_t", m.nonce_t, kNonceHexLen) || !is_valid_nonce(m.nonce_t))
+                return false;
+            return true;
+        }
+        case MessageType::PairConfirm: {
+            auto &m = out.pair_confirm;
+            m.version = version;
+            if (!read_string(j, "device_id", m.device_id, kIdHexLen) || !is_valid_id(m.device_id))
+                return false;
+            if (!read_string(j, "nonce_p", m.nonce_p, kNonceHexLen) || !is_valid_nonce(m.nonce_p))
+                return false;
+            if (!read_string(j, "phone_proof", m.phone_proof, kKeyHexLen) ||
+                !is_valid_key_hex(m.phone_proof))
+                return false;
+            return true;
+        }
+        case MessageType::PairComplete: {
+            auto &m = out.pair_complete;
+            m.version = version;
+            if (!read_string(j, "tv_id", m.tv_id, kIdHexLen) || !is_valid_id(m.tv_id)) return false;
+            if (!read_u32(j, "caps", m.caps)) return false;
+            if (!read_string(j, "tv_proof", m.tv_proof, kKeyHexLen) ||
+                !is_valid_key_hex(m.tv_proof))
+                return false;
+            return true;
+        }
+        case MessageType::Status:
+        case MessageType::CastPrepare:
+        case MessageType::CastLaunch:
+        case MessageType::CastStop:
+        case MessageType::Unpair:
+        case MessageType::ControllerBind:
+        case MessageType::ControllerInput:
+        case MessageType::CouchJoin:
+        case MessageType::CouchState: {
+            auto &env = out.auth_envelope;
+            env.version = version;
+            env.type = type;
+            if (!read_string(j, "device_id", env.device_id, kIdHexLen) ||
+                !is_valid_id(env.device_id))
+                return false;
+            if (!read_i64(j, "ts", env.ts)) return false;
+            if (!read_u64(j, "seq", env.seq)) return false;
+            if (!read_string(j, "nonce", env.nonce, kNonceHexLen) || !is_valid_nonce(env.nonce))
+                return false;
+            if (!read_string(j, "hmac", env.hmac, kKeyHexLen) || !is_valid_key_hex(env.hmac))
+                return false;
+            if (type == MessageType::CastPrepare || type == MessageType::CastLaunch) {
+                auto pit = j.find("payload");
+                if (pit == j.end() || !pit->is_object()) return false;
+                std::string kind;
+                if (!read_string(*pit, "target_kind", kind, 16) ||
+                    !parse_play_source(kind, env.target_source))
+                    return false;
+                if (!read_string(*pit, "target_id", env.target_id, kMaxTargetIdBytes) ||
+                    !is_valid_target_id(env.target_id))
+                    return false;
+                if (!read_bool_opt(*pit, "replace_active", env.replace_active, false)) return false;
+                if (!read_bool_opt(*pit, "handoff", env.handoff, false)) return false;
+            }
+            return true;
+        }
+        case MessageType::CastReply: {
+            auto &r = out.cast_reply;
+            std::string code_str;
+            if (!read_string(j, "code", code_str, 32)) return false;
+            r.code = parse_status_code(code_str);
+            if (!read_string_opt(j, "detail", r.detail, 64)) return false;
+            if (!read_bool_opt(j, "active_session", r.active_session, false)) return false;
+            if (!read_bool_opt(j, "awaiting_controller", r.awaiting_controller, false)) return false;
+            if (!read_int_opt(j, "retry_after_ms", r.retry_after_ms, 0)) return false;
+            return true;
+        }
+        case MessageType::StatusReply: {
+            auto &st = out.status_reply;
+            if (!read_string(j, "tv_id", st.tv_id, kIdHexLen) || !is_valid_id(st.tv_id))
+                return false;
+            std::string raw_label;
+            if (!read_string(j, "label", raw_label, 128)) return false;
+            st.label = sanitize_label(raw_label, "OpenXCloud TV");
+            if (!read_u32(j, "caps", st.caps)) return false;
+            if (!read_bool(j, "signed_in", st.signed_in)) return false;
+            if (!read_bool(j, "busy", st.busy)) return false;
+            if (!read_bool(j, "active_session", st.active_session)) return false;
+            std::string src;
+            if (!read_string_opt(j, "active_source", src, 16)) return false;
+            if (!src.empty() && !parse_play_source(src, st.active_source)) return false;
+            if (!read_string_opt(j, "active_target_id", st.active_target_id, kMaxTargetIdBytes))
+                return false;
+            if (!read_bool_opt(j, "active_pip", st.active_pip, false)) return false;
+            return true;
+        }
+        case MessageType::Error: {
+            auto &e = out.error_reply;
+            std::string code_str;
+            if (!read_string(j, "code", code_str, 32)) return false;
+            e.code = parse_status_code(code_str);
+            if (!read_string_opt(j, "detail", e.detail, 64)) return false;
+            if (!read_int_opt(j, "retry_after_s", e.retry_after_s, 0)) return false;
+            return true;
+        }
+        case MessageType::Discover:
+        case MessageType::DiscoverReply:
+        case MessageType::Unknown:
+            return false;
+    }
+    return false;
+}
+
+}  // namespace
+
+LineStatus take_ndjson_line(std::string &buffer, size_t max_bytes, std::string &line_out) {
+    line_out.clear();
+    for (size_t i = 0; i < buffer.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(buffer[i]);
+        if (c == '\n') {
+            size_t len = i;
+            if (len > 0 && buffer[len - 1] == '\r') --len;
+            if (len > max_bytes) return LineStatus::TooLarge;
+            for (size_t k = 0; k < len; ++k) {
+                const unsigned char ch = static_cast<unsigned char>(buffer[k]);
+                if (ch < 0x20 || ch == 0x7F) return LineStatus::InvalidChars;
+            }
+            line_out = buffer.substr(0, len);
+            buffer.erase(0, i + 1);
+            return LineStatus::Line;
+        }
+        if (c == '\0' || (c < 0x20 && c != '\r') || c == 0x7F) {
+            return LineStatus::InvalidChars;
+        }
+        if (i >= max_bytes + 1) return LineStatus::TooLarge;
+    }
+    if (buffer.size() > max_bytes + 1) return LineStatus::TooLarge;
+    return LineStatus::NeedMore;
+}
+
+std::string encode_discover() {
+    return dump_bounded(json{{"v", kProtocolVersion}, {"type", "discover"}}, kMaxUdpDatagramBytes);
+}
+
+std::string encode_discover_reply(const DiscoverReplyMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "discover_reply"},
+             {"tv_id", msg.tv_id},
+             {"label", sanitize_label(msg.label, "OpenXCloud TV")},
+             {"tcp_port", msg.tcp_port},
+             {"caps", msg.caps},
+             {"pairing_open", msg.pairing_open}},
+        kMaxUdpDatagramBytes);
+}
+
+std::string encode_pair_request(const PairRequestMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_request"},
+             {"device_id", msg.device_id},
+             {"device_label", sanitize_label(msg.device_label, "Companion")},
+             {"pk_p", msg.pk_p},
+             {"nonce_p", msg.nonce_p}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_challenge(const PairChallengeMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_challenge"},
+             {"tv_id", msg.tv_id},
+             {"label", sanitize_label(msg.label, "OpenXCloud TV")},
+             {"pk_t", msg.pk_t},
+             {"nonce_t", msg.nonce_t}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_confirm(const PairConfirmMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_confirm"},
+             {"device_id", msg.device_id},
+             {"nonce_p", msg.nonce_p},
+             {"phone_proof", msg.phone_proof}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_complete(const PairCompleteMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_complete"},
+             {"tv_id", msg.tv_id},
+             {"caps", msg.caps},
+             {"tv_proof", msg.tv_proof}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_auth_envelope(const AuthEnvelope &env) {
+    json payload = json::object();
+    if (env.type == MessageType::CastPrepare || env.type == MessageType::CastLaunch) {
+        payload = json{{"target_kind", play_source_wire_name(env.target_source)},
+                       {"target_id", env.target_id},
+                       {"replace_active", env.replace_active},
+                       {"handoff", env.handoff}};
+    }
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", message_type_name(env.type)},
+             {"device_id", env.device_id},
+             {"ts", env.ts},
+             {"seq", env.seq},
+             {"nonce", env.nonce},
+             {"payload", std::move(payload)},
+             {"hmac", env.hmac}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_cast_reply(const CastReply &reply) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "cast_reply"},
+             {"code", status_code_name(reply.code)},
+             {"detail", reply.detail},
+             {"active_session", reply.active_session},
+             {"awaiting_controller", reply.awaiting_controller},
+             {"retry_after_ms", reply.retry_after_ms}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_status_reply(const TvStatusSnapshot &status) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "status_reply"},
+             {"tv_id", status.tv_id},
+             {"label", sanitize_label(status.label, "OpenXCloud TV")},
+             {"caps", status.caps},
+             {"signed_in", status.signed_in},
+             {"busy", status.busy},
+             {"active_session", status.active_session},
+             {"active_source", play_source_wire_name(status.active_source)},
+             {"active_target_id", status.active_target_id},
+             {"active_pip", status.active_pip}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_error_reply(const ErrorReply &err) {
+    json j = {{"v", kProtocolVersion},
+              {"type", "error"},
+              {"code", status_code_name(err.code)},
+              {"detail", err.detail}};
+    if (err.retry_after_s > 0) j["retry_after_s"] = err.retry_after_s;
+    return dump_bounded(j, kMaxTcpFrameBytes);
+}
+
+bool decode_udp_message(std::string_view datagram, DecodedMessage &out) {
+    return decode_json_common(datagram, kMaxUdpDatagramBytes, true, out);
+}
+
+bool decode_tcp_message(std::string_view line, DecodedMessage &out) {
+    return decode_json_common(line, kMaxTcpFrameBytes, false, out);
+}
+
+}  // namespace xs::companion

@@ -26,6 +26,8 @@ struct PlatformCapabilities {
     bool supports_remote_exit_menu = true;
     bool supports_fluid_motion = true;      // smooth animations/transitions on capable hardware
     bool supports_rumble = false;           // controller haptic/rumble output backend
+    bool supports_companion_receiver = false;  // TV LAN Cast-to-TV receiver capability
+    bool supports_companion_sender = false;    // portable LAN Cast-to-TV sender capability
     FormFactor form_factor = FormFactor::Tv;
     bool has_touchscreen = false;
 };

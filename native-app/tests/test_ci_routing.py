@@ -125,6 +125,8 @@ class TestCiRouting(unittest.TestCase):
             "native-app/adapters/protocol/xbox/auth.cpp",
             "native-app/app/tv/tv_app.cpp",
             "native-app/licenses/opus.txt",
+            "native-app/patches/libdatachannel-openxcloud-transport.patch",
+            "native-app/patches/libjuice-openxcloud-stun-rtt-buffers.patch",
             "native-app/THIRD_PARTY_NOTICES.md",
             "brand/openxcloud-app-icon-512.png",
         ):
@@ -465,6 +467,28 @@ class TestTizenJsEs2018(unittest.TestCase):
 
         finish_step()
         self.assertGreaterEqual(checked_skip_steps, 2, "expected at least 2 skip steps in ci.yml")
+
+    def test_workflow_cache_keys_include_common_patches(self):
+        repo_root = NATIVE_APP.parent
+        for wf_name, expected_keys in (
+            ("ci.yml", ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")),
+            ("release.yml", ("webos-deps-", "tizen-deps-", "android-deps-")),
+        ):
+            lines = (repo_root / ".github" / "workflows" / wf_name).read_text(encoding="utf-8").splitlines()
+            seen = set()
+            for line in lines:
+                stripped = line.strip()
+                if not stripped.startswith("key:"):
+                    continue
+                for prefix in expected_keys:
+                    if prefix in stripped:
+                        seen.add(prefix)
+                        self.assertIn(
+                            "'native-app/patches/*'",
+                            stripped,
+                            f"{wf_name} cache key {stripped!r} must hash native-app/patches/*",
+                        )
+            self.assertEqual(seen, set(expected_keys), f"missing expected cache keys in {wf_name}")
 
 
 if __name__ == "__main__":

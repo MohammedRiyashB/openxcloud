@@ -1,0 +1,195 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2c2b0e8..4580a56 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -129,0 +130,5 @@ endif()
++if(ANDROID)
++	target_link_libraries(juice PRIVATE dl)
++	target_link_libraries(juice-static PRIVATE dl)
++endif()
++
+diff --git a/include/juice/juice.h b/include/juice/juice.h
+index e43db6c..3a952fb 100644
+--- a/include/juice/juice.h
++++ b/include/juice/juice.h
+@@ -136,0 +137 @@ JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local,
++JUICE_EXPORT int juice_get_rtt_ms(juice_agent_t *agent);
+diff --git a/src/agent.c b/src/agent.c
+index c5636df..67118bc 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -136,0 +137 @@ juice_agent_t *agent_create(const juice_config_t *config) {
++	agent->rtt_ms = -1;
+@@ -785,0 +787,7 @@ int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *loc
++int agent_get_rtt_ms(juice_agent_t *agent) {
++	conn_lock(agent);
++	int rtt_ms = agent->rtt_ms;
++	conn_unlock(agent);
++	return rtt_ms;
++}
++
+@@ -960,0 +969 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++					entry->sent_timestamp = 0;
+@@ -962,0 +972 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++				timestamp_t send_ts = 0;
+@@ -968,0 +979 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++					send_ts = current_timestamp();
+@@ -973,0 +985,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++					if (entry->type == AGENT_STUN_ENTRY_TYPE_CHECK &&
++					    *agent->remote.ice_ufrag != '\0' && *agent->remote.ice_pwd != '\0') {
++						if (entry->sent_timestamp == 0)
++							entry->sent_timestamp = send_ts;
++						else
++							entry->sent_timestamp = -1; // Retransmitted; skip ambiguous RTT
++					}
+@@ -1030,0 +1049 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++			entry->sent_timestamp = 0;
+@@ -1060 +1079,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+-				ret = agent_send_stun_binding(agent, entry, STUN_CLASS_REQUEST, 0, NULL, NULL);
++				{
++					timestamp_t send_ts = current_timestamp();
++					ret = agent_send_stun_binding(agent, entry, STUN_CLASS_REQUEST, 0, NULL, NULL);
++					if (ret >= 0 && entry->type == AGENT_STUN_ENTRY_TYPE_CHECK &&
++					    *agent->remote.ice_ufrag != '\0' && *agent->remote.ice_pwd != '\0')
++						entry->sent_timestamp = send_ts;
++				}
+@@ -1147,0 +1173 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++			agent->rtt_ms = selected_pair->rtt_ms;
+@@ -1264,0 +1291,2 @@ void agent_change_state(juice_agent_t *agent, juice_state_t state) {
++		if (state == JUICE_STATE_FAILED)
++			agent->rtt_ms = -1;
+@@ -1598,0 +1627,13 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
++			// Record ICE STUN RTT from matched connectivity or consent check
++			timestamp_t now = current_timestamp();
++			if (entry->sent_timestamp > 0 && now >= entry->sent_timestamp) {
++				timediff_t diff = now - entry->sent_timestamp;
++				if (diff > 60000)
++					diff = 60000;
++				pair->rtt_ms = (int)diff;
++				if (!agent->selected_pair || agent->selected_pair == pair)
++					agent->rtt_ms = pair->rtt_ms;
++				JLOG_VERBOSE("ICE STUN RTT sample: %d ms", pair->rtt_ms);
++			}
++			entry->sent_timestamp = 0;
++
+@@ -1600 +1641 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+-			pair->consent_expiry = current_timestamp() + CONSENT_TIMEOUT;
++			pair->consent_expiry = now + CONSENT_TIMEOUT;
+@@ -2597,0 +2639,4 @@ void agent_arm_transmission(juice_agent_t *agent, agent_stun_entry_t *entry, tim
++		if (entry->transaction_id_expired)
++			entry->sent_timestamp = 0;
++		else if (entry->sent_timestamp > 0)
++			entry->sent_timestamp = -1; // Retransmitting same transaction_id; skip ambiguous RTT
+diff --git a/src/agent.h b/src/agent.h
+index 0a4fa11..fa98bf2 100644
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -117,0 +118 @@ typedef struct agent_stun_entry {
++	timestamp_t sent_timestamp;
+@@ -151,0 +153 @@ struct juice_agent {
++	int rtt_ms;
+@@ -181,0 +184 @@ int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *loc
++int agent_get_rtt_ms(juice_agent_t *agent);
+diff --git a/src/ice.c b/src/ice.c
+index 66729ab..48766da 100644
+--- a/src/ice.c
++++ b/src/ice.c
+@@ -389,0 +390 @@ int ice_create_candidate_pair(ice_candidate_t *local, ice_candidate_t *remote, b
++	pair->rtt_ms = -1;
+diff --git a/src/ice.h b/src/ice.h
+index 7600d66..c71c018 100644
+--- a/src/ice.h
++++ b/src/ice.h
+@@ -82,0 +83 @@ typedef struct ice_candidate_pair {
++	int rtt_ms;
+diff --git a/src/juice.c b/src/juice.c
+index 074823c..2cd642d 100644
+--- a/src/juice.c
++++ b/src/juice.c
+@@ -142,0 +143,7 @@ JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local,
++JUICE_EXPORT int juice_get_rtt_ms(juice_agent_t *agent) {
++	if (!agent)
++		return -1;
++
++	return agent_get_rtt_ms(agent);
++}
++
+diff --git a/src/socket.h b/src/socket.h
+index 93899f5..11f03a3 100644
+--- a/src/socket.h
++++ b/src/socket.h
+@@ -85,0 +86,2 @@ typedef ULONG nfds_t;
++#include <dlfcn.h>
++#include <ifaddrs.h>
+diff --git a/src/udp.c b/src/udp.c
+index 06dbabc..4401d94 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -81,4 +81,4 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
+-	// Set buffer size up to 1 MiB for performance
+-	const sockopt_t buffer_size = 1 * 1024 * 1024;
+-	setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char *)&buffer_size, sizeof(buffer_size));
+-	setsockopt(sock, SOL_SOCKET, SO_SNDBUF, (const char *)&buffer_size, sizeof(buffer_size));
++	// Set buffer size up to 2 MiB for performance (fallback to 1 MiB if rejected)
++	const sockopt_t buffer_size = 2 * 1024 * 1024;
++	udp_set_buffer_size(sock, SO_RCVBUF, buffer_size, 1 * 1024 * 1024);
++	udp_set_buffer_size(sock, SO_SNDBUF, buffer_size, 1 * 1024 * 1024);
+@@ -571,0 +572,46 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
++#ifdef __ANDROID__
++	typedef int (*android_getifaddrs_fn)(struct ifaddrs **);
++	typedef void (*android_freeifaddrs_fn)(struct ifaddrs *);
++	android_getifaddrs_fn fn_getifaddrs =
++	    (android_getifaddrs_fn)dlsym(RTLD_DEFAULT, "getifaddrs");
++	android_freeifaddrs_fn fn_freeifaddrs =
++	    (android_freeifaddrs_fn)dlsym(RTLD_DEFAULT, "freeifaddrs");
++	if (fn_getifaddrs && fn_freeifaddrs) {
++		struct ifaddrs *ifas = NULL;
++		if (fn_getifaddrs(&ifas) == 0) {
++			int found = 0;
++			for (struct ifaddrs *ifa = ifas; ifa; ifa = ifa->ifa_next) {
++				unsigned int flags = ifa->ifa_flags;
++				if (!(flags & IFF_UP) || !(flags & IFF_RUNNING) || (flags & IFF_LOOPBACK))
++					continue;
++				if (ifa->ifa_name && strcmp(ifa->ifa_name, "docker0") == 0)
++					continue;
++
++				struct sockaddr *sa = ifa->ifa_addr;
++				socklen_t len;
++				if (sa &&
++				    (sa->sa_family == AF_INET ||
++				     (sa->sa_family == AF_INET6 && bound.addr.ss_family == AF_INET6)) &&
++				    !addr_is_local(sa) && (len = addr_get_len(sa)) > 0) {
++					if (!has_duplicate_addr(sa, records, current - records)) {
++						++ret;
++						++found;
++						if (current != end) {
++							memcpy(&current->addr, sa, len);
++							current->len = len;
++							current->socktype = SOCK_DGRAM;
++							addr_set_port((struct sockaddr *)&current->addr, port);
++							++current;
++						}
++					}
++				}
++			}
++			fn_freeifaddrs(ifas);
++			if (found > 0)
++				return ret;
++		} else {
++			JLOG_WARN("Android getifaddrs failed, errno=%d; falling back to SIOCGIFCONF",
++			          sockerrno);
++		}
++	}
++#endif
+@@ -626,0 +673,5 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
++
++void udp_set_buffer_size(socket_t sock, int optname, sockopt_t preferred, sockopt_t fallback) {
++	if (setsockopt(sock, SOL_SOCKET, optname, (const char *)&preferred, sizeof(preferred)) != 0)
++		setsockopt(sock, SOL_SOCKET, optname, (const char *)&fallback, sizeof(fallback));
++}
+diff --git a/src/udp.h b/src/udp.h
+index cbce334..9cecba8 100644
+--- a/src/udp.h
++++ b/src/udp.h
+@@ -30,0 +31 @@ int udp_set_diffserv(socket_t sock, int ds);
++void udp_set_buffer_size(socket_t sock, int optname, sockopt_t preferred, sockopt_t fallback);

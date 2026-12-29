@@ -79,7 +79,7 @@ public:
     // resuming starts cleanly from the next sequence number.
     void set_paused(bool paused, int64_t now_ms);
     bool paused() const;
-    // SCTP data-channel RTT sample (ms) used by the wait policy; -1 = unknown.
+    // Network RTT sample (ms) used by the wait policy; -1 = unknown.
     void set_rtt_ms(int rtt_ms) { rtt_ms_.store(rtt_ms); }
     RecoveryCounters counters_snapshot() const;
     // Snapshot under lock for the HUD/transport; does not reset the estimator window.

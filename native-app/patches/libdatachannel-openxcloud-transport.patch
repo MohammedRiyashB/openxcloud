@@ -1,0 +1,111 @@
+diff --git a/include/rtc/peerconnection.hpp b/include/rtc/peerconnection.hpp
+index f7a76a1..0b57be4 100644
+--- a/include/rtc/peerconnection.hpp
++++ b/include/rtc/peerconnection.hpp
+@@ -132,0 +133 @@ public:
++	optional<std::chrono::milliseconds> iceRtt() const;
+diff --git a/src/impl/dtlssrtptransport.cpp b/src/impl/dtlssrtptransport.cpp
+index 2325c91..e1a9744 100644
+--- a/src/impl/dtlssrtptransport.cpp
++++ b/src/impl/dtlssrtptransport.cpp
+@@ -128,5 +128,2 @@ bool DtlsSrtpTransport::sendMedia(message_ptr message) {
+-	if (message->dscp == 0) { // Track might override the value
+-		// Set recommended medium-priority DSCP value
+-		// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+-		message->dscp = 36; // AF42: Assured Forwarding class 4, medium drop probability
+-	}
++	// Keep CS0 (Best Effort) to avoid Wi-Fi WMM remapping and per-packet IP_TOS toggling.
++	message->dscp = 0;
+diff --git a/src/impl/dtlstransport.cpp b/src/impl/dtlstransport.cpp
+index 04a2c7f..64c4423 100644
+--- a/src/impl/dtlstransport.cpp
++++ b/src/impl/dtlstransport.cpp
+@@ -107,3 +107,2 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+-	// Set recommended medium-priority DSCP value for handshake
+-	// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+-	mCurrentDscp = 10; // AF11: Assured Forwarding class 1, low drop probability
++	// Keep CS0 (Best Effort) for handshake so Wi-Fi WMM never demotes packets to AC_BK.
++	mCurrentDscp = 0;
+@@ -434,3 +433,2 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+-	// Set recommended medium-priority DSCP value for handshake
+-	// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+-	mCurrentDscp = 10; // AF11: Assured Forwarding class 1, low drop probability
++	// Keep CS0 (Best Effort) for handshake so Wi-Fi WMM never demotes packets to AC_BK.
++	mCurrentDscp = 0;
+@@ -841,3 +839,2 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
+-	// Set recommended medium-priority DSCP value for handshake
+-	// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+-	mCurrentDscp = 10; // AF11: Assured Forwarding class 1, low drop probability
++	// Keep CS0 (Best Effort) for handshake so Wi-Fi WMM never demotes packets to AC_BK.
++	mCurrentDscp = 0;
+diff --git a/src/impl/icetransport.cpp b/src/impl/icetransport.cpp
+index 57bc3e4..363c517 100644
+--- a/src/impl/icetransport.cpp
++++ b/src/impl/icetransport.cpp
+@@ -268,0 +269,9 @@ optional<string> IceTransport::getRemoteAddress() const {
++optional<std::chrono::milliseconds> IceTransport::rtt() const {
++	if (!mAgent)
++		return nullopt;
++	int ms = juice_get_rtt_ms(mAgent.get());
++	if (ms < 0)
++		return nullopt;
++	return std::chrono::milliseconds(ms);
++}
++
+@@ -804,0 +814,2 @@ optional<string> IceTransport::getRemoteAddress() const {
++optional<std::chrono::milliseconds> IceTransport::rtt() const { return nullopt; }
++
+diff --git a/src/impl/icetransport.hpp b/src/impl/icetransport.hpp
+index 4baa4a8..a933510 100644
+--- a/src/impl/icetransport.hpp
++++ b/src/impl/icetransport.hpp
+@@ -56,0 +57 @@ public:
++	optional<std::chrono::milliseconds> rtt() const;
+diff --git a/src/impl/peerconnection.cpp b/src/impl/peerconnection.cpp
+index 930f10e..a7d1ed2 100644
+--- a/src/impl/peerconnection.cpp
++++ b/src/impl/peerconnection.cpp
+@@ -373,0 +374,5 @@ shared_ptr<IceTransport> PeerConnection::getIceTransport() const {
++optional<std::chrono::milliseconds> PeerConnection::iceRtt() const {
++	auto iceTransport = getIceTransport();
++	return iceTransport ? iceTransport->rtt() : nullopt;
++}
++
+diff --git a/src/impl/peerconnection.hpp b/src/impl/peerconnection.hpp
+index 7b54cf8..12bccc8 100644
+--- a/src/impl/peerconnection.hpp
++++ b/src/impl/peerconnection.hpp
+@@ -51,0 +52 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
++	optional<std::chrono::milliseconds> iceRtt() const;
+diff --git a/src/impl/sctptransport.cpp b/src/impl/sctptransport.cpp
+index 8b81bac..90397e6 100644
+--- a/src/impl/sctptransport.cpp
++++ b/src/impl/sctptransport.cpp
+@@ -473,3 +473,2 @@ bool SctpTransport::outgoing(message_ptr message) {
+-	// Set recommended medium-priority DSCP value
+-	// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+-	message->dscp = 10; // AF11: Assured Forwarding class 1, low drop probability
++	// Keep CS0 (Best Effort) so Wi-Fi WMM never demotes SCTP input/SACK to AC_BK.
++	message->dscp = 0;
+diff --git a/src/impl/track.cpp b/src/impl/track.cpp
+index b30494c..07f3d88 100644
+--- a/src/impl/track.cpp
++++ b/src/impl/track.cpp
+@@ -215,6 +215,2 @@ bool Track::transportSend([[maybe_unused]] message_ptr message) {
+-		// Set recommended medium-priority DSCP value
+-		// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+-		if (mMediaDescription.type() == "audio")
+-			message->dscp = 46; // EF: Expedited Forwarding
+-		else
+-			message->dscp = 36; // AF42: Assured Forwarding class 4, medium drop probability
++		// Keep CS0 (Best Effort) to avoid Wi-Fi WMM remapping and per-packet IP_TOS toggling.
++		message->dscp = 0;
+diff --git a/src/peerconnection.cpp b/src/peerconnection.cpp
+index 53af4b6..f8440e3 100644
+--- a/src/peerconnection.cpp
++++ b/src/peerconnection.cpp
+@@ -416,0 +417,4 @@ optional<std::chrono::milliseconds> PeerConnection::rtt() {
++optional<std::chrono::milliseconds> PeerConnection::iceRtt() const {
++	return impl()->iceRtt();
++}
++

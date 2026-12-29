@@ -410,6 +410,7 @@ void Stream::update_selected_candidate_pair(const std::shared_ptr<rtc::PeerConne
         classify_selected_candidate_pair(local.candidate(), remote.candidate());
     if (!pair.valid) return;
     is_direct_lan_.store(pair.direct_lan, std::memory_order_release);
+    path_type_.store(pair.path_type, std::memory_order_release);
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(ice_mutex_);
@@ -425,6 +426,9 @@ void Stream::setup_peer() {
     audio_depacketizer_ = std::make_shared<rtc::OpusRtpDepacketizer>();
     start_media_worker();
     is_direct_lan_.store(false, std::memory_order_release);
+    path_type_.store(StreamPathType::Unknown, std::memory_order_release);
+    rtt_ms_.store(-1, std::memory_order_release);
+    rtt_from_ice_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(ice_mutex_);
         selected_pair_summary_.clear();

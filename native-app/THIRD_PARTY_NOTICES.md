@@ -28,7 +28,11 @@ repository, so the app can be rebuilt against a modified SS4S (`tools/fetch-deps
 the build steps in the README). `licenses/GPL-3.0.txt` accompanies the LGPL-3.0 text, which
 builds on it.
 
-**MPL-2.0 (libdatachannel, libjuice):** used unmodified; source at the links above.
+**MPL-2.0 (libdatachannel, libjuice):** built from upstream v0.25.0 with local patches
+shipped in `native-app/patches/` (cross-platform CS0 DSCP default, ICE STUN RTT accessor,
+2 MiB UDP socket buffer preference, and Android API 24+ runtime `getifaddrs` lookup) and
+`native-app/tizen/patches/` (Emscripten 1.39.4.7 compatibility); upstream sources are at
+the links above and full patch sources are in this repository.
 
 **Fonts:** webOS builds use the fonts already installed on the TV. The Tizen WASM bundle
 preloads DejaVu Sans because the Emscripten virtual filesystem has no TV font directory

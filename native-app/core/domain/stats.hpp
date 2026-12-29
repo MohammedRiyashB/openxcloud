@@ -11,6 +11,18 @@ enum class LinkHint : uint8_t { Unknown = 0, Ethernet = 1, Wifi = 2 };
 
 enum class CapReason : uint8_t { Auto = 0, User = 1 };
 
+enum class StreamPathType : uint8_t { Unknown = 0, Lan = 1, Wan = 2, Relay = 3 };
+
+inline const char *stream_path_label(StreamPathType path) {
+    switch (path) {
+        case StreamPathType::Lan: return "LAN";
+        case StreamPathType::Wan: return "WAN";
+        case StreamPathType::Relay: return "Relay";
+        case StreamPathType::Unknown:
+        default: return "";
+    }
+}
+
 // Cumulative receive-side RTP recovery counters (mirrors RtpRecovery::RecoveryStats).
 struct RecoveryCounters {
     uint64_t packets = 0;    // media packets received (first copy)
@@ -108,8 +120,10 @@ struct StreamStats {
     uint64_t resync_keyframe_request_attempts = 0;  // resync generation request attempts
 
     // Transport / session labels (plain, non-secret; formatter sanitizes before display).
-    bool rtt_valid = false;             // SCTP data-channel SRTT (not RTP/ICMP RTT)
+    bool rtt_valid = false;             // network RTT (direct connectivity RTT preferred; data-channel fallback)
+    bool rtt_from_ice = false;          // true when rtt_ms came from direct connectivity probe rather than fallback
     uint32_t rtt_ms = 0;
+    StreamPathType path_type = StreamPathType::Unknown;
     uint32_t effective_cap_kbps = 0;    // current Auto/user REMB cap after feedback
     CapReason cap_reason = CapReason::Auto;
     LinkHint link_hint = LinkHint::Unknown;

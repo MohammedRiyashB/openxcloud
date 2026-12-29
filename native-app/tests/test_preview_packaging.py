@@ -324,6 +324,10 @@ def check_build_webos_preview(root, env, td):
     assert config_key.endswith("|Release|-O2"), config_key
     deps_stamp = (root / "third_party" / "install-webos" / ".xc-deps-flags").read_text(encoding="utf-8").strip()
     assert deps_stamp == "-O2 -DNDEBUG", deps_stamp
+    common_stamp = (
+        root / "third_party" / "install-webos" / ".xc-common-patches-sha"
+    ).read_text(encoding="utf-8").strip()
+    assert len(common_stamp) == 64, common_stamp
     preview_ipk = root / "dist" / f"{PREVIEW_ID}_{preview_label}_arm.ipk"
     assert preview_ipk.is_file(), list((root / "dist").iterdir())
     files, dirs, control = read_ipk(preview_ipk)
@@ -415,6 +419,7 @@ def main():
                      "tv-install.sh"):
             shutil.copy2(TOOLS / name, root / "tools" / name)
         shutil.copytree(NATIVE_APP / "webos", root / "webos")
+        shutil.copytree(NATIVE_APP / "patches", root / "patches")
         (td / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
         html_path, preview_html_path = check_full_description_assets()
         (td / "homebrew").mkdir()
@@ -462,6 +467,9 @@ def main():
             encoding="utf-8",
         )
         fake_cmake.chmod(0o755)
+        fake_git = fake_bin / "git"
+        fake_git.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_git.chmod(0o755)
 
         build = root / "build" / "tv-webos"
         modules = build / "ss4s" / "modules" / "lib"

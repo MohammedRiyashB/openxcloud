@@ -32,6 +32,7 @@ SHARED_PREFIXES = (
     "native-app/adapters/",
     "native-app/app/tv/",
     "native-app/licenses/",
+    "native-app/patches/",
     "brand/",
 )
 

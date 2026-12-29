@@ -989,6 +989,13 @@ SelectedCandidatePairInfo classify_selected_candidate_pair(const std::string &lo
     const bool same_family = (local.is_ipv4 && remote.is_ipv4) || (local.is_ipv6 && remote.is_ipv6);
     out.direct_lan = same_family && local.type == "host" && remote.type == "host" && local.is_private_lan &&
                      remote.is_private_lan && !local.is_teredo && !remote.is_teredo;
+    if (local.type == "relay" || remote.type == "relay") {
+        out.path_type = StreamPathType::Relay;
+    } else if (out.direct_lan) {
+        out.path_type = StreamPathType::Lan;
+    } else {
+        out.path_type = StreamPathType::Wan;
+    }
 
     const char *family_label = "unknown";
     if (local.is_ipv4 && remote.is_ipv4) {

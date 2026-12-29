@@ -253,6 +253,20 @@ def check_android_openssl_version():
         "aes_v8_set_encrypt_key adr r3, .Lrcon fix (Issue #87)"
     )
 
+    cmake = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
+    ldc_blocks = re.findall(
+        r"set_target_properties\(LibDataChannel::LibDataChannel PROPERTIES(.*?)\)",
+        cmake,
+        re.DOTALL,
+    )
+    android_blocks = [b for b in ldc_blocks if "${LDC_PREFIX}/lib/libdatachannel.a" in b]
+    assert len(android_blocks) == 1, f"expected 1 Android LibDataChannel block, got {len(android_blocks)}"
+    android_props = android_blocks[0]
+    assert "${LDC_PREFIX}/include" in android_props, android_props
+    assert "${TP}/libdatachannel/include" not in android_props, (
+        "Android LibDataChannel must resolve rtc/ headers from LDC_PREFIX/include, not unpatched third_party/libdatachannel/include"
+    )
+
 
 def main():
     check_manifest()

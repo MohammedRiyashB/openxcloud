@@ -16,9 +16,10 @@ struct RecoveryTiming {
 };
 
 // Keep retransmission waits fast on low-RTT links while allowing high-RTT links enough time
-// to recover a packet before expiry.
+// to recover a packet before expiry. Negative RTT means unknown (65 ms default); 0 ms is a
+// valid sub-millisecond LAN sample (clamped to the 45 ms floor).
 inline unsigned recovery_max_wait_ms(int rtt_ms, int observed_gap_ms = 0) {
-    long long base = rtt_ms > 0 ? static_cast<long long>(rtt_ms) * 2 + 15 : 65;
+    long long base = rtt_ms >= 0 ? static_cast<long long>(rtt_ms) * 2 + 15 : 65;
     if (base < 45) base = 45;
     if (base > 180) base = 180;
     if (observed_gap_ms > 0) {
@@ -36,15 +37,44 @@ inline unsigned recovery_nack_retry_ms(int rtt_ms) {
     return static_cast<unsigned>(rtt);
 }
 
-// On a verified direct LAN (host -> host RFC1918/ULA) pair using legacy ordered SCTP input,
+// On a verified direct LAN (host -> host private/ULA) pair using legacy ordered input,
 // sparse 2 Hz keepalive DATA->SACK can trigger RFC 4960's 200 ms Delayed SACK timer in
-// usrsctp spinfo_srtt. Cap the RTT fed into RtpRecovery so Delayed SACK never stalls LAN
-// packet recovery to 180 ms, while keeping WAN/relay/unreliable-input scaling unchanged.
+// SCTP SRTT. Cap the RTT fed into recovery ONLY when falling back to SCTP SRTT
+// (rtt_from_ice == false); when RTT comes directly from ICE connectivity/consent checks
+// (rtt_from_ice == true), use the measured value directly with no cap hack.
 inline constexpr int kDirectLanLegacyRecoveryRttCapMs = 20;
 
-inline int effective_recovery_rtt_ms(int raw_sctp_rtt_ms, bool direct_lan, bool unreliable_input) {
-    if (raw_sctp_rtt_ms <= 0 || !direct_lan || unreliable_input) return raw_sctp_rtt_ms;
-    return std::min(raw_sctp_rtt_ms, kDirectLanLegacyRecoveryRttCapMs);
+inline int effective_recovery_rtt_ms(int raw_rtt_ms, bool direct_lan, bool unreliable_input,
+                                     bool rtt_from_ice = false) {
+    if (rtt_from_ice) return raw_rtt_ms;
+    if (raw_rtt_ms <= 0 || !direct_lan || unreliable_input) return raw_rtt_ms;
+    return std::min(raw_rtt_ms, kDirectLanLegacyRecoveryRttCapMs);
+}
+
+struct EffectiveRtt {
+    int hud_ms = -1;       // < 0 when unavailable
+    int recovery_ms = -1;  // < 0 when unavailable; fed into RTP recovery timing
+    bool from_ice = false;
+};
+
+// Prefer ICE STUN RTT (immune to SCTP Delayed SACK) whenever measured (>= 0); fall back to
+// SCTP SRTT only when ICE RTT is not yet available (< 0).
+inline EffectiveRtt select_effective_rtt_ms(int ice_rtt_ms, int sctp_rtt_ms, bool direct_lan,
+                                            bool modern_input) {
+    EffectiveRtt out;
+    if (ice_rtt_ms >= 0) {
+        out.hud_ms = ice_rtt_ms;
+        out.recovery_ms = effective_recovery_rtt_ms(ice_rtt_ms, direct_lan, modern_input, true);
+        out.from_ice = true;
+        return out;
+    }
+    if (sctp_rtt_ms >= 0) {
+        out.hud_ms = sctp_rtt_ms;
+        out.recovery_ms = effective_recovery_rtt_ms(sctp_rtt_ms, direct_lan, modern_input, false);
+        out.from_ice = false;
+        return out;
+    }
+    return out;
 }
 
 // Retries are bounded closer to WebRTC (official allows up to 100); the max_wait window still

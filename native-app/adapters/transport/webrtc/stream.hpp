@@ -281,6 +281,7 @@ private:
     bool ice_trickle_enabled_ = false;
     int ice_late_attempts_ = 0;
     std::atomic<bool> is_direct_lan_{false};
+    std::atomic<StreamPathType> path_type_{StreamPathType::Unknown};
     AtomicI64 ice_retry_after_ms_{0};
     std::atomic<bool> ice_candidate_seen_{false};
     std::atomic<bool> ice_late_pending_{false};
@@ -303,6 +304,7 @@ private:
     application::NetworkPolicy network_policy_;
     std::atomic<CapReason> cap_reason_{CapReason::Auto};
     std::atomic<int> rtt_ms_{-1};
+    std::atomic<bool> rtt_from_ice_{false};
     AtomicI64 last_keyframe_ms_{0};
     AtomicI64 last_keyframe_request_ms_{0};
     AtomicU64 pause_generation_{0};

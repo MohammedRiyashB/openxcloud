@@ -2224,7 +2224,7 @@ static void test_stream_hud_formatting_and_frame_deadline() {
     CHECK_EQ(crit_view.primary[3].value, std::string("4.5%"));
     CHECK(crit_view.primary[3].severity == HudSeverity::Critical);
 
-    // Detailed mode: two rows adding DT, JITTER, CODEC, REGION, BACKEND.
+    // Detailed mode: two rows adding DT, JITTER, CODEC, REGION, BACKEND (PATH omitted when Unknown).
     const StreamHudView detailed = format_stream_hud(stats, 10.0, 60.0, 2, 14800.0);
     CHECK(detailed.visible());
     CHECK_EQ(detailed.mode, 2);
@@ -2241,6 +2241,40 @@ static void test_stream_hud_formatting_and_frame_deadline() {
     CHECK_EQ(detailed.secondary[3].value, std::string("weu"));
     CHECK_EQ(detailed.secondary[4].label, std::string("BACKEND"));
     CHECK_EQ(detailed.secondary[4].value, std::string("ndl-webos5"));
+
+    // Sanitized ICE path type (LAN / WAN / Relay) in Detailed HUD only; never in Compact mode.
+    {
+        StreamStats lan_stats = stats;
+        lan_stats.region.clear();
+        lan_stats.path_type = StreamPathType::Lan;
+        const StreamHudView lan_compact = format_stream_hud(lan_stats, 10.0, 60.0, 1);
+        CHECK_EQ(lan_compact.primary.size(), 4u);
+        CHECK(lan_compact.secondary.empty());
+        const StreamHudView lan_det = format_stream_hud(lan_stats, 10.0, 60.0, 2);
+        CHECK_EQ(lan_det.secondary.size(), 5u);
+        CHECK_EQ(lan_det.secondary[3].label, std::string("PATH"));
+        CHECK_EQ(lan_det.secondary[3].value, std::string("LAN"));
+        CHECK(lan_det.secondary[3].severity == HudSeverity::Healthy);
+        CHECK_EQ(lan_det.secondary[4].label, std::string("BACKEND"));
+
+        StreamStats wan_stats = stats;
+        wan_stats.path_type = StreamPathType::Wan;
+        const StreamHudView wan_det = format_stream_hud(wan_stats, 10.0, 60.0, 2);
+        CHECK_EQ(wan_det.secondary.size(), 6u);
+        CHECK_EQ(wan_det.secondary[3].label, std::string("PATH"));
+        CHECK_EQ(wan_det.secondary[3].value, std::string("WAN"));
+        CHECK(wan_det.secondary[3].severity == HudSeverity::Neutral);
+
+        StreamStats relay_stats = stats;
+        relay_stats.region.clear();
+        relay_stats.backend.clear();
+        relay_stats.path_type = StreamPathType::Relay;
+        const StreamHudView relay_det = format_stream_hud(relay_stats, 10.0, 60.0, 2);
+        CHECK_EQ(relay_det.secondary.size(), 4u);
+        CHECK_EQ(relay_det.secondary[3].label, std::string("PATH"));
+        CHECK_EQ(relay_det.secondary[3].value, std::string("Relay"));
+        CHECK(relay_det.secondary[3].severity == HudSeverity::Warning);
+    }
 
     // Security/redaction: hostnames, URLs, IPv4/IPv6, emails and tokens must NEVER leak.
     StreamStats hostile = stats;
@@ -2752,6 +2786,65 @@ static void test_effective_recovery_rtt() {
     // Unreliable V2 input keeps full RTT scaling even on direct LAN.
     CHECK_EQ(effective_recovery_rtt_ms(224, true, true), 224);
     CHECK_EQ(effective_recovery_rtt_ms(224, false, true), 224);
+
+    // ICE STUN RTT (rtt_from_ice == true) bypasses the legacy SCTP Delayed-SACK cap completely.
+    CHECK_EQ(effective_recovery_rtt_ms(35, true, false, true), 35);
+    CHECK_EQ(effective_recovery_rtt_ms(224, true, false, true), 224);
+    CHECK_EQ(effective_recovery_rtt_ms(2, true, false, true), 2);
+    CHECK_EQ(effective_recovery_rtt_ms(0, true, false, true), 0);
+    CHECK_EQ(effective_recovery_rtt_ms(-1, true, false, true), -1);
+
+    // select_effective_rtt_ms: prefers ICE STUN RTT over Delayed-SACK SCTP SRTT on all paths.
+    {
+        const EffectiveRtt lan_ice = select_effective_rtt_ms(3, 224, true, false);
+        CHECK(lan_ice.from_ice);
+        CHECK_EQ(lan_ice.hud_ms, 3);
+        CHECK_EQ(lan_ice.recovery_ms, 3);
+
+        // Sub-millisecond LAN ICE RTT (0 ms) is valid, must not fall back to SCTP SRTT,
+        // and maps monotonically to the 45 ms low-RTT recovery floor (not the 65 ms unknown default).
+        const EffectiveRtt zero_ice = select_effective_rtt_ms(0, 224, true, false);
+        CHECK(zero_ice.from_ice);
+        CHECK_EQ(zero_ice.hud_ms, 0);
+        CHECK_EQ(zero_ice.recovery_ms, 0);
+        CHECK_EQ(recovery_max_wait_ms(zero_ice.recovery_ms), 45u);
+
+        // Real elevated ICE RTT on Wi-Fi LAN with legacy input passes through without 20 ms cap.
+        const EffectiveRtt wifi_lan_ice = select_effective_rtt_ms(45, 224, true, false);
+        CHECK(wifi_lan_ice.from_ice);
+        CHECK_EQ(wifi_lan_ice.hud_ms, 45);
+        CHECK_EQ(wifi_lan_ice.recovery_ms, 45);
+
+        // WAN / modern input with ICE RTT uses ICE RTT directly.
+        const EffectiveRtt wan_ice = select_effective_rtt_ms(38, 62, false, true);
+        CHECK(wan_ice.from_ice);
+        CHECK_EQ(wan_ice.hud_ms, 38);
+        CHECK_EQ(wan_ice.recovery_ms, 38);
+
+        // Fallback to SCTP SRTT when ICE RTT is not yet measured (< 0): keeps legacy LAN cap.
+        const EffectiveRtt fallback_lan_legacy = select_effective_rtt_ms(-1, 224, true, false);
+        CHECK(!fallback_lan_legacy.from_ice);
+        CHECK_EQ(fallback_lan_legacy.hud_ms, 224);
+        CHECK_EQ(fallback_lan_legacy.recovery_ms, kDirectLanLegacyRecoveryRttCapMs);
+
+        // Fallback to SCTP SRTT on WAN or modern V2 input keeps full SCTP RTT.
+        const EffectiveRtt fallback_wan = select_effective_rtt_ms(-1, 88, false, false);
+        CHECK(!fallback_wan.from_ice);
+        CHECK_EQ(fallback_wan.hud_ms, 88);
+        CHECK_EQ(fallback_wan.recovery_ms, 88);
+
+        const EffectiveRtt fallback_modern = select_effective_rtt_ms(-1, 224, true, true);
+        CHECK(!fallback_modern.from_ice);
+        CHECK_EQ(fallback_modern.hud_ms, 224);
+        CHECK_EQ(fallback_modern.recovery_ms, 224);
+
+        // Neither ICE nor SCTP RTT measured yet: unknown (-1) keeps the 65 ms default wait.
+        const EffectiveRtt none = select_effective_rtt_ms(-1, -1, true, false);
+        CHECK(!none.from_ice);
+        CHECK_EQ(none.hud_ms, -1);
+        CHECK_EQ(none.recovery_ms, -1);
+        CHECK_EQ(recovery_max_wait_ms(none.recovery_ms), 65u);
+    }
 }
 
 static void test_tizen_ui_worker_deferral() {

@@ -320,6 +320,29 @@ def check_tizen_emscripten_fixes():
     assert "sctp_userspace_get_mtu_from_ifn" in sctp
     assert "__EMSCRIPTEN__" in sctp and "return 1280;" in sctp
 
+    common_patches = NATIVE_APP / "patches"
+    common_ldc = (common_patches / "libdatachannel-openxcloud-transport.patch").read_text(encoding="utf-8")
+    assert "\u2014" not in common_ldc
+    assert "iceRtt()" in common_ldc and "message->dscp = 0" in common_ldc
+    common_juice = (common_patches / "libjuice-openxcloud-stun-rtt-buffers.patch").read_text(encoding="utf-8")
+    assert "\u2014" not in common_juice
+    assert "juice_get_rtt_ms" in common_juice and "2 * 1024 * 1024" in common_juice
+    assert "dlsym(RTLD_DEFAULT, \"getifaddrs\")" in common_juice
+
+    cmake = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
+    ldc_blocks = re.findall(
+        r"set_target_properties\(LibDataChannel::LibDataChannel PROPERTIES(.*?)\)",
+        cmake,
+        re.DOTALL,
+    )
+    tizen_blocks = [b for b in ldc_blocks if "install-tizen" in b]
+    assert len(tizen_blocks) == 1, f"expected 1 Tizen LibDataChannel block, got {len(tizen_blocks)}"
+    tizen_props = tizen_blocks[0]
+    assert "${TP}/install-tizen/include" in tizen_props, tizen_props
+    assert "${TP}/libdatachannel/include" not in tizen_props, (
+        "Tizen LibDataChannel must resolve rtc/ headers from install-tizen/include, not unpatched third_party/libdatachannel/include"
+    )
+
 
 def check_tizen_no_i64_atomic_gate():
     script = (NATIVE_APP / "tools" / "build-tizen.sh").read_text(encoding="utf-8")

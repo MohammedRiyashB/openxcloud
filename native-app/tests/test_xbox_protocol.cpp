@@ -1184,6 +1184,7 @@ static void test_remote_play_console_server_candidates() {
             "candidate:12 1 UDP 2130706431 192.168.1.50 9002 typ host");
         CHECK(lan4.valid);
         CHECK(lan4.direct_lan);
+        CHECK(lan4.path_type == StreamPathType::Lan);
         CHECK_EQ(lan4.summary, std::string("host -> host (IPv4 LAN)"));
         CHECK(lan4.summary.find("192.168") == std::string::npos);
 
@@ -1192,6 +1193,7 @@ static void test_remote_play_console_server_candidates() {
             "candidate:12 1 UDP 2130706431 fd00::2 9002 typ host");
         CHECK(lan6.valid);
         CHECK(lan6.direct_lan);
+        CHECK(lan6.path_type == StreamPathType::Lan);
         CHECK_EQ(lan6.summary, std::string("host -> host (IPv6 LAN)"));
 
         const auto relay4 = classify_selected_candidate_pair(
@@ -1199,14 +1201,23 @@ static void test_remote_play_console_server_candidates() {
             "candidate:9 1 UDP 41885439 198.51.100.10 50000 typ relay");
         CHECK(relay4.valid);
         CHECK(!relay4.direct_lan);
+        CHECK(relay4.path_type == StreamPathType::Relay);
         CHECK_EQ(relay4.summary, std::string("host -> relay (IPv4)"));
         CHECK(relay4.summary.find("198.51") == std::string::npos);
+
+        const auto local_relay4 = classify_selected_candidate_pair(
+            "candidate:2 1 UDP 41885439 198.51.100.20 50001 typ relay",
+            "candidate:12 1 UDP 2130706431 192.168.1.50 9002 typ host");
+        CHECK(local_relay4.valid);
+        CHECK(!local_relay4.direct_lan);
+        CHECK(local_relay4.path_type == StreamPathType::Relay);
 
         const auto teredo6 = classify_selected_candidate_pair(
             "candidate:1 1 UDP 2116026111 2001:db8::1 54321 typ host",
             "candidate:3 1 UDP 1000000 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host");
         CHECK(teredo6.valid);
         CHECK(!teredo6.direct_lan);
+        CHECK(teredo6.path_type == StreamPathType::Wan);
         CHECK_EQ(teredo6.summary, std::string("host -> host (IPv6 Teredo)"));
 
         const auto pub4 = classify_selected_candidate_pair(
@@ -1214,7 +1225,12 @@ static void test_remote_play_console_server_candidates() {
             "candidate:2 1 UDP 2122260223 203.0.113.7 9002 typ host");
         CHECK(pub4.valid);
         CHECK(!pub4.direct_lan);
+        CHECK(pub4.path_type == StreamPathType::Wan);
         CHECK_EQ(pub4.summary, std::string("srflx -> host (IPv4)"));
+
+        const auto invalid_pair = classify_selected_candidate_pair("not a candidate", "");
+        CHECK(!invalid_pair.valid);
+        CHECK(invalid_pair.path_type == StreamPathType::Unknown);
     }
 
     const json pref = json::parse(make_video_preference_message(1920, 1080, 60));

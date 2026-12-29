@@ -17,6 +17,7 @@
 #include "core/domain/recently_played.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "core/domain/session.hpp"
+#include "core/domain/stats.hpp"
 
 namespace xs {
 
@@ -288,6 +289,7 @@ std::vector<RemoteCandidate> order_xhome_remote_candidates(
 struct SelectedCandidatePairInfo {
     bool valid = false;
     bool direct_lan = false;
+    StreamPathType path_type = StreamPathType::Unknown;
     std::string summary;  // sanitized type + family label (never includes raw IP addresses)
 };
 SelectedCandidatePairInfo classify_selected_candidate_pair(const std::string &local_candidate,

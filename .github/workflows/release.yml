@@ -82,7 +82,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native-app/third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
       - name: Dependencies (fetch + build for webOS)
         working-directory: native-app
         run: |
@@ -193,7 +193,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native-app/third_party/install-tizen
-          key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/tizen/patches/*') }}
+          key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*', 'native-app/tizen/patches/*') }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Build xc-tizen-build image
@@ -344,7 +344,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native-app/third_party/install-android
-          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
       - name: Build & verify signed Android universal APK
         if: steps.check-secrets.outputs.configured == 'true'
         working-directory: native-app

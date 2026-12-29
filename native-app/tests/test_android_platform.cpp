@@ -597,59 +597,176 @@ static void test_mediacodec_policy() {
         CHECK_EQ(untouched[3], int16_t{1234});
     }
 
-    // Sustained DropIncoming streak escalates cleanly to ClearAndQueue and resets on
-    // Queue, direct ClearAndQueue, reset(), and set_background().
+    // Sustained DropIncoming streak requires BOTH >= kMaxConsecutiveAudioDrops AND elapsed
+    // wall-clock duration >= max(100 ms, 2 * device_buffer_ms) before escalating to ClearAndQueue.
     {
+        CHECK_EQ(audio_drop_escalation_min_ms(0), 100);
+        CHECK_EQ(audio_drop_escalation_min_ms(10 * 192), 100);
+        CHECK_EQ(audio_drop_escalation_min_ms(80 * 192), 160);
+        CHECK_EQ(audio_drop_escalation_min_ms(120 * 192), 240);
+        CHECK_EQ(audio_drop_escalation_min_ms(160 * 192), 320);
+        // Broken HAL buffer > 300 ms caps escalation window at 2 * 300 ms = 600 ms.
+        CHECK_EQ(audio_drop_escalation_min_ms(1000000u), 600);
+
         MediaCodecSinkPolicy ap;
         const uint32_t drop_q = audio_queue_thresholds(40).drop_watermark_bytes + 1;
         const uint32_t ok_q = audio_queue_thresholds(40).target_bytes;
         const uint32_t clear_q = audio_queue_thresholds(40).clear_backlog_bytes + 1;
         static_assert(MediaCodecSinkPolicy::kMaxConsecutiveAudioDrops == 3,
-                      "test assumes 3-frame (60 ms) escalation threshold");
+                      "test assumes 3-frame minimum count alongside wall-clock gate");
 
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
-        CHECK_EQ(ap.consecutive_audio_drops(), 1);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        // Burst of 5 packets inside 4 ms (< 100 ms) must NOT falsely escalate to ClearAndQueue.
+        for (int i = 0; i < 5; ++i) {
+            CHECK(ap.classify_audio_queue_step(drop_q, 40, 1000 + i) == AudioQueueDecision::DropIncoming);
+        }
+        CHECK_EQ(ap.consecutive_audio_drops(), 5);
+        // Still blocked at +99 ms, escalates at +100 ms.
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 1099) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 1100) == AudioQueueDecision::ClearAndQueue);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+
+        // Large 120 ms AudioTrack device buffer requires 240 ms wall-clock duration:
+        // 3 packets over 60 ms (one pull period) must NEVER trigger ClearAndQueue.
+        const uint32_t dev120 = 120 * 192;
+        const uint32_t drop_q120 = audio_queue_thresholds(40, 48000, 2, dev120).drop_watermark_bytes + 1;
+        CHECK(ap.classify_audio_queue_step(drop_q120, 40, 2000, 48000, 2, dev120) ==
+              AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q120, 40, 2020, 48000, 2, dev120) ==
+              AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q120, 40, 2040, 48000, 2, dev120) ==
+              AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q120, 40, 2239, 48000, 2, dev120) ==
+              AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q120, 40, 2240, 48000, 2, dev120) ==
+              AudioQueueDecision::ClearAndQueue);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+
+        // Only 2 drops spanning 500 ms must NOT escalate (count gate still applies).
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 3000) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 3500) == AudioQueueDecision::DropIncoming);
         CHECK_EQ(ap.consecutive_audio_drops(), 2);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::ClearAndQueue);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 3520) == AudioQueueDecision::ClearAndQueue);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
 
-        // Queue resets streak.
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
-        CHECK(ap.classify_audio_queue_step(ok_q, 40) == AudioQueueDecision::Queue);
+        // Queue resets streak & timestamp.
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 4000) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 4050) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(ok_q, 40, 4060) == AudioQueueDecision::Queue);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 4200) == AudioQueueDecision::DropIncoming);
         CHECK_EQ(ap.consecutive_audio_drops(), 1);
 
         // Direct ClearAndQueue resets streak.
-        CHECK(ap.classify_audio_queue_step(clear_q, 40) == AudioQueueDecision::ClearAndQueue);
+        CHECK(ap.classify_audio_queue_step(clear_q, 40, 4220) == AudioQueueDecision::ClearAndQueue);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
 
         // set_background() resets streak.
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 5000) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 5050) == AudioQueueDecision::DropIncoming);
         ap.set_background(true);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 5200) == AudioQueueDecision::DropIncoming);
         ap.set_background(false);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
 
         // set_feed_epoch() resets streak.
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 6000) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 6050) == AudioQueueDecision::DropIncoming);
         ap.set_feed_epoch(2);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 6200) == AudioQueueDecision::DropIncoming);
         ap.reset_audio_drop_streak();
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
 
         // reset() resets streak.
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 7000) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 7050) == AudioQueueDecision::DropIncoming);
         ap.reset();
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
-        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40, 7200) == AudioQueueDecision::DropIncoming);
+    }
+
+    // Unpaused ClearAndQueue contract: never pause an already-running audio device on clear.
+    {
+        const auto running_clear = audio_queue_recovery_action(AudioQueueDecision::ClearAndQueue, false);
+        CHECK(running_clear.clear_queue);
+        CHECK(!running_clear.pause_device);
+        CHECK(!running_clear.next_paused);
+        CHECK(running_clear.arm_fade_in);
+        CHECK(running_clear.queue_packet);
+
+        const auto paused_clear = audio_queue_recovery_action(AudioQueueDecision::ClearAndQueue, true);
+        CHECK(paused_clear.clear_queue);
+        CHECK(!paused_clear.pause_device);
+        CHECK(paused_clear.next_paused);
+        CHECK(paused_clear.arm_fade_in);
+        CHECK(paused_clear.queue_packet);
+
+        const auto drop_act = audio_queue_recovery_action(AudioQueueDecision::DropIncoming, false);
+        CHECK(!drop_act.clear_queue);
+        CHECK(!drop_act.pause_device);
+        CHECK(!drop_act.next_paused);
+        CHECK(drop_act.arm_fade_in);
+        CHECK(!drop_act.queue_packet);
+
+        const auto queue_act = audio_queue_recovery_action(AudioQueueDecision::Queue, false);
+        CHECK(!queue_act.clear_queue);
+        CHECK(!queue_act.pause_device);
+        CHECK(!queue_act.next_paused);
+        CHECK(!queue_act.arm_fade_in);
+        CHECK(queue_act.queue_packet);
+    }
+
+    // Gentle drift-shedding: activates only in (drift_shed_watermark_bytes, drop_watermark_bytes],
+    // sheds bounded ~1.5%-3.1% of 960 frames, and decimates linearly without endpoint clicks.
+    {
+        const uint32_t dev100 = 100 * 192;
+        const auto th = audio_queue_thresholds(40, 48000, 2, dev100);
+        CHECK_EQ(th.prefill_bytes, uint32_t{120 * 192});
+        CHECK_EQ(th.drift_shed_watermark_bytes, uint32_t{160 * 192});
+        CHECK_EQ(th.drop_watermark_bytes, uint32_t{200 * 192});
+        CHECK_EQ(audio_drift_shed_frames(th.prefill_bytes, 960, 40, 48000, 2, dev100), 0);
+        CHECK_EQ(audio_drift_shed_frames(th.drift_shed_watermark_bytes, 960, 40, 48000, 2, dev100), 0);
+        const int low_shed =
+            audio_drift_shed_frames(th.drift_shed_watermark_bytes + 1, 960, 40, 48000, 2, dev100);
+        const int mid_shed = audio_drift_shed_frames(
+            (th.drift_shed_watermark_bytes + th.drop_watermark_bytes) / 2, 960, 40, 48000, 2, dev100);
+        const int high_shed =
+            audio_drift_shed_frames(th.drop_watermark_bytes, 960, 40, 48000, 2, dev100);
+        CHECK(low_shed >= 15 && low_shed <= 30);
+        CHECK(mid_shed >= low_shed && mid_shed <= high_shed);
+        CHECK(high_shed >= 24 && high_shed <= 32);
+        CHECK_EQ(audio_drift_shed_frames(th.drop_watermark_bytes + 1, 960, 40, 48000, 2, dev100), 0);
+        CHECK_EQ(audio_drift_shed_frames(th.drop_watermark_bytes, 32, 40, 48000, 2, dev100), 0);
+
+        // Linear decimation preserves endpoints, constant DC (including extremes), and smooth ramp/sine.
+        std::vector<int16_t> dc(960 * 2, std::numeric_limits<int16_t>::min());
+        std::vector<int16_t> dc_out(936 * 2, 0);
+        CHECK_EQ(decimate_pcm_linear(dc.data(), 960, 2, 936, dc_out.data()), 936);
+        for (int16_t s : dc_out) CHECK_EQ(s, std::numeric_limits<int16_t>::min());
+
+        std::vector<int16_t> sine(960 * 2, 0);
+        for (int f = 0; f < 960; ++f) {
+            const double angle = 2.0 * 3.14159265358979323846 * 440.0 * static_cast<double>(f) / 48000.0;
+            sine[static_cast<size_t>(f) * 2] = static_cast<int16_t>(std::lround(std::sin(angle) * 20000.0));
+            sine[static_cast<size_t>(f) * 2 + 1] =
+                static_cast<int16_t>(std::lround(std::cos(angle) * 15000.0));
+        }
+        std::vector<int16_t> dec(936 * 2, 0);
+        CHECK_EQ(decimate_pcm_linear(sine.data(), 960, 2, 936, dec.data()), 936);
+        CHECK_EQ(dec[0], sine[0]);
+        CHECK_EQ(dec[1], sine[1]);
+        CHECK_EQ(dec[935 * 2], sine[959 * 2]);
+        CHECK_EQ(dec[935 * 2 + 1], sine[959 * 2 + 1]);
+        // Adjacent sample delta stays bounded (440 Hz @ 48 kHz max step ~1180; no spikes/clicks).
+        for (int f = 1; f < 936; ++f) {
+            const int diff_l = std::abs(static_cast<int>(dec[static_cast<size_t>(f) * 2]) -
+                                        static_cast<int>(dec[static_cast<size_t>(f - 1) * 2]));
+            const int diff_r = std::abs(static_cast<int>(dec[static_cast<size_t>(f) * 2 + 1]) -
+                                        static_cast<int>(dec[static_cast<size_t>(f - 1) * 2 + 1]));
+            CHECK(diff_l <= 1400);
+            CHECK(diff_r <= 1100);
+        }
     }
 
     // Transient output-error recovery resets consecutive errors only after a rendered frame.

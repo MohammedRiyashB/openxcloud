@@ -18,6 +18,7 @@
 #include <rtc/rtc.hpp>
 
 #include "adapters/platform/atomic64.hpp"
+#include "adapters/transport/webrtc/rtcp_feedback_handler.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 
 namespace xs {
@@ -26,7 +27,7 @@ class RtpReceivePipeline final : public rtc::MediaHandler {
 public:
     struct Config {
         std::shared_ptr<RtpRecovery> recovery;              // optional
-        std::shared_ptr<rtc::RtcpReceivingSession> rtcp;     // optional
+        std::shared_ptr<RtcpFeedbackHandler> rtcp;          // optional
         std::shared_ptr<rtc::MediaHandler> depacketizer;    // required for frame output
         // Recreates the depacketizer after pause so partial pre-pause access units are dropped.
         // Optional; without it the existing depacketizer instance is retained.

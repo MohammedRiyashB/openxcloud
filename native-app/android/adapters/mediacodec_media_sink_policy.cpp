@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace xs::android {
 
@@ -181,13 +182,18 @@ AudioQueueThresholds audio_queue_thresholds(int target_ms, int sample_rate, int 
         prefill = std::max(base_prefill,
                            device + bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioOpusFrameMs));
     }
+    const uint64_t target = bytes_per_ms * static_cast<uint64_t>(clamped_ms);
+    const uint64_t drift_shed =
+        std::max(prefill, target) +
+        bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioDriftShedMarginMs);
     const uint64_t drop = std::max(bytes_per_ms * static_cast<uint64_t>(drop_ms),
                                    prefill + bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioDropMarginMs));
     const uint64_t clear = std::max(bytes_per_ms * static_cast<uint64_t>(clear_ms),
                                     drop + bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioClearGapMs));
     AudioQueueThresholds out;
-    out.target_bytes = static_cast<uint32_t>(bytes_per_ms * static_cast<uint64_t>(clamped_ms));
+    out.target_bytes = static_cast<uint32_t>(target);
     out.prefill_bytes = static_cast<uint32_t>(prefill);
+    out.drift_shed_watermark_bytes = static_cast<uint32_t>(drift_shed);
     out.drop_watermark_bytes = static_cast<uint32_t>(drop);
     out.clear_backlog_bytes = static_cast<uint32_t>(clear);
     return out;
@@ -199,6 +205,90 @@ AudioQueueDecision classify_audio_queue(uint32_t queued_bytes, int target_ms, in
     if (queued_bytes > th.clear_backlog_bytes) return AudioQueueDecision::ClearAndQueue;
     if (queued_bytes > th.drop_watermark_bytes) return AudioQueueDecision::DropIncoming;
     return AudioQueueDecision::Queue;
+}
+
+int audio_drop_escalation_min_ms(uint32_t device_buffer_bytes, int sample_rate, int channels) {
+    const uint64_t bytes_per_ms =
+        (sample_rate > 0 && channels > 0)
+            ? (static_cast<uint64_t>(sample_rate) / 1000u) * static_cast<uint64_t>(channels) * sizeof(int16_t)
+            : 0u;
+    int device_ms = 0;
+    if (bytes_per_ms > 0 && device_buffer_bytes > 0) {
+        const uint64_t capped_bytes = std::min<uint64_t>(
+            device_buffer_bytes,
+            bytes_per_ms * static_cast<uint64_t>(MediaCodecSinkPolicy::kAudioDeviceMaxMs));
+        device_ms = static_cast<int>((capped_bytes + bytes_per_ms - 1u) / bytes_per_ms);
+    }
+    return std::max(MediaCodecSinkPolicy::kMinAudioDropEscalationMs, device_ms * 2);
+}
+
+AudioQueueRecoveryAction audio_queue_recovery_action(AudioQueueDecision decision,
+                                                     bool audio_currently_paused) {
+    AudioQueueRecoveryAction action;
+    action.next_paused = audio_currently_paused;
+    if (decision == AudioQueueDecision::DropIncoming) {
+        action.arm_fade_in = true;
+        action.queue_packet = false;
+    } else if (decision == AudioQueueDecision::ClearAndQueue) {
+        // Keep an already-running device unpaused to avoid an 80-160 ms silence chunk + re-prefill stall.
+        action.clear_queue = true;
+        action.pause_device = false;
+        action.next_paused = audio_currently_paused;
+        action.arm_fade_in = true;
+        action.queue_packet = true;
+    }
+    return action;
+}
+
+int audio_drift_shed_frames(uint32_t queued_bytes, int frames_per_channel, int target_ms,
+                            int sample_rate, int channels, uint32_t device_buffer_bytes) {
+    if (frames_per_channel < 64 || sample_rate <= 0 || channels <= 0) return 0;
+    const AudioQueueThresholds th = audio_queue_thresholds(target_ms, sample_rate, channels, device_buffer_bytes);
+    if (th.drop_watermark_bytes <= th.drift_shed_watermark_bytes) return 0;
+    if (queued_bytes <= th.drift_shed_watermark_bytes || queued_bytes > th.drop_watermark_bytes) return 0;
+    const uint64_t excess = static_cast<uint64_t>(queued_bytes - th.drift_shed_watermark_bytes);
+    const uint64_t span = static_cast<uint64_t>(th.drop_watermark_bytes - th.drift_shed_watermark_bytes);
+    const int min_shed = std::max(1, frames_per_channel / 64);
+    const int max_shed = std::max(min_shed, frames_per_channel / 32);
+    const int shed = min_shed + static_cast<int>((static_cast<uint64_t>(max_shed - min_shed) * excess) / span);
+    return std::clamp(shed, min_shed, std::min(max_shed, frames_per_channel - 1));
+}
+
+int decimate_pcm_linear(const int16_t *in, int in_frames, int channels, int out_frames, int16_t *out) {
+    if (!in || !out || in_frames <= 0 || channels <= 0 || out_frames <= 0) return 0;
+    if (out_frames >= in_frames) {
+        if (in != out) {
+            std::memcpy(out, in,
+                        static_cast<size_t>(in_frames) * static_cast<size_t>(channels) * sizeof(int16_t));
+        }
+        return in_frames;
+    }
+    if (out_frames == 1) {
+        for (int c = 0; c < channels; ++c) out[c] = in[c];
+        return 1;
+    }
+    const uint64_t last_in = static_cast<uint64_t>(in_frames - 1);
+    const uint64_t denom = static_cast<uint64_t>(out_frames - 1);
+    const int64_t half = static_cast<int64_t>(denom / 2u);
+    for (int i = 0; i < out_frames; ++i) {
+        const uint64_t num = static_cast<uint64_t>(i) * last_in;
+        const int idx0 = static_cast<int>(num / denom);
+        const uint64_t rem = num % denom;
+        const int idx1 = (rem != 0 && idx0 + 1 < in_frames) ? (idx0 + 1) : idx0;
+        const size_t base0 = static_cast<size_t>(idx0) * static_cast<size_t>(channels);
+        const size_t base1 = static_cast<size_t>(idx1) * static_cast<size_t>(channels);
+        const size_t out_base = static_cast<size_t>(i) * static_cast<size_t>(channels);
+        for (int c = 0; c < channels; ++c) {
+            const int64_t s0 = in[base0 + static_cast<size_t>(c)];
+            const int64_t s1 = in[base1 + static_cast<size_t>(c)];
+            const int64_t delta = s1 - s0;
+            const int64_t round = delta >= 0 ? half : -half;
+            const int64_t interp = s0 + (delta * static_cast<int64_t>(rem) + round) / static_cast<int64_t>(denom);
+            out[out_base + static_cast<size_t>(c)] =
+                static_cast<int16_t>(std::clamp<int64_t>(interp, -32768, 32767));
+        }
+    }
+    return out_frames;
 }
 
 uint32_t audio_prefill_bytes(int target_ms, int sample_rate, int channels, uint32_t device_buffer_bytes) {
@@ -234,7 +324,7 @@ void MediaCodecSinkPolicy::reset() {
     audio_reset_pending_ = false;
     fatal_ = false;
     consecutive_errors_ = 0;
-    consecutive_audio_drops_ = 0;
+    reset_audio_drop_streak();
     active_csd_ = {};
     video_next_pts_us_ = 0;
     video_fallback_delta_us_ = 16667;
@@ -255,14 +345,14 @@ void MediaCodecSinkPolicy::set_feed_epoch(uint64_t epoch) {
     if (epoch == feed_epoch_) return;
     feed_epoch_ = epoch;
     await_keyframe_ = true;
-    consecutive_audio_drops_ = 0;
+    reset_audio_drop_streak();
 }
 
 void MediaCodecSinkPolicy::set_background(bool background) {
     if (background == background_) return;
     background_ = background;
     await_keyframe_ = true;
-    consecutive_audio_drops_ = 0;
+    reset_audio_drop_streak();
     if (!background) {
         arm_keyframe_request();
         audio_reset_pending_ = true;
@@ -397,20 +487,35 @@ bool MediaCodecSinkPolicy::take_audio_reset_pending() {
     return true;
 }
 
+void MediaCodecSinkPolicy::reset_audio_drop_streak() {
+    consecutive_audio_drops_ = 0;
+    audio_drop_streak_has_start_ = false;
+    audio_drop_streak_start_ms_ = 0;
+}
+
 AudioQueueDecision MediaCodecSinkPolicy::classify_audio_queue_step(uint32_t queued_bytes, int target_ms,
-                                                                   int sample_rate, int channels,
+                                                                   int64_t now_ms, int sample_rate,
+                                                                   int channels,
                                                                    uint32_t device_buffer_bytes) {
     const AudioQueueDecision raw =
         classify_audio_queue(queued_bytes, target_ms, sample_rate, channels, device_buffer_bytes);
     if (raw == AudioQueueDecision::DropIncoming) {
-        ++consecutive_audio_drops_;
-        if (consecutive_audio_drops_ >= kMaxConsecutiveAudioDrops) {
-            consecutive_audio_drops_ = 0;
+        if (!audio_drop_streak_has_start_) {
+            audio_drop_streak_has_start_ = true;
+            audio_drop_streak_start_ms_ = now_ms;
+        } else if (now_ms < audio_drop_streak_start_ms_) {
+            audio_drop_streak_start_ms_ = now_ms;
+        }
+        if (consecutive_audio_drops_ < 1000000) ++consecutive_audio_drops_;
+        const int64_t elapsed_ms = now_ms - audio_drop_streak_start_ms_;
+        const int min_elapsed_ms = audio_drop_escalation_min_ms(device_buffer_bytes, sample_rate, channels);
+        if (consecutive_audio_drops_ >= kMaxConsecutiveAudioDrops && elapsed_ms >= min_elapsed_ms) {
+            reset_audio_drop_streak();
             return AudioQueueDecision::ClearAndQueue;
         }
         return AudioQueueDecision::DropIncoming;
     }
-    consecutive_audio_drops_ = 0;
+    reset_audio_drop_streak();
     return raw;
 }
 

@@ -17,17 +17,22 @@
 
 using namespace xs::application;
 using xs::android::AudioQueueDecision;
+using xs::android::AudioQueueRecoveryAction;
 using xs::android::AudioQueueThresholds;
 using xs::android::DequeueInputResult;
 using xs::android::H264Csd;
 using xs::android::MediaCodecSinkPolicy;
 using xs::android::MediaCodecVideoDecision;
 using xs::android::VideoAspectMode;
+using xs::android::audio_drift_shed_frames;
+using xs::android::audio_drop_escalation_min_ms;
 using xs::android::audio_prefill_reached;
+using xs::android::audio_queue_recovery_action;
 using xs::android::audio_queue_thresholds;
 using xs::android::clamp_display_rect;
 using xs::android::classify_audio_queue;
 using xs::android::classify_dequeue_input_result;
+using xs::android::decimate_pcm_linear;
 using xs::android::mediacodec_configure_attempts;
 using xs::tizen::EmssAudioDecision;
 using xs::tizen::EmssCloseRetry;
@@ -413,17 +418,24 @@ void test_audio_buffer_and_queue_ordering_contract() {
         for (uint32_t dev : dev_bufs) {
             const AudioQueueThresholds th = audio_queue_thresholds(target, kRate, kCh, dev);
             CHECK(th.prefill_bytes > 0);
-            CHECK(th.prefill_bytes < th.drop_watermark_bytes);
+            CHECK(th.prefill_bytes < th.drift_shed_watermark_bytes);
+            CHECK(th.drift_shed_watermark_bytes < th.drop_watermark_bytes);
             CHECK(th.drop_watermark_bytes < th.clear_backlog_bytes);
 
             if (dev >= max_dev_cap) {
                 CHECK_EQ(th.prefill_bytes, capped_ref.prefill_bytes);
+                CHECK_EQ(th.drift_shed_watermark_bytes, capped_ref.drift_shed_watermark_bytes);
                 CHECK_EQ(th.drop_watermark_bytes, capped_ref.drop_watermark_bytes);
                 CHECK_EQ(th.clear_backlog_bytes, capped_ref.clear_backlog_bytes);
             }
 
             CHECK(!audio_prefill_reached(th.prefill_bytes - 1, target, kRate, kCh, dev));
             CHECK(audio_prefill_reached(th.prefill_bytes, target, kRate, kCh, dev));
+            CHECK_EQ(audio_drift_shed_frames(th.drift_shed_watermark_bytes, 960, target, kRate, kCh, dev), 0);
+            const int shed =
+                audio_drift_shed_frames(th.drift_shed_watermark_bytes + 1, 960, target, kRate, kCh, dev);
+            CHECK(shed > 0 && shed <= 32);
+            CHECK_EQ(audio_drift_shed_frames(th.drop_watermark_bytes + 1, 960, target, kRate, kCh, dev), 0);
             CHECK_EQ(classify_audio_queue(th.drop_watermark_bytes, target, kRate, kCh, dev),
                      AudioQueueDecision::Queue);
             CHECK_EQ(classify_audio_queue(th.drop_watermark_bytes + 1, target, kRate, kCh, dev),
@@ -435,6 +447,35 @@ void test_audio_buffer_and_queue_ordering_contract() {
         }
     }
     CHECK(!audio_prefill_reached(1024, 40, 0, kCh, 0));
+
+    // Running Android audio device never pauses on ClearAndQueue, and a burst of 3+ drops within
+    // one hardware drain period never falsely escalates to ClearAndQueue.
+    {
+        const AudioQueueRecoveryAction clear_running =
+            audio_queue_recovery_action(AudioQueueDecision::ClearAndQueue, false);
+        CHECK(clear_running.clear_queue && !clear_running.pause_device && !clear_running.next_paused &&
+              clear_running.arm_fade_in && clear_running.queue_packet);
+        const uint32_t dev100 = 100u * kBytesPerMs;
+        CHECK_EQ(audio_drop_escalation_min_ms(dev100, kRate, kCh), 200);
+        MediaCodecSinkPolicy ap;
+        const uint32_t drop_q = audio_queue_thresholds(40, kRate, kCh, dev100).drop_watermark_bytes + 1u;
+        CHECK_EQ(ap.classify_audio_queue_step(drop_q, 40, 1000, kRate, kCh, dev100),
+                 AudioQueueDecision::DropIncoming);
+        CHECK_EQ(ap.classify_audio_queue_step(drop_q, 40, 1020, kRate, kCh, dev100),
+                 AudioQueueDecision::DropIncoming);
+        CHECK_EQ(ap.classify_audio_queue_step(drop_q, 40, 1040, kRate, kCh, dev100),
+                 AudioQueueDecision::DropIncoming);
+        CHECK_EQ(ap.classify_audio_queue_step(drop_q, 40, 1200, kRate, kCh, dev100),
+                 AudioQueueDecision::ClearAndQueue);
+        int16_t in_ramp[8] = {0, 0, 1000, -1000, 2000, -2000, 3000, -3000};
+        int16_t out_ramp[6] = {};
+        CHECK_EQ(decimate_pcm_linear(in_ramp, 4, 2, 3, out_ramp), 3);
+        CHECK_EQ(out_ramp[0], int16_t{0});
+        CHECK_EQ(out_ramp[2], int16_t{1500});
+        CHECK_EQ(out_ramp[3], int16_t{-1500});
+        CHECK_EQ(out_ramp[4], int16_t{3000});
+        CHECK_EQ(out_ramp[5], int16_t{-3000});
+    }
 
     // Shared BoundedMediaQueue: audio overflow drops oldest without dropping video; video overflow
     // clears video and opens a resync generation without dropping audio.

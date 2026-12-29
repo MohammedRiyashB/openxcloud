@@ -584,36 +584,57 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
                 audio_feed_errors_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            const Uint32 bytes = static_cast<Uint32>(samples_per_channel * ports::AudioDecoderPort::kChannels *
-                                                     static_cast<int>(sizeof(int16_t)));
             const uint32_t queued = static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_));
             const int target_ms = audio_target_ms_.load(std::memory_order_acquire);
+            const int64_t now_ms = steady_now_us() / 1000;
             AudioQueueDecision decision = AudioQueueDecision::Queue;
             {
                 // policy_mutex_ is a leaf lock (never takes audio_mutex_ or codec_mutex_).
                 std::lock_guard<std::mutex> policy_lock(policy_mutex_);
                 if (!policy_.feed_epoch_current(feed_epoch) || policy_.background()) return;
                 decision = policy_.classify_audio_queue_step(
-                    queued, target_ms, ports::AudioDecoderPort::kSampleRate,
+                    queued, target_ms, now_ms, ports::AudioDecoderPort::kSampleRate,
                     ports::AudioDecoderPort::kChannels, audio_device_buffer_bytes_);
             }
-            if (decision == AudioQueueDecision::DropIncoming) {
+            const AudioQueueRecoveryAction action = audio_queue_recovery_action(decision, audio_paused_);
+            if (!action.queue_packet) {
                 audio_dropped_.fetch_add(static_cast<uint64_t>(samples_per_channel), std::memory_order_relaxed);
-                audio_fade_pending_ = true;
+                if (action.arm_fade_in) audio_fade_pending_ = true;
                 return;
             }
-            if (decision == AudioQueueDecision::ClearAndQueue) {
-                // Pause so the device re-prefills up to prefill_bytes before resuming instead of underrunning.
-                SDL_PauseAudioDevice(audio_dev_, 1);
-                audio_paused_ = true;
+            if (action.clear_queue) {
+                if (action.pause_device) SDL_PauseAudioDevice(audio_dev_, 1);
+                audio_paused_ = action.next_paused;
                 SDL_ClearQueuedAudio(audio_dev_);
                 audio_dropped_.fetch_add(
                     queued / (static_cast<uint32_t>(ports::AudioDecoderPort::kChannels) * 2u),
                     std::memory_order_relaxed);
-                audio_fade_pending_ = true;
+                if (action.arm_fade_in) audio_fade_pending_ = true;
             }
+            const uint32_t effective_queued = action.clear_queue ? 0u : queued;
+            const int shed_frames =
+                audio_paused_
+                    ? 0
+                    : audio_drift_shed_frames(effective_queued, samples_per_channel, target_ms,
+                                              ports::AudioDecoderPort::kSampleRate,
+                                              ports::AudioDecoderPort::kChannels,
+                                              audio_device_buffer_bytes_);
+            int out_frames = samples_per_channel;
             const int16_t *queue_pcm = pcm;
-            if (audio_fade_pending_) {
+            if (shed_frames > 0 && shed_frames < samples_per_channel) {
+                out_frames = samples_per_channel - shed_frames;
+                const size_t out_samples = static_cast<size_t>(out_frames) *
+                                           static_cast<size_t>(ports::AudioDecoderPort::kChannels);
+                audio_fade_buf_.resize(out_samples);
+                out_frames = decimate_pcm_linear(pcm, samples_per_channel,
+                                                 ports::AudioDecoderPort::kChannels, out_frames,
+                                                 audio_fade_buf_.data());
+                if (audio_fade_pending_) {
+                    apply_pcm_fade_in(audio_fade_buf_.data(), out_frames,
+                                      ports::AudioDecoderPort::kChannels);
+                }
+                queue_pcm = audio_fade_buf_.data();
+            } else if (audio_fade_pending_) {
                 const size_t sample_count = static_cast<size_t>(samples_per_channel) *
                                             static_cast<size_t>(ports::AudioDecoderPort::kChannels);
                 audio_fade_buf_.assign(pcm, pcm + sample_count);
@@ -621,7 +642,9 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
                                   ports::AudioDecoderPort::kChannels);
                 queue_pcm = audio_fade_buf_.data();
             }
-            if (SDL_QueueAudio(audio_dev_, queue_pcm, bytes) != 0) {
+            const Uint32 out_bytes = static_cast<Uint32>(out_frames * ports::AudioDecoderPort::kChannels *
+                                                         static_cast<int>(sizeof(int16_t)));
+            if (SDL_QueueAudio(audio_dev_, queue_pcm, out_bytes) != 0) {
                 audio_feed_errors_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
@@ -635,7 +658,7 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
             }
             int64_t expected = 0;
             audio_start_us_.compare_exchange_strong(expected, steady_now_us(), std::memory_order_acq_rel);
-            audio_fed_samples_.fetch_add(static_cast<uint64_t>(samples_per_channel), std::memory_order_relaxed);
+            audio_fed_samples_.fetch_add(static_cast<uint64_t>(out_frames), std::memory_order_relaxed);
             queued_any = true;
         });
         return queued_any;

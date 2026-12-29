@@ -177,6 +177,8 @@ add_library(xc_shared STATIC
     adapters/protocol/update/update_client.cpp
     adapters/transport/webrtc/audio_decoder.cpp
     adapters/transport/webrtc/input_transport.cpp
+    adapters/transport/webrtc/rtcp_feedback_handler.cpp
+    adapters/transport/webrtc/rtcp_receiver_tracker.cpp
     adapters/transport/webrtc/rtp_receive_pipeline.cpp
     adapters/transport/webrtc/rtp_recovery.cpp
     adapters/transport/webrtc/session_teardown.cpp

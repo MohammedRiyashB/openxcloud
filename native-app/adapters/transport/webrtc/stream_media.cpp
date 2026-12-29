@@ -10,6 +10,11 @@
 #include <exception>
 #include <utility>
 
+#if defined(__ANDROID__)
+#include <cerrno>
+#include <sys/resource.h>
+#endif
+
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/stream_clock.hpp"
 #include "core/application/media_policy.hpp"
@@ -132,6 +137,12 @@ void Stream::drain_sink_keyframe_request(bool immediate_request_pending) {
 }
 
 void Stream::video_media_loop() {
+#if defined(__ANDROID__)
+    errno = 0;
+    if (::setpriority(PRIO_PROCESS, 0, -6) != 0 && errno != EACCES && errno != EPERM) {
+        LOGD("stream", "setpriority(video_media, -6) failed: errno=%d", errno);
+    }
+#endif
     LOGI("stream", "Video media worker started");
     for (;;) {
         VideoJob job;
@@ -154,6 +165,12 @@ void Stream::video_media_loop() {
 }
 
 void Stream::audio_media_loop() {
+#if defined(__ANDROID__)
+    errno = 0;
+    if (::setpriority(PRIO_PROCESS, 0, -14) != 0 && errno != EACCES && errno != EPERM) {
+        LOGD("stream", "setpriority(audio_media, -14) failed: errno=%d", errno);
+    }
+#endif
     LOGI("stream", "Audio media worker started");
     for (;;) {
         AudioJob job;

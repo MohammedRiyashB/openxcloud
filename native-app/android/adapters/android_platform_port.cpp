@@ -1,7 +1,11 @@
 #include "android/adapters/android_platform_port.hpp"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include "android/adapters/android_input_map.hpp"
 #include "android/adapters/android_jni_bridge.hpp"
+#include "core/ports/log_port.hpp"
 
 namespace xs::android {
 
@@ -52,6 +56,30 @@ LinkHint AndroidPlatformPort::link_hint() const {
         default:
             return LinkHint::Unknown;
     }
+}
+
+int AndroidPlatformPort::receive_buffer_kib() const {
+    static const int cached_kib = []() -> int {
+        constexpr int kWantBytes = 1024 * 1024;
+        int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) {
+            LOGW("net", "Android UDP receive buffer probe: socket() failed");
+            return 0;
+        }
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &kWantBytes, sizeof(kWantBytes));
+        int effective = 0;
+        socklen_t len = sizeof(effective);
+        int effective_kib = 0;
+        if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &effective, &len) == 0 && effective > 0) {
+            effective_kib = effective / 1024;
+        }
+        ::close(fd);
+        LOGI("net", "Android UDP receive buffer probe: requested %d KiB, effective %d KiB (raw getsockopt %d bytes)",
+             kWantBytes / 1024, effective_kib, effective);
+        return effective_kib;
+    }();
+    return cached_kib;
 }
 
 std::string AndroidPlatformPort::device_model() const { return jni::get_device_model(); }

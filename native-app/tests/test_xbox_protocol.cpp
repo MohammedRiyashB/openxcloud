@@ -1085,39 +1085,97 @@ static void test_remote_play_console_server_candidates() {
     // 192.0.2.45:40000, 198.51.100.20:50001 (srflx), 198.51.100.10:50000 (relay), raw Teredo IPv6.
     CHECK_EQ(ordered_v4.size(), 7u);
     CHECK_EQ(candidate_endpoint(ordered_v4[0].candidate), std::string("192.168.1.50:9002/host"));
-    CHECK_EQ(candidate_priority(ordered_v4[0].candidate), 2130706431u);  // highest prio kept on dedup
+    CHECK_EQ(candidate_priority(ordered_v4[0].candidate), 2130706431u);  // Tier 0 #0
     CHECK_EQ(candidate_endpoint(ordered_v4[1].candidate), std::string("192.168.1.51:9002/host"));
-    CHECK_EQ(candidate_priority(ordered_v4[1].candidate), 2122260223u);  // priority-1 duplicate replaced
+    CHECK(ordered_v4[1].candidate.rfind("candidate:6 ", 0) == 0);  // priority-1 duplicate replaced
+    CHECK(candidate_priority(ordered_v4[1].candidate) < candidate_priority(ordered_v4[0].candidate));
+    CHECK(candidate_priority(ordered_v4[1].candidate) > 2116026367u);
     CHECK_EQ(candidate_endpoint(ordered_v4[2].candidate), std::string("192.0.2.45:9002/host"));
     CHECK_EQ(candidate_priority(ordered_v4[2].candidate), 1850000000u);
     CHECK_EQ(candidate_endpoint(ordered_v4[3].candidate), std::string("192.0.2.45:40000/host"));
-    CHECK_EQ(candidate_priority(ordered_v4[3].candidate), 1849000000u);
+    CHECK(candidate_priority(ordered_v4[3].candidate) < candidate_priority(ordered_v4[2].candidate));
     CHECK_EQ(candidate_endpoint(ordered_v4[4].candidate), std::string("198.51.100.20:50001/srflx"));
     CHECK_EQ(candidate_endpoint(ordered_v4[5].candidate), std::string("198.51.100.10:50000/relay"));
     CHECK(ordered_v4[6].candidate.find("2001:0000:4136:e378:8000:63bf:3fff:fdd2") != std::string::npos);
     CHECK_EQ(candidate_priority(ordered_v4[6].candidate), 1000000u);
-    CHECK(candidate_priority(ordered_v4[6].candidate) < kTypicalRelayPrio);
+    CHECK(candidate_priority(ordered_v4[6].candidate) < candidate_priority(ordered_v4[5].candidate));
+    // Strictly monotonically decreasing priority across all ordered candidates.
+    for (size_t i = 1; i < ordered_v4.size(); ++i) {
+        CHECK(candidate_priority(ordered_v4[i - 1].candidate) > candidate_priority(ordered_v4[i].candidate));
+    }
 
-    // When prefer_ipv6=true, raw Teredo IPv6 retains its original priority (not demoted to 1000000).
+    // Falsifying test for libjuice's AF_INET6 (+8191 vs +4095) local priority bonus:
+    // RFC 8445 pair priority = (min(local, remote) << 32) + (max(local, remote) << 1) + (local > remote).
+    // Even when the console advertises ULA/global IPv6 hosts with higher raw SDP priority than
+    // RFC1918 IPv4 host, prefer_ipv6=false must rewrite priorities so RFC1918 IPv4 LAN wins pair priority.
+    {
+        auto rfc8445_pair_prio = [](uint64_t local, uint64_t remote) -> uint64_t {
+            const uint64_t lo = local < remote ? local : remote;
+            const uint64_t hi = local > remote ? local : remote;
+            return (lo << 32) + (hi << 1) + (local > remote ? 1ull : 0ull);
+        };
+        constexpr uint64_t kLibjuiceLocalHostV4 = (126ull << 24) + (4095ull << 8) + 255ull;  // 2114977791
+        constexpr uint64_t kLibjuiceLocalHostV6 = (126ull << 24) + (8191ull << 8) + 255ull;  // 2116026367
+
+        const std::vector<RemoteCandidate> dual_stack = {
+            {"candidate:1 1 UDP 2130706431 fd00::50 9002 typ host", "0"},
+            {"candidate:2 1 UDP 2130706431 2400:cb00:2048:1::50 9002 typ host", "0"},
+            {"candidate:3 1 UDP 2130706431 2001:0000:4136:e378:8000:63bf:3fff:fdd2 9002 typ host", "0"},
+            {"candidate:4 1 UDP 2122260223 192.168.1.50 9002 typ host", "0"},
+        };
+        const auto v4_pref = order_xhome_remote_candidates(dual_stack, {}, false);
+        uint32_t p_v4_lan = 0, p_v6_ula = 0, p_v6_global = 0, p_v6_teredo = 0;
+        for (const auto &rc : v4_pref) {
+            if (rc.candidate.find("192.168.1.50") != std::string::npos) p_v4_lan = candidate_priority(rc.candidate);
+            if (rc.candidate.find("fd00::50") != std::string::npos) p_v6_ula = candidate_priority(rc.candidate);
+            if (rc.candidate.find("2400:cb00:2048:1::50") != std::string::npos) p_v6_global = candidate_priority(rc.candidate);
+            if (rc.candidate.find("2001:0000:4136") != std::string::npos) p_v6_teredo = candidate_priority(rc.candidate);
+        }
+        CHECK(v4_pref[0].candidate.find("192.168.1.50") != std::string::npos);
+        CHECK(p_v4_lan > p_v6_ula);
+        CHECK(p_v6_ula > p_v6_global);
+        CHECK_EQ(p_v6_teredo, 1000000u);
+        CHECK(rfc8445_pair_prio(kLibjuiceLocalHostV4, p_v4_lan) >
+              rfc8445_pair_prio(kLibjuiceLocalHostV6, p_v6_ula));
+        CHECK(rfc8445_pair_prio(kLibjuiceLocalHostV4, p_v4_lan) >
+              rfc8445_pair_prio(kLibjuiceLocalHostV6, p_v6_global));
+
+        // When prefer_ipv6=true, ULA IPv6 host takes Tier 0 ahead of RFC1918 IPv4 LAN.
+        const auto v6_pref = order_xhome_remote_candidates(dual_stack, {}, true);
+        uint32_t p6_ula = 0, p6_v4 = 0, p6_teredo = 0;
+        for (const auto &rc : v6_pref) {
+            if (rc.candidate.find("fd00::50") != std::string::npos) p6_ula = candidate_priority(rc.candidate);
+            if (rc.candidate.find("192.168.1.50") != std::string::npos) p6_v4 = candidate_priority(rc.candidate);
+            if (rc.candidate.find("2001:0000:4136") != std::string::npos) p6_teredo = candidate_priority(rc.candidate);
+        }
+        CHECK(v6_pref[0].candidate.find("fd00::50") != std::string::npos);
+        CHECK(p6_ula > p6_v4);
+        CHECK(p6_teredo > 1000000u);
+        CHECK(rfc8445_pair_prio(kLibjuiceLocalHostV6, p6_ula) >
+              rfc8445_pair_prio(kLibjuiceLocalHostV4, p6_v4));
+    }
+
+    // When prefer_ipv6=true, raw Teredo IPv6 is not demoted to 1000000 and stays above public IPv4/srflx/relay.
     const auto ordered_v6 = order_xhome_remote_candidates(ice_cands, console_cands, true);
     CHECK_EQ(ordered_v6.size(), 7u);
     bool found_teredo_v6 = false;
     for (const auto &rc : ordered_v6) {
         if (rc.candidate.find("2001:0000:4136:e378:8000:63bf:3fff:fdd2") != std::string::npos) {
             found_teredo_v6 = true;
-            CHECK_EQ(candidate_priority(rc.candidate), 2130706431u);
+            CHECK_EQ(candidate_priority(rc.candidate), 1850000000u);
         }
     }
     CHECK(found_teredo_v6);
 
-    // Canonical IPv6 dedup collapses expanded vs compressed representations, keeping higher priority.
+    // Canonical IPv6 dedup collapses expanded vs compressed representations, keeping higher-priority entry.
     const std::vector<RemoteCandidate> v6_dups = {
         {"candidate:1 1 UDP 100 fd00:0000:0000:0000::5 9002 typ host", "0"},
         {"candidate:2 1 UDP 2130706431 fd00::5 9002 typ host", "0"},
     };
     const auto dedup_v6 = order_xhome_remote_candidates(v6_dups, {}, false);
     CHECK_EQ(dedup_v6.size(), 1u);
-    CHECK_EQ(candidate_priority(dedup_v6[0].candidate), 2130706431u);
+    CHECK(dedup_v6[0].candidate.rfind("candidate:2 ", 0) == 0);
+    CHECK_EQ(candidate_priority(dedup_v6[0].candidate), 2000000000u);
 
     // Selected ICE candidate pair classification: sanitized summary (no IPs) + direct_lan detection.
     {

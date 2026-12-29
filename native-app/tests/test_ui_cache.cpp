@@ -950,17 +950,29 @@ static void test_boot_intro_and_chime() {
     CHECK(evaluate_boot_intro(0.0, true, false).finished);
 
     // Final C procedural startup chime: exact frame count, peak -4.5..-2.5 dBFS, non-silent
-    // groove & sparkle windows, and click-free start/end edges.
+    // groove & sparkle windows, balanced stereo energy, and click-free start/end edges.
     const std::vector<int16_t> pcm = xs::application::synthesize_boot_chime_pcm();
     CHECK_EQ(pcm.size(), xs::application::kBootChimeFrames * xs::application::kBootChimeChannels);
 
     int peak = 0;
+    double l_sq = 0.0;
+    double r_sq = 0.0;
     double groove_sq = 0.0;
     double sparkle_sq = 0.0;
+    int prev_l = 0;
+    int prev_r = 0;
+    int max_step = 0;
     for (size_t i = 0; i < xs::application::kBootChimeFrames; ++i) {
         const int l = pcm[i * 2];
         const int r = pcm[i * 2 + 1];
         peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
+        l_sq += static_cast<double>(l) * l;
+        r_sq += static_cast<double>(r) * r;
+        if (i > 0) {
+            max_step = std::max(max_step, std::max(std::abs(l - prev_l), std::abs(r - prev_r)));
+        }
+        prev_l = l;
+        prev_r = r;
         if (i < 48) {  // first 1 ms
             CHECK(std::abs(l) < 64 && std::abs(r) < 64);
         }
@@ -973,6 +985,13 @@ static void test_boot_intro_and_chime() {
     }
     const double peak_dbfs = 20.0 * std::log10(static_cast<double>(peak) / 32767.0);
     CHECK(peak_dbfs >= -4.5 && peak_dbfs <= -2.5);
+    CHECK(peak < 32767);
+    const double rms_l = std::sqrt(l_sq / static_cast<double>(xs::application::kBootChimeFrames));
+    const double rms_r = std::sqrt(r_sq / static_cast<double>(xs::application::kBootChimeFrames));
+    CHECK(rms_l > 1500.0 && rms_r > 1500.0);
+    const double stereo_ratio = std::min(rms_l, rms_r) / std::max(rms_l, rms_r);
+    CHECK(stereo_ratio > 0.75);
+    CHECK(max_step < 4000);
     CHECK(std::sqrt(groove_sq / (1.76 * 48000.0)) > 800.0);
     CHECK(std::sqrt(sparkle_sq / (1.00 * 48000.0)) > 200.0);
 
@@ -982,6 +1001,43 @@ static void test_boot_intro_and_chime() {
         return ++cancel_checks >= 2;
     });
     CHECK(cancelled.empty());
+
+    // Direct mid-loop cancellation checks for render_cloud_pad and render_sparkle.
+    {
+        std::vector<float> pad_l(xs::application::kBootChimeFrames, 0.0f);
+        std::vector<float> pad_r(xs::application::kBootChimeFrames, 0.0f);
+        int pad_checks = 0;
+        xs::application::boot_chime_detail::render_cloud_pad(
+            pad_l, pad_r, 0.0, 1.80, 0.08, 0.76, 0.11, [&] { return ++pad_checks >= 5; });
+        CHECK_EQ(pad_checks, 5);
+        // Samples beyond 4 * 1024 must remain untouched when cancelled on check #5.
+        CHECK_EQ(pad_l[5000], 0.0f);
+        CHECK_EQ(pad_r[5000], 0.0f);
+
+        std::vector<float> sp_l(xs::application::kBootChimeFrames, 0.0f);
+        std::vector<float> sp_r(xs::application::kBootChimeFrames, 0.0f);
+        int sp_checks = 0;
+        xs::application::boot_chime_detail::render_sparkle(
+            sp_l, sp_r, 0.0, 1.45, 82.0, 0.16, -0.28, 0.70, [&] { return ++sp_checks >= 4; });
+        CHECK_EQ(sp_checks, 4);
+        CHECK_EQ(sp_l[4096], 0.0f);
+        CHECK_EQ(sp_r[4096], 0.0f);
+    }
+
+    // Drain grace clamping for zero, small, typical, huge and invalid SDL buffer specs.
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(0, 48000, 2, 2),
+             xs::application::kBootChimeDefaultDrainGraceMs);
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(4096, 48000, 2, 2),
+             xs::application::kBootChimeMinDrainGraceMs);
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(32768, 48000, 2, 2), 321u);
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(192000, 48000, 2, 2),
+             xs::application::kBootChimeMaxDrainGraceMs);
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(4096, 0, 2, 2),
+             xs::application::kBootChimeDefaultDrainGraceMs);
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(4096, 48000, 0, 2),
+             xs::application::kBootChimeDefaultDrainGraceMs);
+    CHECK_EQ(xs::application::compute_boot_chime_drain_grace_ms(4096, 48000, 2, 0),
+             xs::application::kBootChimeDefaultDrainGraceMs);
 }
 
 static void test_time_format_and_badge_hash() {

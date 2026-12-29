@@ -79,31 +79,175 @@ struct SettingRowLayout {
     WrappedLines label_lines;
 };
 
+struct SettingsLayoutResult {
+    std::vector<SettingRowLayout> rows;
+    SettingsScrollMetrics metrics;
+    int focus_pos_idx = 0;
+    bool portrait = false;
+    bool show_help = false;
+    int lw = 0;
+    int right_pad = 0;
+    int list_x = 0;
+    int list_w = 0;
+    int hx = 0;
+    int M = 0;
+    int right = 0;
+    int cw = 0;
+    int hdr_y = 0;
+    int close_s = 0;
+    int strip_y = 0;
+    int strip_h = 0;
+};
+
+SettingsLayoutResult build_settings_layout(Ui &ui, const std::vector<SettingRow> &rows,
+                                           int category, int focus, int slide_y) {
+    SettingsLayoutResult out;
+    const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+    const int usable_w = std::max(320, W - safe.left - safe.right);
+
+    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait) {
+        out.portrait = true;
+        const bool phone = (mode == LayoutMode::PhonePortrait);
+        out.M = safe.left + (phone ? 24 : 40);
+        out.right = W - safe.right - (phone ? 24 : 40);
+        out.cw = std::max(300, out.right - out.M);
+        out.hdr_y = slide_y + safe.top + (phone ? 18 : 28);
+        out.close_s = phone ? 64 : 56;
+        out.strip_y = out.hdr_y + out.close_s + (phone ? 18 : 24);
+        out.strip_h = phone ? 68 : 64;
+
+        int cur_y = 0;
+        const int row_gap = 12;
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            const SettingRow &row = rows[static_cast<size_t>(i)];
+            if (row.group != category) continue;
+            SettingRowLayout item;
+            item.index = i;
+            item.toggle = row.toggle;
+            item.slider = !row.action && !row.toggle && row.value_index >= 0 && row.value_count > 1;
+            const int control_w = item.toggle ? 84 : (item.slider ? 220 : 210);
+            const int text_w = std::max(180, out.cw - 48 - control_w - 16);
+            item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, text_w, Weight::Bold);
+            const int lh = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
+            int help_reserve = 0;
+            if (!row.help.empty()) {
+                const WrappedLines hl = wrap_lines(ui, T(row.help.c_str()), 19, text_w, Weight::Regular);
+                const int hcount = hl ? std::min<int>(static_cast<int>(hl->size()), 2) : 0;
+                if (hcount > 0) {
+                    help_reserve = 6 + hcount * ui.line_height(19, Weight::Regular) +
+                                   std::max(0, hcount - 1) * 2;
+                }
+            }
+            item.h = std::max(phone ? 94 : 92, lh + help_reserve + 36);
+            item.y = cur_y;
+            if (i == focus) {
+                out.focus_pos_idx = static_cast<int>(out.rows.size());
+                out.metrics.focus_row_y = item.y;
+                out.metrics.focus_row_h = item.h;
+                out.metrics.has_focus_row = true;
+            }
+            cur_y += item.h + row_gap;
+            out.rows.push_back(std::move(item));
+        }
+
+        out.metrics.list_top = out.strip_y + out.strip_h + 22;
+        out.metrics.bottom_lim = H - safe.bottom - 16;
+        out.metrics.avail_h = std::max(120, out.metrics.bottom_lim - out.metrics.list_top);
+        out.metrics.content_h = cur_y;
+        out.metrics.max_scroll_px = std::max(0, cur_y - out.metrics.avail_h);
+        if (out.metrics.max_scroll_px > 0 && !out.rows.empty()) {
+            const auto &fi = out.rows[static_cast<size_t>(out.focus_pos_idx)];
+            out.metrics.focus_centered_scroll_px =
+                std::clamp(fi.y + fi.h / 2 - out.metrics.avail_h / 2, 0, out.metrics.max_scroll_px);
+        }
+        return out;
+    }
+
+    const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
+    // Keep help card hidden below 1720px usable width so list_w >= 676 always separates label & slider.
+    out.show_help = !is_phone_land && usable_w >= 1720;
+    out.lw = (out.show_help ? kSettingsLeftW : (is_phone_land ? 264 : std::max(280, usable_w * 28 / 100))) +
+             safe.left;
+    out.right_pad = (is_phone_land ? 28 : 52) + safe.right;
+    out.list_x = out.lw + (is_phone_land ? 32 : 64);
+    out.hx = W - out.right_pad - 424;
+    out.list_w = out.show_help ? std::max(360, out.hx - 48 - out.list_x)
+                               : std::max(360, W - out.right_pad - out.list_x);
+
+    out.rows.reserve(rows.size());
+    int rel_y = 0;
+    const int row_gap = is_phone_land ? 10 : 14;
+    for (int i = 0; i < static_cast<int>(rows.size()); i++) {
+        const SettingRow &row = rows[static_cast<size_t>(i)];
+        if (row.group != category) continue;
+        SettingRowLayout item;
+        item.index = i;
+        item.toggle = row.toggle;
+        item.slider = !row.action && !row.toggle && row.value_index >= 0 && row.value_count > 1;
+        const int control_reserve = item.slider ? 344 : (item.toggle ? 120 : 210);
+        const int label_w = std::max(240, out.list_w - 56 - control_reserve);
+        item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, label_w, Weight::Bold);
+        const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
+        item.h = is_phone_land ? std::max(72, label_h + 26) : std::max(84, label_h + 36);
+        item.y = rel_y;
+        if (i == focus) {
+            out.focus_pos_idx = static_cast<int>(out.rows.size());
+            out.metrics.focus_row_y = item.y;
+            out.metrics.focus_row_h = item.h;
+            out.metrics.has_focus_row = true;
+        }
+        rel_y += item.h + row_gap;
+        out.rows.push_back(std::move(item));
+    }
+
+    out.metrics.list_top = slide_y + (is_phone_land ? 92 : 156);
+    out.metrics.bottom_lim = H - safe.bottom - 14;
+    out.metrics.avail_h = std::max(120, out.metrics.bottom_lim - out.metrics.list_top);
+    out.metrics.content_h = rel_y;
+    out.metrics.max_scroll_px = std::max(0, rel_y - out.metrics.avail_h);
+    if (out.metrics.max_scroll_px > 0 && !out.rows.empty()) {
+        const auto &fi = out.rows[static_cast<size_t>(out.focus_pos_idx)];
+        out.metrics.focus_centered_scroll_px =
+            std::clamp(fi.y + fi.h / 2 - out.metrics.avail_h / 2, 0, out.metrics.max_scroll_px);
+    }
+    return out;
+}
+
+SettingsScrollMetrics settings_scroll_metrics(Ui &ui, const std::vector<SettingRow> &rows,
+                                              int category, int focus) {
+    return build_settings_layout(ui, rows, category, focus, 0).metrics;
+}
+
 void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive,
                      float progress = 1.0f) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
     const LayoutMode mode = ui.layout_mode();
+    const bool is_tv = (mode == LayoutMode::Tv);
     const float p = motion::clamp01(progress);
     const int slide_y = static_cast<int>(std::lround((1.0f - p) * 20.0f));
-    const int usable_w = std::max(320, W - safe.left - safe.right);
 
     // Clear the full physical EGL framebuffer (and drop retained Home/Library layer VRAM)
     // so non-16:9 margins and Android GLES2 TBDR tiles never show stale/uninitialized noise.
     ui.release_cached_layer();
     ui.clear(kStage);
 
-    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait) {
+    const SettingsLayoutResult lo = build_settings_layout(ui, rows, v.category, v.focus, slide_y);
+    const SettingsScrollMetrics &sm = lo.metrics;
+
+    if (lo.portrait) {
         // Portrait Settings: Top header + horizontal category pill strip + full-width touch rows
         // with inline help subtitles (zero right-side help column clipping).
         const bool phone = (mode == LayoutMode::PhonePortrait);
-        const int M = safe.left + (phone ? 24 : 40);
-        const int right = W - safe.right - (phone ? 24 : 40);
-        const int cw = std::max(300, right - M);
-        const int bottom_lim = H - safe.bottom - 16;
+        const int M = lo.M;
+        const int right = lo.right;
+        const int cw = lo.cw;
+        const int bottom_lim = sm.bottom_lim;
 
-        const int hdr_y = slide_y + safe.top + (phone ? 18 : 28);
-        const int close_s = phone ? 64 : 56;
+        const int hdr_y = lo.hdr_y;
+        const int close_s = lo.close_s;
         const int close_x = right - close_s;
         const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, hdr_y, close_s, close_s);
         ui.rounded(close_x, hdr_y, close_s, close_s, kRadiusPill, hov_close ? kGlassButtonHover : kGlassButton);
@@ -112,8 +256,8 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
                 phone ? 40 : kTypePageTitle, kText, Weight::Bold);
 
         // Horizontal category pill strip (4 categories evenly fitted in cw).
-        const int strip_y = hdr_y + close_s + (phone ? 18 : 24);
-        const int strip_h = phone ? 68 : 64;
+        const int strip_y = lo.strip_y;
+        const int strip_h = lo.strip_h;
         const int strip_gap = phone ? 8 : 12;
         const int cat_w = (cw - 3 * strip_gap) / 4;
         for (int g = 0; g < kSettingCategories; ++g) {
@@ -133,51 +277,20 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             if (focused) ds::focus_ring(ui, rx, strip_y, cat_w, strip_h, kRadiusPill, 1.0f, kFocusRing);
         }
 
-        // Scrollable full-width vertical touch rows with concise inline help subtitle.
-        std::vector<SettingRowLayout> layout;
-        int cur_y = 0;
-        const int row_gap = 12;
-        int focus_pos_idx = 0;
-        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-            const SettingRow &row = rows[static_cast<size_t>(i)];
-            if (row.group != v.category) continue;
-            SettingRowLayout item;
-            item.index = i;
-            item.toggle = row.toggle;
-            item.slider = !row.action && !row.toggle && row.value_index >= 0 && row.value_count > 1;
-            const int control_w = item.toggle ? 84 : (item.slider ? 220 : 210);
-            const int text_w = std::max(180, cw - 48 - control_w - 16);
-            item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, text_w, Weight::Bold);
-            const int lh = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
-            int help_reserve = 0;
-            if (!row.help.empty()) {
-                const WrappedLines hl = wrap_lines(ui, T(row.help.c_str()), 19, text_w, Weight::Regular);
-                const int hcount = hl ? std::min<int>(static_cast<int>(hl->size()), 2) : 0;
-                if (hcount > 0) {
-                    help_reserve = 6 + hcount * ui.line_height(19, Weight::Regular) +
-                                   std::max(0, hcount - 1) * 2;
-                }
-            }
-            item.h = std::max(phone ? 94 : 92, lh + help_reserve + 36);
-            item.y = cur_y;
-            if (i == v.focus) focus_pos_idx = static_cast<int>(layout.size());
-            cur_y += item.h + row_gap;
-            layout.push_back(std::move(item));
-        }
-
-        const int list_top = strip_y + strip_h + 22;
-        const int avail_h = std::max(120, bottom_lim - list_top);
-        const bool needs_scroll = !layout.empty() && cur_y > avail_h;
+        const int list_top = sm.list_top;
+        const int avail_h = sm.avail_h;
+        const bool needs_scroll = sm.max_scroll_px > 0;
         int scroll_y = 0;
         if (needs_scroll) {
-            const auto &fi = layout[static_cast<size_t>(focus_pos_idx)];
-            scroll_y = std::clamp(fi.y + fi.h / 2 - avail_h / 2, 0, cur_y - avail_h);
+            scroll_y = (v.touch_scroll_active || v.scroll_px > 0)
+                           ? std::clamp(v.scroll_px, 0, sm.max_scroll_px)
+                           : sm.focus_centered_scroll_px;
         }
 
-        const int clip_top = list_top - 14;
+        const int clip_top = (scroll_y > 0) ? list_top : (list_top - 14);
         {
             ScopedClipRect clip(ui, M - 16, clip_top, cw + 32, std::max(0, bottom_lim - clip_top));
-            for (const auto &item : layout) {
+            for (const auto &item : lo.rows) {
                 const int ry = list_top + item.y - scroll_y;
                 if (ry + item.h <= clip_top || ry >= bottom_lim) continue;
                 const SettingRow &row = rows[static_cast<size_t>(item.index)];
@@ -229,22 +342,16 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             }
         }
         if (needs_scroll) {
-            const int sw = 4;
-            const int sx = std::min(W - safe.right - sw - 4, right + 8);
-            const int track_h = std::max(40, bottom_lim - list_top);
-            const int thumb_h = std::max(28, track_h * avail_h / cur_y);
-            const int max_scroll = std::max(1, cur_y - avail_h);
-            const int thumb_y = list_top + (track_h - thumb_h) * scroll_y / max_scroll;
-            ui.rounded(sx, list_top, sw, track_h, sw / 2, alpha(kSurfaceHigh, 160));
-            ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+            const int sx = std::min(W - safe.right - 8, right + 8);
+            draw_slim_scrollbar(ui, sx, list_top, std::max(40, bottom_lim - list_top), avail_h,
+                                sm.content_h, scroll_y);
         }
         return;
     }
 
     const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
-    // Keep help card hidden below 1720px usable width so list_w >= 676 always separates label & slider.
-    const bool show_help = !is_phone_land && usable_w >= 1720;
-    const int lw = (show_help ? kSettingsLeftW : (is_phone_land ? 264 : std::max(280, usable_w * 28 / 100))) + safe.left;
+    const bool show_help = lo.show_help;
+    const int lw = lo.lw;
 
     // 1. Left navigation rail over cleared base surface.
     ui.fill(0, slide_y, lw, H, kSidebar);
@@ -284,11 +391,10 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     }
 
     // 2. Right Detail Pane heading + Close X.
-    const int right_pad = (is_phone_land ? 28 : 52) + safe.right;
-    const int list_x = lw + (is_phone_land ? 32 : 64);
-    const int hx = W - right_pad - 424;
-    const int list_w = show_help ? std::max(360, hx - 48 - list_x)
-                                 : std::max(360, W - right_pad - list_x);
+    const int right_pad = lo.right_pad;
+    const int list_x = lo.list_x;
+    const int hx = lo.hx;
+    const int list_w = lo.list_w;
     const int close_s = is_phone_land ? 52 : 56;
     const int close_x = W - right_pad - close_s;
     const int close_y = slide_y + (is_phone_land ? 20 : 52);
@@ -299,49 +405,27 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     fit_text(ui, setting_group_label(v.category), list_x, title_top, title_fs, 26,
              close_x - list_x - 24, kText, Weight::Bold);
 
-    // 3. Grouped XDS setting cards (scrollable in PhoneLandscape so zero rows clip at H=720).
-    std::vector<SettingRowLayout> layout;
-    layout.reserve(rows.size());
-    int rel_y = 0;
-    const int row_gap = is_phone_land ? 10 : 14;
-    int focus_pos_idx = 0;
-    for (int i = 0; i < static_cast<int>(rows.size()); i++) {
-        const SettingRow &row = rows[static_cast<size_t>(i)];
-        if (row.group != v.category) continue;
-        SettingRowLayout item;
-        item.index = i;
-        item.toggle = row.toggle;
-        item.slider = !row.action && !row.toggle && row.value_index >= 0 && row.value_count > 1;
-        const int control_reserve = item.slider ? 344 : (item.toggle ? 120 : 210);
-        const int label_w = std::max(240, list_w - 56 - control_reserve);
-        item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, label_w, Weight::Bold);
-        const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
-        item.h = is_phone_land ? std::max(72, label_h + 26) : std::max(84, label_h + 36);
-        item.y = rel_y;
-        if (i == v.focus) focus_pos_idx = static_cast<int>(layout.size());
-        rel_y += item.h + row_gap;
-        layout.push_back(std::move(item));
-    }
-
-    const int list_top = slide_y + (is_phone_land ? 92 : 156);
-    const int bottom_lim = H - safe.bottom - 14;
-    const int avail_h = std::max(120, bottom_lim - list_top);
-    const bool needs_scroll = !layout.empty() && rel_y > avail_h;
+    // 3. Grouped XDS setting cards (continuous touch scroll on portable; focus-driven on TV).
+    const int list_top = sm.list_top;
+    const int bottom_lim = sm.bottom_lim;
+    const int avail_h = sm.avail_h;
+    const bool needs_scroll = sm.max_scroll_px > 0;
     int scroll_y = 0;
     if (needs_scroll) {
-        const auto &fi = layout[static_cast<size_t>(focus_pos_idx)];
-        scroll_y = std::clamp(fi.y + fi.h / 2 - avail_h / 2, 0, rel_y - avail_h);
+        scroll_y = (!is_tv && (v.touch_scroll_active || v.scroll_px > 0))
+                       ? std::clamp(v.scroll_px, 0, sm.max_scroll_px)
+                       : sm.focus_centered_scroll_px;
     }
 
     // Keep non-scrolling TV views unclipped so outer focus halos are untouched; enable clip +
-    // focus scroll for all landscape modes whenever rows exceed avail_h.
-    const int clip_top = list_top - 16;
+    // scroll for all landscape modes whenever rows exceed avail_h.
+    const int clip_top = (scroll_y > 0) ? list_top : (list_top - 16);
     {
         std::optional<ScopedClipRect> clip;
         if (needs_scroll) {
             clip.emplace(ui, list_x - 16, clip_top, list_w + 32, std::max(0, bottom_lim - clip_top));
         }
-        for (const auto &item : layout) {
+        for (const auto &item : lo.rows) {
             const int ry = list_top + item.y - scroll_y;
             if (needs_scroll && (ry + item.h <= clip_top || ry >= bottom_lim)) continue;
             const SettingRow &row = rows[static_cast<size_t>(item.index)];
@@ -400,14 +484,9 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         }
     }
     if (needs_scroll) {
-        const int sw = 4;
-        const int sx = list_x + list_w + 10;
-        const int track_h = std::max(40, bottom_lim - list_top);
-        const int thumb_h = std::max(28, track_h * avail_h / rel_y);
-        const int max_scroll = std::max(1, rel_y - avail_h);
-        const int thumb_y = list_top + (track_h - thumb_h) * scroll_y / max_scroll;
-        ui.rounded(sx, list_top, sw, track_h, sw / 2, alpha(kSurfaceHigh, 160));
-        ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+        const int sx = std::min(W - safe.right - 8, list_x + list_w + 10);
+        draw_slim_scrollbar(ui, sx, list_top, std::max(40, bottom_lim - list_top), avail_h,
+                            sm.content_h, scroll_y);
     }
 
     // 4. Right-side contextual Help Card (exact [1444,156,424,384] at W=1920), hidden on narrow tablets.

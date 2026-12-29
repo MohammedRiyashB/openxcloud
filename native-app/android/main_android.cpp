@@ -652,18 +652,21 @@ int main(int argc, char *argv[]) {
                             shell_gesture.on_down(ev.finger_id, lx, ly);
                         } else if (ev.kind == TouchEventKind::Motion) {
                             const auto g = shell_gesture.on_motion(ev.finger_id, lx, ly);
-                            if (g.kind == ShellGestureKind::SwipeUp) {
-                                push_key_tap(SDL_SCANCODE_DOWN, SDLK_DOWN);
-                                push_wake_event();
-                            } else if (g.kind == ShellGestureKind::SwipeDown) {
-                                push_key_tap(SDL_SCANCODE_UP, SDLK_UP);
-                                push_wake_event();
+                            if (g.kind == ShellGestureKind::ScrollDelta) {
+                                if (!streaming) {
+                                    app.scroll_pointer_logical(g.dy);
+                                    push_wake_event();
+                                }
                             } else if (g.kind == ShellGestureKind::SwipeLeft) {
-                                push_key_tap(SDL_SCANCODE_RIGHT, SDLK_RIGHT);
-                                push_wake_event();
+                                if (!streaming) {
+                                    push_key_tap(SDL_SCANCODE_RIGHT, SDLK_RIGHT);
+                                    push_wake_event();
+                                }
                             } else if (g.kind == ShellGestureKind::SwipeRight) {
-                                push_key_tap(SDL_SCANCODE_LEFT, SDLK_LEFT);
-                                push_wake_event();
+                                if (!streaming) {
+                                    push_key_tap(SDL_SCANCODE_LEFT, SDLK_LEFT);
+                                    push_wake_event();
+                                }
                             }
                         } else if (ev.kind == TouchEventKind::Up) {
                             const auto g = shell_gesture.on_up(ev.finger_id, lx, ly);

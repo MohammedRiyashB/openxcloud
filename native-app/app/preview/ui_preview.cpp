@@ -1699,6 +1699,73 @@ int main(int argc, char *argv[]) {
                                  screens::guide_tab::kPrimary, &base_social,
                                  &base_social.achievements[0], 1, /*supports_cast=*/true);
         }});
+        shots.push_back({"library-touch-scrolled", [&] {
+            screens::LibraryState l = base_library;
+            l.filters = catalog_filter::kAll;
+            l.focus = 1;
+            l.scroll_px = 420;
+            l.scroll_row = 1;
+            l.touch_scroll_active = true;
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.show_back_button = portable;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, l, sh);
+        }});
+        shots.push_back({"detail-touch-scrolled", [&] {
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "PEGI 12";
+            d.tile.supported_language_count = 14;
+            d.tile.last_played_epoch = 1735170000 - 7200;
+            d.tile.description =
+                "Set sail in a shared-world pirate adventure filled with treasure voyages, naval battles, "
+                "and legendary tales across an expansive ocean sandbox. Team up with friends or venture "
+                "solo through cursed fortresses, dynamic storms, sunken shrines, and high-stakes voyages "
+                "where every horizon holds another unforgettable encounter on the open seas. "
+                "Customize your ship, build your reputation with trading companies, uncover ancient vaults, "
+                "and battle rival crews, skeleton fleets, and the fearsome Kraken across seasonal story "
+                "campaigns with cross-play and cloud saves across console, PC, and portable devices.";
+            d.tile.badges.game_pass = true;
+            d.tile.badges.owned = true;
+            d.tile.badges.cloud_playable = true;
+            d.tile.capabilities.optimized_nextgen = true;
+            d.tile.capabilities.smart_delivery = true;
+            d.tile.capabilities.achievements = true;
+            d.tile.capabilities.cloud_saves = true;
+            d.tile.capabilities.mouse_keyboard = true;
+            d.tile.capabilities.touch_controls = true;
+            d.total_playtime_minutes = 750;
+            d.now_epoch = 1735170000;
+            d.focus = screens::detail_focus::kPlay;
+            d.supports_cast = portable;
+            const auto dm = screens::detail_scroll_metrics(ui, d);
+            d.scroll_px = dm.max_scroll_px > 0 ? dm.max_scroll_px : 0;
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.show_back_button = portable;
+            sh.supports_cast = portable;
+            screens::game_detail(ui, d, nullptr, 0.0, &sh);
+        }});
+        shots.push_back({"settings-account-touch-scrolled", [&] {
+            screens::SettingsState v;
+            v.category = screens::kGroupAccount;
+            v.category_focus = true;
+            v.focus = 0;
+            for (int i = 0; i < static_cast<int>(settings_rows.size()); ++i) {
+                if (settings_rows[static_cast<size_t>(i)].group == screens::kGroupAccount) {
+                    v.focus = i;
+                    break;
+                }
+            }
+            const auto sm = screens::settings_scroll_metrics(ui, settings_rows, v.category, v.focus);
+            v.scroll_px = sm.max_scroll_px;
+            v.touch_scroll_active = true;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
 
         for (auto &[name, draw] : shots) {
             if (!only_shots.empty() &&

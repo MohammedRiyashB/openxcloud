@@ -47,6 +47,88 @@ void App::click_pointer_logical(int lx, int ly) {
     if (hit) dispatch_pointer(hit);
 }
 
+// Continuous vertical scroll from portable touch drag or mouse wheel (no-op on FormFactor::Tv).
+void App::scroll_pointer_logical(float dy_logical) {
+    if (!std::isfinite(dy_logical) || dy_logical == 0.0f) return;
+    const ui::LayoutMode mode = ui_.layout_mode();
+    if (!ui::supports_touch_drag_scroll(mode)) return;
+
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (modal_owns_input_locked()) return;
+        switch (screen_) {
+            case Screen::Library: {
+                if (library_.keyboard_open || library_.loading || library_.titles.empty()) return;
+                const auto layout = library_grid_layout_locked();
+                const int max_scroll = layout.max_scroll_px();
+                if (max_scroll <= 0) return;
+                const int base_px = layout.effective_portable_scroll_px(
+                    false, library_.touch_scroll_active, library_.scroll_px, library_.scroll_row,
+                    library_.focus, library_.saved_focus);
+                const int next_px = ui::apply_touch_scroll_delta(base_px, dy_logical, max_scroll, mode);
+                library_.scroll_px = next_px;
+                library_.scroll_row = layout.first_visible_row_px(next_px);
+                library_.touch_scroll_active = true;
+                if (next_px != base_px) {
+                    changed = true;
+                    request_visible_art_locked();
+                }
+                break;
+            }
+            case Screen::Settings: {
+                const auto m =
+                    screens::settings_scroll_metrics(ui_, settings_rows_, settings_category_, settings_focus_);
+                if (m.max_scroll_px <= 0) return;
+                const int base_px =
+                    (settings_touch_scroll_active_ || settings_scroll_px_ > 0)
+                        ? settings_scroll_px_
+                        : m.focus_centered_scroll_px;
+                const int next_px = ui::apply_touch_scroll_delta(base_px, dy_logical, m.max_scroll_px, mode);
+                const bool was_active = settings_touch_scroll_active_;
+                settings_scroll_px_ = next_px;
+                settings_touch_scroll_active_ = true;
+                if (next_px != base_px || !was_active) changed = true;
+                break;
+            }
+            case Screen::Consoles: {
+                if (consoles_view_.loading || consoles_.empty()) return;
+                const auto m =
+                    screens::consoles_scroll_metrics(ui_, static_cast<int>(consoles_.size()));
+                if (!m.responsive || m.max_scroll_px <= 0) return;
+                const int base_px = ui::effective_consoles_portable_scroll_px(
+                    true, consoles_view_.touch_scroll_active, consoles_view_.scroll_px,
+                    consoles_view_.scroll_row, consoles_view_.focus, consoles_view_.saved_focus,
+                    shell_.header_focused, static_cast<int>(consoles_.size()), m.cols,
+                    screens::consoles_responsive_visible_rows(ui_), m.pitch, m.max_scroll_px,
+                    application::kConsolesFocusRefresh);
+                const int next_px = ui::apply_touch_scroll_delta(base_px, dy_logical, m.max_scroll_px, mode);
+                consoles_view_.scroll_px = next_px;
+                consoles_view_.scroll_row = m.pitch > 0 ? (next_px / m.pitch) : 0;
+                consoles_view_.touch_scroll_active = true;
+                if (next_px != base_px) changed = true;
+                break;
+            }
+            case Screen::GameDetail: {
+                if (detail_.loading) return;
+                const auto m = screens::detail_scroll_metrics(ui_, detail_);
+                if (!m.scrollable || m.max_scroll_px <= 0) return;
+                const int prev_px = detail_.scroll_px;
+                const int next_px = ui::apply_touch_scroll_delta(prev_px, dy_logical, m.max_scroll_px, mode);
+                detail_.scroll_px = next_px;
+                if (next_px != prev_px) changed = true;
+                break;
+            }
+            default:
+                return;
+        }
+    }
+    if (changed) {
+        clear_pointer_hover();
+        mark_ui_dirty();
+    }
+}
+
 void App::click_hit_target(int hit_id) {
     int cx = 0, cy = 0;
     if (!ui_.hit_center(hit_id, cx, cy)) return;
@@ -421,7 +503,12 @@ void App::dispatch_pointer(int hit_id) {
                     library_.saved_focus = i + 1;
                     library_.keyboard_open = false;
                     const auto layout = library_grid_layout_locked();
-                    library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, i);
+                    if (ui_.layout_mode() == ui::LayoutMode::Tv) {
+                        library_.scroll_row = layout.scroll_row_for_focus(library_.scroll_row, i);
+                    } else {
+                        library_.scroll_px = layout.scroll_px_for_focus(library_.scroll_px, i);
+                        library_.scroll_row = layout.first_visible_row_px(library_.scroll_px);
+                    }
                     Game t = library_titles_[static_cast<size_t>(i)];
                     lock.unlock();
                     open_game_detail(t);
@@ -436,9 +523,12 @@ void App::dispatch_pointer(int hit_id) {
                 const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
                 if (resp_cols <= 2) {
                     const int n = static_cast<int>(consoles_.size());
-                    consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
-                        consoles_view_.scroll_row, n, n + 1, resp_cols,
-                        screens::consoles_responsive_visible_rows(ui_));
+                    const auto cm = screens::consoles_scroll_metrics(ui_, n);
+                    const int row = n / std::max(1, cm.cols);
+                    consoles_view_.scroll_px = ui::sync_scroll_px_for_item(
+                        consoles_view_.scroll_px, row * cm.pitch, cm.card_h, cm.avail_h,
+                        cm.max_scroll_px, 0, ui_.layout_mode());
+                    consoles_view_.scroll_row = cm.pitch > 0 ? (consoles_view_.scroll_px / cm.pitch) : 0;
                 }
                 lock.unlock();
                 request_refresh();
@@ -453,9 +543,13 @@ void App::dispatch_pointer(int hit_id) {
                     const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
                     if (resp_cols <= 2) {
                         const int n = static_cast<int>(consoles_.size());
-                        consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
-                            consoles_view_.scroll_row, i, n + 1, resp_cols,
-                            screens::consoles_responsive_visible_rows(ui_));
+                        const auto cm = screens::consoles_scroll_metrics(ui_, n);
+                        const int row = i / std::max(1, cm.cols);
+                        consoles_view_.scroll_px = ui::sync_scroll_px_for_item(
+                            consoles_view_.scroll_px, row * cm.pitch, cm.card_h, cm.avail_h,
+                            cm.max_scroll_px, 0, ui_.layout_mode());
+                        consoles_view_.scroll_row =
+                            cm.pitch > 0 ? (consoles_view_.scroll_px / cm.pitch) : 0;
                     }
                     Console c = consoles_[static_cast<size_t>(i)];
                     lock.unlock();
@@ -531,6 +625,8 @@ void App::dispatch_pointer(int hit_id) {
                 settings_editing_ = false;
                 settings_category_ = hit_id - kSettingCategoryBase;
                 settings_category_focus_ = false;
+                settings_scroll_px_ = 0;
+                settings_touch_scroll_active_ = false;
                 const int first = first_row_in_group_locked(settings_category_);
                 if (first >= 0) settings_focus_ = first;
                 return;

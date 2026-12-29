@@ -201,6 +201,8 @@ void App::restore_defaults() {
     settings_focus_ = 0;
     settings_category_focus_ = false;
     settings_editing_ = false;
+    settings_scroll_px_ = 0;
+    settings_touch_scroll_active_ = false;
     if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
     if (cast_modal_.open) close_cast_modal_locked();
     last_discovered_tvs_.clear();
@@ -239,6 +241,12 @@ void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &loc
     }
     refresh_settings_rows();
     sync_settings_selection_locked();
+    if (ui::supports_touch_drag_scroll(ui_.layout_mode())) {
+        const auto sm =
+            screens::settings_scroll_metrics(ui_, settings_rows_, settings_category_, settings_focus_);
+        settings_scroll_px_ = ui::clamp_scroll_px(settings_scroll_px_, sm.max_scroll_px, ui_.layout_mode());
+        if (sm.max_scroll_px <= 0) settings_touch_scroll_active_ = false;
+    }
     if (coop_changed && stream_) {
         LOGI("input", "Local co-op preference changed to %s during active session; restart required to apply input mode",
              settings_.local_coop ? "on" : "off");
@@ -455,6 +463,9 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     meta.reserve(settings_rows_.size());
     for (const auto &row : settings_rows_) meta.push_back({row.group, row.action, row.toggle});
 
+    const int prev_category = settings_category_;
+    const int prev_focus = settings_focus_;
+    const bool prev_cat_focus = settings_category_focus_;
     application::SettingsNavState nav{settings_category_, settings_focus_, settings_category_focus_,
                                       settings_editing_};
     const auto outcome =
@@ -463,6 +474,25 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     settings_focus_ = nav.focus;
     settings_category_focus_ = nav.category_focus;
     settings_editing_ = nav.editing;
+    if (settings_category_ != prev_category) {
+        settings_scroll_px_ = 0;
+        settings_touch_scroll_active_ = false;
+    } else if (ui::supports_touch_drag_scroll(ui_.layout_mode()) && !settings_category_focus_ &&
+               (settings_focus_ != prev_focus || prev_cat_focus)) {
+        const auto sm =
+            screens::settings_scroll_metrics(ui_, settings_rows_, settings_category_, settings_focus_);
+        if (sm.max_scroll_px > 0 && sm.has_focus_row) {
+            const int base_px = settings_touch_scroll_active_ ? settings_scroll_px_
+                                                              : sm.focus_centered_scroll_px;
+            settings_scroll_px_ = ui::sync_scroll_px_for_item(
+                base_px, sm.focus_row_y, sm.focus_row_h, sm.avail_h, sm.max_scroll_px, 12,
+                ui_.layout_mode());
+            settings_touch_scroll_active_ = true;
+        } else {
+            settings_scroll_px_ = 0;
+            settings_touch_scroll_active_ = false;
+        }
+    }
 
     switch (outcome) {
         case application::SettingsNavOutcome::CloseSettings:

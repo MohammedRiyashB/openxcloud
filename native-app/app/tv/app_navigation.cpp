@@ -543,6 +543,8 @@ void App::library_key(UiAction k) {
             } else if (res.outcome == application::OskNavOutcome::ExitToFirstResult && n > 0) {
                 l.keyboard_open = false;
                 l.scroll_row = 0;
+                l.scroll_px = 0;
+                l.touch_scroll_active = false;
                 l.focus = 1;
                 l.saved_focus = 1;
             }
@@ -571,6 +573,8 @@ void App::library_key(UiAction k) {
         } else if (key == "SEARCH" || key == "DONE") {
             l.keyboard_open = false;
             l.scroll_row = 0;
+            l.scroll_px = 0;
+            l.touch_scroll_active = false;
             if (n > 0) {
                 l.focus = 1;
                 l.saved_focus = 1;
@@ -590,8 +594,9 @@ void App::library_key(UiAction k) {
     }
     if (k == UiAction::Back || k == UiAction::Exit) {
         if (k == UiAction::Back) {
+            const int effective_scroll = std::max(l.scroll_row, l.scroll_px > 0 ? 1 : 0);
             const auto back_act = application::resolve_library_back_action(
-                l.focus, l.scroll_row, l.search_mode, !l.query.empty(), screens::kLibraryFocusSearch);
+                l.focus, effective_scroll, l.search_mode, !l.query.empty(), screens::kLibraryFocusSearch);
             if (back_act == application::LibraryBackAction::ClearQuery) {
                 clear_library_query_locked();
                 return;
@@ -599,7 +604,10 @@ void App::library_key(UiAction k) {
             if (back_act == application::LibraryBackAction::JumpToFilters) {
                 shell_.header_focused = false;
                 l.focus = screens::kLibraryFocusFilters;
+                l.saved_focus = 1;
                 l.scroll_row = 0;
+                l.scroll_px = 0;
+                l.touch_scroll_active = false;
                 return;
             }
         }
@@ -620,8 +628,17 @@ void App::library_key(UiAction k) {
         } else if (k == UiAction::Down) {
             if (l.search_mode) {
                 if (n > 0) {
+                    l.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
                     l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
                     l.saved_focus = l.focus;
+                    const auto layout = library_grid_layout_locked();
+                    if (ui_.layout_mode() == ui::LayoutMode::Tv) {
+                        l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
+                    } else {
+                        l.touch_scroll_active = false;
+                        l.scroll_px = layout.scroll_px_for_focus(l.scroll_px, l.focus - 1);
+                        l.scroll_row = layout.first_visible_row_px(l.scroll_px);
+                    }
                 }
             } else {
                 l.focus = screens::kLibraryFocusFilters;
@@ -650,7 +667,13 @@ void App::library_key(UiAction k) {
                     l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
                     l.saved_focus = l.focus;
                     const auto layout = library_grid_layout_locked();
-                    l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
+                    if (ui_.layout_mode() == ui::LayoutMode::Tv) {
+                        l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
+                    } else {
+                        l.touch_scroll_active = false;
+                        l.scroll_px = layout.scroll_px_for_focus(l.scroll_px, l.focus - 1);
+                        l.scroll_row = layout.first_visible_row_px(l.scroll_px);
+                    }
                 }
                 break;
             case application::LibraryFilterNavOutcome::Activate:
@@ -670,7 +693,15 @@ void App::library_key(UiAction k) {
         const int idx = l.focus - 1;
         const auto layout = library_grid_layout_locked();
         auto sync_scroll = [&] {
-            l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
+            if (ui_.layout_mode() == ui::LayoutMode::Tv) {
+                l.scroll_row = layout.scroll_row_for_focus(l.scroll_row, l.focus - 1);
+                l.scroll_px = 0;
+                l.touch_scroll_active = false;
+            } else {
+                l.touch_scroll_active = false;
+                l.scroll_px = layout.scroll_px_for_focus(l.scroll_px, l.focus - 1);
+                l.scroll_row = layout.first_visible_row_px(l.scroll_px);
+            }
         };
         switch (k) {
             case UiAction::Left: {
@@ -709,6 +740,8 @@ void App::library_key(UiAction k) {
                             l.filter_cursor = application::library_filter_nav::kFreeToPlay;
                     }
                     l.scroll_row = 0;
+                    l.scroll_px = 0;
+                    l.touch_scroll_active = false;
                 }
                 break;
             }
@@ -748,12 +781,24 @@ void App::consoles_key(UiAction k) {
     auto &c = consoles_view_;
     const int n = static_cast<int>(consoles_.size());
     if (shell_.header_focused && k == UiAction::Down) {
+        shell_.header_focused = false;
         if (n > 0) {
-            shell_.header_focused = false;
             c.focus = std::clamp(c.saved_focus, 0, n - 1);
         } else {
-            shell_.header_focused = false;
             c.focus = application::kConsolesFocusRefresh;
+        }
+        if (n > 0 && ui::supports_touch_drag_scroll(ui_.layout_mode())) {
+            const auto cm = screens::consoles_scroll_metrics(ui_, n);
+            if (cm.responsive) {
+                const int focus_item =
+                    (c.focus == application::kConsolesFocusRefresh) ? n : std::clamp(c.focus, 0, n - 1);
+                const int row = focus_item / std::max(1, cm.cols);
+                c.scroll_px = ui::sync_scroll_px_for_item(
+                    c.scroll_px, row * cm.pitch, cm.card_h, cm.avail_h, cm.max_scroll_px, 0,
+                    ui_.layout_mode());
+                c.scroll_row = cm.pitch > 0 ? (c.scroll_px / cm.pitch) : 0;
+                c.touch_scroll_active = false;
+            }
         }
         return;
     }
@@ -805,19 +850,29 @@ void App::consoles_key(UiAction k) {
         else if (k == UiAction::Down) dy = 1;
         else return;
         const int next = ui::consoles_step_grid_item(total_items, cur_item, resp_cols, dx, dy);
+        const auto cm = screens::consoles_scroll_metrics(ui_, n);
         if (next < 0) {
             shell_.header_focused = true;
             shell_.header_cursor = screens::shell_focus::kConsoles;
+            c.scroll_row = 0;
+            c.scroll_px = 0;
+            c.touch_scroll_active = false;
         } else if (next == n) {
             c.focus = application::kConsolesFocusRefresh;
             c.saved_focus = n - 1;
-            c.scroll_row = ui::responsive_scroll_row_for_focus(
-                c.scroll_row, n, total_items, resp_cols, screens::consoles_responsive_visible_rows(ui_));
+            const int row = n / std::max(1, cm.cols);
+            c.scroll_px = ui::sync_scroll_px_for_item(c.scroll_px, row * cm.pitch, cm.card_h,
+                                                      cm.avail_h, cm.max_scroll_px, 0, ui_.layout_mode());
+            c.scroll_row = cm.pitch > 0 ? (c.scroll_px / cm.pitch) : 0;
+            c.touch_scroll_active = false;
         } else {
             c.focus = next;
             c.saved_focus = next;
-            c.scroll_row = ui::responsive_scroll_row_for_focus(
-                c.scroll_row, next, total_items, resp_cols, screens::consoles_responsive_visible_rows(ui_));
+            const int row = next / std::max(1, cm.cols);
+            c.scroll_px = ui::sync_scroll_px_for_item(c.scroll_px, row * cm.pitch, cm.card_h,
+                                                      cm.avail_h, cm.max_scroll_px, 0, ui_.layout_mode());
+            c.scroll_row = cm.pitch > 0 ? (c.scroll_px / cm.pitch) : 0;
+            c.touch_scroll_active = false;
         }
         return;
     }
@@ -888,6 +943,7 @@ void App::open_game_detail(const Game &t) {
         detail_.tile.art = art_texture(t.product_id, false);
         detail_.tile.hero_art = art_texture(t.product_id, true);
         detail_.focus = screens::detail_layout::initial_focus(t.cloud_playable);
+        detail_.scroll_px = 0;
         detail_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
         auto pt_it = playtime_minutes_cache_.find(t.id);
         if (pt_it == playtime_minutes_cache_.end()) {
@@ -929,6 +985,14 @@ void App::detail_key(UiAction k) {
     if (shell_.header_focused && k == UiAction::Down) {
         shell_.header_focused = false;
         detail_.focus = screens::detail_layout::initial_focus(detail_game_.cloud_playable);
+        if (ui::supports_touch_drag_scroll(ui_.layout_mode())) {
+            const auto dm = screens::detail_scroll_metrics(ui_, detail_);
+            if (dm.scrollable && dm.max_scroll_px > 0) {
+                detail_.scroll_px = ui::sync_scroll_px_for_item(
+                    detail_.scroll_px, std::max(0, dm.buttons_top - dm.content_top), dm.buttons_h,
+                    dm.viewport_h, dm.max_scroll_px, 16, ui_.layout_mode());
+            }
+        }
         return;
     }
     if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left || k == UiAction::Right) {
@@ -939,12 +1003,21 @@ void App::detail_key(UiAction k) {
                                                         companion_sender_enabled());
         if (next < 0) {
             shell_.header_focused = true;
+            detail_.scroll_px = 0;
             shell_.header_cursor = (detail_return_screen_ == Screen::Library)
                                        ? (library_.search_mode ? screens::shell_focus::kSearch
                                                                : screens::shell_focus::kLibrary)
                                        : screens::shell_focus::kHome;
         } else {
             detail_.focus = next;
+            if (ui::supports_touch_drag_scroll(ui_.layout_mode())) {
+                const auto dm = screens::detail_scroll_metrics(ui_, detail_);
+                if (dm.scrollable && dm.max_scroll_px > 0) {
+                    detail_.scroll_px = ui::sync_scroll_px_for_item(
+                        detail_.scroll_px, std::max(0, dm.buttons_top - dm.content_top), dm.buttons_h,
+                        dm.viewport_h, dm.max_scroll_px, 16, ui_.layout_mode());
+                }
+            }
         }
     } else if (k == UiAction::Back || k == UiAction::Exit) {
         close_game_detail_locked();

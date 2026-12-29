@@ -128,6 +128,15 @@ inline bool hover_clipped(Ui &ui, int id, int x, int y, int w, int h, int clip_t
     if (r.empty()) return false;
     return ui.hover(id, r.x, r.y, r.w, r.h);
 }
+inline void draw_slim_scrollbar(Ui &ui, int x, int track_y, int track_h, int viewport_h, int content_h,
+                                int scroll_px) {
+    const ScrollbarMetrics sb =
+        compute_scrollbar_metrics(track_y, track_h, viewport_h, content_h, scroll_px);
+    if (!sb.visible) return;
+    constexpr int kBarW = 4;
+    ui.rounded(x, sb.track_y, kBarW, sb.track_h, kBarW / 2, alpha(kSurfaceHigh, 160));
+    ui.rounded(x, sb.thumb_y, kBarW, sb.thumb_h, kBarW / 2, muted_color(ui));
+}
 void draw_header(Ui &ui, const Shell &sh, int active_nav);
 void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f);
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);

@@ -3670,6 +3670,109 @@ static void test_companion_cast_ui_policies_and_settings() {
         }
     }
     i18n::set_language(prev_lang);
+
+    // 6. Continuous pixel-scroll math on LibraryGridLayout (flat + grouped):
+    //    clamping, visible/next-row artwork ranges, D-pad focus sync, and viewport clipping.
+    {
+        // PhonePortrait 2-column flat grid: 16 tiles (8 rows), section_y=360, viewport_bottom=1450.
+        application::LibraryGridMetrics pm;
+        pm.origin_x = 24;
+        pm.section_y = 360;
+        pm.header_h = 52;
+        pm.card_w = 328;
+        pm.card_h = 328;
+        pm.gap_x = 16;
+        pm.gap_y = 16;
+        pm.group_gap_y = 20;
+        pm.columns = 2;
+        pm.viewport_bottom = 1450;
+        pm.grouped = false;
+        std::vector<int64_t> flat_epochs(16, 0);
+        const auto pl = application::build_library_grid_layout(flat_epochs, 0, pm);
+        const int max_s = pl.max_scroll_px();
+        CHECK(max_s > 1000);
+        // At scroll_px == 0: row 0 starts at 412, rows 0..3 intersect [360, 1450) -> indices [0, 8), prefetch [8, 10).
+        CHECK_EQ(pl.cell_for_index_px(0, 0).y, 412);
+        const auto vis0 = pl.visible_index_range_px(0);
+        CHECK_EQ(vis0.start, 0);
+        CHECK_EQ(vis0.end, 8);
+        const auto nxt0 = pl.next_row_index_range_px(0);
+        CHECK_EQ(nxt0.start, 8);
+        CHECK_EQ(nxt0.end, 10);
+
+        // Dragging finger up by 420px (scroll_px = 420): row 0 is completely above section_y (412 - 420 + 328 = 320 <= 360),
+        // row 1 becomes first visible row, and newly visible rows 4..5 enter visible_index_range_px immediately!
+        const int scroll_px = 420;
+        CHECK_EQ(pl.first_visible_row_px(scroll_px), 1);
+        const auto cell0 = pl.cell_for_index_px(0, scroll_px);
+        CHECK(cell0.y + cell0.h <= pm.section_y);  // scrolled completely above pinned filter bar!
+        const auto vis_scrolled = pl.visible_index_range_px(scroll_px);
+        CHECK_EQ(vis_scrolled.start, 2);
+        CHECK(vis_scrolled.end >= 10);
+        const auto nxt_scrolled = pl.next_row_index_range_px(scroll_px);
+        CHECK_EQ(nxt_scrolled.start, vis_scrolled.end);
+        CHECK(nxt_scrolled.end > nxt_scrolled.start);
+
+        // Clamped beyond max_scroll_px: last row bottom aligns exactly with viewport_bottom.
+        const auto last_cell = pl.cell_for_index_px(15, max_s + 9999);
+        CHECK_EQ(last_cell.y + last_cell.h, pm.viewport_bottom);
+
+        // D-pad focus sync brings off-screen focused tile back into view cleanly.
+        CHECK_EQ(pl.scroll_px_for_focus(scroll_px, 0), 0);
+        CHECK(pl.scroll_px_for_focus(0, 15) == max_s);
+        // Focused tile already inside viewport does not jump scroll_px.
+        CHECK_EQ(pl.scroll_px_for_focus(scroll_px, 4), scroll_px);
+
+        // PR #133 Review Finding #1: peeking rows in [viewport_bottom, render_bottom) MUST be
+        // included in visible_index_range_px() so drawn peeking cards always get live art and
+        // backdrop keys (never dangling/blank).
+        pm.viewport_top = pm.section_y;
+        pm.render_bottom = pm.viewport_bottom + 48;  // e.g. TabletLandscape 48px band below viewport_bottom
+        const auto pl_peek = application::build_library_grid_layout(flat_epochs, 0, pm);
+        // Row 3 unscrolled y = 412 + 3 * (328 + 16) = 1444. Scroll down by 20px -> row 4 unscrolled y = 1788 ->
+        // choose scroll_px so row 4 top lands strictly inside [viewport_bottom=1450, render_bottom=1498):
+        // 1788 - 320 = 1468 (in [1450, 1498))!
+        const auto peek_vis = pl_peek.visible_index_range_px(320);
+        CHECK(peek_vis.end >= 10);  // row 4 (indices 8, 9) peeking at y=1468 MUST be included!
+        const auto peek_nxt = pl_peek.next_row_index_range_px(320);
+        CHECK_EQ(peek_nxt.start, 10);  // prefetch starts at row 5 right after peeking row 4
+
+        // PR #133 Review Finding #2: filter/sort/Back reset stays at scroll_px == 0 even with a
+        // stale saved_focus, and rotation from non-scrolling to scrolling starts drag from exact displayed offset.
+        CHECK_EQ(pl_peek.effective_portable_scroll_px(false, false, 0, 0, -3, 15), 0);
+        // When tile #15 (1-based focus=16) is focused after rotation (scroll_px=0, scroll_row=0,
+        // touch_scroll_active=false), effective_portable_scroll_px matches the rendered offset (> 0)
+        // so the first drag delta starts smoothly from it without teleporting to 0.
+        const int rot_offset = pl_peek.effective_portable_scroll_px(false, false, 0, 0, 16, 16);
+        CHECK(rot_offset > 0);
+        CHECK_EQ(rot_offset, pl_peek.effective_portable_scroll_px(false, true, rot_offset, 0, 16, 16));
+
+        // PR #133 Review Finding #3: portable Search pinned heading (viewport_top = section_y + header_h).
+        // D-pad Up to row >= 1 MUST align row top to viewport_top (258), never section_y (214), so
+        // the top 44 px and focus ring are never clipped behind the pinned heading.
+        application::LibraryGridMetrics sm;
+        sm.origin_x = 24;
+        sm.section_y = 214;
+        sm.header_h = 44;
+        sm.viewport_top = sm.section_y + sm.header_h;  // 258
+        sm.card_w = 328;
+        sm.card_h = 492;
+        sm.gap_x = 16;
+        sm.gap_y = 16;
+        sm.group_gap_y = 0;
+        sm.columns = 2;
+        sm.viewport_bottom = 1450;
+        sm.render_bottom = 1466;
+        sm.grouped = false;
+        const auto sl = application::build_library_grid_layout(flat_epochs, 0, sm);
+        // Row 0 y_unscrolled = 258; Row 1 y_unscrolled = 258 + 508 = 766.
+        CHECK_EQ(sl.cell_for_index_px(2, 0).y, 766);
+        const int synced_r1 = sl.scroll_px_for_focus(1000, 2);  // focus row 1 from below
+        CHECK_EQ(synced_r1, 766 - sm.viewport_top);             // 508, NOT 766 - 214 = 552!
+        CHECK_EQ(sl.cell_for_index_px(2, synced_r1).y, sm.viewport_top);
+        CHECK_EQ(sl.first_visible_row_px(synced_r1), 1);
+        CHECK_EQ(sl.scroll_px_for_focus(synced_r1, 0), 0);
+    }
 }
 
 int main() {

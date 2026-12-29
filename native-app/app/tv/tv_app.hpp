@@ -307,6 +307,8 @@ private:
     void start_manual_update_check();
     void poll_update_check();
     void poll_browser_launch();
+    void launch_signin_browser();
+    void poll_signin_browser_launch();
     void maybe_auto_update_check();
     void activate_update_dialog_locked(std::unique_lock<std::mutex> &lock);
     void activate_settings_action_locked(std::unique_lock<std::mutex> &lock);
@@ -446,6 +448,9 @@ private:
     std::atomic<bool> browser_running_{false};
     std::atomic<bool> browser_result_pending_{false};
     bool browser_result_ = false;
+    std::atomic<bool> signin_browser_result_pending_{false};
+    bool signin_browser_ok_ = false;
+    bool signin_browser_copied_ = false;
     std::atomic<bool> update_check_running_{false};
     std::atomic<bool> update_result_pending_{false};
     std::mutex update_mutex_;

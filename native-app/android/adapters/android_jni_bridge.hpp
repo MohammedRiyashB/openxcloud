@@ -32,8 +32,10 @@ int get_link_hint();  // 0=Unknown, 1=Wired, 2=Wifi
 std::string get_locale();
 int get_tz_offset_minutes();
 bool open_url(const std::string &url);
+bool copy_to_clipboard(const std::string &text);
 bool is_tv();
 bool has_touchscreen();
+int get_smallest_screen_width_dp();
 int get_api_level();
 std::string get_device_model();
 bool is_debug_build();

@@ -142,7 +142,9 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
         on_error_back_ = [this, back] { set_screen(back); };
         return;
     }
-    if (!bypass_preflight && physical_pads_mask_.load(std::memory_order_acquire) == 0) {
+    const bool bypass =
+        bypass_preflight || ports::should_bypass_controller_preflight(platform_.capabilities());
+    if (!bypass && physical_pads_mask_.load(std::memory_order_acquire) == 0) {
         std::lock_guard<std::mutex> lock(m_);
         preflight_game_ = t;
         preflight_state_.request_launch(false, ui::ControllerPreflightState::TargetKind::Cloud);
@@ -167,7 +169,9 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
 void App::connect_console(const Console &c, bool bypass_preflight) {
     if (c.id.empty()) return;
     if (try_resume_target({PlaySource::Console, c.id})) return;
-    if (!bypass_preflight && physical_pads_mask_.load(std::memory_order_acquire) == 0) {
+    const bool bypass =
+        bypass_preflight || ports::should_bypass_controller_preflight(platform_.capabilities());
+    if (!bypass && physical_pads_mask_.load(std::memory_order_acquire) == 0) {
         std::lock_guard<std::mutex> lock(m_);
         preflight_console_ = c;
         preflight_state_.request_launch(false, ui::ControllerPreflightState::TargetKind::Console);
@@ -525,8 +529,13 @@ void App::job_add_account() {
                 signin_.uri = request.uri;
                 signin_.code = request.code;
                 signin_.can_cancel = true;
+                signin_.browser_opened = false;
+                signin_.code_copied = false;
+                signin_.error.clear();
+                signin_.focus = 0;
                 code_deadline_ =
                     std::chrono::steady_clock::now() + std::chrono::seconds(request.expires_in_seconds);
+                wake_ui();
             },
             job_cancelled);
         if (job_cancelled()) throw Stream::Cancelled();
@@ -1408,8 +1417,13 @@ void App::job_home() {
                     std::lock_guard<std::mutex> lock(m_);
                     signin_.uri = request.uri;
                     signin_.code = request.code;
+                    signin_.browser_opened = false;
+                    signin_.code_copied = false;
+                    signin_.error.clear();
+                    signin_.focus = 0;
                     code_deadline_ =
                         std::chrono::steady_clock::now() + std::chrono::seconds(request.expires_in_seconds);
+                    wake_ui();
                 },
                 job_cancelled);
             if (job_cancelled()) throw Stream::Cancelled();

@@ -8,6 +8,14 @@ bool android_is_tv_mode(const AndroidDeviceInfo &info) { return info.is_tv; }
 
 bool android_is_touch_mode(const AndroidDeviceInfo &info) { return !info.is_tv && info.has_touchscreen; }
 
+ports::FormFactor android_form_factor(bool is_tv, bool has_touchscreen, int smallest_width_dp) {
+    (void)has_touchscreen;
+    if (is_tv) return ports::FormFactor::Tv;
+    // Android WindowSizeClass / Material compact vs medium tablet breakpoint.
+    if (smallest_width_dp >= 600) return ports::FormFactor::Tablet;
+    return ports::FormFactor::Phone;
+}
+
 ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) {
     ports::PlatformCapabilities caps;
     const bool supported = android_api_supported(info.api_level);
@@ -22,6 +30,8 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.supports_remote_exit_menu = true;
     caps.supports_fluid_motion = supported;
     caps.supports_rumble = supported;
+    caps.form_factor = android_form_factor(info.is_tv, info.has_touchscreen, info.smallest_width_dp);
+    caps.has_touchscreen = info.has_touchscreen;
     return caps;
 }
 

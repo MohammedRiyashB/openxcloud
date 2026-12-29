@@ -426,7 +426,13 @@ void App::dispatch_pointer(int hit_id) {
 
     switch (cur) {
         case Screen::SignIn: {
-            if (hit_id == kSignInCancel && add_account_active_.load(std::memory_order_acquire)) {
+            if (hit_id == kSignInOpenBrowser) {
+                {
+                    std::lock_guard<std::mutex> lock(m_);
+                    signin_.focus = 0;
+                }
+                launch_signin_browser();
+            } else if (hit_id == kSignInCancel && add_account_active_.load(std::memory_order_acquire)) {
                 cancel_add_account();
             }
             return;

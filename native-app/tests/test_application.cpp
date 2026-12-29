@@ -41,6 +41,7 @@
 #include "core/application/stream_profile.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/domain/input.hpp"
+#include "core/ports/platform_port.hpp"
 
 using namespace xs;
 
@@ -3184,7 +3185,77 @@ static void test_diagnostic_card() {
     CHECK(card.find("tok=secret") == std::string::npos);
 }
 
+static void test_form_factor_signin_and_preflight_policy() {
+    struct DefaultPort : ports::PlatformPort {
+        ports::PlatformCapabilities capabilities() const override { return {}; }
+    };
+    DefaultPort port;
+    const auto def = port.capabilities();
+    CHECK(def.form_factor == ports::FormFactor::Tv);
+    CHECK(!def.has_touchscreen);
+    CHECK(!port.copy_to_clipboard("ABCD-EFGH"));
+
+    // Portable form-factor classification.
+    CHECK(!ports::is_portable_form_factor(ports::FormFactor::Tv));
+    CHECK(ports::is_portable_form_factor(ports::FormFactor::Phone));
+    CHECK(ports::is_portable_form_factor(ports::FormFactor::Tablet));
+    CHECK(ports::is_portable_form_factor(ports::FormFactor::Desktop));
+
+    // One-tap SignIn browser launch gate.
+    ports::PlatformCapabilities caps;
+    caps.supports_browser_open = false;
+    CHECK(!ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
+    caps.supports_browser_open = true;
+    CHECK(!ports::can_open_signin_in_browser(caps, ""));
+    CHECK(ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
+
+    // Controller preflight bypass: only non-TV touch devices skip the TV modal.
+    caps.form_factor = ports::FormFactor::Tv;
+    caps.has_touchscreen = false;
+    CHECK(!ports::should_bypass_controller_preflight(caps));
+    caps.has_touchscreen = true;
+    CHECK(!ports::should_bypass_controller_preflight(caps));
+
+    caps.form_factor = ports::FormFactor::Phone;
+    caps.has_touchscreen = false;
+    CHECK(!ports::should_bypass_controller_preflight(caps));
+    caps.has_touchscreen = true;
+    CHECK(ports::should_bypass_controller_preflight(caps));
+
+    caps.form_factor = ports::FormFactor::Tablet;
+    caps.has_touchscreen = false;
+    CHECK(!ports::should_bypass_controller_preflight(caps));
+    caps.has_touchscreen = true;
+    CHECK(ports::should_bypass_controller_preflight(caps));
+
+    caps.form_factor = ports::FormFactor::Desktop;
+    caps.has_touchscreen = false;
+    CHECK(!ports::should_bypass_controller_preflight(caps));
+
+    // Verify all 9 supported locales translate the new Sign-In strings.
+    const char *const kLangs[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+    const char *const kKeys[] = {
+        "Sign in to Xbox",
+        "Sign in in browser",
+        "Code copied, finish sign-in in browser",
+        "Opened in browser",
+        "Couldn't open browser. Code copied to clipboard.",
+        "Couldn't open browser. Enter the code manually.",
+    };
+    const std::string prev_lang = i18n::language();
+    for (const char *lang : kLangs) {
+        i18n::set_language(lang);
+        for (const char *key : kKeys) {
+            const char *val = i18n::tr(key);
+            CHECK(val != nullptr && val[0] != '\0');
+            CHECK(std::strcmp(val, key) != 0);
+        }
+    }
+    i18n::set_language(prev_lang);
+}
+
 int main() {
+    test_form_factor_signin_and_preflight_policy();
     test_diagnostic_card();
     test_effective_recovery_rtt();
     test_tizen_ui_worker_deferral();

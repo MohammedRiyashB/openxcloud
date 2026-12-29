@@ -450,7 +450,8 @@ int main(int argc, char *argv[]) {
 
             window.set_streaming_change_callback(
                 [&in_streaming, &touch_gamepad, &shell_gesture, &menu_may_be_open, &last_drawn_overlay,
-                 &force_overlay_redraw, &hint_redraw_pending, &stream_enter_s, &last_drawn_rev](bool active) {
+                 &force_overlay_redraw, &hint_redraw_pending, &stream_enter_s, &last_drawn_rev,
+                 &platform_port](bool active) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
                     touch_gamepad.reset();
@@ -458,6 +459,22 @@ int main(int argc, char *argv[]) {
                     menu_may_be_open = false;
                     force_overlay_redraw = false;
                     if (active) {
+                        const auto caps = platform_port.capabilities();
+                        bool physical_pad_attached = false;
+                        if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) != 0) {
+                            const int num_js = SDL_NumJoysticks();
+                            for (int i = 0; i < num_js; ++i) {
+                                if (SDL_IsGameController(i)) {
+                                    physical_pad_attached = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ports::should_bypass_controller_preflight(caps) && !physical_pad_attached &&
+                            touch_gamepad.visibility() == TouchVisibility::Hidden) {
+                            touch_gamepad.set_visibility(TouchVisibility::Visible);
+                            force_overlay_redraw = true;
+                        }
                         hint_redraw_pending = true;
                         stream_enter_s = -1.0;
                         last_drawn_overlay = false;

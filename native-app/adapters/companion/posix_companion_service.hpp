@@ -1,0 +1,72 @@
+// Bounded POSIX UDP/TCP implementation of ports::CompanionPort.
+// Single non-blocking poll() receiver worker with 127.0.0.1:0 UDP wake socket, max 4 concurrent
+// TCP clients, 3s idle timeout, 4 KiB TCP / 1 KiB UDP caps and 10 replies/s discovery rate limit.
+// Zero 64-bit atomics and no thread-local storage for Samsung Tizen 5.5+ compatibility.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/ports/clock_port.hpp"
+#include "core/ports/companion_port.hpp"
+#include "core/ports/storage_port.hpp"
+
+namespace xs::companion {
+
+class PosixCompanionService : public ports::CompanionPort {
+public:
+    PosixCompanionService(ports::StoragePort &storage, ports::ClockPort &clock);
+    ~PosixCompanionService() override;
+
+    PosixCompanionService(const PosixCompanionService &) = delete;
+    PosixCompanionService &operator=(const PosixCompanionService &) = delete;
+
+    bool start_receiver(const ports::CompanionConfig &config,
+                        ports::CompanionReceiverHandler handler,
+                        std::string *error = nullptr) override;
+    void stop() override;
+    bool running() const override;
+    void set_paused(bool paused) override;
+    bool paused() const override;
+
+    uint16_t bound_tcp_port() const override;
+    uint16_t bound_udp_port() const override;
+
+    void set_wake_callback(std::function<void()> cb) override;
+    void poll_main() override;
+
+    PairingSessionInfo open_pairing(bool rotate = false) override;
+    void close_pairing() override;
+    PairingSessionInfo pairing_info() const override;
+
+    std::vector<PairedPeer> paired_peers() const override;
+    std::vector<PairedTv> paired_tvs() const override;
+    bool unpair_peer(const std::string &device_id) override;
+    bool forget_tv(const std::string &tv_id) override;
+    void wipe_all() override;
+
+    std::vector<DiscoveredTv> discover_tvs(int timeout_ms = 1500,
+                                           const std::string &target_host = {},
+                                           uint16_t target_udp_port = kDefaultPort) override;
+    Result<PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,
+                                  const std::string &pin, const std::string &expected_fp = {},
+                                  const std::string &device_label = {},
+                                  int timeout_ms = 4000) override;
+    Result<CastReply> send_cast_prepare(const std::string &tv_id, const CastRequest &req,
+                                        int timeout_ms = 3000) override;
+    Result<CastReply> send_cast_launch(const std::string &tv_id, const CastRequest &req,
+                                       int timeout_ms = 3000) override;
+    Result<CastReply> send_cast_stop(const std::string &tv_id, int timeout_ms = 3000) override;
+    Result<TvStatusSnapshot> query_status(const std::string &tv_id,
+                                          int timeout_ms = 3000) override;
+    Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000) override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace xs::companion

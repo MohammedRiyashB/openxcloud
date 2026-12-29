@@ -1,0 +1,1745 @@
+#include "adapters/companion/posix_companion_service.hpp"
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "adapters/companion/companion_crypto.hpp"
+#include "adapters/companion/companion_lan_addrs.hpp"
+#include "adapters/companion/companion_store.hpp"
+#include "adapters/companion/companion_wire.hpp"
+#include "core/application/companion_protocol.hpp"
+#include "core/ports/log_port.hpp"
+
+namespace xs::companion {
+namespace {
+
+constexpr size_t kMaxMainQueue = 8;
+constexpr size_t kMaxClientOutbufBytes = 2u * kMaxTcpFrameBytes;
+constexpr int64_t kLanIpCacheTtlMs = 5000;
+
+int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+int send_flags() {
+#ifdef MSG_NOSIGNAL
+    return MSG_NOSIGNAL;
+#else
+    return 0;
+#endif
+}
+
+struct ScopedFd {
+    int fd = -1;
+    ScopedFd() = default;
+    explicit ScopedFd(int f) : fd(f) {}
+    ~ScopedFd() { reset(); }
+    ScopedFd(const ScopedFd &) = delete;
+    ScopedFd &operator=(const ScopedFd &) = delete;
+    ScopedFd(ScopedFd &&other) noexcept : fd(other.fd) { other.fd = -1; }
+    ScopedFd &operator=(ScopedFd &&other) noexcept {
+        if (this != &other) {
+            reset();
+            fd = other.fd;
+            other.fd = -1;
+        }
+        return *this;
+    }
+    void reset(int next = -1) {
+        if (fd >= 0) ::close(fd);
+        fd = next;
+    }
+    int release() {
+        int out = fd;
+        fd = -1;
+        return out;
+    }
+    bool valid() const { return fd >= 0; }
+};
+
+int create_nonblocking_socket(int type, int proto) {
+    int flags = type | SOCK_NONBLOCK;
+#if !defined(__EMSCRIPTEN__) && defined(SOCK_CLOEXEC)
+    flags |= SOCK_CLOEXEC;
+#endif
+    return ::socket(AF_INET, flags, proto);
+}
+
+void configure_accepted_socket(int fd, int timeout_ms) {
+    const int clamped = std::max(100, timeout_ms);
+    timeval tv{};
+    tv.tv_sec = clamped / 1000;
+    tv.tv_usec = (clamped % 1000) * 1000;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#if !defined(__EMSCRIPTEN__)
+    const int fd_flags = ::fcntl(fd, F_GETFD, 0);
+    if (fd_flags >= 0) ::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+    const int fl = ::fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#endif
+}
+
+bool parse_bind_address(const std::string &host, in_addr &out) {
+    if (host.empty()) {
+        out.s_addr = htonl(INADDR_ANY);
+        return true;
+    }
+    return ::inet_pton(AF_INET, host.c_str(), &out) == 1;
+}
+
+bool query_bound_port(int fd, uint16_t &port_out) {
+    sockaddr_in sin{};
+    socklen_t len = sizeof(sin);
+    if (::getsockname(fd, reinterpret_cast<sockaddr *>(&sin), &len) != 0) return false;
+    port_out = ntohs(sin.sin_port);
+    return port_out != 0;
+}
+
+bool bind_udp_socket(const std::string &host, uint16_t port, bool allow_broadcast, int &fd_out,
+                     uint16_t &bound_port_out, std::string *error) {
+    fd_out = -1;
+    bound_port_out = 0;
+    ScopedFd sock(create_nonblocking_socket(SOCK_DGRAM, IPPROTO_UDP));
+    if (!sock.valid()) {
+        if (error) *error = std::string("udp socket: ") + std::strerror(errno);
+        return false;
+    }
+    int yes = 1;
+    ::setsockopt(sock.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    if (allow_broadcast) {
+        ::setsockopt(sock.fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+    }
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (!parse_bind_address(host, addr.sin_addr)) {
+        if (error) *error = "invalid bind_host";
+        return false;
+    }
+    if (::bind(sock.fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0) {
+        if (error) *error = std::string("udp bind: ") + std::strerror(errno);
+        return false;
+    }
+    if (!query_bound_port(sock.fd, bound_port_out)) {
+        if (error) *error = "udp getsockname failed";
+        return false;
+    }
+    fd_out = sock.release();
+    return true;
+}
+
+bool bind_tcp_listen_socket(const std::string &host, uint16_t preferred_port, int &fd_out,
+                            uint16_t &bound_port_out, std::string *error) {
+    fd_out = -1;
+    bound_port_out = 0;
+    in_addr bind_ip{};
+    if (!parse_bind_address(host, bind_ip)) {
+        if (error) *error = "invalid bind_host";
+        return false;
+    }
+
+    auto try_bind = [&](uint16_t port) -> int {
+        ScopedFd sock(create_nonblocking_socket(SOCK_STREAM, IPPROTO_TCP));
+        if (!sock.valid()) return -1;
+        int yes = 1;
+        ::setsockopt(sock.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr = bind_ip;
+        addr.sin_port = htons(port);
+        if (::bind(sock.fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0) {
+            return -1;
+        }
+        if (::listen(sock.fd, 8) != 0) return -1;
+        return sock.release();
+    };
+
+    int fd = try_bind(preferred_port);
+    if (fd < 0 && preferred_port != 0 && errno == EADDRINUSE) {
+        fd = try_bind(0);
+    }
+    if (fd < 0) {
+        if (error) *error = std::string("tcp bind/listen: ") + std::strerror(errno);
+        return false;
+    }
+    if (!query_bound_port(fd, bound_port_out)) {
+        ::close(fd);
+        if (error) *error = "tcp getsockname failed";
+        return false;
+    }
+    fd_out = fd;
+    return true;
+}
+
+bool connect_tcp_nonblocking(const std::string &host, uint16_t port, int timeout_ms,
+                             ScopedFd &sock_out) {
+    sock_out.reset();
+    if (!is_valid_ipv4(host) || port == 0) return false;
+    ScopedFd sock(create_nonblocking_socket(SOCK_STREAM, IPPROTO_TCP));
+    if (!sock.valid()) return false;
+    configure_accepted_socket(sock.fd, timeout_ms);
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    if (::inet_pton(AF_INET, host.c_str(), &dst.sin_addr) != 1) return false;
+
+    const int rc = ::connect(sock.fd, reinterpret_cast<const sockaddr *>(&dst), sizeof(dst));
+    if (rc != 0) {
+        if (errno != EINPROGRESS) return false;
+        const int64_t deadline = steady_now_ms() + std::max(1, timeout_ms);
+        while (true) {
+            const int64_t rem = deadline - steady_now_ms();
+            if (rem <= 0) return false;
+            pollfd pfd{sock.fd, POLLOUT, 0};
+            const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (pr == 0) continue;
+            if (!(pfd.revents & (POLLOUT | POLLERR | POLLHUP))) return false;
+            break;
+        }
+        int so_err = 0;
+        socklen_t err_len = sizeof(so_err);
+        if (::getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, &so_err, &err_len) != 0 || so_err != 0) {
+            return false;
+        }
+    }
+    sock_out = std::move(sock);
+    return true;
+}
+
+bool send_all_nonblocking(int fd, const std::string &data, int64_t deadline_ms) {
+    size_t off = 0;
+    while (off < data.size()) {
+        const int64_t rem = deadline_ms - steady_now_ms();
+        if (rem <= 0) return false;
+        pollfd pfd{fd, POLLOUT, 0};
+        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (pr == 0) continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+        const ssize_t n = ::send(fd, data.data() + off, data.size() - off, send_flags());
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        off += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool recv_line_nonblocking(int fd, std::string &inbuf, int64_t deadline_ms, std::string &line_out) {
+    while (true) {
+        const LineStatus st = take_ndjson_line(inbuf, kMaxTcpFrameBytes, line_out);
+        if (st == LineStatus::Line) return true;
+        if (st == LineStatus::TooLarge || st == LineStatus::InvalidChars) return false;
+
+        const int64_t rem = deadline_ms - steady_now_ms();
+        if (rem <= 0) return false;
+        pollfd pfd{fd, POLLIN, 0};
+        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (pr == 0) continue;
+        char buf[2048];
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        inbuf.append(buf, static_cast<size_t>(n));
+        if (inbuf.size() > kMaxTcpFrameBytes + 2) return false;
+    }
+}
+
+}  // namespace
+
+struct PosixCompanionService::Impl {
+    struct MainTask {
+        enum class Kind { Status, CastPrepare, CastLaunch, CastStop, PeerUnpaired, StateChanged };
+        Kind kind = Kind::Status;
+        CastRequest request;
+        std::string device_id;
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool completed = false;
+        bool cancelled = false;
+        CastReply cast_reply;
+        TvStatusSnapshot status_reply;
+
+        void finish_cast(CastReply reply) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                cast_reply = std::move(reply);
+                completed = true;
+            }
+            cv.notify_all();
+        }
+        void finish_status(TvStatusSnapshot st) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                status_reply = std::move(st);
+                completed = true;
+            }
+            cv.notify_all();
+        }
+        void finish_void() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                completed = true;
+            }
+            cv.notify_all();
+        }
+        void cancel() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                cancelled = true;
+                completed = true;
+            }
+            cv.notify_all();
+        }
+        bool wait_for(int timeout_ms, const std::atomic<bool> &stopping,
+                      const std::atomic<bool> &paused) {
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, timeout_ms));
+            std::unique_lock<std::mutex> lock(mutex);
+            while (!completed) {
+                if (stopping.load(std::memory_order_acquire) ||
+                    paused.load(std::memory_order_acquire)) {
+                    return false;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) return false;
+                const auto remain =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+                cv.wait_for(lock, std::min(remain, std::chrono::milliseconds(25)));
+            }
+            return completed && !cancelled;
+        }
+    };
+
+    struct TcpClient {
+        int fd = -1;
+        std::string inbuf;
+        std::string outbuf;
+        size_t out_off = 0;
+        int64_t last_activity_ms = 0;
+        bool close_after_write = false;
+    };
+
+    ports::ClockPort &clock_;
+    CompanionStore store_;
+    CryptoOps crypto_;
+
+    // Lock order: store_mutex_ -> state_mutex_. Never acquire store_mutex_ while holding state_mutex_.
+    std::mutex store_mutex_;
+    mutable std::mutex state_mutex_;
+    std::string local_id_;
+    CompanionReceiverState receiver_state_;
+    std::vector<PairedTv> tvs_;
+    ports::CompanionConfig config_;
+    ports::CompanionReceiverHandler handler_;
+    std::string cached_lan_ipv4_;
+    int64_t cached_lan_ipv4_at_ms_ = 0;
+
+    std::mutex main_mutex_;
+    std::deque<std::shared_ptr<MainTask>> main_queue_;
+    std::atomic<bool> main_pending_{false};
+
+    std::mutex wake_cb_mutex_;
+    std::condition_variable wake_cb_done_;
+    int wake_cb_inflight_ = 0;
+    std::function<void()> wake_cb_;
+
+    std::mutex pause_mutex_;
+    std::condition_variable pause_cv_;
+    bool pause_requested_ = false;
+    bool pause_applied_ = false;
+
+    std::atomic<bool> running_{false};
+    std::atomic<bool> stopping_{false};
+    std::atomic<bool> paused_{false};
+    std::atomic<uint16_t> bound_tcp_port_{0};
+    std::atomic<uint16_t> bound_udp_port_{0};
+    uint16_t resume_tcp_port_ = 0;
+    uint16_t resume_udp_port_ = 0;
+
+    int wake_fd_ = -1;
+    sockaddr_in wake_addr_{};
+    int udp_fd_ = -1;
+    int tcp_listen_fd_ = -1;
+    std::thread worker_;
+
+    Impl(ports::StoragePort &storage, ports::ClockPort &clock)
+        : clock_(clock), store_(storage), crypto_(openssl_crypto_ops()) {
+        load_persisted_state_locked();
+    }
+
+    ~Impl() {
+        stop();
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
+        tvs_.clear();
+        receiver_state_.wipe_all(crypto_);
+    }
+
+    void ensure_local_id_locked() {
+        if (!is_valid_id(local_id_)) {
+            local_id_ = generate_random_hex(crypto_, kIdHexLen / 2);
+        }
+    }
+
+    void load_persisted_state_locked() {
+        bool valid = false;
+        CompanionStoreData data = store_.load(&valid);
+        if (valid) {
+            if (is_valid_id(data.local_id)) local_id_ = data.local_id;
+            receiver_state_.load_store_data(data);
+            tvs_ = std::move(data.tvs);
+        }
+        cleanse_store_data(data);
+        ensure_local_id_locked();
+        receiver_state_.configure(local_id_, config_.tv_label, config_.capabilities);
+    }
+
+    // Serializes disk persistence without holding state_mutex_ across open/write/fsync/rename.
+    bool persist_current_state() {
+        std::lock_guard<std::mutex> store_lock(store_mutex_);
+        CompanionStoreData data;
+        {
+            std::lock_guard<std::mutex> state_lock(state_mutex_);
+            ensure_local_id_locked();
+            data = receiver_state_.export_store_data();
+            data.local_id = local_id_;
+            data.tvs = tvs_;
+        }
+        const bool ok = store_.save(data);
+        cleanse_store_data(data);
+        return ok;
+    }
+
+    std::string display_host_locked() const {
+        if (!config_.bind_host.empty() && is_valid_ipv4(config_.bind_host)) {
+            return config_.bind_host;
+        }
+        return cached_lan_ipv4_;
+    }
+
+    // Probes primary LAN IPv4 outside state_mutex_ with a bounded cache TTL.
+    void refresh_cached_lan_ipv4(bool force) {
+        const int64_t now = steady_now_ms();
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (!config_.bind_host.empty() && is_valid_ipv4(config_.bind_host)) {
+                cached_lan_ipv4_ = config_.bind_host;
+                cached_lan_ipv4_at_ms_ = now;
+                return;
+            }
+            if (!force && !cached_lan_ipv4_.empty() &&
+                now - cached_lan_ipv4_at_ms_ < kLanIpCacheTtlMs) {
+                return;
+            }
+        }
+        std::string detected = select_primary_lan_ipv4();
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            cached_lan_ipv4_ = std::move(detected);
+            cached_lan_ipv4_at_ms_ = steady_now_ms();
+        }
+    }
+
+    void wake_worker() {
+        if (wake_fd_ < 0) return;
+        const uint8_t b = 1;
+        (void)::sendto(wake_fd_, &b, 1, send_flags(),
+                       reinterpret_cast<const sockaddr *>(&wake_addr_), sizeof(wake_addr_));
+    }
+
+    void drain_wake_socket() {
+        if (wake_fd_ < 0) return;
+        uint8_t buf[64];
+        while (::recvfrom(wake_fd_, buf, sizeof(buf), 0, nullptr, nullptr) > 0) {
+        }
+    }
+
+    void invoke_wake_callback() {
+        std::function<void()> cb;
+        {
+            std::lock_guard<std::mutex> lock(wake_cb_mutex_);
+            cb = wake_cb_;
+            if (!cb) return;
+            ++wake_cb_inflight_;
+        }
+        try {
+            cb();
+        } catch (...) {
+        }
+        {
+            std::lock_guard<std::mutex> lock(wake_cb_mutex_);
+            if (--wake_cb_inflight_ == 0) wake_cb_done_.notify_all();
+        }
+    }
+
+    void set_wake_callback(std::function<void()> cb) {
+        std::unique_lock<std::mutex> lock(wake_cb_mutex_);
+        wake_cb_done_.wait(lock, [this] { return wake_cb_inflight_ == 0; });
+        wake_cb_ = std::move(cb);
+    }
+
+    std::shared_ptr<MainTask> enqueue_main(std::shared_ptr<MainTask> task) {
+        bool queued = false;
+        {
+            std::lock_guard<std::mutex> lock(main_mutex_);
+            if (main_queue_.size() >= kMaxMainQueue) {
+                task->cancel();
+                return task;
+            }
+            main_queue_.push_back(task);
+            main_pending_.store(true, std::memory_order_release);
+            queued = true;
+        }
+        if (queued) invoke_wake_callback();
+        return task;
+    }
+
+    void cancel_all_main_tasks() {
+        std::deque<std::shared_ptr<MainTask>> pending;
+        {
+            std::lock_guard<std::mutex> lock(main_mutex_);
+            pending.swap(main_queue_);
+            main_pending_.store(false, std::memory_order_release);
+        }
+        for (auto &task : pending) task->cancel();
+    }
+
+    void poll_main() {
+        if (!main_pending_.load(std::memory_order_acquire)) return;
+        std::deque<std::shared_ptr<MainTask>> batch;
+        {
+            std::lock_guard<std::mutex> lock(main_mutex_);
+            batch.swap(main_queue_);
+            main_pending_.store(false, std::memory_order_release);
+        }
+        ports::CompanionReceiverHandler handler_copy;
+        std::string tv_id_copy;
+        std::string tv_label_copy;
+        uint32_t caps_copy = caps::kCast;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            handler_copy = handler_;
+            tv_id_copy = receiver_state_.tv_id();
+            tv_label_copy = receiver_state_.label();
+            caps_copy = receiver_state_.capabilities();
+        }
+        for (auto &task : batch) {
+            try {
+                switch (task->kind) {
+                    case MainTask::Kind::Status: {
+                        TvStatusSnapshot st;
+                        if (handler_copy.get_status) {
+                            st = handler_copy.get_status();
+                        }
+                        if (!is_valid_id(st.tv_id)) st.tv_id = tv_id_copy;
+                        if (st.label.empty()) st.label = tv_label_copy;
+                        if (st.caps == 0) st.caps = caps_copy;
+                        task->finish_status(std::move(st));
+                        break;
+                    }
+                    case MainTask::Kind::CastPrepare: {
+                        CastReply reply;
+                        if (handler_copy.on_cast_prepare) {
+                            reply = handler_copy.on_cast_prepare(task->request);
+                        } else {
+                            reply.code = StatusCode::InternalError;
+                            reply.detail = "no_handler";
+                        }
+                        task->finish_cast(std::move(reply));
+                        break;
+                    }
+                    case MainTask::Kind::CastLaunch: {
+                        CastReply reply;
+                        if (handler_copy.on_cast_launch) {
+                            reply = handler_copy.on_cast_launch(task->request);
+                        } else {
+                            reply.code = StatusCode::InternalError;
+                            reply.detail = "no_handler";
+                        }
+                        task->finish_cast(std::move(reply));
+                        break;
+                    }
+                    case MainTask::Kind::CastStop: {
+                        CastReply reply;
+                        if (handler_copy.on_cast_stop) {
+                            reply = handler_copy.on_cast_stop(task->device_id);
+                        } else {
+                            reply.code = StatusCode::Ok;
+                            reply.detail = "stopped";
+                        }
+                        task->finish_cast(std::move(reply));
+                        break;
+                    }
+                    case MainTask::Kind::PeerUnpaired:
+                        if (handler_copy.on_peer_unpaired) {
+                            handler_copy.on_peer_unpaired(task->device_id);
+                        }
+                        task->finish_void();
+                        break;
+                    case MainTask::Kind::StateChanged:
+                        if (handler_copy.on_state_changed) {
+                            handler_copy.on_state_changed();
+                        }
+                        task->finish_void();
+                        break;
+                }
+            } catch (...) {
+                task->cancel();
+            }
+        }
+    }
+
+    void close_listener_sockets(std::vector<TcpClient> &clients) {
+        for (auto &c : clients) {
+            if (c.fd >= 0) ::close(c.fd);
+        }
+        clients.clear();
+        if (tcp_listen_fd_ >= 0) {
+            ::close(tcp_listen_fd_);
+            tcp_listen_fd_ = -1;
+        }
+        if (udp_fd_ >= 0) {
+            ::close(udp_fd_);
+            udp_fd_ = -1;
+        }
+    }
+
+    bool open_listener_sockets(std::string *error) {
+        ports::CompanionConfig cfg;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            cfg = config_;
+        }
+
+        const uint16_t want_udp = cfg.udp_port != 0 ? cfg.udp_port : resume_udp_port_;
+        const uint16_t want_tcp = cfg.tcp_port != 0 ? cfg.tcp_port : resume_tcp_port_;
+
+        int ufd = -1;
+        uint16_t uport = 0;
+        if (!bind_udp_socket(cfg.bind_host, want_udp, true, ufd, uport, error)) {
+            if (want_udp != 0 && cfg.udp_port == 0) {
+                if (!bind_udp_socket(cfg.bind_host, 0, true, ufd, uport, error)) return false;
+            } else {
+                return false;
+            }
+        }
+
+        int tfd = -1;
+        uint16_t tport = 0;
+        if (!bind_tcp_listen_socket(cfg.bind_host, want_tcp, tfd, tport, error)) {
+            if (want_tcp != 0 && cfg.tcp_port == 0) {
+                if (!bind_tcp_listen_socket(cfg.bind_host, 0, tfd, tport, error)) {
+                    ::close(ufd);
+                    return false;
+                }
+            } else {
+                ::close(ufd);
+                return false;
+            }
+        }
+
+        udp_fd_ = ufd;
+        tcp_listen_fd_ = tfd;
+        resume_udp_port_ = uport;
+        resume_tcp_port_ = tport;
+        bound_udp_port_.store(uport, std::memory_order_release);
+        bound_tcp_port_.store(tport, std::memory_order_release);
+        return true;
+    }
+
+    bool start_receiver(const ports::CompanionConfig &config,
+                        ports::CompanionReceiverHandler handler, std::string *error) {
+        if (running_.load(std::memory_order_acquire)) stop();
+
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            config_ = config;
+            if (config_.client_idle_timeout_ms <= 0) {
+                config_.client_idle_timeout_ms = kClientIdleTimeoutMs;
+            }
+            if (config_.main_dispatch_timeout_ms <= 0) {
+                config_.main_dispatch_timeout_ms = 1500;
+            }
+            handler_ = std::move(handler);
+            ensure_local_id_locked();
+            receiver_state_.configure(local_id_, config_.tv_label, config_.capabilities);
+        }
+
+        resume_udp_port_ = 0;
+        resume_tcp_port_ = 0;
+        bound_udp_port_.store(0, std::memory_order_release);
+        bound_tcp_port_.store(0, std::memory_order_release);
+        refresh_cached_lan_ipv4(true);
+
+        // Internal socket-only wake channel (127.0.0.1:0 UDP; compatible with Tizen SOCKFS poll).
+        uint16_t wake_port = 0;
+        if (!bind_udp_socket("127.0.0.1", 0, false, wake_fd_, wake_port, error)) {
+            return false;
+        }
+        wake_addr_ = {};
+        wake_addr_.sin_family = AF_INET;
+        wake_addr_.sin_port = htons(wake_port);
+        ::inet_pton(AF_INET, "127.0.0.1", &wake_addr_.sin_addr);
+
+        if (!open_listener_sockets(error)) {
+            ::close(wake_fd_);
+            wake_fd_ = -1;
+            return false;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(pause_mutex_);
+            pause_requested_ = false;
+            pause_applied_ = false;
+        }
+        paused_.store(false, std::memory_order_release);
+        stopping_.store(false, std::memory_order_release);
+        running_.store(true, std::memory_order_release);
+
+        try {
+            worker_ = std::thread([this] { worker_loop(); });
+        } catch (const std::exception &e) {
+            running_.store(false, std::memory_order_release);
+            std::vector<TcpClient> empty;
+            close_listener_sockets(empty);
+            ::close(wake_fd_);
+            wake_fd_ = -1;
+            if (error) *error = std::string("companion worker thread: ") + e.what();
+            return false;
+        }
+        return true;
+    }
+
+    void stop() {
+        const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
+        stopping_.store(true, std::memory_order_release);
+        cancel_all_main_tasks();
+        {
+            std::lock_guard<std::mutex> lock(pause_mutex_);
+        }
+        pause_cv_.notify_all();
+        if (was_running) wake_worker();
+        if (worker_.joinable()) worker_.join();
+
+        std::vector<TcpClient> empty;
+        close_listener_sockets(empty);
+        if (wake_fd_ >= 0) {
+            ::close(wake_fd_);
+            wake_fd_ = -1;
+        }
+        cancel_all_main_tasks();
+        paused_.store(false, std::memory_order_release);
+        bound_tcp_port_.store(0, std::memory_order_release);
+        bound_udp_port_.store(0, std::memory_order_release);
+    }
+
+    void set_paused(bool want_paused) {
+        if (want_paused) close_pairing();
+        if (!running_.load(std::memory_order_acquire)) {
+            paused_.store(want_paused, std::memory_order_release);
+            return;
+        }
+        if (want_paused) {
+            paused_.store(true, std::memory_order_release);
+            cancel_all_main_tasks();
+        }
+        std::unique_lock<std::mutex> lock(pause_mutex_);
+        pause_requested_ = want_paused;
+        paused_.store(want_paused, std::memory_order_release);
+        wake_worker();
+        pause_cv_.wait(lock, [this, want_paused] {
+            return stopping_.load(std::memory_order_acquire) ||
+                   !running_.load(std::memory_order_acquire) ||
+                   pause_applied_ == want_paused;
+        });
+    }
+
+    PairingSessionInfo open_pairing(bool rotate) {
+        refresh_cached_lan_ipv4(true);
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        ensure_local_id_locked();
+        receiver_state_.configure(local_id_, config_.tv_label, config_.capabilities);
+        const std::string host = display_host_locked();
+        const uint16_t port = bound_tcp_port_.load(std::memory_order_acquire);
+        return receiver_state_.open_pairing(crypto_, clock_.monotonic_ms(), host, port, rotate);
+    }
+
+    void close_pairing() {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        receiver_state_.close_pairing(crypto_);
+    }
+
+    PairingSessionInfo pairing_info() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const std::string host = display_host_locked();
+        const uint16_t port = bound_tcp_port_.load(std::memory_order_acquire);
+        return receiver_state_.pairing_info(clock_.monotonic_ms(), host, port);
+    }
+
+    std::vector<PairedPeer> paired_peers() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return receiver_state_.paired_peers();
+    }
+
+    std::vector<PairedTv> paired_tvs() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return tvs_;
+    }
+
+    bool unpair_peer(const std::string &device_id) {
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (!receiver_state_.unpair_peer(crypto_, device_id)) return false;
+        }
+        persist_current_state();
+        return true;
+    }
+
+    bool forget_tv(const std::string &tv_id) {
+        bool removed = false;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            for (auto it = tvs_.begin(); it != tvs_.end(); ++it) {
+                if (it->tv_id == tv_id) {
+                    cleanse_string(crypto_, it->shared_secret_hex);
+                    tvs_.erase(it);
+                    removed = true;
+                    break;
+                }
+            }
+        }
+        if (removed) persist_current_state();
+        return removed;
+    }
+
+    void wipe_all() {
+        {
+            std::lock_guard<std::mutex> store_lock(store_mutex_);
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
+                tvs_.clear();
+                const std::string next_id = generate_random_hex(crypto_, kIdHexLen / 2);
+                if (is_valid_id(next_id)) local_id_ = next_id;
+                receiver_state_.wipe_all(crypto_, local_id_);
+            }
+            store_.wipe();
+        }
+        auto note = std::make_shared<MainTask>();
+        note->kind = MainTask::Kind::StateChanged;
+        enqueue_main(std::move(note));
+    }
+
+    std::string handle_tcp_line(const std::string &line, bool &close_after) {
+        close_after = false;
+        DecodedMessage msg;
+        if (!decode_tcp_message(line, msg)) {
+            close_after = true;
+            return encode_error_reply({StatusCode::InvalidMessage, "invalid_message", 0});
+        }
+
+        const int64_t now_ms = clock_.monotonic_ms();
+        const int64_t now_unix_s = static_cast<int64_t>(clock_.unix_seconds());
+
+        if (msg.type == MessageType::PairRequest) {
+            PairChallengeResult res;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                res = receiver_state_.handle_pair_request(crypto_, now_ms, msg.pair_request);
+            }
+            if (res.status != StatusCode::Ok) {
+                close_after = true;
+                return encode_error_reply({res.status, status_code_name(res.status), res.retry_after_s});
+            }
+            return encode_pair_challenge(res.challenge);
+        }
+
+        if (msg.type == MessageType::PairConfirm) {
+            PairCompleteResult res;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                res = receiver_state_.handle_pair_confirm(crypto_, now_ms, now_unix_s,
+                                                          msg.pair_confirm);
+            }
+            if (res.store_dirty) {
+                persist_current_state();
+                auto note = std::make_shared<MainTask>();
+                note->kind = MainTask::Kind::StateChanged;
+                enqueue_main(std::move(note));
+            }
+            close_after = true;
+            if (res.status != StatusCode::Ok) {
+                return encode_error_reply({res.status, status_code_name(res.status), res.retry_after_s});
+            }
+            return encode_pair_complete(res.complete);
+        }
+
+        const bool is_auth_cmd =
+            msg.type == MessageType::Status || msg.type == MessageType::CastPrepare ||
+            msg.type == MessageType::CastLaunch || msg.type == MessageType::CastStop ||
+            msg.type == MessageType::Unpair || is_reserved_future_type(msg.type);
+        if (!is_auth_cmd) {
+            close_after = true;
+            return encode_error_reply({StatusCode::InvalidMessage, "unexpected_message", 0});
+        }
+
+        VerifyCommandResult verified;
+        int dispatch_timeout_ms = 1500;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            dispatch_timeout_ms = config_.main_dispatch_timeout_ms;
+            verified = receiver_state_.verify_command(crypto_, now_unix_s, msg.auth_envelope);
+        }
+        if (verified.store_dirty) persist_current_state();
+        if (verified.status != StatusCode::Ok) {
+            close_after = true;
+            return encode_error_reply({verified.status, status_code_name(verified.status), 0});
+        }
+
+        if (msg.type == MessageType::Unpair) {
+            auto task = std::make_shared<MainTask>();
+            task->kind = MainTask::Kind::PeerUnpaired;
+            task->device_id = msg.auth_envelope.device_id;
+            enqueue_main(std::move(task));
+            CastReply ok_reply;
+            ok_reply.code = StatusCode::Ok;
+            ok_reply.detail = "unpaired";
+            return encode_cast_reply(ok_reply);
+        }
+
+        auto task = std::make_shared<MainTask>();
+        task->device_id = msg.auth_envelope.device_id;
+        if (msg.type == MessageType::Status) {
+            task->kind = MainTask::Kind::Status;
+        } else if (msg.type == MessageType::CastPrepare || msg.type == MessageType::CastLaunch) {
+            task->kind = msg.type == MessageType::CastLaunch ? MainTask::Kind::CastLaunch
+                                                             : MainTask::Kind::CastPrepare;
+            task->request.device_id = msg.auth_envelope.device_id;
+            task->request.source = msg.auth_envelope.target_source;
+            task->request.target_id = msg.auth_envelope.target_id;
+            task->request.replace_active = msg.auth_envelope.replace_active;
+            task->request.handoff = msg.auth_envelope.handoff;
+        } else if (msg.type == MessageType::CastStop) {
+            task->kind = MainTask::Kind::CastStop;
+        }
+
+        enqueue_main(task);
+        if (!task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+            return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
+        }
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (task->kind == MainTask::Kind::Status) {
+            return encode_status_reply(task->status_reply);
+        }
+        return encode_cast_reply(task->cast_reply);
+    }
+
+    void flush_client_output(TcpClient &client, bool &drop) {
+        while (client.out_off < client.outbuf.size()) {
+            const ssize_t n = ::send(client.fd, client.outbuf.data() + client.out_off,
+                                     client.outbuf.size() - client.out_off, send_flags());
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    if (client.out_off > 0) {
+                        client.outbuf.erase(0, client.out_off);
+                        client.out_off = 0;
+                    }
+                    return;
+                }
+                drop = true;
+                return;
+            }
+            if (n == 0) {
+                drop = true;
+                return;
+            }
+            client.out_off += static_cast<size_t>(n);
+            client.last_activity_ms = steady_now_ms();
+        }
+        client.outbuf.clear();
+        client.out_off = 0;
+        if (client.close_after_write) drop = true;
+    }
+
+    void drain_client_lines(TcpClient &client, bool &drop) {
+        while (!drop && !client.close_after_write) {
+            if (stopping_.load(std::memory_order_acquire) ||
+                paused_.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (client.outbuf.size() - client.out_off >= kMaxTcpFrameBytes) {
+                break;
+            }
+            std::string line;
+            const LineStatus st = take_ndjson_line(client.inbuf, kMaxTcpFrameBytes, line);
+            if (st == LineStatus::NeedMore) break;
+            if (st == LineStatus::TooLarge || st == LineStatus::InvalidChars) {
+                client.inbuf.clear();
+                client.outbuf +=
+                    encode_error_reply({StatusCode::InvalidMessage,
+                                        st == LineStatus::TooLarge ? "frame_too_large"
+                                                                   : "invalid_chars",
+                                        0}) +
+                    "\n";
+                client.close_after_write = true;
+                break;
+            }
+            bool close_after = false;
+            const std::string reply = handle_tcp_line(line, close_after);
+            if (!reply.empty()) {
+                client.outbuf += reply;
+                client.outbuf.push_back('\n');
+            }
+            if (close_after) {
+                client.inbuf.clear();
+                client.close_after_write = true;
+                break;
+            }
+            if (client.outbuf.size() - client.out_off > kMaxClientOutbufBytes) {
+                drop = true;
+                break;
+            }
+        }
+    }
+
+    void worker_loop() {
+        std::vector<TcpClient> clients;
+        double discovery_tokens = static_cast<double>(kDiscoveryRateLimitPerSec);
+        int64_t discovery_last_ms = steady_now_ms();
+
+        while (!stopping_.load(std::memory_order_acquire)) {
+            // Apply pause/resume transitions synchronously with set_paused().
+            {
+                bool want_pause = false;
+                bool applied = false;
+                {
+                    std::lock_guard<std::mutex> lock(pause_mutex_);
+                    want_pause = pause_requested_;
+                    applied = pause_applied_;
+                }
+                if (want_pause && !applied) {
+                    close_listener_sockets(clients);
+                    bound_tcp_port_.store(0, std::memory_order_release);
+                    bound_udp_port_.store(0, std::memory_order_release);
+                    {
+                        std::lock_guard<std::mutex> lock(pause_mutex_);
+                        pause_applied_ = true;
+                    }
+                    pause_cv_.notify_all();
+                } else if (!want_pause && applied) {
+                    std::string err;
+                    if (!open_listener_sockets(&err)) {
+                        LOGW("companion", "Failed to reopen companion sockets on resume: %s",
+                             err.c_str());
+                        bound_tcp_port_.store(0, std::memory_order_release);
+                        bound_udp_port_.store(0, std::memory_order_release);
+                    } else {
+                        refresh_cached_lan_ipv4(true);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(pause_mutex_);
+                        pause_applied_ = false;
+                    }
+                    pause_cv_.notify_all();
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                receiver_state_.tick(crypto_, clock_.monotonic_ms());
+            }
+
+            int idle_timeout_ms = kClientIdleTimeoutMs;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                idle_timeout_ms = config_.client_idle_timeout_ms;
+            }
+
+            const int64_t wall_now = steady_now_ms();
+            int poll_timeout_ms = 250;
+            for (auto it = clients.begin(); it != clients.end();) {
+                const size_t pending_out = it->outbuf.size() - it->out_off;
+                const int64_t elapsed = wall_now - it->last_activity_ms;
+                const bool done_closing = it->close_after_write && pending_out == 0;
+                const bool out_overflow = pending_out > kMaxClientOutbufBytes;
+                if (done_closing || out_overflow || elapsed >= idle_timeout_ms) {
+                    ::close(it->fd);
+                    it = clients.erase(it);
+                } else {
+                    const int64_t rem = idle_timeout_ms - elapsed;
+                    if (rem < poll_timeout_ms) {
+                        poll_timeout_ms = static_cast<int>(std::max<int64_t>(10, rem));
+                    }
+                    ++it;
+                }
+            }
+
+            std::vector<pollfd> pfds;
+            pfds.reserve(3 + clients.size());
+            pfds.push_back({wake_fd_, POLLIN, 0});
+            const size_t udp_idx = udp_fd_ >= 0 ? pfds.size() : static_cast<size_t>(-1);
+            if (udp_fd_ >= 0) pfds.push_back({udp_fd_, POLLIN, 0});
+            const size_t tcp_idx = tcp_listen_fd_ >= 0 ? pfds.size() : static_cast<size_t>(-1);
+            if (tcp_listen_fd_ >= 0) pfds.push_back({tcp_listen_fd_, POLLIN, 0});
+            const size_t clients_base = pfds.size();
+            for (const auto &c : clients) {
+                const size_t pending_out = c.outbuf.size() - c.out_off;
+                // Backpressure & busy-spin prevention: never poll POLLIN while closing or backlogged.
+                short ev = 0;
+                if (c.close_after_write || pending_out > 0) {
+                    ev = POLLOUT;
+                } else {
+                    ev = POLLIN;
+                }
+                pfds.push_back({c.fd, ev, 0});
+            }
+
+            const int pr = ::poll(pfds.data(), pfds.size(), poll_timeout_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pr == 0) continue;
+
+            if (pfds[0].revents & POLLIN) drain_wake_socket();
+
+            // UDP discovery responder with 10 replies/s token bucket.
+            if (udp_idx != static_cast<size_t>(-1) && (pfds[udp_idx].revents & POLLIN)) {
+                for (int burst = 0; burst < 16; ++burst) {
+                    char buf[kMaxUdpDatagramBytes + 1];
+                    sockaddr_in src{};
+                    socklen_t src_len = sizeof(src);
+                    const ssize_t n = ::recvfrom(udp_fd_, buf, sizeof(buf), 0,
+                                                 reinterpret_cast<sockaddr *>(&src), &src_len);
+                    if (n <= 0) break;
+                    if (static_cast<size_t>(n) > kMaxUdpDatagramBytes) continue;
+
+                    DecodedMessage msg;
+                    if (!decode_udp_message(std::string_view(buf, static_cast<size_t>(n)), msg) ||
+                        msg.type != MessageType::Discover) {
+                        continue;
+                    }
+
+                    const int64_t now_bucket = steady_now_ms();
+                    const int64_t dt = std::max<int64_t>(0, now_bucket - discovery_last_ms);
+                    discovery_last_ms = now_bucket;
+                    discovery_tokens = std::min(
+                        static_cast<double>(kDiscoveryRateLimitPerSec),
+                        discovery_tokens +
+                            (static_cast<double>(dt) * kDiscoveryRateLimitPerSec) / 1000.0);
+                    if (discovery_tokens < 1.0) continue;
+                    discovery_tokens -= 1.0;
+
+                    DiscoverReplyMessage reply;
+                    {
+                        std::lock_guard<std::mutex> lock(state_mutex_);
+                        reply.version = kProtocolVersion;
+                        reply.tv_id = receiver_state_.tv_id();
+                        reply.label = receiver_state_.label();
+                        reply.tcp_port = bound_tcp_port_.load(std::memory_order_acquire);
+                        reply.caps = receiver_state_.capabilities();
+                        reply.pairing_open = receiver_state_.is_pairing_open(clock_.monotonic_ms());
+                    }
+                    const std::string wire = encode_discover_reply(reply);
+                    if (!wire.empty() && reply.tcp_port != 0) {
+                        (void)::sendto(udp_fd_, wire.data(), wire.size(), send_flags(),
+                                       reinterpret_cast<const sockaddr *>(&src), src_len);
+                    }
+                }
+            }
+
+            // Accept new TCP connections (strictly bounded at kMaxConcurrentClients = 4).
+            if (tcp_idx != static_cast<size_t>(-1) && (pfds[tcp_idx].revents & POLLIN)) {
+                for (int acc = 0; acc < 8; ++acc) {
+                    const int cfd = ::accept(tcp_listen_fd_, nullptr, nullptr);
+                    if (cfd < 0) break;
+                    configure_accepted_socket(cfd, idle_timeout_ms);
+                    if (clients.size() >= kMaxConcurrentClients) {
+                        const std::string busy =
+                            encode_error_reply({StatusCode::Busy, "too_many_clients", 1}) + "\n";
+                        (void)::send(cfd, busy.data(), busy.size(), send_flags());
+                        ::close(cfd);
+                        continue;
+                    }
+                    TcpClient c;
+                    c.fd = cfd;
+                    c.last_activity_ms = steady_now_ms();
+                    clients.push_back(std::move(c));
+                }
+            }
+
+            // Service active TCP clients.
+            std::vector<int> dead_fds;
+            for (size_t i = 0; i < clients.size(); ++i) {
+                const size_t p_idx = clients_base + i;
+                if (p_idx >= pfds.size()) break;
+                const short revents = pfds[p_idx].revents;
+                if (revents == 0) continue;
+
+                TcpClient &client = clients[i];
+                bool drop = false;
+                if (revents & (POLLERR | POLLNVAL)) {
+                    drop = true;
+                }
+                if (!drop && (revents & POLLOUT) && client.out_off < client.outbuf.size()) {
+                    flush_client_output(client, drop);
+                }
+                if (!drop && client.close_after_write) {
+                    if (client.out_off >= client.outbuf.size() || (revents & POLLHUP)) {
+                        drop = true;
+                    }
+                }
+                if (!drop && !client.close_after_write && client.out_off >= client.outbuf.size()) {
+                    if (!client.inbuf.empty()) {
+                        drain_client_lines(client, drop);
+                    }
+                    if (!drop && !client.close_after_write &&
+                        client.out_off >= client.outbuf.size() && (revents & (POLLIN | POLLHUP))) {
+                        char buf[2048];
+                        const ssize_t n = ::recv(client.fd, buf, sizeof(buf), 0);
+                        if (n < 0) {
+                            if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                                drop = true;
+                            }
+                        } else if (n == 0) {
+                            drop = true;
+                        } else {
+                            client.last_activity_ms = steady_now_ms();
+                            client.inbuf.append(buf, static_cast<size_t>(n));
+                            drain_client_lines(client, drop);
+                        }
+                    }
+                }
+                if (!drop && client.out_off < client.outbuf.size()) {
+                    flush_client_output(client, drop);
+                }
+                // Drain remaining buffered lines in bounded steps when output flushed cleanly.
+                for (int extra = 0; extra < 3 && !drop && !client.close_after_write &&
+                                    client.out_off >= client.outbuf.size() &&
+                                    !client.inbuf.empty();
+                     ++extra) {
+                    const size_t before_in = client.inbuf.size();
+                    drain_client_lines(client, drop);
+                    if (!drop && client.out_off < client.outbuf.size()) {
+                        flush_client_output(client, drop);
+                    }
+                    if (client.inbuf.size() == before_in) break;
+                }
+                if (!drop && client.outbuf.size() - client.out_off > kMaxClientOutbufBytes) {
+                    drop = true;
+                }
+                if (!drop && client.close_after_write && client.out_off >= client.outbuf.size()) {
+                    drop = true;
+                }
+                if (drop) dead_fds.push_back(client.fd);
+            }
+
+            if (!dead_fds.empty()) {
+                for (int fd : dead_fds) {
+                    auto it = std::find_if(clients.begin(), clients.end(),
+                                           [fd](const TcpClient &c) { return c.fd == fd; });
+                    if (it != clients.end()) {
+                        ::close(it->fd);
+                        clients.erase(it);
+                    }
+                }
+            }
+        }
+
+        close_listener_sockets(clients);
+        {
+            std::lock_guard<std::mutex> lock(pause_mutex_);
+            running_.store(false, std::memory_order_release);
+            bound_tcp_port_.store(0, std::memory_order_release);
+            bound_udp_port_.store(0, std::memory_order_release);
+        }
+        pause_cv_.notify_all();
+    }
+
+    std::vector<DiscoveredTv> discover_tvs(int timeout_ms, const std::string &target_host,
+                                           uint16_t target_udp_port) {
+        const int clamped_timeout = std::clamp(timeout_ms, 100, 10000);
+        if (target_udp_port == 0) return {};
+
+        int raw_fd = -1;
+        uint16_t local_port = 0;
+        const std::string bind_ip = target_host == "127.0.0.1" ? "127.0.0.1" : "";
+        if (!bind_udp_socket(bind_ip, 0, true, raw_fd, local_port, nullptr)) return {};
+        ScopedFd sock(raw_fd);
+
+        std::vector<std::string> targets;
+        if (!target_host.empty()) {
+            if (!is_valid_ipv4(target_host)) return {};
+            targets.push_back(target_host);
+        } else {
+            targets = discovery_broadcast_targets();
+        }
+
+        const std::string probe = encode_discover();
+        if (probe.empty()) return {};
+
+        auto send_probe = [&]() {
+            for (const auto &ip : targets) {
+                sockaddr_in dst{};
+                dst.sin_family = AF_INET;
+                dst.sin_port = htons(target_udp_port);
+                if (::inet_pton(AF_INET, ip.c_str(), &dst.sin_addr) != 1) continue;
+                (void)::sendto(sock.fd, probe.data(), probe.size(), send_flags(),
+                               reinterpret_cast<const sockaddr *>(&dst), sizeof(dst));
+            }
+        };
+
+        DiscoveryTable table;
+        const int64_t start_wall = steady_now_ms();
+        const int64_t deadline = start_wall + clamped_timeout;
+        const int64_t retry1 = start_wall + std::min(400, clamped_timeout / 3);
+        const int64_t retry2 = start_wall + std::min(900, (clamped_timeout * 2) / 3);
+        bool sent1 = retry1 <= start_wall + 50;
+        bool sent2 = retry2 <= retry1 + 50;
+
+        send_probe();
+
+        while (true) {
+            const int64_t now_wall = steady_now_ms();
+            if (now_wall >= deadline) break;
+            if (!sent1 && now_wall >= retry1) {
+                send_probe();
+                sent1 = true;
+            }
+            if (!sent2 && now_wall >= retry2) {
+                send_probe();
+                sent2 = true;
+            }
+
+            const int wait_ms = static_cast<int>(std::min<int64_t>(50, deadline - now_wall));
+            pollfd pfd{sock.fd, POLLIN, 0};
+            const int pr = ::poll(&pfd, 1, std::max(1, wait_ms));
+            if (pr <= 0) continue;
+            if (!(pfd.revents & POLLIN)) continue;
+
+            for (int r = 0; r < 16; ++r) {
+                char buf[kMaxUdpDatagramBytes + 1];
+                sockaddr_in src{};
+                socklen_t src_len = sizeof(src);
+                const ssize_t n = ::recvfrom(sock.fd, buf, sizeof(buf), 0,
+                                             reinterpret_cast<sockaddr *>(&src), &src_len);
+                if (n <= 0) break;
+                if (static_cast<size_t>(n) > kMaxUdpDatagramBytes) continue;
+
+                DecodedMessage msg;
+                if (!decode_udp_message(std::string_view(buf, static_cast<size_t>(n)), msg) ||
+                    msg.type != MessageType::DiscoverReply) {
+                    continue;
+                }
+                char ip_buf[INET_ADDRSTRLEN] = {};
+                if (!::inet_ntop(AF_INET, &src.sin_addr, ip_buf, sizeof(ip_buf))) continue;
+                table.observe(msg.discover_reply, ip_buf, clock_.monotonic_ms());
+            }
+        }
+
+        table.prune(clock_.monotonic_ms());
+        return table.entries();
+    }
+
+    Result<PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,
+                                  const std::string &pin, const std::string &expected_fp,
+                                  const std::string &device_label, int timeout_ms) {
+        if (!is_valid_ipv4(host) || tcp_port == 0 || !is_valid_pin(pin)) {
+            return Result<PairedTv>::failure({"invalid_message", "companion.invalid_pairing_input"});
+        }
+        if (!expected_fp.empty() && !is_valid_fingerprint(expected_fp)) {
+            return Result<PairedTv>::failure(
+                {"fingerprint_mismatch", "companion.fingerprint_mismatch"});
+        }
+
+        std::string my_id;
+        std::string my_label;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            ensure_local_id_locked();
+            my_id = local_id_;
+            my_label = device_label.empty() ? config_.device_label : device_label;
+        }
+
+        KeyPair phone_kp{};
+        PairRequestMessage req_msg;
+        if (!build_pair_request(crypto_, my_id, my_label, phone_kp, req_msg)) {
+            return Result<PairedTv>::failure({"internal_error", "companion.crypto_failed"});
+        }
+        auto cleanup_kp = [&]() {
+            openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
+        };
+
+        const int clamped_timeout = std::clamp(timeout_ms, 200, 15000);
+        const int64_t deadline = steady_now_ms() + clamped_timeout;
+
+        ScopedFd sock;
+        if (!connect_tcp_nonblocking(host, tcp_port, clamped_timeout, sock)) {
+            cleanup_kp();
+            return Result<PairedTv>::failure({"network_error", "companion.tv_unreachable"});
+        }
+
+        const std::string req_wire = encode_pair_request(req_msg) + "\n";
+        if (!send_all_nonblocking(sock.fd, req_wire, deadline)) {
+            cleanup_kp();
+            return Result<PairedTv>::failure({"network_error", "companion.send_failed"});
+        }
+
+        std::string inbuf;
+        std::string line;
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line)) {
+            cleanup_kp();
+            return Result<PairedTv>::failure({"timeout", "companion.timeout"});
+        }
+
+        DecodedMessage ch_decoded;
+        if (!decode_tcp_message(line, ch_decoded)) {
+            cleanup_kp();
+            return Result<PairedTv>::failure({"invalid_message", "companion.invalid_reply"});
+        }
+        if (ch_decoded.type == MessageType::Error) {
+            cleanup_kp();
+            const char *code = status_code_name(ch_decoded.error_reply.code);
+            return Result<PairedTv>::failure({code, std::string("companion.") + code});
+        }
+        if (ch_decoded.type != MessageType::PairChallenge) {
+            cleanup_kp();
+            return Result<PairedTv>::failure({"invalid_message", "companion.unexpected_reply"});
+        }
+
+        PairConfirmMessage confirm_msg;
+        std::array<uint8_t, kKeyBytes> pair_key{};
+        StatusCode confirm_err = StatusCode::Ok;
+        if (!build_pair_confirm(crypto_, phone_kp, my_id, req_msg.nonce_p, pin, expected_fp,
+                                ch_decoded.pair_challenge, confirm_msg, pair_key, confirm_err)) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            cleanup_kp();
+            const char *code = status_code_name(confirm_err);
+            return Result<PairedTv>::failure({code, std::string("companion.") + code});
+        }
+
+        const std::string confirm_wire = encode_pair_confirm(confirm_msg) + "\n";
+        if (!send_all_nonblocking(sock.fd, confirm_wire, deadline)) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            cleanup_kp();
+            return Result<PairedTv>::failure({"network_error", "companion.send_failed"});
+        }
+
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line)) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            cleanup_kp();
+            return Result<PairedTv>::failure({"timeout", "companion.timeout"});
+        }
+
+        DecodedMessage comp_decoded;
+        if (!decode_tcp_message(line, comp_decoded)) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            cleanup_kp();
+            return Result<PairedTv>::failure({"invalid_message", "companion.invalid_reply"});
+        }
+        if (comp_decoded.type == MessageType::Error) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            cleanup_kp();
+            const char *code = status_code_name(comp_decoded.error_reply.code);
+            return Result<PairedTv>::failure({code, std::string("companion.") + code});
+        }
+        if (comp_decoded.type != MessageType::PairComplete) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            cleanup_kp();
+            return Result<PairedTv>::failure({"invalid_message", "companion.unexpected_reply"});
+        }
+
+        std::string shared_secret_hex;
+        const bool verified = verify_pair_complete(
+            crypto_, phone_kp, my_id, req_msg.nonce_p, ch_decoded.pair_challenge, pair_key,
+            comp_decoded.pair_complete, shared_secret_hex);
+        openssl_cleanse(pair_key.data(), pair_key.size());
+        cleanup_kp();
+        if (!verified) {
+            cleanse_string(crypto_, shared_secret_hex);
+            return Result<PairedTv>::failure({"auth_failed", "companion.tv_proof_invalid"});
+        }
+
+        PairedTv tv;
+        tv.tv_id = ch_decoded.pair_challenge.tv_id;
+        tv.label = sanitize_label(ch_decoded.pair_challenge.label, "OpenXCloud TV");
+        tv.last_host = host;
+        tv.tcp_port = tcp_port;
+        tv.caps = comp_decoded.pair_complete.caps;
+        tv.shared_secret_hex = std::move(shared_secret_hex);
+        tv.next_seq = 1;
+        tv.paired_at_s = std::max<int64_t>(0, static_cast<int64_t>(clock_.unix_seconds()));
+
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            bool replaced = false;
+            for (auto &existing : tvs_) {
+                if (existing.tv_id == tv.tv_id) {
+                    cleanse_string(crypto_, existing.shared_secret_hex);
+                    existing = tv;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                if (tvs_.size() >= kMaxPairedDevices) {
+                    auto oldest = std::min_element(
+                        tvs_.begin(), tvs_.end(),
+                        [](const PairedTv &a, const PairedTv &b) {
+                            return a.paired_at_s < b.paired_at_s;
+                        });
+                    cleanse_string(crypto_, oldest->shared_secret_hex);
+                    tvs_.erase(oldest);
+                }
+                tvs_.push_back(tv);
+            }
+        }
+        persist_current_state();
+        return tv;
+    }
+
+    Result<DecodedMessage> send_signed_command(const std::string &tv_id, MessageType type,
+                                               const CastRequest *cast_req, int timeout_ms) {
+        std::string host;
+        uint16_t port = 0;
+        std::string secret_hex;
+        std::string my_id;
+        uint64_t seq = 0;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            ensure_local_id_locked();
+            my_id = local_id_;
+            auto it = std::find_if(tvs_.begin(), tvs_.end(),
+                                   [&](const PairedTv &t) { return t.tv_id == tv_id; });
+            if (it == tvs_.end()) {
+                return Result<DecodedMessage>::failure(
+                    {"unauthorized", "companion.tv_not_paired"});
+            }
+            host = it->last_host;
+            port = it->tcp_port;
+            secret_hex = it->shared_secret_hex;
+            seq = std::max<uint64_t>(1, it->next_seq);
+            it->next_seq = seq + 1;
+        }
+        persist_current_state();
+
+        AuthEnvelope env;
+        env.version = kProtocolVersion;
+        env.type = type;
+        env.device_id = my_id;
+        env.ts = static_cast<int64_t>(clock_.unix_seconds());
+        env.seq = seq;
+        env.nonce = generate_random_hex(crypto_, kNonceHexLen / 2);
+        if (cast_req) {
+            env.target_source = cast_req->source;
+            env.target_id = cast_req->target_id;
+            env.replace_active = cast_req->replace_active;
+            env.handoff = cast_req->handoff;
+        }
+        const bool signed_ok = sign_envelope(crypto_, secret_hex, env);
+        cleanse_string(crypto_, secret_hex);
+        if (!signed_ok) {
+            return Result<DecodedMessage>::failure({"internal_error", "companion.sign_failed"});
+        }
+
+        const std::string wire = encode_auth_envelope(env);
+        if (wire.empty()) {
+            return Result<DecodedMessage>::failure({"invalid_message", "companion.encode_failed"});
+        }
+
+        const int clamped_timeout = std::clamp(timeout_ms, 200, 15000);
+        const int64_t deadline = steady_now_ms() + clamped_timeout;
+        ScopedFd sock;
+        if (!connect_tcp_nonblocking(host, port, clamped_timeout, sock)) {
+            return Result<DecodedMessage>::failure({"network_error", "companion.tv_unreachable"});
+        }
+        if (!send_all_nonblocking(sock.fd, wire + "\n", deadline)) {
+            return Result<DecodedMessage>::failure({"network_error", "companion.send_failed"});
+        }
+
+        std::string inbuf;
+        std::string line;
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line)) {
+            return Result<DecodedMessage>::failure({"timeout", "companion.timeout"});
+        }
+        DecodedMessage decoded;
+        if (!decode_tcp_message(line, decoded)) {
+            return Result<DecodedMessage>::failure({"invalid_message", "companion.invalid_reply"});
+        }
+        return decoded;
+    }
+
+    Result<CastReply> send_cast_rpc(const std::string &tv_id, MessageType type,
+                                    const CastRequest *req, int timeout_ms) {
+        auto res = send_signed_command(tv_id, type, req, timeout_ms);
+        if (!res) return Result<CastReply>::failure(res.error());
+        if (res->type == MessageType::Error) {
+            CastReply reply;
+            reply.code = res->error_reply.code;
+            reply.detail = res->error_reply.detail;
+            const int64_t clamped_s = std::clamp<int64_t>(res->error_reply.retry_after_s, 0, 3600);
+            reply.retry_after_ms = static_cast<int>(clamped_s * int64_t{1000});
+            return reply;
+        }
+        if (res->type == MessageType::CastReply) return res->cast_reply;
+        return Result<CastReply>::failure({"invalid_message", "companion.unexpected_reply"});
+    }
+
+    Result<TvStatusSnapshot> query_status(const std::string &tv_id, int timeout_ms) {
+        auto res = send_signed_command(tv_id, MessageType::Status, nullptr, timeout_ms);
+        if (!res) return Result<TvStatusSnapshot>::failure(res.error());
+        if (res->type == MessageType::Error) {
+            const char *code = status_code_name(res->error_reply.code);
+            return Result<TvStatusSnapshot>::failure({code, std::string("companion.") + code});
+        }
+        if (res->type == MessageType::StatusReply) return res->status_reply;
+        return Result<TvStatusSnapshot>::failure({"invalid_message", "companion.unexpected_reply"});
+    }
+
+    Result<void> send_unpair(const std::string &tv_id, int timeout_ms) {
+        auto res = send_signed_command(tv_id, MessageType::Unpair, nullptr, timeout_ms);
+        forget_tv(tv_id);
+        if (!res) return Result<void>::failure(res.error());
+        if (res->type == MessageType::Error) {
+            const char *code = status_code_name(res->error_reply.code);
+            return Result<void>::failure({code, std::string("companion.") + code});
+        }
+        return Result<void>{};
+    }
+};
+
+PosixCompanionService::PosixCompanionService(ports::StoragePort &storage, ports::ClockPort &clock)
+    : impl_(std::make_unique<Impl>(storage, clock)) {}
+
+PosixCompanionService::~PosixCompanionService() = default;
+
+bool PosixCompanionService::start_receiver(const ports::CompanionConfig &config,
+                                           ports::CompanionReceiverHandler handler,
+                                           std::string *error) {
+    return impl_->start_receiver(config, std::move(handler), error);
+}
+
+void PosixCompanionService::stop() { impl_->stop(); }
+
+bool PosixCompanionService::running() const { return impl_->running_.load(std::memory_order_acquire); }
+
+void PosixCompanionService::set_paused(bool paused) { impl_->set_paused(paused); }
+
+bool PosixCompanionService::paused() const { return impl_->paused_.load(std::memory_order_acquire); }
+
+uint16_t PosixCompanionService::bound_tcp_port() const {
+    return impl_->bound_tcp_port_.load(std::memory_order_acquire);
+}
+
+uint16_t PosixCompanionService::bound_udp_port() const {
+    return impl_->bound_udp_port_.load(std::memory_order_acquire);
+}
+
+void PosixCompanionService::set_wake_callback(std::function<void()> cb) {
+    impl_->set_wake_callback(std::move(cb));
+}
+
+void PosixCompanionService::poll_main() { impl_->poll_main(); }
+
+PairingSessionInfo PosixCompanionService::open_pairing(bool rotate) {
+    return impl_->open_pairing(rotate);
+}
+
+void PosixCompanionService::close_pairing() { impl_->close_pairing(); }
+
+PairingSessionInfo PosixCompanionService::pairing_info() const { return impl_->pairing_info(); }
+
+std::vector<PairedPeer> PosixCompanionService::paired_peers() const { return impl_->paired_peers(); }
+
+std::vector<PairedTv> PosixCompanionService::paired_tvs() const { return impl_->paired_tvs(); }
+
+bool PosixCompanionService::unpair_peer(const std::string &device_id) {
+    return impl_->unpair_peer(device_id);
+}
+
+bool PosixCompanionService::forget_tv(const std::string &tv_id) { return impl_->forget_tv(tv_id); }
+
+void PosixCompanionService::wipe_all() { impl_->wipe_all(); }
+
+std::vector<DiscoveredTv> PosixCompanionService::discover_tvs(int timeout_ms,
+                                                              const std::string &target_host,
+                                                              uint16_t target_udp_port) {
+    return impl_->discover_tvs(timeout_ms, target_host, target_udp_port);
+}
+
+Result<PairedTv> PosixCompanionService::pair_with_tv(const std::string &host, uint16_t tcp_port,
+                                                     const std::string &pin,
+                                                     const std::string &expected_fp,
+                                                     const std::string &device_label,
+                                                     int timeout_ms) {
+    return impl_->pair_with_tv(host, tcp_port, pin, expected_fp, device_label, timeout_ms);
+}
+
+Result<CastReply> PosixCompanionService::send_cast_prepare(const std::string &tv_id,
+                                                           const CastRequest &req,
+                                                           int timeout_ms) {
+    return impl_->send_cast_rpc(tv_id, MessageType::CastPrepare, &req, timeout_ms);
+}
+
+Result<CastReply> PosixCompanionService::send_cast_launch(const std::string &tv_id,
+                                                          const CastRequest &req, int timeout_ms) {
+    return impl_->send_cast_rpc(tv_id, MessageType::CastLaunch, &req, timeout_ms);
+}
+
+Result<CastReply> PosixCompanionService::send_cast_stop(const std::string &tv_id, int timeout_ms) {
+    return impl_->send_cast_rpc(tv_id, MessageType::CastStop, nullptr, timeout_ms);
+}
+
+Result<TvStatusSnapshot> PosixCompanionService::query_status(const std::string &tv_id,
+                                                             int timeout_ms) {
+    return impl_->query_status(tv_id, timeout_ms);
+}
+
+Result<void> PosixCompanionService::send_unpair(const std::string &tv_id, int timeout_ms) {
+    return impl_->send_unpair(tv_id, timeout_ms);
+}
+
+}  // namespace xs::companion

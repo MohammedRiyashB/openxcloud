@@ -52,6 +52,9 @@ ports::PlatformCapabilities tizen_capabilities(const TizenVersion &version) {
     caps.in_app_bluetooth_pairing = false;
     caps.list_paired_bluetooth = false;
     caps.supports_remote_exit_menu = true;
+    // Phase 1 gated off pending physical Samsung TV firewall/inbound-socket verification.
+    caps.supports_companion_receiver = false;
+    caps.supports_companion_sender = false;
     caps.form_factor = ports::FormFactor::Tv;
     caps.has_touchscreen = false;
     return caps;

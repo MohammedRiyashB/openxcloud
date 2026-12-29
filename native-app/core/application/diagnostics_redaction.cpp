@@ -45,6 +45,10 @@ bool sensitive_key(const std::string &raw) {
         "serial",        "serial_number", "serialnumber", "device_id",     "deviceid",
         "server_id",     "serverid",     "session_id",   "sessionid",     "session_path",
         "sessionpath",   "transfer_uri", "transferuri",  "tokens",
+        "pin",           "pairing_pin",  "pairingpin",   "hmac",          "signature",
+        "nonce",         "nonce_p",      "nonce_t",      "shared_secret", "sharedsecret",
+        "shared_secret_hex", "companion_key", "companionkey",
+        "pk_p",          "pk_t",         "phone_proof",  "tv_proof",      "pair_key",
     };
     for (const char *candidate : keys)
         if (k == candidate) return true;
@@ -58,7 +62,8 @@ std::string redact_assignments(const std::string &s) {
     size_t i = 0;
     while (i < s.size()) {
         // URL query string: keep scheme/host/path, replace ?query with ?[redacted].
-        if ((starts_with_ci(s, i, "http://") || starts_with_ci(s, i, "https://")) &&
+        if ((starts_with_ci(s, i, "http://") || starts_with_ci(s, i, "https://") ||
+             starts_with_ci(s, i, "openxcloud-cast://")) &&
             (i == 0 || !is_alnum(static_cast<unsigned char>(s[i - 1])))) {
             size_t end = i;
             while (end < s.size()) {

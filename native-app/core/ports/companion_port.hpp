@@ -1,0 +1,85 @@
+// Companion LAN service port: receiver and sender contracts for Cast-to-TV.
+// Pure C++17: no OS, socket, OpenSSL, JSON, thread or chrono headers.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "domain/companion.hpp"
+#include "domain/errors.hpp"
+
+namespace xs::ports {
+
+struct CompanionReceiverHandler {
+    // Invoked on the main UI thread via CompanionPort::poll_main().
+    std::function<companion::TvStatusSnapshot()> get_status;
+    std::function<companion::CastReply(const companion::CastRequest &)> on_cast_prepare;
+    std::function<companion::CastReply(const companion::CastRequest &)> on_cast_launch;
+    std::function<companion::CastReply(const std::string &device_id)> on_cast_stop;
+    std::function<void(const std::string &device_id)> on_peer_unpaired;
+    std::function<void()> on_state_changed;
+};
+
+struct CompanionConfig {
+    std::string bind_host;  // empty = any interface; "127.0.0.1" for loopback testing
+    uint16_t udp_port = companion::kDefaultPort;
+    uint16_t tcp_port = companion::kDefaultPort;
+    std::string tv_label = "OpenXCloud TV";
+    std::string device_label = "OpenXCloud";
+    uint32_t capabilities = companion::caps::kCast;
+    int client_idle_timeout_ms = companion::kClientIdleTimeoutMs;
+    int main_dispatch_timeout_ms = 1500;
+};
+
+class CompanionPort {
+public:
+    virtual ~CompanionPort() = default;
+
+    virtual bool start_receiver(const CompanionConfig &config, CompanionReceiverHandler handler,
+                                std::string *error = nullptr) = 0;
+    virtual void stop() = 0;
+    virtual bool running() const = 0;
+    virtual void set_paused(bool paused) = 0;
+    virtual bool paused() const = 0;
+
+    virtual uint16_t bound_tcp_port() const = 0;
+    virtual uint16_t bound_udp_port() const = 0;
+
+    virtual void set_wake_callback(std::function<void()> cb) = 0;
+    virtual void poll_main() = 0;
+
+    virtual companion::PairingSessionInfo open_pairing(bool rotate = false) = 0;
+    virtual void close_pairing() = 0;
+    virtual companion::PairingSessionInfo pairing_info() const = 0;
+
+    virtual std::vector<companion::PairedPeer> paired_peers() const = 0;
+    virtual std::vector<companion::PairedTv> paired_tvs() const = 0;
+    virtual bool unpair_peer(const std::string &device_id) = 0;
+    virtual bool forget_tv(const std::string &tv_id) = 0;
+    virtual void wipe_all() = 0;
+
+    // Sender RPCs: blocking LAN I/O; always invoke off the UI thread.
+    virtual std::vector<companion::DiscoveredTv> discover_tvs(
+        int timeout_ms = 1500, const std::string &target_host = {},
+        uint16_t target_udp_port = companion::kDefaultPort) = 0;
+    virtual Result<companion::PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,
+                                                     const std::string &pin,
+                                                     const std::string &expected_fp = {},
+                                                     const std::string &device_label = {},
+                                                     int timeout_ms = 4000) = 0;
+    virtual Result<companion::CastReply> send_cast_prepare(const std::string &tv_id,
+                                                           const companion::CastRequest &req,
+                                                           int timeout_ms = 3000) = 0;
+    virtual Result<companion::CastReply> send_cast_launch(const std::string &tv_id,
+                                                          const companion::CastRequest &req,
+                                                          int timeout_ms = 3000) = 0;
+    virtual Result<companion::CastReply> send_cast_stop(const std::string &tv_id,
+                                                        int timeout_ms = 3000) = 0;
+    virtual Result<companion::TvStatusSnapshot> query_status(const std::string &tv_id,
+                                                             int timeout_ms = 3000) = 0;
+    virtual Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000) = 0;
+};
+
+}  // namespace xs::ports

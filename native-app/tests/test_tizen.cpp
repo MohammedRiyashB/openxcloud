@@ -770,6 +770,8 @@ static void test_platform_info() {
     CHECK(!c55.in_app_bluetooth_pairing);
     CHECK(!c55.list_paired_bluetooth);
     CHECK(c55.supports_remote_exit_menu);
+    CHECK(!c55.supports_companion_receiver);
+    CHECK(!c55.supports_companion_sender);
     auto c64 = tizen_capabilities({6, 4});
     CHECK(c64.modern_decoder);
     CHECK(c64.supports_fluid_motion);

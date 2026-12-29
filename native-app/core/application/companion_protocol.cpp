@@ -1,0 +1,1131 @@
+#include "application/companion_protocol.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <utility>
+
+namespace xs::companion {
+namespace {
+
+bool is_all_zero(const std::array<uint8_t, kKeyBytes> &buf) {
+    uint8_t acc = 0;
+    for (uint8_t b : buf) acc |= b;
+    return acc == 0;
+}
+
+void cleanse_bytes(const CryptoOps &crypto, void *ptr, size_t len) {
+    if (!ptr || len == 0) return;
+    if (crypto.cleanse) {
+        crypto.cleanse(ptr, len);
+    } else {
+        volatile uint8_t *p = static_cast<volatile uint8_t *>(ptr);
+        for (size_t i = 0; i < len; ++i) p[i] = 0;
+    }
+}
+
+bool compute_hmac(const CryptoOps &crypto, const uint8_t *key, size_t key_len,
+                  std::string_view msg, std::array<uint8_t, kKeyBytes> &out) {
+    if (!crypto.hmac_sha256 || !key || key_len == 0) return false;
+    return crypto.hmac_sha256(key, key_len, reinterpret_cast<const uint8_t *>(msg.data()),
+                              msg.size(), out);
+}
+
+bool derive_pair_key(const CryptoOps &crypto, const std::array<uint8_t, kKeyBytes> &dh,
+                     std::string_view tv_id, std::string_view device_id, std::string_view pin,
+                     std::string_view nonce_t, std::string_view nonce_p,
+                     std::array<uint8_t, kKeyBytes> &pair_key_out) {
+    if (is_all_zero(dh)) return false;
+    std::string msg;
+    msg.reserve(32 + tv_id.size() + device_id.size() + pin.size() + nonce_t.size() +
+                nonce_p.size());
+    msg += "oxc-companion-v1:pair|";
+    msg.append(tv_id.data(), tv_id.size());
+    msg.push_back('|');
+    msg.append(device_id.data(), device_id.size());
+    msg.push_back('|');
+    msg.append(pin.data(), pin.size());
+    msg.push_back('|');
+    msg.append(nonce_t.data(), nonce_t.size());
+    msg.push_back('|');
+    msg.append(nonce_p.data(), nonce_p.size());
+    const bool ok = compute_hmac(crypto, dh.data(), dh.size(), msg, pair_key_out);
+    cleanse_string(crypto, msg);
+    return ok;
+}
+
+bool derive_proof(const CryptoOps &crypto, const std::array<uint8_t, kKeyBytes> &pair_key,
+                  std::string_view tag, std::string_view pk_t_hex, std::string_view pk_p_hex,
+                  std::string_view nonce_t, std::string_view nonce_p,
+                  std::array<uint8_t, kKeyBytes> &proof_out) {
+    std::string msg;
+    msg.reserve(tag.size() + pk_t_hex.size() + pk_p_hex.size() + nonce_t.size() + nonce_p.size() +
+                8);
+    msg.append(tag.data(), tag.size());
+    msg.push_back('|');
+    msg.append(pk_t_hex.data(), pk_t_hex.size());
+    msg.push_back('|');
+    msg.append(pk_p_hex.data(), pk_p_hex.size());
+    msg.push_back('|');
+    msg.append(nonce_t.data(), nonce_t.size());
+    msg.push_back('|');
+    msg.append(nonce_p.data(), nonce_p.size());
+    return compute_hmac(crypto, pair_key.data(), pair_key.size(), msg, proof_out);
+}
+
+bool derive_shared_secret(const CryptoOps &crypto, const std::array<uint8_t, kKeyBytes> &pair_key,
+                          std::string_view tv_id, std::string_view device_id,
+                          std::array<uint8_t, kKeyBytes> &secret_out) {
+    std::string msg;
+    msg.reserve(32 + tv_id.size() + device_id.size());
+    msg += "oxc-companion-v1:secret|";
+    msg.append(tv_id.data(), tv_id.size());
+    msg.push_back('|');
+    msg.append(device_id.data(), device_id.size());
+    return compute_hmac(crypto, pair_key.data(), pair_key.size(), msg, secret_out);
+}
+
+bool parse_strict_port(std::string_view text, uint16_t &port_out) {
+    if (text.empty() || text.size() > 5) return false;
+    if (text[0] == '0') return false;
+    uint32_t value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10u + static_cast<uint32_t>(c - '0');
+        if (value > 65535u) return false;
+    }
+    if (value == 0u) return false;
+    port_out = static_cast<uint16_t>(value);
+    return true;
+}
+
+bool is_utf8_continuation(unsigned char c) { return (c & 0xC0u) == 0x80u; }
+
+size_t clamp_utf8_prefix(std::string_view s, size_t max_bytes) {
+    if (s.size() <= max_bytes) return s.size();
+    size_t n = max_bytes;
+    while (n > 0 && is_utf8_continuation(static_cast<unsigned char>(s[n]))) --n;
+    return n;
+}
+
+}  // namespace
+
+std::string bytes_to_hex(const uint8_t *data, size_t len) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    if (!data || len == 0) return {};
+    std::string out;
+    out.reserve(len * 2);
+    for (size_t i = 0; i < len; ++i) {
+        out.push_back(kHex[(data[i] >> 4) & 0x0Fu]);
+        out.push_back(kHex[data[i] & 0x0Fu]);
+    }
+    return out;
+}
+
+bool hex_to_bytes(std::string_view hex, uint8_t *out, size_t expected_bytes) {
+    if (!out || hex.size() != expected_bytes * 2) return false;
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        return -1;
+    };
+    for (size_t i = 0; i < expected_bytes; ++i) {
+        const int hi = nibble(hex[i * 2]);
+        const int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+bool is_lower_hex(std::string_view text, size_t exact_len) {
+    if (text.size() != exact_len) return false;
+    for (char c : text) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool is_valid_id(std::string_view id) { return is_lower_hex(id, kIdHexLen); }
+
+bool is_valid_pin(std::string_view pin) {
+    if (pin.size() != kPinLen) return false;
+    for (char c : pin) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+bool is_valid_nonce(std::string_view nonce) { return is_lower_hex(nonce, kNonceHexLen); }
+
+bool is_valid_key_hex(std::string_view hex) { return is_lower_hex(hex, kKeyHexLen); }
+
+bool is_valid_fingerprint(std::string_view fp) { return is_lower_hex(fp, kFingerprintHexLen); }
+
+bool is_valid_ipv4(std::string_view host) {
+    if (host.size() < 7 || host.size() > 15) return false;
+    size_t pos = 0;
+    for (int part = 0; part < 4; ++part) {
+        if (pos >= host.size()) return false;
+        const size_t start = pos;
+        int val = 0;
+        while (pos < host.size() && host[pos] >= '0' && host[pos] <= '9') {
+            if (pos - start >= 3) return false;
+            val = val * 10 + (host[pos] - '0');
+            ++pos;
+        }
+        const size_t digits = pos - start;
+        if (digits == 0 || val > 255) return false;
+        if (digits > 1 && host[start] == '0') return false;
+        if (part < 3) {
+            if (pos >= host.size() || host[pos] != '.') return false;
+            ++pos;
+        }
+    }
+    return pos == host.size();
+}
+
+bool is_valid_target_id(std::string_view target_id) {
+    if (target_id.empty() || target_id.size() > kMaxTargetIdBytes) return false;
+    for (char ch : target_id) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        // Forbid control chars, DEL, whitespace and canonical delimiter '|'.
+        if (c <= 0x20 || c >= 0x7F || c == '|') return false;
+    }
+    return true;
+}
+
+bool has_control_or_nul(std::string_view text) {
+    for (char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7F) return true;
+    }
+    return false;
+}
+
+std::string sanitize_label(std::string_view raw, std::string_view fallback) {
+    std::string cleaned;
+    cleaned.reserve(std::min(raw.size(), kMaxLabelBytes));
+    for (char ch : raw) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7F) continue;
+        cleaned.push_back(ch);
+    }
+    size_t begin = 0;
+    while (begin < cleaned.size() && cleaned[begin] == ' ') ++begin;
+    size_t end = cleaned.size();
+    while (end > begin && cleaned[end - 1] == ' ') --end;
+    std::string trimmed = cleaned.substr(begin, end - begin);
+    if (trimmed.size() > kMaxLabelBytes) {
+        trimmed.resize(clamp_utf8_prefix(trimmed, kMaxLabelBytes));
+        while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+    }
+    if (trimmed.empty()) {
+        std::string fb(fallback.data(), fallback.size());
+        if (fb.size() > kMaxLabelBytes) fb.resize(clamp_utf8_prefix(fb, kMaxLabelBytes));
+        return fb;
+    }
+    return trimmed;
+}
+
+void cleanse_string(const CryptoOps &crypto, std::string &text) {
+    if (!text.empty()) {
+        cleanse_bytes(crypto, &text[0], text.size());
+    }
+    text.clear();
+}
+
+std::string generate_random_hex(const CryptoOps &crypto, size_t byte_len) {
+    if (!crypto.random_bytes || byte_len == 0 || byte_len > 64) return {};
+    std::array<uint8_t, 64> buf{};
+    if (!crypto.random_bytes(buf.data(), byte_len)) return {};
+    std::string hex = bytes_to_hex(buf.data(), byte_len);
+    cleanse_bytes(crypto, buf.data(), byte_len);
+    return hex;
+}
+
+std::string generate_pin(const CryptoOps &crypto) {
+    if (!crypto.random_bytes) return {};
+    // Rejection sampling over [0, 4294000000) eliminates modulo bias for 10^6 PINs.
+    constexpr uint32_t kMod = 1000000u;
+    constexpr uint32_t kLimit = (std::numeric_limits<uint32_t>::max() / kMod) * kMod;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        uint8_t raw[4] = {};
+        if (!crypto.random_bytes(raw, sizeof(raw))) return {};
+        const uint32_t v = (static_cast<uint32_t>(raw[0]) << 24) |
+                           (static_cast<uint32_t>(raw[1]) << 16) |
+                           (static_cast<uint32_t>(raw[2]) << 8) | static_cast<uint32_t>(raw[3]);
+        cleanse_bytes(crypto, raw, sizeof(raw));
+        if (v < kLimit) {
+            uint32_t code = v % kMod;
+            std::string pin(kPinLen, '0');
+            for (size_t i = kPinLen; i > 0; --i) {
+                pin[i - 1] = static_cast<char>('0' + (code % 10u));
+                code /= 10u;
+            }
+            return pin;
+        }
+    }
+    return {};
+}
+
+std::string compute_pk_fingerprint(const CryptoOps &crypto,
+                                   const std::array<uint8_t, kKeyBytes> &pk) {
+    if (!crypto.sha256) return {};
+    std::array<uint8_t, kKeyBytes> digest{};
+    if (!crypto.sha256(pk.data(), pk.size(), digest)) return {};
+    return bytes_to_hex(digest.data(), kFingerprintHexLen / 2);
+}
+
+std::string canonical_payload(const AuthEnvelope &env) {
+    if (env.type == MessageType::CastPrepare || env.type == MessageType::CastLaunch) {
+        std::string out;
+        out.reserve(env.target_id.size() + 16);
+        out += play_source_wire_name(env.target_source);
+        out.push_back('|');
+        out += env.target_id;
+        out.push_back('|');
+        out.push_back(env.replace_active ? '1' : '0');
+        out.push_back('|');
+        out.push_back(env.handoff ? '1' : '0');
+        return out;
+    }
+    return {};
+}
+
+std::string canonical_signing_input(const AuthEnvelope &env) {
+    std::string out;
+    const std::string payload = canonical_payload(env);
+    out.reserve(96 + payload.size());
+    out += "oxc-v1\n";
+    out += message_type_name(env.type);
+    out.push_back('\n');
+    out += env.device_id;
+    out.push_back('\n');
+    out += std::to_string(env.ts);
+    out.push_back('\n');
+    out += std::to_string(env.seq);
+    out.push_back('\n');
+    out += env.nonce;
+    out.push_back('\n');
+    out += payload;
+    return out;
+}
+
+bool sign_envelope(const CryptoOps &crypto, const std::string &shared_secret_hex,
+                   AuthEnvelope &env) {
+    std::array<uint8_t, kKeyBytes> key{};
+    if (!hex_to_bytes(shared_secret_hex, key.data(), key.size())) return false;
+    const std::string input = canonical_signing_input(env);
+    std::array<uint8_t, kKeyBytes> mac{};
+    const bool ok = compute_hmac(crypto, key.data(), key.size(), input, mac);
+    cleanse_bytes(crypto, key.data(), key.size());
+    if (!ok) return false;
+    env.hmac = bytes_to_hex(mac.data(), mac.size());
+    return true;
+}
+
+bool verify_envelope_hmac(const CryptoOps &crypto, const std::string &shared_secret_hex,
+                          const AuthEnvelope &env) {
+    if (!crypto.constant_time_eq) return false;
+    std::array<uint8_t, kKeyBytes> key{};
+    std::array<uint8_t, kKeyBytes> received{};
+    if (!hex_to_bytes(shared_secret_hex, key.data(), key.size()) ||
+        !hex_to_bytes(env.hmac, received.data(), received.size())) {
+        cleanse_bytes(crypto, key.data(), key.size());
+        return false;
+    }
+    const std::string input = canonical_signing_input(env);
+    std::array<uint8_t, kKeyBytes> expected{};
+    const bool mac_ok = compute_hmac(crypto, key.data(), key.size(), input, expected);
+    cleanse_bytes(crypto, key.data(), key.size());
+    const bool eq =
+        mac_ok && crypto.constant_time_eq(received.data(), expected.data(), expected.size());
+    cleanse_bytes(crypto, expected.data(), expected.size());
+    return eq;
+}
+
+std::string encode_pairing_uri(const PairingUri &uri) {
+    if (!is_valid_ipv4(uri.host) || uri.port == 0 || !is_valid_id(uri.tv_id) ||
+        !is_valid_pin(uri.pin)) {
+        return {};
+    }
+    if (!uri.fingerprint.empty() && !is_valid_fingerprint(uri.fingerprint)) return {};
+    std::string out = "openxcloud-cast://v1?h=" + uri.host + "&p=" + std::to_string(uri.port) +
+                      "&id=" + uri.tv_id + "&pin=" + uri.pin;
+    if (!uri.fingerprint.empty()) {
+        out += "&fp=" + uri.fingerprint;
+    }
+    return out;
+}
+
+bool parse_pairing_uri(std::string_view raw, PairingUri &out) {
+    out = {};
+    if (raw.empty() || raw.size() > kMaxPairingUriBytes || has_control_or_nul(raw)) return false;
+    constexpr std::string_view kPrefix = "openxcloud-cast://v1?";
+    if (raw.size() <= kPrefix.size() || raw.substr(0, kPrefix.size()) != kPrefix) return false;
+    std::string_view query = raw.substr(kPrefix.size());
+
+    bool has_h = false, has_p = false, has_id = false, has_pin = false, has_fp = false;
+    size_t pos = 0;
+    while (pos <= query.size()) {
+        const size_t amp = query.find('&', pos);
+        const std::string_view part =
+            amp == std::string_view::npos ? query.substr(pos) : query.substr(pos, amp - pos);
+        if (part.empty()) return false;
+        const size_t eq = part.find('=');
+        if (eq == std::string_view::npos || eq == 0 || eq + 1 >= part.size()) return false;
+        const std::string_view key = part.substr(0, eq);
+        const std::string_view val = part.substr(eq + 1);
+        if (val.find('=') != std::string_view::npos) return false;
+
+        if (key == "h") {
+            if (has_h || !is_valid_ipv4(val)) return false;
+            out.host.assign(val.data(), val.size());
+            has_h = true;
+        } else if (key == "p") {
+            if (has_p || !parse_strict_port(val, out.port)) return false;
+            has_p = true;
+        } else if (key == "id") {
+            if (has_id || !is_valid_id(val)) return false;
+            out.tv_id.assign(val.data(), val.size());
+            has_id = true;
+        } else if (key == "pin") {
+            if (has_pin || !is_valid_pin(val)) return false;
+            out.pin.assign(val.data(), val.size());
+            has_pin = true;
+        } else if (key == "fp") {
+            if (has_fp || !is_valid_fingerprint(val)) return false;
+            out.fingerprint.assign(val.data(), val.size());
+            has_fp = true;
+        } else {
+            return false;
+        }
+
+        if (amp == std::string_view::npos) break;
+        pos = amp + 1;
+    }
+
+    if (!has_h || !has_p || !has_id || !has_pin) {
+        out = {};
+        return false;
+    }
+    return true;
+}
+
+AdmissionDecision evaluate_cast_admission(const TvAdmissionContext &ctx, const CastRequest &req,
+                                          bool is_launch) {
+    AdmissionDecision decision;
+    if (!ctx.receiver_enabled) {
+        decision.action = AdmissionAction::Reject;
+        decision.reply.code = StatusCode::Unauthorized;
+        decision.reply.detail = "receiver_disabled";
+        return decision;
+    }
+    if (!ctx.signed_in) {
+        decision.action = AdmissionAction::Reject;
+        decision.reply.code = StatusCode::NotSignedIn;
+        decision.reply.detail = "not_signed_in";
+        return decision;
+    }
+    if (ctx.busy) {
+        decision.action = AdmissionAction::Reject;
+        decision.reply.code = StatusCode::Busy;
+        decision.reply.detail = "tv_busy";
+        decision.reply.retry_after_ms = 2000;
+        return decision;
+    }
+    if (!is_valid_target_id(req.target_id)) {
+        decision.action = AdmissionAction::Reject;
+        decision.reply.code = StatusCode::InvalidMessage;
+        decision.reply.detail = "invalid_target";
+        return decision;
+    }
+
+    if (ctx.active_session) {
+        const bool same_target =
+            ctx.active_source == req.source && ctx.active_target_id == req.target_id;
+        if (same_target) {
+            decision.action = is_launch ? AdmissionAction::ResumeExisting : AdmissionAction::Ready;
+            decision.reply.code = StatusCode::Ok;
+            decision.reply.detail = ctx.active_pip ? "resumed" : "already_playing";
+            decision.reply.active_session = true;
+            decision.reply.awaiting_controller = false;
+            return decision;
+        }
+        if (!req.replace_active) {
+            decision.action = AdmissionAction::Reject;
+            decision.reply.code = StatusCode::Busy;
+            decision.reply.detail = "active_session";
+            decision.reply.active_session = true;
+            return decision;
+        }
+    }
+
+    if (!ctx.target_available) {
+        decision.action = AdmissionAction::Reject;
+        decision.reply.code = req.source == PlaySource::Console ? StatusCode::ConsoleUnavailable
+                                                                : StatusCode::TitleUnavailable;
+        decision.reply.detail =
+            req.source == PlaySource::Console ? "console_unavailable" : "title_unavailable";
+        decision.reply.active_session = ctx.active_session;
+        return decision;
+    }
+
+    decision.action = is_launch ? AdmissionAction::Launch : AdmissionAction::Ready;
+    decision.reply.code = StatusCode::Ok;
+    decision.reply.detail = is_launch ? "launching" : "ready";
+    decision.reply.active_session = ctx.active_session;
+    decision.reply.awaiting_controller = !ctx.has_physical_controller;
+    return decision;
+}
+
+bool DiscoveryTable::observe(const DiscoverReplyMessage &reply, std::string_view host,
+                             int64_t now_ms) {
+    if (reply.version != kProtocolVersion || !is_valid_id(reply.tv_id) || !is_valid_ipv4(host) ||
+        reply.tcp_port == 0) {
+        return false;
+    }
+    const std::string clean_label = sanitize_label(reply.label, "OpenXCloud TV");
+    for (auto &entry : entries_) {
+        if (entry.tv_id == reply.tv_id) {
+            entry.label = clean_label;
+            entry.host.assign(host.data(), host.size());
+            entry.tcp_port = reply.tcp_port;
+            entry.caps = reply.caps;
+            entry.pairing_open = reply.pairing_open;
+            entry.last_seen_ms = now_ms;
+            return true;
+        }
+    }
+    if (entries_.size() >= kMaxDiscoveredTvs) {
+        auto oldest = std::min_element(
+            entries_.begin(), entries_.end(),
+            [](const DiscoveredTv &a, const DiscoveredTv &b) {
+                return a.last_seen_ms < b.last_seen_ms;
+            });
+        entries_.erase(oldest);
+    }
+    DiscoveredTv tv;
+    tv.tv_id = reply.tv_id;
+    tv.label = clean_label;
+    tv.host.assign(host.data(), host.size());
+    tv.tcp_port = reply.tcp_port;
+    tv.caps = reply.caps;
+    tv.pairing_open = reply.pairing_open;
+    tv.last_seen_ms = now_ms;
+    entries_.push_back(std::move(tv));
+    return true;
+}
+
+void DiscoveryTable::prune(int64_t now_ms) {
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                                  [now_ms](const DiscoveredTv &tv) {
+                                      return now_ms - tv.last_seen_ms >= kDiscoveryTtlMs;
+                                  }),
+                   entries_.end());
+}
+
+bool build_pair_request(const CryptoOps &crypto, const std::string &device_id,
+                        const std::string &device_label, KeyPair &ephemeral_out,
+                        PairRequestMessage &req_out) {
+    if (!is_valid_id(device_id) || !crypto.generate_x25519 || !crypto.random_bytes) return false;
+    if (!crypto.generate_x25519(ephemeral_out)) return false;
+    const std::string nonce_p = generate_random_hex(crypto, kNonceHexLen / 2);
+    if (!is_valid_nonce(nonce_p)) {
+        cleanse_bytes(crypto, ephemeral_out.priv.data(), ephemeral_out.priv.size());
+        return false;
+    }
+    req_out = {};
+    req_out.version = kProtocolVersion;
+    req_out.device_id = device_id;
+    req_out.device_label = sanitize_label(device_label, "OpenXCloud");
+    req_out.pk_p = bytes_to_hex(ephemeral_out.pub.data(), ephemeral_out.pub.size());
+    req_out.nonce_p = nonce_p;
+    return true;
+}
+
+bool build_pair_confirm(const CryptoOps &crypto, const KeyPair &phone_kp,
+                        const std::string &device_id, const std::string &nonce_p,
+                        const std::string &pin, const std::string &expected_fp,
+                        const PairChallengeMessage &challenge, PairConfirmMessage &confirm_out,
+                        std::array<uint8_t, kKeyBytes> &pair_key_out, StatusCode &error_out) {
+    error_out = StatusCode::InvalidMessage;
+    if (challenge.version != kProtocolVersion || !is_valid_id(challenge.tv_id) ||
+        !is_valid_key_hex(challenge.pk_t) || !is_valid_nonce(challenge.nonce_t) ||
+        !is_valid_id(device_id) || !is_valid_nonce(nonce_p) || !is_valid_pin(pin)) {
+        return false;
+    }
+    if (!crypto.x25519_derive || !crypto.hmac_sha256 || !crypto.constant_time_eq) {
+        error_out = StatusCode::InternalError;
+        return false;
+    }
+
+    std::array<uint8_t, kKeyBytes> pk_t{};
+    if (!hex_to_bytes(challenge.pk_t, pk_t.data(), pk_t.size())) return false;
+
+    if (!expected_fp.empty()) {
+        if (!is_valid_fingerprint(expected_fp)) {
+            error_out = StatusCode::FingerprintMismatch;
+            return false;
+        }
+        const std::string actual_fp = compute_pk_fingerprint(crypto, pk_t);
+        if (actual_fp.size() != expected_fp.size() ||
+            !crypto.constant_time_eq(reinterpret_cast<const uint8_t *>(actual_fp.data()),
+                                     reinterpret_cast<const uint8_t *>(expected_fp.data()),
+                                     expected_fp.size())) {
+            error_out = StatusCode::FingerprintMismatch;
+            return false;
+        }
+    }
+
+    std::array<uint8_t, kKeyBytes> dh{};
+    if (!crypto.x25519_derive(phone_kp.priv, pk_t, dh) || is_all_zero(dh)) {
+        cleanse_bytes(crypto, dh.data(), dh.size());
+        error_out = StatusCode::AuthFailed;
+        return false;
+    }
+
+    const bool key_ok = derive_pair_key(crypto, dh, challenge.tv_id, device_id, pin,
+                                        challenge.nonce_t, nonce_p, pair_key_out);
+    cleanse_bytes(crypto, dh.data(), dh.size());
+    if (!key_ok) {
+        cleanse_bytes(crypto, pair_key_out.data(), pair_key_out.size());
+        error_out = StatusCode::InternalError;
+        return false;
+    }
+
+    const std::string pk_p_hex = bytes_to_hex(phone_kp.pub.data(), phone_kp.pub.size());
+    std::array<uint8_t, kKeyBytes> phone_proof{};
+    if (!derive_proof(crypto, pair_key_out, "client-proof", challenge.pk_t, pk_p_hex,
+                      challenge.nonce_t, nonce_p, phone_proof)) {
+        cleanse_bytes(crypto, pair_key_out.data(), pair_key_out.size());
+        error_out = StatusCode::InternalError;
+        return false;
+    }
+
+    confirm_out = {};
+    confirm_out.version = kProtocolVersion;
+    confirm_out.device_id = device_id;
+    confirm_out.nonce_p = nonce_p;
+    confirm_out.phone_proof = bytes_to_hex(phone_proof.data(), phone_proof.size());
+    cleanse_bytes(crypto, phone_proof.data(), phone_proof.size());
+    error_out = StatusCode::Ok;
+    return true;
+}
+
+bool verify_pair_complete(const CryptoOps &crypto, const KeyPair &phone_kp,
+                          const std::string &device_id, const std::string &nonce_p,
+                          const PairChallengeMessage &challenge,
+                          const std::array<uint8_t, kKeyBytes> &pair_key,
+                          const PairCompleteMessage &complete,
+                          std::string &shared_secret_hex_out) {
+    shared_secret_hex_out.clear();
+    if (!crypto.constant_time_eq || complete.version != kProtocolVersion ||
+        complete.tv_id != challenge.tv_id || !is_valid_key_hex(complete.tv_proof)) {
+        return false;
+    }
+    std::array<uint8_t, kKeyBytes> received_proof{};
+    if (!hex_to_bytes(complete.tv_proof, received_proof.data(), received_proof.size())) {
+        return false;
+    }
+    const std::string pk_p_hex = bytes_to_hex(phone_kp.pub.data(), phone_kp.pub.size());
+    std::array<uint8_t, kKeyBytes> expected_proof{};
+    if (!derive_proof(crypto, pair_key, "server-proof", challenge.pk_t, pk_p_hex,
+                      challenge.nonce_t, nonce_p, expected_proof)) {
+        return false;
+    }
+    const bool valid = crypto.constant_time_eq(received_proof.data(), expected_proof.data(),
+                                               expected_proof.size());
+    cleanse_bytes(crypto, expected_proof.data(), expected_proof.size());
+    if (!valid) return false;
+
+    std::array<uint8_t, kKeyBytes> secret{};
+    if (!derive_shared_secret(crypto, pair_key, challenge.tv_id, device_id, secret)) {
+        cleanse_bytes(crypto, secret.data(), secret.size());
+        return false;
+    }
+    shared_secret_hex_out = bytes_to_hex(secret.data(), secret.size());
+    cleanse_bytes(crypto, secret.data(), secret.size());
+    return true;
+}
+
+void CompanionReceiverState::configure(std::string tv_id, std::string label, uint32_t caps) {
+    if (is_valid_id(tv_id)) tv_id_ = std::move(tv_id);
+    label_ = sanitize_label(label, "OpenXCloud TV");
+    caps_ = caps;
+}
+
+void CompanionReceiverState::load_store_data(const CompanionStoreData &data) {
+    if (is_valid_id(data.local_id)) tv_id_ = data.local_id;
+    peers_.clear();
+    for (const auto &p : data.peers) {
+        if (peers_.size() >= kMaxPairedDevices) break;
+        if (!is_valid_id(p.device_id) || !is_valid_key_hex(p.shared_secret_hex)) continue;
+        if (find_peer(p.device_id) != nullptr) continue;
+        PeerSlot slot;
+        slot.peer = p;
+        slot.peer.label = sanitize_label(p.label, "Companion");
+        peers_.push_back(std::move(slot));
+    }
+}
+
+CompanionStoreData CompanionReceiverState::export_store_data() const {
+    CompanionStoreData out;
+    out.version = kProtocolVersion;
+    out.local_id = tv_id_;
+    out.peers.reserve(peers_.size());
+    for (const auto &slot : peers_) out.peers.push_back(slot.peer);
+    return out;
+}
+
+void CompanionReceiverState::clear_active_pin(const CryptoOps &crypto) {
+    cleanse_string(crypto, pin_);
+    cleanse_bytes(crypto, ephemeral_kp_.priv.data(), ephemeral_kp_.priv.size());
+    ephemeral_kp_ = {};
+    pk_t_hex_.clear();
+    fp_.clear();
+    pin_expires_ms_ = 0;
+    pending_valid_ = false;
+    pending_device_id_.clear();
+    pending_device_label_.clear();
+    pending_pk_p_hex_.clear();
+    pending_nonce_p_.clear();
+    pending_nonce_t_.clear();
+    pending_expires_ms_ = 0;
+}
+
+bool CompanionReceiverState::rotate_ephemeral_session(const CryptoOps &crypto, int64_t now_ms) {
+    std::string previous_pin = pin_;
+    auto cleanse_prev = [&]() { cleanse_string(crypto, previous_pin); };
+    clear_active_pin(crypto);
+    if (!crypto.generate_x25519 || !crypto.random_bytes || !crypto.sha256) {
+        cleanse_prev();
+        return false;
+    }
+
+    KeyPair next_kp{};
+    if (!crypto.generate_x25519(next_kp)) {
+        cleanse_prev();
+        return false;
+    }
+
+    std::string next_pin;
+    for (int i = 0; i < 8; ++i) {
+        next_pin = generate_pin(crypto);
+        if (is_valid_pin(next_pin) && next_pin != previous_pin) break;
+    }
+    cleanse_prev();
+    if (!is_valid_pin(next_pin)) {
+        cleanse_bytes(crypto, next_kp.priv.data(), next_kp.priv.size());
+        return false;
+    }
+
+    const std::string next_fp = compute_pk_fingerprint(crypto, next_kp.pub);
+    if (!is_valid_fingerprint(next_fp)) {
+        cleanse_bytes(crypto, next_kp.priv.data(), next_kp.priv.size());
+        cleanse_string(crypto, next_pin);
+        return false;
+    }
+
+    ephemeral_kp_ = next_kp;
+    cleanse_bytes(crypto, next_kp.priv.data(), next_kp.priv.size());
+    pk_t_hex_ = bytes_to_hex(ephemeral_kp_.pub.data(), ephemeral_kp_.pub.size());
+    fp_ = next_fp;
+    pin_ = std::move(next_pin);
+    pin_expires_ms_ = now_ms + kPinTtlMs;
+    return true;
+}
+
+int CompanionReceiverState::lockout_retry_seconds(int64_t now_ms) const {
+    if (now_ms >= lockout_until_ms_) return 0;
+    const int64_t rem_ms = lockout_until_ms_ - now_ms;
+    return static_cast<int>((rem_ms + 999) / 1000);
+}
+
+CompanionReceiverState::PeerSlot *CompanionReceiverState::find_peer(const std::string &device_id) {
+    for (auto &slot : peers_) {
+        if (slot.peer.device_id == device_id) return &slot;
+    }
+    return nullptr;
+}
+
+void CompanionReceiverState::tick(const CryptoOps &crypto, int64_t now_ms) {
+    if (pending_valid_ && now_ms >= pending_expires_ms_) {
+        pending_valid_ = false;
+        pending_device_id_.clear();
+        pending_device_label_.clear();
+        pending_pk_p_hex_.clear();
+        pending_nonce_p_.clear();
+        pending_nonce_t_.clear();
+        pending_expires_ms_ = 0;
+    }
+    if (pairing_open_ && !pin_.empty() && now_ms >= pin_expires_ms_) {
+        pairing_open_ = false;
+        clear_active_pin(crypto);
+    }
+}
+
+bool CompanionReceiverState::is_pairing_open(int64_t now_ms) const {
+    return pairing_open_ && !pin_.empty() && now_ms < pin_expires_ms_;
+}
+
+PairingSessionInfo CompanionReceiverState::open_pairing(const CryptoOps &crypto, int64_t now_ms,
+                                                        const std::string &host,
+                                                        uint16_t tcp_port, bool rotate) {
+    tick(crypto, now_ms);
+    if (now_ms < lockout_until_ms_) {
+        // Keep lockout enforced even if modal reopens; ensure rotated PIN exists for after lockout.
+        if (pin_.empty()) rotate_ephemeral_session(crypto, now_ms);
+        pairing_open_ = !pin_.empty();
+        return pairing_info(now_ms, host, tcp_port);
+    }
+    if (!pairing_open_ || pin_.empty() || now_ms >= pin_expires_ms_ || rotate) {
+        if (rotate_ephemeral_session(crypto, now_ms)) {
+            pairing_open_ = true;
+        } else {
+            pairing_open_ = false;
+        }
+    }
+    return pairing_info(now_ms, host, tcp_port);
+}
+
+void CompanionReceiverState::close_pairing(const CryptoOps &crypto) {
+    pairing_open_ = false;
+    clear_active_pin(crypto);
+    // Intentionally preserve lockout_until_ms_ so closing the modal cannot bypass rate limiting.
+}
+
+PairingSessionInfo CompanionReceiverState::pairing_info(int64_t now_ms, const std::string &host,
+                                                        uint16_t tcp_port) const {
+    PairingSessionInfo info;
+    info.tv_id = tv_id_;
+    info.label = label_;
+    info.host = host;
+    info.tcp_port = tcp_port;
+    info.locked_out = now_ms < lockout_until_ms_;
+    info.lockout_remaining_ms = info.locked_out ? (lockout_until_ms_ - now_ms) : 0;
+    info.active = is_pairing_open(now_ms);
+    if (info.active) {
+        info.pin = pin_;
+        info.fingerprint = fp_;
+        info.expires_in_ms = std::max<int64_t>(0, pin_expires_ms_ - now_ms);
+        if (is_valid_ipv4(host) && tcp_port != 0) {
+            PairingUri uri;
+            uri.host = host;
+            uri.port = tcp_port;
+            uri.tv_id = tv_id_;
+            uri.pin = pin_;
+            uri.fingerprint = fp_;
+            info.qr_uri = encode_pairing_uri(uri);
+        }
+    }
+    return info;
+}
+
+PairChallengeResult CompanionReceiverState::handle_pair_request(const CryptoOps &crypto,
+                                                                int64_t now_ms,
+                                                                const PairRequestMessage &req) {
+    PairChallengeResult res;
+    if (req.version != kProtocolVersion || !is_valid_id(req.device_id) ||
+        !is_valid_key_hex(req.pk_p) || !is_valid_nonce(req.nonce_p)) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    tick(crypto, now_ms);
+    if (now_ms < lockout_until_ms_) {
+        res.status = StatusCode::LockedOut;
+        res.retry_after_s = lockout_retry_seconds(now_ms);
+        return res;
+    }
+    if (!is_pairing_open(now_ms)) {
+        res.status = StatusCode::PairingClosed;
+        return res;
+    }
+    const std::string nonce_t = generate_random_hex(crypto, kNonceHexLen / 2);
+    if (!is_valid_nonce(nonce_t)) {
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+
+    pending_valid_ = true;
+    pending_device_id_ = req.device_id;
+    pending_device_label_ = sanitize_label(req.device_label, "Companion");
+    pending_pk_p_hex_ = req.pk_p;
+    pending_nonce_p_ = req.nonce_p;
+    pending_nonce_t_ = nonce_t;
+    pending_expires_ms_ = now_ms + kHandshakeTtlMs;
+
+    res.status = StatusCode::Ok;
+    res.challenge.version = kProtocolVersion;
+    res.challenge.tv_id = tv_id_;
+    res.challenge.label = label_;
+    res.challenge.pk_t = pk_t_hex_;
+    res.challenge.nonce_t = nonce_t;
+    return res;
+}
+
+PairCompleteResult CompanionReceiverState::handle_pair_confirm(const CryptoOps &crypto,
+                                                               int64_t now_ms, int64_t now_unix_s,
+                                                               const PairConfirmMessage &confirm) {
+    PairCompleteResult res;
+    if (confirm.version != kProtocolVersion || !is_valid_id(confirm.device_id) ||
+        !is_valid_nonce(confirm.nonce_p) || !is_valid_key_hex(confirm.phone_proof)) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    tick(crypto, now_ms);
+    if (now_ms < lockout_until_ms_) {
+        res.status = StatusCode::LockedOut;
+        res.retry_after_s = lockout_retry_seconds(now_ms);
+        return res;
+    }
+    if (!is_pairing_open(now_ms)) {
+        res.status = StatusCode::PairingClosed;
+        return res;
+    }
+    if (!pending_valid_ || pending_device_id_ != confirm.device_id ||
+        pending_nonce_p_ != confirm.nonce_p) {
+        res.status = StatusCode::AuthFailed;
+        return res;
+    }
+
+    auto record_pin_failure = [&]() {
+        pending_valid_ = false;
+        pending_device_id_.clear();
+        pending_device_label_.clear();
+        pending_pk_p_hex_.clear();
+        pending_nonce_p_.clear();
+        pending_nonce_t_.clear();
+        pending_expires_ms_ = 0;
+
+        ++failed_pin_attempts_;
+        if (failed_pin_attempts_ >= kMaxFailedPinAttempts) {
+            failed_pin_attempts_ = 0;
+            lockout_until_ms_ = now_ms + kLockoutDurationMs;
+            // Immediately rotate PIN and ephemeral X25519 keypair; keep modal open for post-lockout.
+            pairing_open_ = rotate_ephemeral_session(crypto, now_ms);
+            res.status = StatusCode::LockedOut;
+            res.retry_after_s = lockout_retry_seconds(now_ms);
+        } else {
+            res.status = StatusCode::AuthFailed;
+        }
+    };
+
+    if (!crypto.x25519_derive || !crypto.hmac_sha256 || !crypto.constant_time_eq) {
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+
+    std::array<uint8_t, kKeyBytes> peer_pub{};
+    std::array<uint8_t, kKeyBytes> received_proof{};
+    if (!hex_to_bytes(pending_pk_p_hex_, peer_pub.data(), peer_pub.size()) ||
+        !hex_to_bytes(confirm.phone_proof, received_proof.data(), received_proof.size())) {
+        record_pin_failure();
+        return res;
+    }
+
+    std::array<uint8_t, kKeyBytes> dh{};
+    if (!crypto.x25519_derive(ephemeral_kp_.priv, peer_pub, dh) || is_all_zero(dh)) {
+        cleanse_bytes(crypto, dh.data(), dh.size());
+        record_pin_failure();
+        return res;
+    }
+
+    std::array<uint8_t, kKeyBytes> pair_key{};
+    const bool key_ok = derive_pair_key(crypto, dh, tv_id_, pending_device_id_, pin_,
+                                        pending_nonce_t_, pending_nonce_p_, pair_key);
+    cleanse_bytes(crypto, dh.data(), dh.size());
+    if (!key_ok) {
+        cleanse_bytes(crypto, pair_key.data(), pair_key.size());
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+
+    std::array<uint8_t, kKeyBytes> expected_proof{};
+    const bool proof_ok =
+        derive_proof(crypto, pair_key, "client-proof", pk_t_hex_, pending_pk_p_hex_,
+                     pending_nonce_t_, pending_nonce_p_, expected_proof);
+    const bool matched =
+        proof_ok && crypto.constant_time_eq(received_proof.data(), expected_proof.data(),
+                                            expected_proof.size());
+    cleanse_bytes(crypto, expected_proof.data(), expected_proof.size());
+    if (!matched) {
+        cleanse_bytes(crypto, pair_key.data(), pair_key.size());
+        record_pin_failure();
+        return res;
+    }
+
+    std::array<uint8_t, kKeyBytes> shared_secret{};
+    std::array<uint8_t, kKeyBytes> tv_proof{};
+    const bool secret_ok =
+        derive_shared_secret(crypto, pair_key, tv_id_, pending_device_id_, shared_secret) &&
+        derive_proof(crypto, pair_key, "server-proof", pk_t_hex_, pending_pk_p_hex_,
+                     pending_nonce_t_, pending_nonce_p_, tv_proof);
+    cleanse_bytes(crypto, pair_key.data(), pair_key.size());
+    if (!secret_ok) {
+        cleanse_bytes(crypto, shared_secret.data(), shared_secret.size());
+        cleanse_bytes(crypto, tv_proof.data(), tv_proof.size());
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+
+    failed_pin_attempts_ = 0;
+
+    PairedPeer peer;
+    peer.device_id = pending_device_id_;
+    peer.label = pending_device_label_;
+    peer.shared_secret_hex = bytes_to_hex(shared_secret.data(), shared_secret.size());
+    peer.last_seq = 0;
+    peer.paired_at_s = std::max<int64_t>(0, now_unix_s);
+    cleanse_bytes(crypto, shared_secret.data(), shared_secret.size());
+
+    if (PeerSlot *existing = find_peer(peer.device_id)) {
+        cleanse_string(crypto, existing->peer.shared_secret_hex);
+        existing->peer = std::move(peer);
+        existing->seen_nonces.fill({});
+        existing->nonce_cursor = 0;
+        existing->nonce_count = 0;
+    } else {
+        if (peers_.size() >= kMaxPairedDevices) {
+            auto oldest = std::min_element(
+                peers_.begin(), peers_.end(),
+                [](const PeerSlot &a, const PeerSlot &b) {
+                    return a.peer.paired_at_s < b.peer.paired_at_s;
+                });
+            cleanse_string(crypto, oldest->peer.shared_secret_hex);
+            peers_.erase(oldest);
+        }
+        PeerSlot slot;
+        slot.peer = std::move(peer);
+        peers_.push_back(std::move(slot));
+    }
+
+    res.status = StatusCode::Ok;
+    res.complete.version = kProtocolVersion;
+    res.complete.tv_id = tv_id_;
+    res.complete.caps = caps_;
+    res.complete.tv_proof = bytes_to_hex(tv_proof.data(), tv_proof.size());
+    res.store_dirty = true;
+    cleanse_bytes(crypto, tv_proof.data(), tv_proof.size());
+
+    // Single-use PIN invalidation: close pairing and cleanse ephemeral secrets immediately.
+    pairing_open_ = false;
+    clear_active_pin(crypto);
+    return res;
+}
+
+VerifyCommandResult CompanionReceiverState::verify_command(const CryptoOps &crypto,
+                                                           int64_t now_unix_s,
+                                                           const AuthEnvelope &env) {
+    VerifyCommandResult res;
+    if (env.version != kProtocolVersion) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    const bool known_v1 = env.type == MessageType::Status || env.type == MessageType::CastPrepare ||
+                          env.type == MessageType::CastLaunch ||
+                          env.type == MessageType::CastStop || env.type == MessageType::Unpair;
+    const bool reserved = is_reserved_future_type(env.type);
+    if (!known_v1 && !reserved) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    if (!is_valid_id(env.device_id) || !is_valid_nonce(env.nonce) || !is_valid_key_hex(env.hmac)) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    if ((env.type == MessageType::CastPrepare || env.type == MessageType::CastLaunch) &&
+        !is_valid_target_id(env.target_id)) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+
+    PeerSlot *slot = find_peer(env.device_id);
+    if (!slot) {
+        res.status = StatusCode::Unauthorized;
+        return res;
+    }
+
+    // Fail-closed: verify HMAC before distinguishing reserved commands or mutating replay state.
+    if (!verify_envelope_hmac(crypto, slot->peer.shared_secret_hex, env)) {
+        res.status = StatusCode::Unauthorized;
+        return res;
+    }
+
+    if (reserved) {
+        res.status = StatusCode::Unsupported;
+        return res;
+    }
+
+    if (now_unix_s >= kMinSyncedUnixSeconds) {
+        if (env.ts < now_unix_s - kTimestampSkewSeconds ||
+            env.ts > now_unix_s + kTimestampSkewSeconds) {
+            res.status = StatusCode::ClockSkew;
+            return res;
+        }
+    }
+
+    if (env.seq == 0 || env.seq <= slot->peer.last_seq) {
+        res.status = StatusCode::ReplayRejected;
+        return res;
+    }
+
+    for (size_t i = 0; i < slot->nonce_count; ++i) {
+        if (slot->seen_nonces[i] == env.nonce) {
+            res.status = StatusCode::ReplayRejected;
+            return res;
+        }
+    }
+
+    slot->peer.last_seq = env.seq;
+    slot->seen_nonces[slot->nonce_cursor] = env.nonce;
+    slot->nonce_cursor = (slot->nonce_cursor + 1) % kNonceRingSize;
+    if (slot->nonce_count < kNonceRingSize) ++slot->nonce_count;
+    res.store_dirty = true;
+
+    if (env.type == MessageType::Unpair) {
+        cleanse_string(crypto, slot->peer.shared_secret_hex);
+        const std::string target_id = env.device_id;
+        peers_.erase(std::remove_if(peers_.begin(), peers_.end(),
+                                    [&](const PeerSlot &s) {
+                                        return s.peer.device_id == target_id;
+                                    }),
+                     peers_.end());
+        res.peer_unpaired = true;
+    }
+
+    res.status = StatusCode::Ok;
+    return res;
+}
+
+std::vector<PairedPeer> CompanionReceiverState::paired_peers() const {
+    std::vector<PairedPeer> out;
+    out.reserve(peers_.size());
+    for (const auto &slot : peers_) out.push_back(slot.peer);
+    return out;
+}
+
+bool CompanionReceiverState::unpair_peer(const CryptoOps &crypto, const std::string &device_id) {
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        if (it->peer.device_id == device_id) {
+            cleanse_string(crypto, it->peer.shared_secret_hex);
+            peers_.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+void CompanionReceiverState::wipe_all(const CryptoOps &crypto, std::string replacement_tv_id) {
+    for (auto &slot : peers_) cleanse_string(crypto, slot.peer.shared_secret_hex);
+    peers_.clear();
+    pairing_open_ = false;
+    failed_pin_attempts_ = 0;
+    lockout_until_ms_ = 0;
+    clear_active_pin(crypto);
+    if (is_valid_id(replacement_tv_id)) tv_id_ = std::move(replacement_tv_id);
+}
+
+}  // namespace xs::companion

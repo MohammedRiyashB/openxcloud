@@ -79,6 +79,31 @@ compile diagnostics -I . -I core -pthread \
     adapters/diagnostics/local/diagnostics_protocol.cpp \
     adapters/diagnostics/local/diagnostics_ring.cpp \
     adapters/diagnostics/local/diagnostics_local.cpp
+compile companion-protocol -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_companion_protocol.cpp \
+    core/application/companion_protocol.cpp \
+    core/application/diagnostics_redaction.cpp \
+    adapters/companion/companion_crypto.cpp \
+    adapters/companion/companion_lan_addrs.cpp \
+    adapters/companion/companion_wire.cpp \
+    adapters/companion/companion_store.cpp \
+    adapters/storage/file/atomic_file.cpp \
+    adapters/storage/file/file_storage.cpp \
+    -lcrypto
+compile companion-socket-e2e -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_companion_socket_e2e.cpp \
+    core/application/companion_protocol.cpp \
+    adapters/companion/companion_crypto.cpp \
+    adapters/companion/companion_lan_addrs.cpp \
+    adapters/companion/companion_wire.cpp \
+    adapters/companion/companion_store.cpp \
+    adapters/companion/posix_companion_service.cpp \
+    adapters/storage/file/atomic_file.cpp \
+    adapters/storage/file/file_storage.cpp \
+    adapters/transport/webrtc/session_teardown.cpp \
+    -lcrypto
 compile ui-shape -I . -isystem third_party/stb \
     tests/test_ui_shape.cpp
 compile ui-cache -I . \
@@ -212,6 +237,8 @@ run_test rtcp-tracker
 run_test media-queue
 run_test update
 run_test diagnostics
+run_test companion-protocol
+run_test companion-socket-e2e
 run_test ui-shape
 run_test ui-cache
 run_test log-queue

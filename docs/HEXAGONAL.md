@@ -27,7 +27,7 @@ for the shared lock-free debug timing header, and `adapters/media/timing` / `ada
    `WindowPort`, `ArtworkPort`, `SessionAuthPort`, `AuthPort`, `ConsoleControlPort`,
    `CatalogPort`, `SessionPort`, `SignalingPort`, `TransportPort`, `InputSourcePort`,
    `PlatformPort`, `GamepadBackendPort`, `MediaSinkPort`, `AudioDecoderPort`,
-   `DiagnosticsPort`, `SocialPort` and `UpdatePort`. `core/ports/log_port.hpp` owns logging contracts;
+   `DiagnosticsPort`, `SocialPort`, `UpdatePort` and `CompanionPort`. `core/ports/log_port.hpp` owns logging contracts;
    adapters do not include the POSIX logger.
 4. **One platform per binary:** platform selection and capability gates stay behind
    `ports::PlatformPort` (`PlatformCapabilities`) and `ports::GamepadBackendPort`, injected by
@@ -66,6 +66,8 @@ webos/{main_webos.cpp,CMakeLists.txt,toolchain.cmake,app/}
         +-- adapters/platform/posix     clock and log ring
         +-- adapters/input/*            controller routing, virtual diagnostics input
         +-- adapters/diagnostics/local  local Unix-socket bridge
+        +-- adapters/companion          X25519/HMAC-SHA256 crypto, NDJSON wire, 0600 store,
+        |                               LAN IPv4 probe and bounded POSIX UDP/TCP service
         +-- adapters/ui/sdl             renderer, theme, screens, artwork cache, i18n
         +-- adapters/storage/file       atomic 0600 settings/token storage
         +-- adapters/fake               deterministic host-test fakes
@@ -126,7 +128,7 @@ holds the Tizen WGT manifest, HTML shell, platform bridge and icon/logo assets.
 | Target | Depends on | Notes |
 |---|---|---|
 | `xc_core` | stdlib | pure domain/application; include path only `core/`; runs boundary check |
-| `xc_shared` | `xc_core`, curl, libdatachannel, Opus, Threads | protocol/xbox + protocol/update + transport/webrtc + storage/file + diagnostics/local + input/controller + input/virtual |
+| `xc_shared` | `xc_core`, curl, OpenSSL::Crypto, libdatachannel, Opus, Threads | protocol/xbox + protocol/update + transport/webrtc + storage/file + diagnostics/local + companion + input/controller + input/virtual |
 | `xc_ui_sdl` | `xc_core`, SDL2 | renderer, screens, artwork, i18n (UI targets) |
 | `xc_tv_shell` | `xc_ui_sdl`, `xc_shared`, `xc_core` | platform-agnostic TV shell `app/tv/`; zero platform headers |
 | `xc_platform_webos` | `xc_core`, SS4S, SDL2, Threads, dl | webOS sink/window/probes/Luna/Bluetooth/screenshot, `PlatformPort`/`GamepadBackendPort`, evdev and remote mapping |

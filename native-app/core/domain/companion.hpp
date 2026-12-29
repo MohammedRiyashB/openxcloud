@@ -1,0 +1,367 @@
+// Pure domain types and constants for LAN Cast-to-TV and companion protocols.
+// Pure C++17: no OS, socket, OpenSSL, JSON, thread, chrono or Xbox wire headers/terms.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "domain/session.hpp"
+
+namespace xs::companion {
+
+inline constexpr uint16_t kProtocolVersion = 1;
+inline constexpr uint16_t kDefaultPort = 47961;
+inline constexpr size_t kMaxTcpFrameBytes = 4096;
+inline constexpr size_t kMaxUdpDatagramBytes = 1024;
+inline constexpr size_t kMaxStoreBytes = 32u * 1024u;
+inline constexpr size_t kMaxPairedDevices = 8;
+inline constexpr size_t kMaxDiscoveredTvs = 16;
+inline constexpr size_t kMaxConcurrentClients = 4;
+inline constexpr size_t kMaxLabelBytes = 32;
+inline constexpr size_t kMaxTargetIdBytes = 128;
+inline constexpr size_t kMaxPairingUriBytes = 256;
+inline constexpr size_t kIdHexLen = 16;
+inline constexpr size_t kPinLen = 6;
+inline constexpr size_t kFingerprintHexLen = 16;
+inline constexpr size_t kNonceHexLen = 32;
+inline constexpr size_t kKeyBytes = 32;
+inline constexpr size_t kKeyHexLen = 64;
+inline constexpr size_t kNonceRingSize = 64;
+inline constexpr int64_t kPinTtlMs = 180000;
+inline constexpr int64_t kHandshakeTtlMs = 30000;
+inline constexpr int64_t kLockoutDurationMs = 30000;
+inline constexpr int kMaxFailedPinAttempts = 5;
+inline constexpr int64_t kTimestampSkewSeconds = 300;
+inline constexpr int64_t kMinSyncedUnixSeconds = 1700000000;
+inline constexpr int64_t kDiscoveryTtlMs = 15000;
+inline constexpr int kClientIdleTimeoutMs = 3000;
+inline constexpr int kDiscoveryRateLimitPerSec = 10;
+
+namespace caps {
+inline constexpr uint32_t kCast = 1u << 0;        // Cast-to-TV launch/handoff/stop (v1 active)
+inline constexpr uint32_t kController = 1u << 1;  // Reserved: Wireless Phone Controller
+inline constexpr uint32_t kCouch = 1u << 2;       // Reserved: Couch Mode multi-device join
+}  // namespace caps
+
+enum class MessageType : uint8_t {
+    Unknown = 0,
+    // Discovery (UDP)
+    Discover = 1,
+    DiscoverReply = 2,
+    // Pairing (TCP, unauthenticated -> establishes shared_secret)
+    PairRequest = 10,
+    PairChallenge = 11,
+    PairConfirm = 12,
+    PairComplete = 13,
+    // Cast-to-TV (TCP, HMAC-SHA256 authenticated)
+    Status = 20,
+    StatusReply = 21,
+    CastPrepare = 22,
+    CastLaunch = 23,
+    CastStop = 24,
+    Unpair = 25,
+    CastReply = 26,
+    Error = 29,
+    // Reserved for future milestones (v1 rejects cleanly with StatusCode::Unsupported)
+    ControllerBind = 40,
+    ControllerInput = 41,
+    CouchJoin = 50,
+    CouchState = 51,
+};
+
+enum class StatusCode : uint8_t {
+    Ok = 0,
+    NotSignedIn,
+    Busy,
+    TitleUnavailable,
+    ConsoleUnavailable,
+    Unauthorized,
+    ReplayRejected,
+    ClockSkew,
+    PairingClosed,
+    AuthFailed,
+    LockedOut,
+    Unsupported,
+    InvalidMessage,
+    FingerprintMismatch,
+    NetworkError,
+    Timeout,
+    InternalError,
+};
+
+struct PairedPeer {
+    std::string device_id;          // 16 lower-hex
+    std::string label;              // sanitized <= 32 bytes
+    std::string shared_secret_hex;  // 64 lower-hex
+    uint64_t last_seq = 0;
+    int64_t paired_at_s = 0;
+};
+
+struct PairedTv {
+    std::string tv_id;              // 16 lower-hex
+    std::string label;              // sanitized <= 32 bytes
+    std::string last_host;          // IPv4 dotted quad
+    uint16_t tcp_port = kDefaultPort;
+    uint32_t caps = caps::kCast;
+    std::string shared_secret_hex;  // 64 lower-hex
+    uint64_t next_seq = 1;
+    int64_t paired_at_s = 0;
+};
+
+struct CompanionStoreData {
+    uint16_t version = kProtocolVersion;
+    std::string local_id;  // 16 lower-hex (tv_id on TV, device_id on phone/tablet)
+    std::vector<PairedPeer> peers;
+    std::vector<PairedTv> tvs;
+};
+
+struct DiscoveredTv {
+    std::string tv_id;
+    std::string label;
+    std::string host;
+    uint16_t tcp_port = kDefaultPort;
+    uint32_t caps = 0;
+    bool pairing_open = false;
+    int64_t last_seen_ms = 0;
+};
+
+struct PairingUri {
+    std::string host;
+    uint16_t port = kDefaultPort;
+    std::string tv_id;
+    std::string pin;
+    std::string fingerprint;  // optional 16 lower-hex sha256(pk_t)[0..8]
+};
+
+struct PairingSessionInfo {
+    bool active = false;
+    bool locked_out = false;
+    std::string tv_id;
+    std::string label;
+    std::string host;
+    uint16_t tcp_port = 0;
+    std::string pin;
+    std::string fingerprint;
+    std::string qr_uri;
+    int64_t expires_in_ms = 0;
+    int64_t lockout_remaining_ms = 0;
+};
+
+struct CastRequest {
+    std::string device_id;
+    PlaySource source = PlaySource::Cloud;
+    std::string target_id;  // opaque GameId or ConsoleId
+    bool replace_active = false;
+    bool handoff = false;
+};
+
+struct CastReply {
+    StatusCode code = StatusCode::Ok;
+    std::string detail;
+    bool active_session = false;
+    bool awaiting_controller = false;
+    int retry_after_ms = 0;
+};
+
+struct TvStatusSnapshot {
+    std::string tv_id;
+    std::string label;
+    uint32_t caps = caps::kCast;
+    bool signed_in = false;
+    bool busy = false;
+    bool active_session = false;
+    PlaySource active_source = PlaySource::Cloud;
+    std::string active_target_id;
+    bool active_pip = false;
+};
+
+struct TvAdmissionContext {
+    bool receiver_enabled = true;
+    bool signed_in = false;
+    bool busy = false;
+    bool active_session = false;
+    bool active_pip = false;
+    PlaySource active_source = PlaySource::Cloud;
+    std::string active_target_id;
+    bool target_available = false;
+    bool has_physical_controller = false;
+};
+
+enum class AdmissionAction : uint8_t {
+    Reject = 0,
+    Ready,
+    Launch,
+    ResumeExisting,
+};
+
+struct AdmissionDecision {
+    AdmissionAction action = AdmissionAction::Reject;
+    CastReply reply;
+};
+
+struct DiscoverMessage {
+    uint16_t version = kProtocolVersion;
+};
+
+struct DiscoverReplyMessage {
+    uint16_t version = kProtocolVersion;
+    std::string tv_id;
+    std::string label;
+    uint16_t tcp_port = kDefaultPort;
+    uint32_t caps = caps::kCast;
+    bool pairing_open = false;
+};
+
+struct PairRequestMessage {
+    uint16_t version = kProtocolVersion;
+    std::string device_id;
+    std::string device_label;
+    std::string pk_p;
+    std::string nonce_p;
+};
+
+struct PairChallengeMessage {
+    uint16_t version = kProtocolVersion;
+    std::string tv_id;
+    std::string label;
+    std::string pk_t;
+    std::string nonce_t;
+};
+
+struct PairConfirmMessage {
+    uint16_t version = kProtocolVersion;
+    std::string device_id;
+    std::string nonce_p;
+    std::string phone_proof;
+};
+
+struct PairCompleteMessage {
+    uint16_t version = kProtocolVersion;
+    std::string tv_id;
+    uint32_t caps = caps::kCast;
+    std::string tv_proof;
+};
+
+struct AuthEnvelope {
+    uint16_t version = kProtocolVersion;
+    MessageType type = MessageType::Unknown;
+    std::string device_id;
+    int64_t ts = 0;
+    uint64_t seq = 0;
+    std::string nonce;
+    PlaySource target_source = PlaySource::Cloud;
+    std::string target_id;
+    bool replace_active = false;
+    bool handoff = false;
+    std::string hmac;
+};
+
+struct ErrorReply {
+    StatusCode code = StatusCode::InvalidMessage;
+    std::string detail;
+    int retry_after_s = 0;
+};
+
+inline bool is_reserved_future_type(MessageType type) {
+    return type == MessageType::ControllerBind || type == MessageType::ControllerInput ||
+           type == MessageType::CouchJoin || type == MessageType::CouchState;
+}
+
+inline const char *message_type_name(MessageType type) {
+    switch (type) {
+        case MessageType::Discover: return "discover";
+        case MessageType::DiscoverReply: return "discover_reply";
+        case MessageType::PairRequest: return "pair_request";
+        case MessageType::PairChallenge: return "pair_challenge";
+        case MessageType::PairConfirm: return "pair_confirm";
+        case MessageType::PairComplete: return "pair_complete";
+        case MessageType::Status: return "status";
+        case MessageType::StatusReply: return "status_reply";
+        case MessageType::CastPrepare: return "cast_prepare";
+        case MessageType::CastLaunch: return "cast_launch";
+        case MessageType::CastStop: return "cast_stop";
+        case MessageType::Unpair: return "unpair";
+        case MessageType::CastReply: return "cast_reply";
+        case MessageType::Error: return "error";
+        case MessageType::ControllerBind: return "controller_bind";
+        case MessageType::ControllerInput: return "controller_input";
+        case MessageType::CouchJoin: return "couch_join";
+        case MessageType::CouchState: return "couch_state";
+        case MessageType::Unknown: break;
+    }
+    return "unknown";
+}
+
+inline MessageType parse_message_type(std::string_view name) {
+    if (name == "discover") return MessageType::Discover;
+    if (name == "discover_reply") return MessageType::DiscoverReply;
+    if (name == "pair_request") return MessageType::PairRequest;
+    if (name == "pair_challenge") return MessageType::PairChallenge;
+    if (name == "pair_confirm") return MessageType::PairConfirm;
+    if (name == "pair_complete") return MessageType::PairComplete;
+    if (name == "status") return MessageType::Status;
+    if (name == "status_reply") return MessageType::StatusReply;
+    if (name == "cast_prepare") return MessageType::CastPrepare;
+    if (name == "cast_launch") return MessageType::CastLaunch;
+    if (name == "cast_stop") return MessageType::CastStop;
+    if (name == "unpair") return MessageType::Unpair;
+    if (name == "cast_reply") return MessageType::CastReply;
+    if (name == "error") return MessageType::Error;
+    if (name == "controller_bind") return MessageType::ControllerBind;
+    if (name == "controller_input") return MessageType::ControllerInput;
+    if (name == "couch_join") return MessageType::CouchJoin;
+    if (name == "couch_state") return MessageType::CouchState;
+    return MessageType::Unknown;
+}
+
+inline const char *status_code_name(StatusCode code) {
+    switch (code) {
+        case StatusCode::Ok: return "ok";
+        case StatusCode::NotSignedIn: return "not_signed_in";
+        case StatusCode::Busy: return "busy";
+        case StatusCode::TitleUnavailable: return "title_unavailable";
+        case StatusCode::ConsoleUnavailable: return "console_unavailable";
+        case StatusCode::Unauthorized: return "unauthorized";
+        case StatusCode::ReplayRejected: return "replay_rejected";
+        case StatusCode::ClockSkew: return "clock_skew";
+        case StatusCode::PairingClosed: return "pairing_closed";
+        case StatusCode::AuthFailed: return "auth_failed";
+        case StatusCode::LockedOut: return "locked_out";
+        case StatusCode::Unsupported: return "unsupported";
+        case StatusCode::InvalidMessage: return "invalid_message";
+        case StatusCode::FingerprintMismatch: return "fingerprint_mismatch";
+        case StatusCode::NetworkError: return "network_error";
+        case StatusCode::Timeout: return "timeout";
+        case StatusCode::InternalError: return "internal_error";
+    }
+    return "internal_error";
+}
+
+inline StatusCode parse_status_code(std::string_view name) {
+    if (name == "ok") return StatusCode::Ok;
+    if (name == "not_signed_in") return StatusCode::NotSignedIn;
+    if (name == "busy") return StatusCode::Busy;
+    if (name == "title_unavailable") return StatusCode::TitleUnavailable;
+    if (name == "console_unavailable") return StatusCode::ConsoleUnavailable;
+    if (name == "unauthorized") return StatusCode::Unauthorized;
+    if (name == "replay_rejected") return StatusCode::ReplayRejected;
+    if (name == "clock_skew") return StatusCode::ClockSkew;
+    if (name == "pairing_closed") return StatusCode::PairingClosed;
+    if (name == "auth_failed") return StatusCode::AuthFailed;
+    if (name == "locked_out") return StatusCode::LockedOut;
+    if (name == "unsupported") return StatusCode::Unsupported;
+    if (name == "invalid_message") return StatusCode::InvalidMessage;
+    if (name == "fingerprint_mismatch") return StatusCode::FingerprintMismatch;
+    if (name == "network_error") return StatusCode::NetworkError;
+    if (name == "timeout") return StatusCode::Timeout;
+    return StatusCode::InternalError;
+}
+
+inline const char *play_source_wire_name(PlaySource source) {
+    return source == PlaySource::Console ? "console" : "cloud";
+}
+
+}  // namespace xs::companion

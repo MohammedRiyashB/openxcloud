@@ -995,6 +995,79 @@ esac
             r = subprocess.run([node, "-e", xhr_probe], capture_output=True, text=True, timeout=10)
             check(r.returncode == 0 and "TIZEN_TV_XHR_FALLBACK_OK" in r.stdout,
                   f"platform.js Tizen XHR fallback check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+            # 16. Strict EMSS shim state machine: append before open / after close, close while
+            # playing without pause, and constructing/binding a new source before SetSrc(nullptr).
+            emss_probe = (
+                "function FakeMediaElement() { this._src = null; }\n"
+                "Object.defineProperty(FakeMediaElement.prototype, 'src', {\n"
+                "  configurable: true,\n"
+                "  get: function () { return this._src; },\n"
+                "  set: function (v) { this._src = v; }\n"
+                "});\n"
+                "FakeMediaElement.prototype.play = function () { return Promise.resolve(); };\n"
+                "FakeMediaElement.prototype.pause = function () {};\n"
+                "let blobSeq = 0;\n"
+                "global.window = {\n"
+                "  HTMLMediaElement: FakeMediaElement,\n"
+                "  URL: {\n"
+                "    createObjectURL: () => 'blob:mock/' + (++blobSeq),\n"
+                "    revokeObjectURL: () => {}\n"
+                "  }\n"
+                "};\n"
+                "global.Blob = function () {};\n"
+                + shim_js
+                + "\n"
+                "const w = global.window;\n"
+                "const el = new FakeMediaElement();\n"
+                "const s1 = new w.tizentvwasm.ElementaryMediaStreamSource(1, 0);\n"
+                "if (s1.readyState !== 'detached') process.exit(121);\n"
+                "el.src = w.URL.createObjectURL(s1);\n"
+                "if (s1.readyState !== 'closed') process.exit(122);\n"
+                "const vt = s1.addVideoTrack({});\n"
+                "let errBefore = '';\n"
+                "try { vt.appendPacket({}); } catch (e) { errBefore = e.name; }\n"
+                "if (errBefore !== 'AppendInvalidTrackStateError') process.exit(123);\n"
+                "let errBeforeAsync = '';\n"
+                "try { vt.appendPacketAsync({}); } catch (e) { errBeforeAsync = e.name; }\n"
+                "if (errBeforeAsync !== 'AppendInvalidTrackStateError') process.exit(124);\n"
+                "s1.open(() => {});\n"
+                "if (s1.readyState !== 'open' || !vt.isOpen) process.exit(125);\n"
+                "vt.appendPacket({});\n"
+                "vt.appendPacketAsync({});\n"
+                "w.tizentvwasm.SideThreadElementaryMediaTrack.appendPacketSync(vt.trackId);\n"
+                "el.play();\n"
+                "let errClosePlaying = '';\n"
+                "try { s1.close(() => {}); } catch (e) { errClosePlaying = e.name; }\n"
+                "if (errClosePlaying !== 'InvalidStateError') process.exit(126);\n"
+                "el.pause();\n"
+                "s1.close(() => {});\n"
+                "if (s1.readyState !== 'closed' || vt.isOpen) process.exit(127);\n"
+                "let errAfter = '';\n"
+                "try { vt.appendPacket({}); } catch (e) { errAfter = e.name; }\n"
+                "if (errAfter !== 'AppendInvalidTrackStateError') process.exit(128);\n"
+                "new w.tizentvwasm.ElementaryMediaStreamSource(1, 0);\n"
+                "const codes = w.__xcTizenShim.emssViolations.map(v => v.code);\n"
+                "for (const req of ['append_before_open', 'close_while_playing', 'append_after_close', 'source_constructed_while_previous_attached']) {\n"
+                "  if (!codes.includes(req)) { console.error('missing', req, codes); process.exit(129); }\n"
+                "}\n"
+                "w.__xcTizenShim.emssViolations.length = 0;\n"
+                "el.src = null;\n"
+                "if (s1.readyState !== 'detached') process.exit(130);\n"
+                "const s2 = new w.tizentvwasm.ElementaryMediaStreamSource(1, 0);\n"
+                "el.src = w.URL.createObjectURL(s2);\n"
+                "if (w.__xcTizenShim.emssViolations.length !== 0) process.exit(131);\n"
+                "console.log('EMSS_STATE_MACHINE_OK');\n"
+            )
+            r = subprocess.run([node, "-e", emss_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "EMSS_STATE_MACHINE_OK" in r.stdout,
+                  f"EMSS shim state machine check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+        # 17. Thread-safe _FreezeRegressionMock counter helper.
+        mock = e2e_tizen._FreezeRegressionMock()
+        check(mock.get_cloud_play_calls() == 0, "expected initial cloud_play_calls=0")
+        st, _ = mock.handle("POST", "https://weu.core.gssv-play-prod.xboxlive.com/v5/sessions/cloud/play", {}, b"{}")
+        check(st == 200 and mock.get_cloud_play_calls() == 1, "expected cloud_play_calls=1 after mock play")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

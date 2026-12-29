@@ -52,6 +52,8 @@ ports::PlatformCapabilities tizen_capabilities(const TizenVersion &version) {
     caps.in_app_bluetooth_pairing = false;
     caps.list_paired_bluetooth = false;
     caps.supports_remote_exit_menu = true;
+    caps.form_factor = ports::FormFactor::Tv;
+    caps.has_touchscreen = false;
     return caps;
 }
 

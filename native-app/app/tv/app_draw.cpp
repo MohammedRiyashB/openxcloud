@@ -328,6 +328,12 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::SignIn: {
             screens::SignIn s = signin_;
+            const auto caps = platform_.capabilities();
+            s.can_open_browser = ports::can_open_signin_in_browser(caps, s.code);
+            s.portable_form_factor = ports::is_portable_form_factor(caps.form_factor);
+            if (!s.can_open_browser && s.can_cancel) s.focus = 1;
+            else if (s.can_open_browser && !s.can_cancel) s.focus = 0;
+            else s.focus = std::clamp(s.focus, 0, 1);
             s.seconds_left = std::max(
                 0.0, std::chrono::duration<double>(code_deadline_ - std::chrono::steady_clock::now()).count());
             lock.unlock();

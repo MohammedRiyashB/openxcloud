@@ -499,6 +499,7 @@ bool App::tick(double t) {
         if (!handle_sdl_event(e)) quit_ = true;
     ui_wake_pending_.store(false, std::memory_order_release);
     if (quit_) return !drain_before_exit();
+    poll_signin_browser_launch();
     poll_browser_launch();
     if (app_backgrounded_) return true;
     if (virtual_input_ && virtual_input_->pending() != 0) {
@@ -1552,6 +1553,51 @@ void App::start_worker_run(std::function<void()> job, std::string busy_title, bo
         [this] { wake_ui(); });
 }
 
+void App::launch_signin_browser() {
+    std::string uri;
+    std::string code;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (screen_ != Screen::SignIn) return;
+        if (!ports::can_open_signin_in_browser(platform_.capabilities(), signin_.code)) return;
+        uri = signin_.uri.empty() ? "https://www.microsoft.com/link" : signin_.uri;
+        code = signin_.code;
+    }
+    if (browser_running_.load(std::memory_order_acquire)) return;
+    const std::string url = screens::signin_qr_url(uri, code);
+    if (browser_thread_.joinable()) browser_thread_.join();
+    browser_running_.store(true, std::memory_order_release);
+    signin_browser_result_pending_.store(false, std::memory_order_release);
+    browser_thread_done_.store(false, std::memory_order_release);
+    browser_thread_ = std::thread([this, url, code] {
+        ThreadDoneGuard done{browser_thread_done_};
+        const bool copied = platform_.copy_to_clipboard(code);
+        const bool opened = platform_.open_url(url);
+        signin_browser_copied_ = copied;
+        signin_browser_ok_ = opened;
+        signin_browser_result_pending_.store(true, std::memory_order_release);
+        wake_ui();
+    });
+}
+
+void App::poll_signin_browser_launch() {
+    if (!signin_browser_result_pending_.exchange(false, std::memory_order_acq_rel)) return;
+    if (browser_thread_.joinable()) browser_thread_.join();
+    browser_running_.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(m_);
+    if (screen_ != Screen::SignIn) return;
+    signin_.browser_opened = signin_browser_ok_;
+    signin_.code_copied = signin_browser_copied_;
+    if (signin_browser_ok_) {
+        signin_.error.clear();
+    } else {
+        signin_.error = signin_browser_copied_
+                            ? i18n::tr("Couldn't open browser. Code copied to clipboard.")
+                            : i18n::tr("Couldn't open browser. Enter the code manually.");
+    }
+    mark_ui_dirty();
+}
+
 void App::on_key(UiAction k) {
     mark_ui_dirty();
     if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
@@ -1566,15 +1612,36 @@ void App::on_key(UiAction k) {
             if (skipped) stop_boot_chime();
             break;
         }
-        case Screen::SignIn:
-            if (k == UiAction::Back || k == UiAction::Exit) {
-                if (add_account_active_.load(std::memory_order_acquire)) {
-                    cancel_add_account();
-                } else {
-                    quit_ = true;
+        case Screen::SignIn: {
+            bool do_open = false;
+            bool do_cancel = false;
+            bool do_quit = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                const bool can_open =
+                    ports::can_open_signin_in_browser(platform_.capabilities(), signin_.code);
+                const bool can_cancel = add_account_active_.load(std::memory_order_acquire);
+                if (k == UiAction::Back || k == UiAction::Exit) {
+                    if (can_cancel) do_cancel = true;
+                    else do_quit = true;
+                } else if (can_open && can_cancel &&
+                           (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left ||
+                            k == UiAction::Right)) {
+                    signin_.focus = (signin_.focus == 0) ? 1 : 0;
+                    mark_ui_dirty();
+                } else if (k == UiAction::Confirm) {
+                    if (can_open && (!can_cancel || signin_.focus == 0)) {
+                        do_open = true;
+                    } else if (can_cancel && (!can_open || signin_.focus == 1)) {
+                        do_cancel = true;
+                    }
                 }
             }
+            if (do_open) launch_signin_browser();
+            else if (do_cancel) cancel_add_account();
+            else if (do_quit) quit_ = true;
             break;
+        }
         case Screen::Busy:
             if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
                 std::lock_guard<std::mutex> lock(m_);

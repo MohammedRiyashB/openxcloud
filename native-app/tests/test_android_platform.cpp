@@ -58,7 +58,7 @@ static void test_platform_info() {
     CHECK(android_api_supported(35));
     CHECK(android_api_supported(36));
 
-    const AndroidDeviceInfo tv21{21, true, false};
+    const AndroidDeviceInfo tv21{21, true, false, 0};
     CHECK(android_is_tv_mode(tv21));
     CHECK(!android_is_touch_mode(tv21));
     const auto c21 = android_capabilities(tv21);
@@ -70,23 +70,59 @@ static void test_platform_info() {
     CHECK(!c21.in_app_bluetooth_pairing);
     CHECK(!c21.list_paired_bluetooth);
     CHECK(!c21.exclusive_gamepad_hint);
+    CHECK(c21.form_factor == ports::FormFactor::Tv);
+    CHECK(!c21.has_touchscreen);
     CHECK_EQ(format_android_release(tv21), std::string("Android TV API 21"));
 
-    const AndroidDeviceInfo phone36{36, false, true};
+    // Form-factor policy: TV always wins over touchscreen and smallestScreenWidthDp.
+    CHECK(android_form_factor(true, false, 0) == ports::FormFactor::Tv);
+    CHECK(android_form_factor(true, true, 412) == ports::FormFactor::Tv);
+    CHECK(android_form_factor(true, true, 800) == ports::FormFactor::Tv);
+    CHECK(android_form_factor(false, true, 0) == ports::FormFactor::Phone);
+    CHECK(android_form_factor(false, false, 0) == ports::FormFactor::Phone);
+    CHECK(android_form_factor(false, true, 412) == ports::FormFactor::Phone);
+    CHECK(android_form_factor(false, true, 599) == ports::FormFactor::Phone);
+    CHECK(android_form_factor(false, true, 600) == ports::FormFactor::Tablet);
+    CHECK(android_form_factor(false, true, 840) == ports::FormFactor::Tablet);
+    CHECK(android_form_factor(false, false, 720) == ports::FormFactor::Tablet);
+
+    const AndroidDeviceInfo tv_touch_box{34, true, true, 960};
+    const auto c_tv_touch = android_capabilities(tv_touch_box);
+    CHECK(c_tv_touch.form_factor == ports::FormFactor::Tv);
+    CHECK(c_tv_touch.has_touchscreen);
+    CHECK(!ports::should_bypass_controller_preflight(c_tv_touch));
+
+    const AndroidDeviceInfo phone36{36, false, true, 412};
     CHECK(!android_is_tv_mode(phone36));
     CHECK(android_is_touch_mode(phone36));
     const auto c36 = android_capabilities(phone36);
     CHECK(c36.modern_decoder);
     CHECK(c36.supports_rumble);
     CHECK(c36.supports_browser_open);
+    CHECK(c36.form_factor == ports::FormFactor::Phone);
+    CHECK(c36.has_touchscreen);
+    CHECK(ports::should_bypass_controller_preflight(c36));
     CHECK_EQ(format_android_release(phone36), std::string("Android API 36"));
 
-    const AndroidDeviceInfo unsupported{19, true, false};
+    const AndroidDeviceInfo tablet34{34, false, true, 800};
+    const auto c_tab = android_capabilities(tablet34);
+    CHECK(c_tab.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_tab.has_touchscreen);
+    CHECK(ports::should_bypass_controller_preflight(c_tab));
+
+    const AndroidDeviceInfo nontouch_phone{34, false, false, 412};
+    const auto c_nt = android_capabilities(nontouch_phone);
+    CHECK(c_nt.form_factor == ports::FormFactor::Phone);
+    CHECK(!c_nt.has_touchscreen);
+    CHECK(!ports::should_bypass_controller_preflight(c_nt));
+
+    const AndroidDeviceInfo unsupported{19, true, false, 0};
     const auto c19 = android_capabilities(unsupported);
     CHECK(!c19.modern_decoder);
     CHECK(!c19.supports_fluid_motion);
     CHECK(!c19.supports_rumble);
     CHECK(!c19.supports_browser_open);
+    CHECK(c19.form_factor == ports::FormFactor::Tv);
 }
 
 static void test_input_map() {

@@ -2,6 +2,8 @@ package io.github.batjeciftci.openxcloud;
 
 import android.app.AlertDialog;
 import android.app.UiModeManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -9,6 +11,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.net.ConnectivityManager;
@@ -18,6 +21,7 @@ import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.Surface;
@@ -44,6 +48,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -496,6 +503,63 @@ public class OpenXCloudActivity extends SDLActivity {
         if (act == null) return false;
         PackageManager pm = act.getPackageManager();
         return pm != null && pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+    }
+
+    public static int getSmallestScreenWidthDp() {
+        OpenXCloudActivity act = sInstance;
+        if (act == null) return 0;
+        try {
+            Resources res = act.getResources();
+            if (res == null) return 0;
+            Configuration cfg = res.getConfiguration();
+            if (cfg == null) return 0;
+            return Math.max(0, cfg.smallestScreenWidthDp);
+        } catch (Exception e) {
+            Log.w(TAG, "getSmallestScreenWidthDp failed: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    public static boolean copyToClipboard(final String text) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null || text == null || text.isEmpty()) return false;
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ClipboardManager cm =
+                            (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm == null) return;
+                    cm.setPrimaryClip(ClipData.newPlainText("OpenXCloud sign-in code", text));
+                    ok.set(true);
+                } catch (Exception e) {
+                    Log.w(TAG, "copyToClipboard failed: " + e.getMessage());
+                }
+            }
+        };
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                task.run();
+                return ok.get();
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            act.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        task.run();
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            latch.await(250, TimeUnit.MILLISECONDS);
+            return ok.get();
+        } catch (Exception e) {
+            Log.w(TAG, "copyToClipboard dispatch failed: " + e.getMessage());
+            return false;
+        }
     }
 
     public static int getApiLevel() {

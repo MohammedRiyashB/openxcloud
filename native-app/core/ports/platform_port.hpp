@@ -12,6 +12,8 @@
 
 namespace xs::ports {
 
+enum class FormFactor { Tv, Phone, Tablet, Desktop };
+
 struct PlatformCapabilities {
     bool modern_decoder = true;             // 1080p60/1440p capable platform decoder
     bool in_app_bluetooth_pairing = false;  // legacy in-app Bluetooth pairing path
@@ -24,7 +26,22 @@ struct PlatformCapabilities {
     bool supports_remote_exit_menu = true;
     bool supports_fluid_motion = true;      // smooth animations/transitions on capable hardware
     bool supports_rumble = false;           // controller haptic/rumble output backend
+    FormFactor form_factor = FormFactor::Tv;
+    bool has_touchscreen = false;
 };
+
+inline bool is_portable_form_factor(FormFactor form_factor) {
+    return form_factor == FormFactor::Phone || form_factor == FormFactor::Tablet ||
+           form_factor == FormFactor::Desktop;
+}
+
+inline bool should_bypass_controller_preflight(const PlatformCapabilities &caps) {
+    return caps.has_touchscreen && caps.form_factor != FormFactor::Tv;
+}
+
+inline bool can_open_signin_in_browser(const PlatformCapabilities &caps, const std::string &code) {
+    return caps.supports_browser_open && !code.empty();
+}
 
 struct BluetoothDevice {
     std::string address;
@@ -40,6 +57,10 @@ public:
     virtual bool is_wifi() const { return false; }
     virtual bool open_url(const std::string &url) {
         (void)url;
+        return false;
+    }
+    virtual bool copy_to_clipboard(const std::string &text) {
+        (void)text;
         return false;
     }
     // Opens the platform's update install surface when supported.

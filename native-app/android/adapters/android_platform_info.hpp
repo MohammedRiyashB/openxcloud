@@ -15,6 +15,7 @@ struct AndroidDeviceInfo {
     int api_level = kAndroidMinSdk;
     bool is_tv = false;
     bool has_touchscreen = false;
+    int smallest_width_dp = 0;
 };
 
 struct AndroidEglAttempt {
@@ -42,6 +43,7 @@ struct AndroidStartupHints {
 bool android_api_supported(int api_level);
 bool android_is_tv_mode(const AndroidDeviceInfo &info);
 bool android_is_touch_mode(const AndroidDeviceInfo &info);
+ports::FormFactor android_form_factor(bool is_tv, bool has_touchscreen, int smallest_width_dp);
 ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info);
 std::string format_android_release(const AndroidDeviceInfo &info);
 

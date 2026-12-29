@@ -26,6 +26,11 @@ struct SignIn {
     double seconds_left = 0;  // until the code expires
     std::string error;        // shown instead of the waiting line, if set
     bool can_cancel = false;  // true when adding an account from an active signed-in session
+    bool can_open_browser = false;      // true when platform can launch browser and code is ready
+    bool portable_form_factor = false;  // true on Phone, Tablet or Desktop
+    bool browser_opened = false;        // true after the user launches sign-in in the browser
+    bool code_copied = false;           // true when the sign-in code was copied to clipboard
+    int focus = 0;                      // 0 = Open in browser, 1 = Back/Cancel
 };
 
 std::string signin_qr_url(const std::string &uri, const std::string &code);
@@ -427,6 +432,7 @@ constexpr int kBusyGuide = 442;              // Provisioning top-left frosted Gu
 constexpr int kStreamDockBase = 444;         // + In-Stream Guide bottom quick-action dock (444..447)
 constexpr int kProfileSwitchAccountBase = 460;  // + other saved household account index (460..467)
 constexpr int kSignInCancel = 470;              // Sign-In screen Back/Cancel pill during Add account
+constexpr int kSignInOpenBrowser = 471;         // Sign-In screen one-tap browser button
 
 static_assert(kProfileAddAccount < kGuideProfile,
               "profile add account hit must not alias guide profile");
@@ -452,7 +458,7 @@ static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose
                   kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
                   kGuideClose != kProfileClose,
               "overlay dismiss/close hit ids must be unique");
-static_assert(kTitleBase > kSignInCancel, "title hit range must stay above fixed controls");
+static_assert(kTitleBase > kSignInOpenBrowser, "title hit range must stay above fixed controls");
 static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
               "console hit range must not alias title hit range");
 static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");

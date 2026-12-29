@@ -281,9 +281,33 @@ bool open_url(const std::string &url) {
     return ok != JNI_FALSE;
 }
 
+bool copy_to_clipboard(const std::string &text) {
+    if (text.empty()) return false;
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return false;
+    jmethodID mid = env->GetStaticMethodID(cls, "copyToClipboard", "(Ljava/lang/String;)Z");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return false;
+    }
+    jstring jtext = env->NewStringUTF(text.c_str());
+    if (!jtext) return false;
+    const jboolean ok = env->CallStaticBooleanMethod(cls, mid, jtext);
+    env->DeleteLocalRef(jtext);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    return ok != JNI_FALSE;
+}
+
 bool is_tv() { return call_static_bool("isTv", false); }
 
 bool has_touchscreen() { return call_static_bool("hasTouchscreen", false); }
+
+int get_smallest_screen_width_dp() { return call_static_int("getSmallestScreenWidthDp", 0); }
 
 int get_api_level() { return call_static_int("getApiLevel", 21); }
 

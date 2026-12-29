@@ -115,6 +115,7 @@ jobs:
     steps:
       - name: Skip unaffected change
         if: needs.changes.outputs.host != 'true'
+        working-directory: .
         run: echo "No host-relevant changes; skipping host tests"
       - uses: actions/checkout@v4
         if: needs.changes.outputs.host == 'true'
@@ -159,6 +160,7 @@ jobs:
     steps:
       - name: Skip unaffected change
         if: needs.changes.outputs.webos != 'true'
+        working-directory: .
         run: echo "No webOS-relevant changes; skipping ARMv7 cross-build"
       - uses: actions/checkout@v4
         if: needs.changes.outputs.webos == 'true'

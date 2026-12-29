@@ -401,6 +401,71 @@ class TestTizenJsEs2018(unittest.TestCase):
         expected_nums = set(range(1, len(forbidden_lines) + 1))
         self.assertEqual(matched_nums, expected_nums, f"grep output:\n{res.stdout}")
 
+    def test_ci_skip_steps_override_working_directory(self):
+        workflow_path = NATIVE_APP.parent / ".github" / "workflows" / "ci.yml"
+        lines = workflow_path.read_text(encoding="utf-8").splitlines()
+        in_jobs = False
+        job_name = None
+        job_has_workdir = False
+        in_steps = False
+        current_step = None
+        checked_skip_steps = 0
+
+        def finish_step():
+            nonlocal checked_skip_steps
+            if not current_step or not job_has_workdir:
+                return
+            name = current_step.get("name", "")
+            if name.startswith("Skip "):
+                if "run" in current_step:
+                    checked_skip_steps += 1
+                    self.assertEqual(
+                        current_step.get("working-directory"),
+                        ".",
+                        f"job {job_name!r} step {name!r} runs without checkout under "
+                        "non-root job working-directory and must set working-directory: .",
+                    )
+
+        for raw in lines:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent == 0:
+                finish_step()
+                current_step = None
+                in_jobs = stripped == "jobs:"
+                job_name = None
+                job_has_workdir = False
+                in_steps = False
+                continue
+            if not in_jobs:
+                continue
+            if indent == 2 and stripped.endswith(":"):
+                finish_step()
+                current_step = None
+                job_name = stripped[:-1]
+                job_has_workdir = False
+                in_steps = False
+            elif indent == 4 and stripped == "steps:":
+                in_steps = True
+            elif indent == 8 and stripped.startswith("working-directory:") and not in_steps:
+                val = stripped.split(":", 1)[1].strip()
+                job_has_workdir = val not in ("", ".")
+            elif in_steps and indent == 6 and stripped.startswith("- "):
+                finish_step()
+                current_step = {}
+                rest = stripped[2:].strip()
+                if ":" in rest:
+                    k, v = rest.split(":", 1)
+                    current_step[k.strip()] = v.strip()
+            elif in_steps and indent == 8 and current_step is not None and ":" in stripped:
+                k, v = stripped.split(":", 1)
+                current_step[k.strip()] = v.strip()
+
+        finish_step()
+        self.assertGreaterEqual(checked_skip_steps, 2, "expected at least 2 skip steps in ci.yml")
+
 
 if __name__ == "__main__":
     unittest.main()

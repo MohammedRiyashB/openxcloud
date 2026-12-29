@@ -937,6 +937,15 @@ bool EmssMediaSink::audio_packet(const std::byte *data, size_t size, uint32_t rt
             audio_feed_errors_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+        if (!token->load(std::memory_order_acquire)) return;
+        {
+            // A close/epoch/background transition racing this append must not advance policy state.
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            if (!policy_.audio_ready()) return;
+            if (policy_.feed_epoch_current(feed_epoch) && !policy_.background()) {
+                policy_.note_audio_fed(static_cast<uint32_t>(samples));
+            }
+        }
         if (audio_start_us_.load(std::memory_order_acquire) == 0) {
             const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
                                     std::chrono::steady_clock::now().time_since_epoch())

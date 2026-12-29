@@ -99,6 +99,8 @@ void test_session_close_reopen_contract() {
     CHECK(tz.audio_reset_pending());
     tz.note_video_error();
     CHECK(tz.offer_audio(3, 960).decision == EmssAudioDecision::Accept);
+    tz.note_audio_fed(960);
+    CHECK_EQ(tz.audio_fed_samples(), 960ull);
     CHECK_EQ(tz.offer_audio(2, 960).decision, EmssAudioDecision::DropEpoch);
     CHECK_EQ(tz.offer_audio(3, 0).decision, EmssAudioDecision::DropInvalid);
 
@@ -335,6 +337,32 @@ void test_truthful_error_and_drop_accounting() {
     CHECK(tz.awaiting_keyframe());
     CHECK(tz.take_keyframe_request());
     CHECK_EQ(tz.offer_video(0, false, 3500).decision, EmssVideoDecision::DropGate);
+
+    // Tizen two-phase audio offer: uncommitted or failed appends never inflate counters or PTS.
+    const auto tz_audio0 = tz.offer_audio(0, 960);
+    CHECK(emss_audio_accepted(tz_audio0.decision));
+    CHECK_EQ(tz_audio0.timing.pts, 0.0);
+    CHECK_EQ(tz.audio_fed_samples(), 0ull);
+    // Simulate failed append: re-offer stays at PTS 0.0 and counter stays 0.
+    const auto tz_audio_retry = tz.offer_audio(0, 960);
+    CHECK(emss_audio_accepted(tz_audio_retry.decision));
+    CHECK_EQ(tz_audio_retry.timing.pts, 0.0);
+    CHECK_EQ(tz.audio_fed_samples(), 0ull);
+    tz.note_audio_fed(0);
+    CHECK_EQ(tz.audio_fed_samples(), 0ull);
+    CHECK_EQ(tz.offer_audio(0, 960).timing.pts, 0.0);
+    // Only note_audio_fed() commits samples and advances PTS.
+    tz.note_audio_fed(960);
+    CHECK_EQ(tz.audio_fed_samples(), 960ull);
+    const auto tz_audio1 = tz.offer_audio(0, 480);
+    CHECK(emss_audio_accepted(tz_audio1.decision));
+    CHECK_EQ(tz_audio1.timing.pts, 960.0 / EmssMediaSinkPolicy::kAudioSampleRate);
+    CHECK_EQ(tz.audio_fed_samples(), 960ull);
+    // Rejected offers after commit must not inflate fed samples or advance PTS.
+    CHECK_EQ(tz.offer_audio(99, 960).decision, EmssAudioDecision::DropEpoch);
+    CHECK_EQ(tz.offer_audio(0, 0).decision, EmssAudioDecision::DropInvalid);
+    CHECK_EQ(tz.audio_fed_samples(), 960ull);
+    CHECK_EQ(tz.offer_audio(0, 480).timing.pts, 960.0 / EmssMediaSinkPolicy::kAudioSampleRate);
 
     // Android two-phase video offer: failed queueInputBuffer/configure never inflates video_fed.
     MediaCodecSinkPolicy an;

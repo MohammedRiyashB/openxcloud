@@ -200,9 +200,11 @@ static void test_emss_policy() {
     auto first_open_audio = closed_audio.offer_audio(0, 960);
     CHECK(first_open_audio.decision == EmssAudioDecision::Accept);
     CHECK(near(first_open_audio.timing.pts, 0.0));
+    CHECK_EQ(closed_audio.audio_fed_samples(), uint64_t{0});
+    closed_audio.note_audio_fed(960);
     CHECK_EQ(closed_audio.audio_fed_samples(), uint64_t{960});
 
-    // Audio timing steps by samples at 48 kHz and rejects stale epochs/invalid sizes.
+    // Audio timing steps by samples at 48 kHz only after note_audio_fed() commits.
     EmssMediaSinkPolicy audio;
     open_all(audio);
     auto a0 = audio.offer_audio(0, 960);
@@ -210,11 +212,24 @@ static void test_emss_policy() {
     CHECK(near(a0.timing.pts, 0.0));
     CHECK(near(a0.timing.dts, 0.0));
     CHECK(near(a0.timing.duration, 960.0 / 48000.0));
+    CHECK_EQ(audio.audio_fed_samples(), uint64_t{0});
+    // Uncommitted offer does not advance PTS or sample counter.
+    auto a0_retry = audio.offer_audio(0, 960);
+    CHECK(a0_retry.decision == EmssAudioDecision::Accept);
+    CHECK(near(a0_retry.timing.pts, 0.0));
+    CHECK_EQ(audio.audio_fed_samples(), uint64_t{0});
+    audio.note_audio_fed(960);
+    CHECK_EQ(audio.audio_fed_samples(), uint64_t{960});
     auto a1 = audio.offer_audio(0, 480);
     CHECK(a1.decision == EmssAudioDecision::Accept);
     CHECK(near(a1.timing.pts, 960.0 / 48000.0));
     CHECK(near(a1.timing.duration, 480.0 / 48000.0));
+    CHECK_EQ(audio.audio_fed_samples(), uint64_t{960});
+    audio.note_audio_fed(480);
     CHECK_EQ(audio.audio_fed_samples(), uint64_t{1440});
+    audio.note_audio_fed(0);
+    CHECK_EQ(audio.audio_fed_samples(), uint64_t{1440});
+    CHECK(near(audio.offer_audio(0, 480).timing.pts, 1440.0 / 48000.0));
     audio.set_feed_epoch(3);
     CHECK(audio.offer_audio(0, 960).decision == EmssAudioDecision::DropEpoch);
     CHECK_EQ(audio.audio_dropped_epoch_samples(), uint64_t{960});
@@ -230,7 +245,10 @@ static void test_emss_policy() {
         auto rv0 = reopen.offer_video(0, true, 0);
         CHECK(rv0.decision == EmssVideoDecision::Accept);
         reopen.note_video_fed(0, rv0.timing);
-        CHECK(reopen.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
+        auto ra0 = reopen.offer_audio(0, 960);
+        CHECK(ra0.decision == EmssAudioDecision::Accept);
+        CHECK_EQ(reopen.audio_fed_samples(), uint64_t{0});
+        reopen.note_audio_fed(960);
         CHECK(reopen.video_fed() > 0);
         CHECK_EQ(reopen.audio_fed_samples(), uint64_t{960});
         reopen.reset();
@@ -465,7 +483,11 @@ static void test_emss_video_accept_contract() {
     audio_gate.note_video_track_open();
     CHECK(!emss_audio_accepted(audio_gate.offer_audio(0, 960).decision));
     audio_gate.note_audio_track_open();
-    CHECK(emss_audio_accepted(audio_gate.offer_audio(0, 960).decision));
+    auto accepted_audio = audio_gate.offer_audio(0, 960);
+    CHECK(emss_audio_accepted(accepted_audio.decision));
+    CHECK_EQ(audio_gate.audio_fed_samples(), uint64_t{0});
+    audio_gate.note_audio_fed(960);
+    CHECK_EQ(audio_gate.audio_fed_samples(), uint64_t{960});
 
     EmssMediaSinkPolicy p;
     CHECK(!emss_video_accepted(p.offer_video(0, true, 0).decision));

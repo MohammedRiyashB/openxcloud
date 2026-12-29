@@ -81,10 +81,14 @@ void ArtService::start() {
 }
 
 void ArtService::stop() {
-    const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
-    stopping_.store(true, std::memory_order_release);
+    bool was_running = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        was_running = running_.exchange(false, std::memory_order_acq_rel);
+        stopping_.store(true, std::memory_order_release);
+        if (was_running) cv_.notify_all();
+    }
     if (was_running) {
-        cv_.notify_all();
         for (auto &t : threads_)
             if (t.joinable()) t.join();
         threads_.clear();
@@ -134,6 +138,7 @@ void ArtService::suspend() {
 }
 
 void ArtService::resume() {
+    std::lock_guard<std::mutex> lock(mutex_);
     suspended_.store(false, std::memory_order_release);
     cv_.notify_all();
 }

@@ -329,10 +329,17 @@ public:
         out.timing.pts = audio_next_pts_;
         out.timing.dts = audio_next_pts_;
         out.timing.duration = duration;
-        audio_next_pts_ += duration;
-        add_bounded(audio_fed_samples_, samples);
         out.decision = EmssAudioDecision::Accept;
         return out;
+    }
+
+    // Commit a previously accepted audio offer after append succeeds so audio_fed_samples_ and
+    // the audio PTS timeline stay truthful if an append fails or races close.
+    void note_audio_fed(uint32_t sample_count) {
+        if (sample_count == 0) return;
+        const double duration = static_cast<double>(sample_count) / kAudioSampleRate;
+        audio_next_pts_ += duration;
+        add_bounded(audio_fed_samples_, static_cast<uint64_t>(sample_count));
     }
 
     bool take_keyframe_request() {

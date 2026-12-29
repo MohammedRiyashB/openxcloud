@@ -43,6 +43,7 @@ using xs::tizen::emss_audio_accepted;
 using xs::tizen::emss_normalize_aspect_mode;
 using xs::tizen::emss_should_latch_sync_append;
 using xs::tizen::emss_video_accepted;
+using xs::tizen::emss_video_mime_for_stream;
 
 namespace {
 
@@ -319,6 +320,7 @@ void test_truthful_error_and_drop_accounting() {
     CHECK(!emss_video_accepted(EmssVideoDecision::DropEpoch));
     CHECK(!emss_video_accepted(EmssVideoDecision::DropBackground));
     CHECK(!emss_video_accepted(EmssVideoDecision::DropGate));
+    CHECK(!emss_video_accepted(EmssVideoDecision::ReopenTrack));
     CHECK(emss_video_accepted(EmssVideoDecision::Accept));
     CHECK(!emss_audio_accepted(EmssAudioDecision::DropNotOpen));
     CHECK(!emss_audio_accepted(EmssAudioDecision::DropEpoch));
@@ -531,6 +533,10 @@ void test_aspect_close_retry_and_teardown_parity() {
     CHECK(!emss_should_latch_sync_append(true, true));
     CHECK(!emss_should_latch_sync_append(false, false));
     CHECK(emss_should_latch_sync_append(false, true));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1920, 1080, 42)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 51)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
 
     // Android configure tier ladder and dequeue input classification.
     const auto api30 = mediacodec_configure_attempts(30);

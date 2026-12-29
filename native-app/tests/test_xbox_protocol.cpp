@@ -1445,11 +1445,12 @@ static std::vector<uint8_t> annexb_nal(uint8_t header, const std::vector<uint8_t
     return out;
 }
 
-static std::vector<uint8_t> make_test_sps(uint8_t profile, uint32_t width, uint32_t height) {
+static std::vector<uint8_t> make_test_sps(uint8_t profile, uint32_t width, uint32_t height,
+                                        uint8_t level = 30) {
     TestBitWriter w;
     w.bits(profile, 8);
-    w.bits(0, 8);   // constraint flags + reserved
-    w.bits(30, 8);  // level
+    w.bits(0, 8);      // constraint flags + reserved
+    w.bits(level, 8);  // level_idc
     w.ue(0);        // sps id
     if (profile == 100) {
         w.ue(1);    // chroma_format_idc 4:2:0
@@ -1717,20 +1718,24 @@ static void test_samsung_tv_cloud_play_os_name() {
 }
 
 static void test_h264_access_unit_inspection() {
-    const std::vector<uint8_t> sps = make_test_sps(100, 2560, 1440);
-    const std::vector<uint8_t> baseline_sps = make_test_sps(66, 1280, 720);
+    const std::vector<uint8_t> sps = make_test_sps(100, 2560, 1440, 51);
+    const std::vector<uint8_t> baseline_sps = make_test_sps(66, 1280, 720, 31);
     const std::vector<uint8_t> non_idr = make_test_slice(1);
     const std::vector<uint8_t> idr = make_test_slice(5);
 
-    // SPS carries dimensions but is not an IDR keyframe.
+    // SPS carries dimensions, profile_idc and level_idc but is not an IDR keyframe.
     H264AccessUnitInfo info = inspect_h264_access_unit(sps.data(), sps.size());
     CHECK(!info.has_idr);
     CHECK_EQ(info.width, 2560u);
     CHECK_EQ(info.height, 1440u);
+    CHECK_EQ(info.profile_idc, uint8_t{100});
+    CHECK_EQ(info.level_idc, uint8_t{51});
     info = inspect_h264_access_unit(baseline_sps.data(), baseline_sps.size());
     CHECK(!info.has_idr);
     CHECK_EQ(info.width, 1280u);
     CHECK_EQ(info.height, 720u);
+    CHECK_EQ(info.profile_idc, uint8_t{66});
+    CHECK_EQ(info.level_idc, uint8_t{31});
 
     // SPS + non-IDR slice: still no keyframe, dimensions retained.
     std::vector<uint8_t> access = sps;
@@ -1756,16 +1761,20 @@ static void test_h264_access_unit_inspection() {
     CHECK_EQ(info.width, 2560u);
     CHECK_EQ(info.height, 1440u);
 
-    // An IDR alone is a keyframe; malformed/truncated SPS must not invent dimensions.
+    // An IDR alone is a keyframe; malformed/truncated SPS must not invent dimensions or profile/level.
     info = inspect_h264_access_unit(idr.data(), idr.size());
     CHECK(info.has_idr);
     CHECK_EQ(info.width, 0u);
     CHECK_EQ(info.height, 0u);
-    const uint8_t truncated_sps[] = {0, 0, 0, 1, 0x67, 0x64, 0x00};
+    CHECK_EQ(info.profile_idc, uint8_t{0});
+    CHECK_EQ(info.level_idc, uint8_t{0});
+    const uint8_t truncated_sps[] = {0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33};
     info = inspect_h264_access_unit(truncated_sps, sizeof truncated_sps);
     CHECK(!info.has_idr);
     CHECK_EQ(info.width, 0u);
     CHECK_EQ(info.height, 0u);
+    CHECK_EQ(info.profile_idc, uint8_t{0});
+    CHECK_EQ(info.level_idc, uint8_t{0});
     const uint8_t garbage[] = {1, 2, 3, 4, 5, 6};
     info = inspect_h264_access_unit(garbage, sizeof garbage);
     CHECK(!info.has_idr);
@@ -1807,6 +1816,8 @@ static void test_h264_access_unit_inspection() {
         CHECK(!hi.has_idr);
         CHECK_EQ(hi.width, 1920u);
         CHECK_EQ(hi.height, 1080u);
+        CHECK_EQ(hi.profile_idc, uint8_t{100});
+        CHECK_EQ(hi.level_idc, uint8_t{42});
     }
 
     // Real 1920x1080 H.264 High Profile L4.2 SPS with seq_scaling_matrix_present_flag=1
@@ -1852,6 +1863,8 @@ static void test_h264_access_unit_inspection() {
         CHECK(hi.has_idr);
         CHECK_EQ(hi.width, 1920u);
         CHECK_EQ(hi.height, 1080u);
+        CHECK_EQ(hi.profile_idc, uint8_t{100});
+        CHECK_EQ(hi.level_idc, uint8_t{42});
     }
 
     // parse_h264_info and SDP offer ordering for High/Main/Baseline across modern & legacy hardware.

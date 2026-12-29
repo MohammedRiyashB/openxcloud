@@ -514,6 +514,11 @@ bool MediaCodecMediaSink::ensure_audio_open_locked() {
     audio_paused_ = true;
     audio_fade_pending_ = true;
     audio_device_buffer_bytes_ = have.size;
+    // Reserve one 20 ms 48 kHz stereo frame so fade-ins never allocate on the audio worker thread.
+    const size_t min_fade_samples =
+        static_cast<size_t>(ports::AudioDecoderPort::kSampleRate / 50) *
+        static_cast<size_t>(ports::AudioDecoderPort::kChannels);
+    if (audio_fade_buf_.capacity() < min_fade_samples) audio_fade_buf_.reserve(min_fade_samples);
     LOGI("audio", "Android SDL audio opened (%d Hz, %d ch, samples=%u, buf=%u B, driver=%s)", have.freq,
          static_cast<int>(have.channels), static_cast<unsigned>(have.samples), static_cast<unsigned>(have.size),
          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?");
@@ -528,6 +533,7 @@ void MediaCodecMediaSink::close_audio_locked() {
         audio_dev_ = 0;
     }
     audio_device_buffer_bytes_ = 0;
+    audio_fade_buf_.clear();
     if (audio_subsystem_init_) {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         audio_subsystem_init_ = false;
@@ -568,10 +574,6 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
         bool queued_any = false;
         audio_.decode(data, size, rtp_ts, [&](const int16_t *pcm, int samples_per_channel) {
             if (!pcm || samples_per_channel <= 0) return;
-            {
-                std::lock_guard<std::mutex> lock(policy_mutex_);
-                if (!policy_.feed_epoch_current(feed_epoch) || policy_.background()) return;
-            }
             std::lock_guard<std::mutex> lock(audio_mutex_);
             // set_background(true) sets this before pausing; re-check here so a late packet cannot unpause.
             if (background_.load(std::memory_order_acquire)) return;
@@ -582,16 +584,25 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
             const Uint32 bytes = static_cast<Uint32>(samples_per_channel * ports::AudioDecoderPort::kChannels *
                                                      static_cast<int>(sizeof(int16_t)));
             const uint32_t queued = static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_));
-            const AudioQueueDecision decision = classify_audio_queue(
-                queued, audio_target_ms_.load(std::memory_order_acquire),
-                ports::AudioDecoderPort::kSampleRate, ports::AudioDecoderPort::kChannels,
-                audio_device_buffer_bytes_);
+            const int target_ms = audio_target_ms_.load(std::memory_order_acquire);
+            AudioQueueDecision decision = AudioQueueDecision::Queue;
+            {
+                // policy_mutex_ is a leaf lock (never takes audio_mutex_ or codec_mutex_).
+                std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+                if (!policy_.feed_epoch_current(feed_epoch) || policy_.background()) return;
+                decision = policy_.classify_audio_queue_step(
+                    queued, target_ms, ports::AudioDecoderPort::kSampleRate,
+                    ports::AudioDecoderPort::kChannels, audio_device_buffer_bytes_);
+            }
             if (decision == AudioQueueDecision::DropIncoming) {
                 audio_dropped_.fetch_add(static_cast<uint64_t>(samples_per_channel), std::memory_order_relaxed);
                 audio_fade_pending_ = true;
                 return;
             }
             if (decision == AudioQueueDecision::ClearAndQueue) {
+                // Pause so the device re-prefills up to prefill_bytes before resuming instead of underrunning.
+                SDL_PauseAudioDevice(audio_dev_, 1);
+                audio_paused_ = true;
                 SDL_ClearQueuedAudio(audio_dev_);
                 audio_dropped_.fetch_add(
                     queued / (static_cast<uint32_t>(ports::AudioDecoderPort::kChannels) * 2u),
@@ -599,12 +610,13 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
                 audio_fade_pending_ = true;
             }
             const int16_t *queue_pcm = pcm;
-            std::vector<int16_t> faded;
             if (audio_fade_pending_) {
-                faded.assign(pcm, pcm + static_cast<size_t>(samples_per_channel) *
-                                            static_cast<size_t>(ports::AudioDecoderPort::kChannels));
-                apply_pcm_fade_in(faded.data(), samples_per_channel, ports::AudioDecoderPort::kChannels);
-                queue_pcm = faded.data();
+                const size_t sample_count = static_cast<size_t>(samples_per_channel) *
+                                            static_cast<size_t>(ports::AudioDecoderPort::kChannels);
+                audio_fade_buf_.assign(pcm, pcm + sample_count);
+                apply_pcm_fade_in(audio_fade_buf_.data(), samples_per_channel,
+                                  ports::AudioDecoderPort::kChannels);
+                queue_pcm = audio_fade_buf_.data();
             }
             if (SDL_QueueAudio(audio_dev_, queue_pcm, bytes) != 0) {
                 audio_feed_errors_.fetch_add(1, std::memory_order_relaxed);
@@ -612,8 +624,7 @@ bool MediaCodecMediaSink::audio_packet(const std::byte *data, size_t size, uint3
             }
             audio_fade_pending_ = false;
             if (audio_paused_ && !background_.load(std::memory_order_acquire) &&
-                audio_prefill_reached(static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_)),
-                                      audio_target_ms_.load(std::memory_order_acquire),
+                audio_prefill_reached(static_cast<uint32_t>(SDL_GetQueuedAudioSize(audio_dev_)), target_ms,
                                       ports::AudioDecoderPort::kSampleRate,
                                       ports::AudioDecoderPort::kChannels, audio_device_buffer_bytes_)) {
                 SDL_PauseAudioDevice(audio_dev_, 0);

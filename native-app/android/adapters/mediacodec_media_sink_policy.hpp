@@ -118,6 +118,7 @@ public:
     static constexpr int64_t kMinFrameDeltaUs = 4166;    // 240 fps ceiling
     static constexpr int64_t kMaxFrameDeltaUs = 500000;  // 2 fps floor
     static constexpr int kMaxConsecutiveErrors = 8;
+    static constexpr int kMaxConsecutiveAudioDrops = 3;  // 60 ms pinned backlog escalates to one clear
     static constexpr uint64_t kCounterCap = 1000000000ull;
     static constexpr int kMinAudioTargetMs = 20;
     static constexpr int kMaxAudioTargetMs = 200;
@@ -154,6 +155,11 @@ public:
 
     bool take_keyframe_request();
     bool take_audio_reset_pending();
+    // Stateful audio queue decision: escalates sustained DropIncoming streaks to ClearAndQueue.
+    AudioQueueDecision classify_audio_queue_step(uint32_t queued_bytes, int target_ms,
+                                                 int sample_rate = 48000, int channels = 2,
+                                                 uint32_t device_buffer_bytes = 0);
+    int consecutive_audio_drops() const { return consecutive_audio_drops_; }
 
     bool feed_epoch_current(uint64_t epoch) const { return epoch == feed_epoch_; }
     bool background() const { return background_; }
@@ -190,6 +196,7 @@ private:
     bool audio_reset_pending_ = false;
     bool fatal_ = false;
     int consecutive_errors_ = 0;
+    int consecutive_audio_drops_ = 0;
     H264Csd active_csd_;
 
     int64_t video_next_pts_us_ = 0;

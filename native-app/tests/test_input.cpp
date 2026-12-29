@@ -568,6 +568,75 @@ static void test_controller_input_state_and_router() {
     }
     auto queued = router.take_ui_actions();
     CHECK(queued.size() <= 64u);
+
+    // Quick-menu Xbox Home (remote Guide tap) delivers kGuide while a physical pad is present
+    // in both V2 aggregate and legacy per-slot modes, without clobbering held buttons/axes or
+    // leaking non-Guide remote keys, and clears cleanly when released.
+    for (bool aggregate : {true, false}) {
+        application::ControllerInputState guide_state(0, 0);
+        guide_state.set_stream_aggregate_pads(aggregate);
+        guide_state.set_live(true);
+        GamepadState held = pad_with_buttons(GamepadButton::kA | GamepadButton::kRB);
+        held.lx = 12345;
+        held.ry = -23456;
+        guide_state.update_pad(0, held, true, "Pad 0", false);
+        auto non_guide = guide_state.set_remote_buttons(GamepadButton::kUp);
+        CHECK(!non_guide.stream_changed);
+        CHECK_EQ(non_guide.stream_pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kRB));
+        auto press_guide = guide_state.set_remote_buttons(GamepadButton::kGuide);
+        CHECK(press_guide.stream_changed);
+        CHECK_EQ(press_guide.stream_mask, uint8_t(0x1));
+        CHECK_EQ(press_guide.stream_pads[0].buttons,
+                 uint16_t(GamepadButton::kA | GamepadButton::kRB | GamepadButton::kGuide));
+        CHECK_EQ(press_guide.stream_pads[0].lx, int16_t(12345));
+        CHECK_EQ(press_guide.stream_pads[0].ry, int16_t(-23456));
+        // Synthetic Guide must not trigger physical GuideHoldDetector.
+        CHECK_EQ(guide_state.guide_held_mask(), uint8_t(0));
+        auto release_guide = guide_state.set_remote_buttons(0);
+        CHECK(release_guide.stream_changed);
+        CHECK_EQ(release_guide.stream_pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kRB));
+        CHECK_EQ(release_guide.stream_pads[0].lx, int16_t(12345));
+        CHECK_EQ(release_guide.stream_pads[0].ry, int16_t(-23456));
+    }
+
+    // Legacy mode with only slot 1 present delivers remote Guide on slot 1 without spawning slot 0.
+    {
+        application::ControllerInputState slot1_state(0, 0);
+        slot1_state.set_stream_aggregate_pads(false);
+        slot1_state.set_live(true);
+        GamepadState held = pad_with_buttons(GamepadButton::kX);
+        held.rt = 30000;
+        slot1_state.update_pad(1, held, true, "Pad 1", false);
+        auto press_guide = slot1_state.set_remote_buttons(GamepadButton::kGuide);
+        CHECK(press_guide.stream_changed);
+        CHECK_EQ(press_guide.stream_mask, uint8_t(0x2));
+        CHECK_EQ(press_guide.stream_pads[0].buttons, uint16_t(0));
+        CHECK_EQ(press_guide.stream_pads[1].buttons, uint16_t(GamepadButton::kX | GamepadButton::kGuide));
+        CHECK_EQ(press_guide.stream_pads[1].rt, uint16_t(30000));
+        auto release_guide = slot1_state.set_remote_buttons(0);
+        CHECK(release_guide.stream_changed);
+        CHECK_EQ(release_guide.stream_mask, uint8_t(0x2));
+        CHECK_EQ(release_guide.stream_pads[1].buttons, uint16_t(GamepadButton::kX));
+        CHECK_EQ(release_guide.stream_pads[1].rt, uint16_t(30000));
+    }
+
+    // Router delivers press and release of remote Guide while a physical pad is attached.
+    {
+        ControllerInputRouter guide_router(0, 0);
+        std::vector<uint16_t> delivered_buttons;
+        guide_router.set_stream_sink([&](const GamepadState p[4], uint8_t) {
+            delivered_buttons.push_back(p[0].buttons);
+        });
+        guide_router.set_live(true);
+        guide_router.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Touch", false);
+        const size_t before_guide = delivered_buttons.size();
+        guide_router.set_remote_buttons(GamepadButton::kGuide);
+        CHECK_EQ(delivered_buttons.size(), before_guide + 1u);
+        CHECK_EQ(delivered_buttons.back(), uint16_t(GamepadButton::kA | GamepadButton::kGuide));
+        guide_router.set_remote_buttons(0);
+        CHECK_EQ(delivered_buttons.size(), before_guide + 2u);
+        CHECK_EQ(delivered_buttons.back(), uint16_t(GamepadButton::kA));
+    }
 }
 
 static void test_v2_aggregation_and_local_coop_policy() {

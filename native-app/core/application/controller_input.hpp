@@ -240,6 +240,7 @@ public:
         for (int i = 0; i < 4; i++)
             if (pads_[static_cast<size_t>(i)].present) physical_mask |= static_cast<uint8_t>(1u << i);
         if (physical_mask) {
+            const uint16_t remote_guide = static_cast<uint16_t>(remote_buttons_ & GamepadButton::kGuide);
             if (stream_aggregate_) {
                 mask = 1;
                 if (live_) {
@@ -247,12 +248,19 @@ public:
                     for (int i = 0; i < 4; i++)
                         if (physical_mask & (1u << i)) normalized[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
                     out[0] = aggregate_gamepads(normalized, physical_mask);
+                    out[0].buttons |= remote_guide;
                 }
             } else {
                 mask = physical_mask;
                 if (live_) {
-                    for (int i = 0; i < 4; i++)
-                        if (physical_mask & (1u << i)) out[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
+                    int guide_slot = -1;
+                    for (int i = 0; i < 4; i++) {
+                        if (!(physical_mask & (1u << i))) continue;
+                        out[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
+                        if (guide_slot < 0) guide_slot = i;
+                    }
+                    // Route synthetic Guide taps (quick menu Xbox Home) without leaking non-Guide remote keys.
+                    if (remote_guide && guide_slot >= 0) out[static_cast<size_t>(guide_slot)].buttons |= remote_guide;
                 }
             }
         } else {

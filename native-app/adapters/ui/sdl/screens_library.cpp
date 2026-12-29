@@ -92,8 +92,16 @@ CatalogFilterMask library_filter_bit(int facet) {
 }
 
 bool library_filter_selected(const LibraryState &l, int facet) {
-    if (facet == 1) return l.filters == catalog_filter::kAll;
+    if (facet == 1) return (l.filters & (catalog_filter::kRecent | catalog_filter::kOwned)) == 0;
     return (l.filters & library_filter_bit(facet)) != 0;
+}
+
+int library_active_facet_count(const LibraryState &l) {
+    static constexpr int kFacets[4] = {2, 3, 4, 6};
+    int count = 0;
+    for (int facet : kFacets)
+        if (library_filter_selected(l, facet)) ++count;
+    return count;
 }
 
 // Exact xbox-tv-ui-port 280x420 (2:3) portrait poster card for Search discovery & results.
@@ -387,6 +395,13 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         return;
     }
 
+    const bool hc = ui.high_contrast();
+    const Color active_fill_rest = hc ? Color{28, 56, 34, 245} : Color{24, 42, 28, 225};
+    const Color active_fill_focus = hc ? Color{40, 74, 48, 250} : Color{34, 60, 40, 242};
+    const Color active_border = alpha(kBrandLime, hc ? 235 : 185);
+    const Color inactive_border = hc ? kHairlineHighContrast : Color{107, 117, 132, 64};
+    const int active_border_w = hc ? 2 : 1;
+
     // 1. Standalone XDS L2 Pill Tabs at y=140: "Recently played" | "My games" | "Owned" + count
     const int tab_y = kLibraryTabsY, tab_h = kLibraryTabsH;
     const int tab_pad_x = 32, tab_gap = 16;
@@ -399,15 +414,22 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int lw = ui.measure(label, kTypeTitle, Weight::Bold);
         const int w = lw + 2 * tab_pad_x;
         const bool hov = ui.hover(hit::kFilterBase + i, tx, tab_y, w, tab_h);
-        if (focused) {
+        if (sel) {
+            ui.rounded(tx, tab_y, w, tab_h, kRadiusPill,
+                       (focused || hov) ? active_fill_focus : active_fill_rest);
+            ui.rounded_outline(tx, tab_y, w, tab_h, kRadiusPill, active_border_w, active_border);
+        } else if (focused) {
             ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kGlassButtonFocus);
-        } else if (sel) {
-            ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kTabActiveBg);
         } else if (hov) {
             ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kGlassButtonHover);
         }
         ui.text(label, tx + w / 2, vcenter(ui, tab_y, tab_h, kTypeTitle, Weight::Bold), kTypeTitle,
                 (sel || focused || hov) ? kText : muted_color(ui), Weight::Bold, Align::Center);
+        if (sel) {
+            const int bar_h = 3;
+            const int bar_w = std::max(28, w - 2 * tab_pad_x);
+            ui.rounded(tx + (w - bar_w) / 2, tab_y + tab_h - bar_h - 4, bar_w, bar_h, 2, kBrandLime);
+        }
         if (focused) ds::focus_ring(ui, tx, tab_y, w, tab_h, kRadiusPill, 1.0f, kFocusRing);
         tx += w + tab_gap;
     }
@@ -418,11 +440,21 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                     muted_color(ui), Weight::Regular, Align::Right);
     }
 
-    // 2. Filter & Sort bar at y=259 ("Filter by" + 4 filter pills + right-aligned Sort cycle pill)
+    // 2. Filter & Sort bar at y=259 ("Filter by" + optional active count badge + 4 filter pills + Sort pill)
     const int fy = kLibraryFilterY, fh = kLibraryFilterH;
     const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
     const char *row_lbl = is_recent ? T("Last played on") : T("Filter by");
     const int filter_facets[4] = {2, 3, 4, 6};  // Game Pass, Cloud gaming, Free to play, Favorites
+    const int active_filter_count = library_active_facet_count(l);
+    const std::string count_badge_lbl =
+        active_filter_count > 0 ? std::to_string(active_filter_count) : std::string();
+    const int badge_h = 28;
+    const int badge_gap = 10;
+    const int badge_fs = kTypeCaption;
+    const int badge_w =
+        active_filter_count > 0
+            ? std::max(badge_h, ui.measure_raw(count_badge_lbl, badge_fs, Weight::Bold) + 16)
+            : 0;
     const char *sort_lbl = library_sort_pill_label(l.sort);
     const bool sort_active = l.sort != LibrarySort::Default;
     const Weight sort_weight = sort_active ? Weight::Bold : Weight::Regular;
@@ -441,13 +473,14 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
     auto measure_bar = [&](int fs, int pad, int gap, bool with_lbl) {
         row_lbl_w = with_lbl ? ui.measure_raw(row_lbl, fs, Weight::Regular) : 0;
-        int total = with_lbl ? (row_lbl_w + lbl_gap) : 0;
+        const int lbl_badge_w = (with_lbl && badge_w > 0) ? (badge_gap + badge_w) : 0;
+        int total = with_lbl ? (row_lbl_w + lbl_badge_w + lbl_gap) : 0;
         for (int idx = 0; idx < 4; ++idx) {
             const int facet = filter_facets[idx];
             const bool sel = library_filter_selected(l, facet);
             const Weight wgt = sel ? Weight::Bold : Weight::Regular;
             const int lw = ui.measure_raw(library_filter_name(facet), fs, wgt);
-            const int extra_icon = (facet == 6) ? (icon_sz + icon_gap) : 0;
+            const int extra_icon = (facet == 6 || sel) ? (icon_sz + icon_gap) : 0;
             pill_w[idx] = pad + extra_icon + lw + pad;
             total += pill_w[idx] + gap;
         }
@@ -498,7 +531,17 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     if (show_row_lbl) {
         ui.text_raw(row_lbl, fx, vcenter(ui, fy, fh, pill_fs, Weight::Regular), pill_fs,
                     muted_color(ui), Weight::Regular);
-        fx += row_lbl_w + lbl_gap;
+        fx += row_lbl_w;
+        if (badge_w > 0) {
+            fx += badge_gap;
+            const int by = fy + (fh - badge_h) / 2;
+            ui.rounded(fx, by, badge_w, badge_h, badge_h / 2, active_fill_rest);
+            ui.rounded_outline(fx, by, badge_w, badge_h, badge_h / 2, active_border_w, active_border);
+            ui.text_raw(count_badge_lbl, fx + badge_w / 2, vcenter(ui, by, badge_h, badge_fs, Weight::Bold),
+                        badge_fs, kBrandLime, Weight::Bold, Align::Center);
+            fx += badge_w;
+        }
+        fx += lbl_gap;
     }
     for (int idx = 0; idx < 4; ++idx) {
         const int i = filter_facets[idx];
@@ -509,18 +552,18 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int w = pill_w[idx];
         const bool hov = ui.hover(hit::kFilterBase + i, fx, fy, w, fh);
         const Color pill_fill =
-            (is_fav && sel)
-                ? (focused || hov ? Color{32, 50, 34, 230} : Color{24, 36, 26, 210})
-                : (focused ? kGlassButtonHover
-                           : (sel ? Color{255, 255, 255, 38}
-                                  : (hov ? kGlassButtonHover : kGlassButton)));
-        const Color pill_border = (is_fav && sel) ? alpha(kBrandLime, 130) : Color{107, 117, 132, 64};
+            sel ? ((focused || hov) ? active_fill_focus : active_fill_rest)
+                : ((focused || hov) ? kGlassButtonHover : kGlassButton);
+        const Color pill_border = sel ? active_border : inactive_border;
         ui.rounded(fx, fy, w, fh, kRadiusPill, pill_fill);
-        ui.rounded_outline(fx, fy, w, fh, kRadiusPill, 1, pill_border);
+        ui.rounded_outline(fx, fy, w, fh, kRadiusPill, sel ? active_border_w : 1, pill_border);
         int tx_pill = fx + fpad;
         if (is_fav) {
             ui.icon(sel ? Icon::Star : Icon::StarOutline, tx_pill + icon_sz / 2, fy + fh / 2, icon_sz,
                     sel ? kBrandLime : kText);
+            tx_pill += icon_sz + icon_gap;
+        } else if (sel) {
+            ui.icon(Icon::Check, tx_pill + icon_sz / 2, fy + fh / 2, icon_sz, kBrandLime);
             tx_pill += icon_sz + icon_gap;
         }
         const int max_tw = std::max(24, fx + w - fpad - tx_pill);
@@ -534,11 +577,13 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int clamped_sort_w = std::min(sort_w, std::max(80, right - sort_x));
         const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == 7;
         const bool hov = ui.hover(hit::kLibrarySort, sort_x, fy, clamped_sort_w, fh);
-        const Color pill_fill = focused ? kGlassButtonHover
-                                        : (sort_active ? Color{255, 255, 255, 38}
-                                                       : (hov ? kGlassButtonHover : kGlassButton));
+        const Color pill_fill =
+            sort_active ? ((focused || hov) ? active_fill_focus : active_fill_rest)
+                        : ((focused || hov) ? kGlassButtonHover : kGlassButton);
+        const Color pill_border = sort_active ? active_border : inactive_border;
         ui.rounded(sort_x, fy, clamped_sort_w, fh, kRadiusPill, pill_fill);
-        ui.rounded_outline(sort_x, fy, clamped_sort_w, fh, kRadiusPill, 1, Color{107, 117, 132, 64});
+        ui.rounded_outline(sort_x, fy, clamped_sort_w, fh, kRadiusPill, sort_active ? active_border_w : 1,
+                           pill_border);
         const int sx_icon = sort_x + fpad;
         ui.icon(Icon::Sort, sx_icon + icon_sz / 2, fy + fh / 2, icon_sz, sort_active ? kBrandLime : kText);
         const int sx_txt = sx_icon + icon_sz + icon_gap;

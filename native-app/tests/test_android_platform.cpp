@@ -559,6 +559,52 @@ static void test_mediacodec_policy() {
         CHECK_EQ(untouched[3], int16_t{1234});
     }
 
+    // Sustained DropIncoming streak escalates cleanly to ClearAndQueue and resets on
+    // Queue, direct ClearAndQueue, reset(), and set_background().
+    {
+        MediaCodecSinkPolicy ap;
+        const uint32_t drop_q = audio_queue_thresholds(40).drop_watermark_bytes + 1;
+        const uint32_t ok_q = audio_queue_thresholds(40).target_bytes;
+        const uint32_t clear_q = audio_queue_thresholds(40).clear_backlog_bytes + 1;
+        static_assert(MediaCodecSinkPolicy::kMaxConsecutiveAudioDrops == 3,
+                      "test assumes 3-frame (60 ms) escalation threshold");
+
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK_EQ(ap.consecutive_audio_drops(), 1);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK_EQ(ap.consecutive_audio_drops(), 2);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::ClearAndQueue);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+
+        // Queue resets streak.
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(ok_q, 40) == AudioQueueDecision::Queue);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK_EQ(ap.consecutive_audio_drops(), 1);
+
+        // Direct ClearAndQueue resets streak.
+        CHECK(ap.classify_audio_queue_step(clear_q, 40) == AudioQueueDecision::ClearAndQueue);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+
+        // set_background() resets streak.
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        ap.set_background(true);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        ap.set_background(false);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+
+        // reset() resets streak.
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        ap.reset();
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+    }
+
     // Transient output-error recovery resets consecutive errors only after a rendered frame.
     CHECK(p.note_decoder_error());
     CHECK_EQ(p.consecutive_errors(), 1);

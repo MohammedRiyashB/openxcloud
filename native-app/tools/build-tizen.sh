@@ -155,8 +155,8 @@ fi
 echo "== Checking xcloud-tizen.wasm for forbidden i64.atomic opcodes and Chromium 69 post-MVP opcodes"
 # Chromium 69 / V8 6.9 (Tizen 5.5) only supports WebAssembly MVP + threads (no i64.atomic,
 # bulk memory, SIMD, sign-extension, saturating trunc, or reference types).
-forbidden_wasm_re='(^|[[:space:](])(i64\.atomic|memory\.(copy|fill|init)|data\.drop|v128\.|i32\.extend(8|16)_s|i64\.extend(8|16|32)_s|[a-z0-9_]*trunc_sat_[a-z0-9_]*|ref\.(null|is_null|func))'
-wasm_forbidden_matches=$("$wasm_dis" "$wasm_bin" | grep -nE "$forbidden_wasm_re" || true)
+forbidden_wasm_re='(^|[[:space:](])(i64\.atomic|memory\.(copy|fill|init)|data\.drop|v128\.|i32\.extend(8|16)_s|i64\.extend(8|16|32)_s|(i32|i64)\.trunc_sat_(f32|f64)_(s|u)|ref\.(null|is_null|func))'
+wasm_forbidden_matches=$("$wasm_dis" "$wasm_bin" | grep -nE "$forbidden_wasm_re" | grep -vE '^[0-9]+:[[:space:]]*\(data([[:space:]]|$)' || true)
 rm -f "$tmp_wat" "$tmp_fixed_wat" "$tmp_wasm"
 trap - EXIT
 if [[ -n $wasm_forbidden_matches ]]; then

@@ -315,8 +315,91 @@ class TestTizenJsEs2018(unittest.TestCase):
 
     def test_real_tizen_app_files_pass(self):
         tizen_app = NATIVE_APP / "tizen" / "app"
-        violations = es2018.check_target(tizen_app, run_node=True)
+        violations, count = es2018.check_target_with_count(tizen_app, run_node=True)
         self.assertEqual(violations, [], f"real tizen/app violations: {violations}")
+        self.assertGreaterEqual(count, 2)
+
+        runtime_js = NATIVE_APP / "tizen" / "tizen_runtime.js"
+        rt_violations = es2018.check_target(runtime_js, run_node=True)
+        self.assertEqual(rt_violations, [], f"tizen_runtime.js violations: {rt_violations}")
+
+        res = subprocess.run(
+            [sys.executable, str(ES2018_SCRIPT)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("3 file(s)", res.stdout)
+
+    def test_guarded_globalthis_allowed_and_bare_flagged(self):
+        self.assertEqual(
+            es2018.check_js_source(
+                "var root = (typeof self !== 'undefined') ? self : ((typeof globalThis !== 'undefined') ? globalThis : null);",
+                "guard.js",
+            ),
+            [],
+        )
+        self.assertEqual(
+            es2018.check_js_source(
+                'var g = typeof globalThis != "undefined" ? globalThis : window;',
+                "guard2.js",
+            ),
+            [],
+        )
+        bare_hits = es2018.check_js_source("var g = globalThis;", "bare.js")
+        self.assertTrue(any("globalThis" in h for h in bare_hits), bare_hits)
+        wrong_branch = es2018.check_js_source(
+            "var g = typeof globalThis === 'undefined' ? null : globalThis;",
+            "wrong.js",
+        )
+        self.assertTrue(any("globalThis" in h for h in wrong_branch), wrong_branch)
+
+    def test_nullish_assign_no_duplicate_and_await_edge_cases(self):
+        hits = es2018.check_js_source("a ??= b;", "assign.js")
+        self.assertEqual(len(hits), 1, f"expected single logical assignment hit, got {hits}")
+        self.assertIn("logical assignment", hits[0])
+        self.assertEqual(es2018.check_js_source("var x = obj.await;", "prop.js"), [])
+        self.assertEqual(es2018.check_js_source("var fn = async () => await g();", "arrow.js"), [])
+
+    def test_build_tizen_forbidden_wasm_opcode_regex(self):
+        import re
+        script = (TOOLS / "build-tizen.sh").read_text(encoding="utf-8")
+        m = re.search(r"forbidden_wasm_re='([^']+)'", script)
+        self.assertIsNotNone(m, "forbidden_wasm_re not found in build-tizen.sh")
+        pattern = m.group(1)
+
+        forbidden_lines = [
+            "  (i64.atomic.load (i32.const 0))",
+            "  i64.atomic.store offset=0 align=8",
+            "  (memory.copy (i32.const 0) (i32.const 4) (i32.const 8))",
+            "  memory.fill",
+            "  (memory.init $seg (i32.const 0) (i32.const 0) (i32.const 4))",
+            "  (data.drop $seg)",
+            "  (v128.const i32x4 0 0 0 0)",
+            "  (i32.extend8_s (local.get $0))",
+            "  (i32.extend16_s (local.get $0))",
+            "  (i64.extend8_s (local.get $0))",
+            "  (i64.extend16_s (local.get $0))",
+            "  (i64.extend32_s (local.get $0))",
+            "  (i32.trunc_sat_f32_s (local.get $0))",
+            "  (i64.trunc_sat_f64_u (local.get $0))",
+            "  (ref.null func)",
+            "  (ref.is_null (local.get $0))",
+            "  (ref.func $f)",
+        ]
+        allowed_lines = [
+            "  (i32.atomic.store offset=0 align=4 (local.get $0) (i32.wrap_i64 (local.get $1)))",
+            "  (i32.trunc_f32_s (local.get $0))",
+            "  (i32.add (local.get $0) (i32.const 1))",
+            "  (memory.grow (i32.const 1))",
+            '  (data (i32.const 0) "memory.copy v128.const i32.trunc_sat_f32_s")',
+        ]
+        combined = "\n".join(forbidden_lines + allowed_lines) + "\n"
+        cmd = f"grep -nE {json.dumps(pattern)} | grep -vE '^[0-9]+:[[:space:]]*\\(data([[:space:]]|$)' || true"
+        res = subprocess.run(["bash", "-c", cmd], input=combined, capture_output=True, text=True, check=True)
+        matched_nums = {int(line.split(":", 1)[0]) for line in res.stdout.splitlines() if line.strip()}
+        expected_nums = set(range(1, len(forbidden_lines) + 1))
+        self.assertEqual(matched_nums, expected_nums, f"grep output:\n{res.stdout}")
 
 
 if __name__ == "__main__":

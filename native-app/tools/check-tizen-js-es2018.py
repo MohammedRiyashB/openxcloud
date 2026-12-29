@@ -23,7 +23,7 @@ REGEX_PREFIX_CHARS = frozenset("=([{,;:?!&|^~+-*%<>")
 
 FORBIDDEN_PATTERNS = (
     ("optional chaining (?.)", re.compile(r"\?\.(?!\d)")),
-    ("nullish coalescing (??)", re.compile(r"\?\?")),
+    ("nullish coalescing (??)", re.compile(r"\?\?(?!=)")),
     ("logical assignment (&&=, ||=, ??=)", re.compile(r"(?:&&|\|\||\?\?)=(?!=)")),
     ("numeric separator", re.compile(r"\b(?:0[xX][0-9a-fA-F_]*_[0-9a-fA-F][0-9a-fA-F_]*|0[bB][01_]*_[01][01_]*|0[oO][0-7_]*_[0-7][0-7_]*|\d[\d_]*_\d[\d_]*)\b")),
     ("BigInt literal", re.compile(r"\b(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+)n\b")),
@@ -35,6 +35,10 @@ FORBIDDEN_PATTERNS = (
     ("structuredClone", re.compile(r"\bstructuredClone\b")),
     ("Promise.allSettled (ES2020)", re.compile(r"\bPromise\.allSettled\b")),
     ("globalThis (ES2020)", re.compile(r"\bglobalThis\b")),
+)
+
+GUARDED_GLOBALTHIS_RE = re.compile(
+    r"\(?\s*typeof\s+globalThis\s*!==?\s*(?:'undefined'|\"undefined\")\s*\)?\s*\?\s*globalThis\b"
 )
 
 
@@ -253,7 +257,7 @@ def strip_js_literals_and_comments(source):
 
 
 def _find_top_level_awaits(stripped):
-    """Return 1-based line numbers for `await` tokens at brace depth 0 outside any function."""
+    """Return 1-based line numbers for `await` tokens at brace depth 0 outside async expressions."""
     hits = []
     depth = 0
     for m in re.finditer(r"\{|\}|\bawait\b", stripped):
@@ -263,17 +267,36 @@ def _find_top_level_awaits(stripped):
         elif tok == "}":
             depth = max(0, depth - 1)
         elif tok == "await" and depth == 0:
+            prefix = stripped[:m.start()]
+            # Skip property access like obj.await and expression-bodied async arrow functions.
+            if re.search(r"\.\s*$", prefix):
+                continue
+            if re.search(r"\basync\b[^;\n]*=>[^;\n]*$", prefix):
+                continue
             line = stripped.count("\n", 0, m.start()) + 1
             hits.append(line)
     return hits
 
 
+def _guarded_globalthis_spans(source, stripped):
+    """Return (start, end) spans in source for safe typeof globalThis feature-detection guards."""
+    spans = []
+    for m in GUARDED_GLOBALTHIS_RE.finditer(source):
+        # Confirm the matched tokens actually live in code, not inside comments or strings.
+        if "globalThis" in stripped[m.start():m.end()]:
+            spans.append((m.start(), m.end()))
+    return spans
+
+
 def check_js_source(source, label, line_offset=0):
     """Return list of human-readable compatibility violation strings."""
     stripped = strip_js_literals_and_comments(source)
+    guarded_gt = _guarded_globalthis_spans(source, stripped)
     violations = []
     for name, pattern in FORBIDDEN_PATTERNS:
         for m in pattern.finditer(stripped):
+            if name == "globalThis (ES2020)" and any(s <= m.start() and m.end() <= e for s, e in guarded_gt):
+                continue
             line = stripped.count("\n", 0, m.start()) + 1 + line_offset
             snippet = m.group(0).strip()
             violations.append(f"{label}:{line}: forbidden ES2019+ feature {name}: {snippet!r}")
@@ -320,8 +343,8 @@ def _node_check(js_path, node_bin):
     return None
 
 
-def check_target(path, run_node=True):
-    """Check a single .js/.html file or directory of Tizen app files."""
+def check_target_with_count(path, run_node=True):
+    """Check a single .js/.html file or directory; return (violations, scanned_file_count)."""
     target = Path(path)
     violations = []
     files = []
@@ -333,7 +356,7 @@ def check_target(path, run_node=True):
     elif target.is_file():
         files.append(target)
     else:
-        return [f"{path}: path not found"]
+        return [f"{path}: path not found"], 0
 
     node_bin = shutil.which("node") if run_node else None
     for fpath in files:
@@ -356,14 +379,21 @@ def check_target(path, run_node=True):
                 err = _node_check(fpath, node_bin)
                 if err:
                     violations.append(err)
+    return violations, len(files)
+
+
+def check_target(path, run_node=True):
+    """Check a single .js/.html file or directory of Tizen app files."""
+    violations, _ = check_target_with_count(path, run_node=run_node)
     return violations
 
 
 def build_parser():
-    default_dir = Path(__file__).resolve().parent.parent / "tizen" / "app"
+    tizen_dir = Path(__file__).resolve().parent.parent / "tizen"
+    defaults = [str(tizen_dir / "app"), str(tizen_dir / "tizen_runtime.js")]
     parser = argparse.ArgumentParser(description="Verify Tizen app JS stays Chromium 69 (ES2018) compatible.")
-    parser.add_argument("paths", nargs="*", default=[str(default_dir)],
-                        help="Files or directories to check (default: native-app/tizen/app).")
+    parser.add_argument("paths", nargs="*", default=defaults,
+                        help="Files or directories to check (default: native-app/tizen/app and native-app/tizen/tizen_runtime.js).")
     parser.add_argument("--no-node", action="store_true", help="Skip `node --check` syntax validation.")
     return parser
 
@@ -371,13 +401,16 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     all_violations = []
+    total_files = 0
     for p in args.paths:
-        all_violations.extend(check_target(p, run_node=not args.no_node))
+        v, count = check_target_with_count(p, run_node=not args.no_node)
+        all_violations.extend(v)
+        total_files += count
     if all_violations:
         for v in all_violations:
             print(f"ERROR: {v}", file=sys.stderr)
         return 1
-    print(f"Tizen JS ES2018 check passed ({len(args.paths)} target(s))")
+    print(f"Tizen JS ES2018 check passed ({total_files} file(s))")
     return 0
 
 

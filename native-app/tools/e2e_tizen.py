@@ -913,6 +913,12 @@ def build_tizen_shim_js(tizen_version):
         }}
     }};
     MockElementaryMediaStreamSource.prototype.open = function (done) {{
+        if (this.readyState !== 'closed') {{
+            recordEmssViolation('open_invalid_state', 'EMSS open() in readyState=' + this.readyState);
+            var openErr = makeEmssError('InvalidStateError', 'Cannot open source in readyState=' + this.readyState);
+            if (typeof done === 'function') throw openErr;
+            return Promise.reject(openErr);
+        }}
         this.readyState = 'open';
         for (var i = 0; i < this._tracks.length; i++) {{
             this._tracks[i]._open = true;
@@ -2005,17 +2011,7 @@ def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
                     f"cloud_play_calls={total_play_calls}",
                 )
 
-            emss_violations, emss_exc = cdp.evaluate(
-                "(window.__xcTizenShim && Array.isArray(window.__xcTizenShim.emssViolations))"
-                " ? window.__xcTizenShim.emssViolations.slice() : []",
-                timeout=remaining_timeout(5.0),
-            )
-            emss_list = emss_violations if (emss_exc is None and isinstance(emss_violations, list)) else []
-            record_check(
-                "regression_emss_zero_violations",
-                emss_exc is None and not emss_list,
-                f"count={len(emss_list)}" + (f" first={emss_list[0]}" if emss_list else ""),
-            )
+            _check_emss_violations(cdp, "regression_emss_zero_violations", record_check, remaining_timeout(5.0))
 
             rem = deadline - time.monotonic()
             if rem > 0:
@@ -2047,6 +2043,25 @@ def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
         "worker_errors": worker_errors,
         "console_lines": console_lines,
     }
+
+
+def _check_emss_violations(cdp, check_name, record_check, timeout):
+    """Fail closed unless __xcTizenShim.emssViolations is present, a list, and empty."""
+    emss_violations, emss_exc = cdp.evaluate(
+        "(window.__xcTizenShim && Array.isArray(window.__xcTizenShim.emssViolations))"
+        " ? window.__xcTizenShim.emssViolations.slice() : null",
+        timeout=timeout,
+    )
+    if emss_exc is not None:
+        record_check(check_name, False, f"eval_error={emss_exc}")
+    elif not isinstance(emss_violations, list):
+        record_check(check_name, False, "shim_missing_or_invalid")
+    else:
+        record_check(
+            check_name,
+            not emss_violations,
+            f"count={len(emss_violations)}" + (f" first={emss_violations[0]}" if emss_violations else ""),
+        )
 
 
 def _has_modal(state):
@@ -2636,17 +2651,7 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         rem = deadline - time.monotonic()
         if rem > 0:
             cdp.pump_events(min(0.3, rem))
-        emss_violations, emss_exc = cdp.evaluate(
-            "(window.__xcTizenShim && Array.isArray(window.__xcTizenShim.emssViolations))"
-            " ? window.__xcTizenShim.emssViolations.slice() : []",
-            timeout=remaining_timeout(5.0),
-        )
-        emss_list = emss_violations if (emss_exc is None and isinstance(emss_violations, list)) else []
-        record_check(
-            "emss_zero_violations",
-            emss_exc is None and not emss_list,
-            f"count={len(emss_list)}" + (f" first={emss_list[0]}" if emss_list else ""),
-        )
+        _check_emss_violations(cdp, "emss_zero_violations", record_check, remaining_timeout(5.0))
         record_check("zero_js_exceptions", not exceptions, f"count={len(exceptions)}")
         record_check("zero_wasm_aborts", not wasm_aborts, f"count={len(wasm_aborts)}")
         record_check("zero_tizentvwasm_errors", not tizentvwasm_errors, f"count={len(tizentvwasm_errors)}")

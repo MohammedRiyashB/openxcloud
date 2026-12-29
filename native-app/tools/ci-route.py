@@ -92,7 +92,6 @@ HOST_EXACT = frozenset((
 ))
 
 HOST_PREFIXES = (
-    "native-app/tests/",
     "native-app/app/host/",
     "native-app/app/preview/",
 )

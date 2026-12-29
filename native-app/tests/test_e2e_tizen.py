@@ -1022,6 +1022,9 @@ esac
                 "const el = new FakeMediaElement();\n"
                 "const s1 = new w.tizentvwasm.ElementaryMediaStreamSource(1, 0);\n"
                 "if (s1.readyState !== 'detached') process.exit(121);\n"
+                "let errOpenDetached = '';\n"
+                "try { s1.open(() => {}); } catch (e) { errOpenDetached = e.name; }\n"
+                "if (errOpenDetached !== 'InvalidStateError') process.exit(132);\n"
                 "el.src = w.URL.createObjectURL(s1);\n"
                 "if (s1.readyState !== 'closed') process.exit(122);\n"
                 "const vt = s1.addVideoTrack({});\n"
@@ -1033,6 +1036,9 @@ esac
                 "if (errBeforeAsync !== 'AppendInvalidTrackStateError') process.exit(124);\n"
                 "s1.open(() => {});\n"
                 "if (s1.readyState !== 'open' || !vt.isOpen) process.exit(125);\n"
+                "let errOpenTwice = '';\n"
+                "try { s1.open(() => {}); } catch (e) { errOpenTwice = e.name; }\n"
+                "if (errOpenTwice !== 'InvalidStateError') process.exit(133);\n"
                 "vt.appendPacket({});\n"
                 "vt.appendPacketAsync({});\n"
                 "w.tizentvwasm.SideThreadElementaryMediaTrack.appendPacketSync(vt.trackId);\n"
@@ -1048,7 +1054,7 @@ esac
                 "if (errAfter !== 'AppendInvalidTrackStateError') process.exit(128);\n"
                 "new w.tizentvwasm.ElementaryMediaStreamSource(1, 0);\n"
                 "const codes = w.__xcTizenShim.emssViolations.map(v => v.code);\n"
-                "for (const req of ['append_before_open', 'close_while_playing', 'append_after_close', 'source_constructed_while_previous_attached']) {\n"
+                "for (const req of ['open_invalid_state', 'append_before_open', 'close_while_playing', 'append_after_close', 'source_constructed_while_previous_attached']) {\n"
                 "  if (!codes.includes(req)) { console.error('missing', req, codes); process.exit(129); }\n"
                 "}\n"
                 "w.__xcTizenShim.emssViolations.length = 0;\n"
@@ -1068,6 +1074,30 @@ esac
         check(mock.get_cloud_play_calls() == 0, "expected initial cloud_play_calls=0")
         st, _ = mock.handle("POST", "https://weu.core.gssv-play-prod.xboxlive.com/v5/sessions/cloud/play", {}, b"{}")
         check(st == 200 and mock.get_cloud_play_calls() == 1, "expected cloud_play_calls=1 after mock play")
+
+        # 18. _check_emss_violations fails closed on missing shim, non-list, error, or violations.
+        class _FakeCdp:
+            def __init__(self, result):
+                self._result = result
+
+            def evaluate(self, expr, timeout=None):
+                check(": null" in expr, f"EMSS probe must return null when shim missing: {expr}")
+                return self._result
+
+        for label, result, expect_ok in (
+            ("empty_list_ok", ([], None), True),
+            ("missing_shim_fails", (None, None), False),
+            ("non_list_fails", ("bad", None), False),
+            ("eval_error_fails", (None, {"text": "boom"}), False),
+            ("violation_list_fails", ([{"code": "append_after_close"}], None), False),
+        ):
+            recorded = []
+            e2e_tizen._check_emss_violations(
+                _FakeCdp(result), "emss_zero_violations",
+                lambda n, ok, d="": recorded.append((n, ok, d)), 5.0,
+            )
+            check(len(recorded) == 1 and recorded[0][1] is expect_ok,
+                  f"_check_emss_violations ({label}) unexpected: {recorded}")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

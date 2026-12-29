@@ -16,9 +16,6 @@
 namespace xs::tizen {
 
 namespace {
-// High L4.2 decodes Baseline/Main/High: the track is configured before the negotiated SDP profile
-// or SPS is known to the sink, so a Main-only string would risk rejecting a High stream.
-constexpr const char *kVideoMime = "video/mp4; codecs=\"avc1.64002A\"";
 constexpr const char *kAudioMime = "audio/webm; codecs=\"pcm\"";
 constexpr uint32_t kAudioSampleRate = 48000;
 
@@ -331,8 +328,8 @@ void EmssMediaSink::fail(const std::string &reason) {
 void EmssMediaSink::set_video_info(int width, int height, int fps) {
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
-        video_width_ = std::max(1, width);
-        video_height_ = std::max(1, height);
+        fallback_width_ = std::max(1, width);
+        fallback_height_ = std::max(1, height);
         video_fps_ = fps > 0 ? fps : 60;
         video_info_received_ = true;
     }
@@ -360,7 +357,13 @@ void EmssMediaSink::set_feed_epoch(uint64_t epoch) {
 
 void EmssMediaSink::set_background(bool bg) {
     background_.store(bg, std::memory_order_release);
+    if (bg) {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        pending_open_ = false;
+        reopen_requested_ = false;
+    }
     std::lock_guard<std::mutex> lock(policy_mutex_);
+    if (bg) policy_.cancel_pending_reopen();
     policy_.set_background(bg);
 }
 
@@ -445,6 +448,11 @@ void EmssMediaSink::close() {
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
         video_info_received_ = false;
+        pending_open_ = false;
+        reopen_requested_ = false;
+        pending_open_width_ = 0;
+        pending_open_height_ = 0;
+        pending_open_level_idc_ = 0;
     }
     bool rotated = false;
     {
@@ -475,6 +483,7 @@ void EmssMediaSink::close() {
     audio_feed_errors_.store(0, std::memory_order_release);
     video_append_error_logs_.store(0, std::memory_order_relaxed);
     audio_append_error_logs_.store(0, std::memory_order_relaxed);
+    reopen_suppressed_logs_.store(0, std::memory_order_relaxed);
     audio_fed_wall_.store(0, std::memory_order_release);
     audio_start_us_.store(0, std::memory_order_release);
     video_feed_timing_.reset();
@@ -515,28 +524,81 @@ void EmssMediaSink::remove_retired_tracks(bool detach_from_source) {
     remove_all(audio);
 }
 
+// Runs on the main thread. Pause-before-Close protects legacy Tizen 5.5 from completion 21
+// (kFailed); transient refusals retry on later pumps within EmssCloseRetry::kWindowMs.
+void EmssMediaSink::begin_close_on_main_thread(bool for_reopen) {
+    std::shared_ptr<std::atomic<bool>> token;
+    {
+        std::lock_guard<std::mutex> lock(alive_mutex_);
+        if (closing_.load(std::memory_order_acquire)) return;
+        closing_.store(true, std::memory_order_release);
+        reopen_closing_.store(for_reopen, std::memory_order_release);
+        token = alive_;
+    }
+    source_open_.store(false, std::memory_order_release);
+    detach_listeners();
+    const auto pause_result = media_.Pause();
+    if (!result_ok(pause_result))
+        LOGW("video", "EMSS media Pause failed: %d", static_cast<int>(pause_result.operation_result));
+    auto close_result = source_ ? source_->Close([this, token](samsung::wasm::OperationResult result) {
+        if (!token || !token->load(std::memory_order_acquire)) return;
+        finish_close(result);
+    }) : samsung::wasm::Result<void>{samsung::wasm::OperationResult::kInvalidState};
+    if (!result_ok(close_result)) {
+        const auto code = close_result.operation_result;
+        if (close_refusal_transient(code) && close_retry_.should_retry(steady_ms())) {
+            if (for_reopen) reopen_close_retried_ = true;
+            reopen_closing_.store(false, std::memory_order_release);
+            closing_.store(false, std::memory_order_release);
+            return;
+        }
+        LOGW("video", "EMSS Close request failed: %d", static_cast<int>(code));
+        finish_close(code);
+    }
+}
+
 // Runs on the main thread. closing_ stays set until the source is recycled so pump() cannot add
 // tracks to, or open, the old source while it is being replaced.
 void EmssMediaSink::finish_close(samsung::wasm::OperationResult result) {
     if (!op_ok(result)) LOGW("video", "EMSS Close completion %d", static_cast<int>(result));
-    source_open_.store(false, std::memory_order_release);
+    const bool was_reopen = reopen_closing_.exchange(false, std::memory_order_acq_rel);
+    const bool full_close = close_requested_.load(std::memory_order_acquire);
+    bool continue_reopen = false;
     {
-        std::lock_guard<std::mutex> lock(policy_mutex_);
-        policy_.note_source_closed();
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        if (was_reopen && reopen_requested_ && !full_close && !background_.load(std::memory_order_acquire)) {
+            continue_reopen = true;
+            pending_open_ = true;
+        }
+        reopen_requested_ = false;
     }
+    source_open_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> video_lock(video_track_mutex_);
         std::lock_guard<std::mutex> audio_lock(audio_track_mutex_);
         retire_active_tracks_locked();
+        video_append_trace_ = {};
+        audio_append_trace_ = {};
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        if (full_close) {
+            policy_.note_source_closed();
+        } else {
+            policy_.note_source_recycled();
+        }
     }
+    video_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
+    audio_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     // A source that failed to close is not in kClosed, so RemoveTrack would be refused; it is
     // destroyed below anyway.
     remove_retired_tracks(op_ok(result));
     recycle_source();
     close_retry_.reset();
+    reopen_close_retried_ = false;
+    if (full_close) detach_pending_.store(false, std::memory_order_release);
     pipeline_started_.store(false, std::memory_order_release);
     closing_.store(false, std::memory_order_release);
-    close_requested_.store(false, std::memory_order_release);
+    if (full_close) close_requested_.store(false, std::memory_order_release);
+    if (continue_reopen) notify_wake();
 }
 
 void EmssMediaSink::on_source_open() {
@@ -678,35 +740,11 @@ void EmssMediaSink::pump() {
         if (detach_pending_.exchange(false, std::memory_order_acq_rel)) detach_listeners();
         if (closing_.load(std::memory_order_acquire)) return;
         if (pipeline_started_.load(std::memory_order_acquire)) {
-            std::shared_ptr<std::atomic<bool>> token;
-            {
-                std::lock_guard<std::mutex> lock(alive_mutex_);
-                if (closing_.load(std::memory_order_acquire)) return;
-                closing_.store(true, std::memory_order_release);
-                token = alive_;
-            }
-            detach_listeners();
-            // Pause first: closing a source whose element is still playing is what legacy Tizen 5.5
-            // answers with Close completion 21 (kFailed), leaving the old pipeline attached.
-            const auto pause_result = media_.Pause();
-            if (!result_ok(pause_result))
-                LOGW("video", "EMSS media Pause failed: %d", static_cast<int>(pause_result.operation_result));
-            auto close_result = source_ ? source_->Close([this, token](samsung::wasm::OperationResult result) {
-                if (!token || !token->load(std::memory_order_acquire)) return;
-                finish_close(result);
-            }) : samsung::wasm::Result<void>{samsung::wasm::OperationResult::kInvalidState};
-            if (!result_ok(close_result)) {
-                const auto code = close_result.operation_result;
-                if (close_refusal_transient(code) && close_retry_.should_retry(steady_ms())) {
-                    closing_.store(false, std::memory_order_release);
-                    return;
-                }
-                LOGW("video", "EMSS Close request failed: %d", static_cast<int>(code));
-                finish_close(code);
-            }
+            begin_close_on_main_thread(false);
             return;
         }
         close_requested_.store(false, std::memory_order_release);
+        reopen_close_retried_ = false;
         detach_listeners();
         {
             std::lock_guard<std::mutex> video_lock(video_track_mutex_);
@@ -719,18 +757,75 @@ void EmssMediaSink::pump() {
     }
     if (failed_.load(std::memory_order_acquire)) return;
     if (closing_.load(std::memory_order_acquire)) return;
-    if (pipeline_started_.load(std::memory_order_acquire)) return;
 
-    int width = 0, height = 0, fps = 0;
+    bool want_reopen = false;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
-        if (!video_info_received_) return;
-        width = video_width_;
-        height = video_height_;
+        want_reopen = reopen_requested_;
+    }
+    if (want_reopen || reopen_close_retried_) {
+        if (!reopen_close_retried_ && background_.load(std::memory_order_acquire)) {
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                reopen_requested_ = false;
+                pending_open_ = false;
+            }
+            std::lock_guard<std::mutex> lock(policy_mutex_);
+            policy_.cancel_pending_reopen();
+            return;
+        }
+        if (pipeline_started_.load(std::memory_order_acquire)) {
+            begin_close_on_main_thread(true);
+            return;
+        }
+        // Source already closed asynchronously before pump() ran: recycle and open cleanly.
+        reopen_close_retried_ = false;
+        detach_listeners();
+        {
+            std::lock_guard<std::mutex> video_lock(video_track_mutex_);
+            std::lock_guard<std::mutex> audio_lock(audio_track_mutex_);
+            retire_active_tracks_locked();
+            video_append_trace_ = {};
+            audio_append_trace_ = {};
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            policy_.note_source_recycled();
+        }
+        video_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
+        audio_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
+        remove_retired_tracks();
+        if (source_used_) recycle_source();
+        {
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            if (reopen_requested_ && !background_.load(std::memory_order_acquire) &&
+                !close_requested_.load(std::memory_order_acquire)) {
+                pending_open_ = true;
+            }
+            reopen_requested_ = false;
+        }
+    }
+
+    if (pipeline_started_.load(std::memory_order_acquire)) return;
+    if (background_.load(std::memory_order_acquire)) return;
+
+    uint32_t width = 0, height = 0;
+    uint8_t level_idc = 0;
+    int fps = 60;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        if (!pending_open_ || !video_info_received_) return;
+        width = pending_open_width_;
+        height = pending_open_height_;
+        level_idc = pending_open_level_idc_;
         fps = video_fps_;
     }
+    if (width == 0 || height == 0) return;
     if (!is_alive_now()) return;
     if (!source_ && !create_source()) return;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        if (!pending_open_ || !video_info_received_) return;
+        pending_open_ = false;
+    }
 
     bool has_active_tracks = false;
     bool has_retired_tracks = false;
@@ -745,9 +840,11 @@ void EmssMediaSink::pump() {
     if (!source_listener_ || !media_listener_ || !video_listener_ || !audio_listener_) attach_listeners();
 
     if (!has_active_tracks) {
+        const char *video_mime = emss_video_mime_for_stream(width, height, level_idc);
+        LOGI("video", "EMSS AddTrack video %ux%u@%d level=%u mime=%s", width, height, std::max(1, fps),
+             static_cast<unsigned>(level_idc), video_mime);
         samsung::wasm::ElementaryVideoTrackConfig video_config(
-            kVideoMime, std::vector<uint8_t>{}, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
-            static_cast<uint32_t>(std::max(1, fps)), 1);
+            video_mime, std::vector<uint8_t>{}, width, height, static_cast<uint32_t>(std::max(1, fps)), 1);
         auto video_result = source_->AddTrack(video_config);
         if (!result_ok(video_result)) {
             fail("EMSS AddTrack(video) failed: " + std::to_string(static_cast<int>(video_result.operation_result)));
@@ -777,7 +874,7 @@ void EmssMediaSink::pump() {
         audio_track_ = std::move(new_audio);
         tracks_added_ = true;
         std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-        policy_.note_video_track_configured(width, height, std::max(1, fps));
+        policy_.note_video_track_configured(static_cast<int>(width), static_cast<int>(height), std::max(1, fps));
     }
 
     if (close_requested_.load(std::memory_order_acquire)) return;
@@ -846,37 +943,131 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     if (!token || !token->load(std::memory_order_acquire)) return false;
     uint32_t frame_width = 0;
     uint32_t frame_height = 0;
-    if (keyframe && data && size > 0 && source_open_.load(std::memory_order_acquire) &&
-        !background_.load(std::memory_order_acquire)) {
+    uint8_t frame_level_idc = 0;
+    // Inspect incoming IDR SPS even before source_open_ so deferred AddTrack/Open latches the
+    // real stream dimensions and H.264 level from the very first keyframe.
+    if (keyframe && data && size > 0 && !background_.load(std::memory_order_acquire)) {
         const H264AccessUnitInfo info =
             inspect_h264_access_unit(reinterpret_cast<const uint8_t *>(data), size);
         if (info.width > 0 && info.height > 0) {
             frame_width = info.width;
             frame_height = info.height;
+            frame_level_idc = info.level_idc;
         }
     }
     uint32_t target_fps = 0;
+    bool video_info_ready = false;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
         target_fps = video_fps_ > 0 ? static_cast<uint32_t>(video_fps_) : 0u;
+        video_info_ready = video_info_received_;
     }
     EmssVideoOffer offer;
     EmssTrackFallback fallback;
     uint64_t not_open_drops = 0;
     bool source_open = false;
     bool track_open = false;
+    bool epoch_ok = false;
+    bool schedule_reopen = false;
+    uint32_t reopen_w = 0;
+    uint32_t reopen_h = 0;
+    uint8_t reopen_level = 0;
+    uint32_t prev_max_w = 0;
+    uint32_t prev_max_h = 0;
+    int reopen_count = 0;
+    const int64_t now_ms = steady_ms();
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
-        fallback = policy_.poll_track_open_fallback(steady_ms());
+        epoch_ok = policy_.feed_epoch_current(feed_epoch) && !policy_.background();
+        fallback = policy_.poll_track_open_fallback(now_ms);
         offer = policy_.offer_video(feed_epoch, keyframe, rtp_ts, frame_width, frame_height,
                                     target_fps);
         if (offer.decision == EmssVideoDecision::DropNotOpen) {
             not_open_drops = policy_.video_dropped_not_open();
             source_open = policy_.source_open();
             track_open = policy_.video_track_open();
+            if (epoch_ok && !keyframe && video_info_ready &&
+                !pipeline_started_.load(std::memory_order_acquire) &&
+                !closing_.load(std::memory_order_acquire) &&
+                !close_requested_.load(std::memory_order_acquire)) {
+                policy_.note_awaiting_initial_idr();
+            }
+        } else if (offer.decision == EmssVideoDecision::ReopenTrack) {
+            prev_max_w = policy_.track_max_width();
+            prev_max_h = policy_.track_max_height();
+            schedule_reopen = policy_.try_schedule_reopen(frame_width, frame_height, frame_level_idc,
+                                                          now_ms, reopen_w, reopen_h, reopen_level);
+            reopen_count = policy_.reopen_count();
         }
     }
     log_track_open_fallback(fallback);
+    if (offer.decision == EmssVideoDecision::DropNotOpen && epoch_ok && keyframe && video_info_ready &&
+        !pipeline_started_.load(std::memory_order_acquire) &&
+        !closing_.load(std::memory_order_acquire) &&
+        !close_requested_.load(std::memory_order_acquire) &&
+        !background_.load(std::memory_order_acquire)) {
+        bool armed_open = false;
+        uint32_t latched_w = 0;
+        uint32_t latched_h = 0;
+        uint8_t latched_level = 0;
+        {
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            if (video_info_received_ && !pending_open_ && !reopen_requested_ &&
+                !background_.load(std::memory_order_acquire) &&
+                !close_requested_.load(std::memory_order_acquire)) {
+                const bool have_sps = frame_width > 0 && frame_height > 0;
+                latched_w = have_sps ? frame_width : static_cast<uint32_t>(fallback_width_);
+                latched_h = have_sps ? frame_height : static_cast<uint32_t>(fallback_height_);
+                latched_level = have_sps ? frame_level_idc : 0u;
+                pending_open_width_ = latched_w;
+                pending_open_height_ = latched_h;
+                pending_open_level_idc_ = latched_level;
+                pending_open_ = true;
+                armed_open = true;
+            }
+        }
+        if (armed_open) {
+            LOGI("video", "EMSS deferred open armed from first IDR: %ux%u level=%u mime=%s",
+                 latched_w, latched_h, static_cast<unsigned>(latched_level),
+                 emss_video_mime_for_stream(latched_w, latched_h, latched_level));
+            notify_wake();
+            return false;
+        }
+    }
+    if (offer.decision == EmssVideoDecision::ReopenTrack) {
+        if (schedule_reopen) {
+            bool armed_reopen = false;
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                if (video_info_received_ && !background_.load(std::memory_order_acquire) &&
+                    !close_requested_.load(std::memory_order_acquire)) {
+                    pending_open_width_ = reopen_w;
+                    pending_open_height_ = reopen_h;
+                    pending_open_level_idc_ = reopen_level;
+                    reopen_requested_ = true;
+                    armed_reopen = true;
+                }
+            }
+            if (armed_reopen) {
+                LOGW("video",
+                     "EMSS upward resolution jump %ux%u exceeds track max %ux%u; reopening track %ux%u level=%u mime=%s (reopen %d/%d)",
+                     frame_width, frame_height, prev_max_w, prev_max_h, reopen_w, reopen_h,
+                     static_cast<unsigned>(reopen_level),
+                     emss_video_mime_for_stream(reopen_w, reopen_h, reopen_level),
+                     reopen_count, EmssMediaSinkPolicy::kMaxTrackReopens);
+                notify_wake();
+            } else {
+                std::lock_guard<std::mutex> lock(policy_mutex_);
+                policy_.cancel_pending_reopen();
+            }
+        } else if (reopen_suppressed_logs_.fetch_add(1, std::memory_order_relaxed) < kAsyncAppendErrorLogs) {
+            LOGW("video",
+                 "EMSS upward resolution jump %ux%u exceeds track max %ux%u; reopen throttled or capped (%d/%d)",
+                 frame_width, frame_height, prev_max_w, prev_max_h, reopen_count,
+                 EmssMediaSinkPolicy::kMaxTrackReopens);
+        }
+        return false;
+    }
     // Only appended frames count as delivered: Stream drains keyframe requests on false.
     if (!emss_video_accepted(offer.decision)) {
         if (not_open_drops == 1 || not_open_drops == 120 || not_open_drops == 1200)

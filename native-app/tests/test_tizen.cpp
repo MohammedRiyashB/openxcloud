@@ -1240,16 +1240,177 @@ static void test_emss_packet_dimensions() {
     CHECK_EQ(fps_steady.dimensions.framerate_num, uint32_t{0});
     CHECK_EQ(fps_steady.dimensions.framerate_den, uint32_t{0});
 
-    // reset() clears configured track dimensions.
+    // reset() clears configured track dimensions and track_max bounds.
     p.reset();
+    CHECK_EQ(p.track_max_width(), uint32_t{0});
+    CHECK_EQ(p.track_max_height(), uint32_t{0});
     CHECK_EQ(p.configured_video_width(), uint32_t{0});
     CHECK_EQ(p.configured_video_height(), uint32_t{0});
     CHECK_EQ(p.configured_video_fps(), uint32_t{0});
 }
 
+static void test_emss_mime_and_upward_reopen() {
+    // Codec MIME selection: High L4.2 for <=1080p L4.2, High L5.1 for >1080p or level > 42.
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1920, 1080, 42)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1920, 1080, 0)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1280, 720, 31)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 51)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 0)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1920, 1080, 50)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1920, 1080, 43)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(3840, 2160, 51)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
+
+    // 1. Deferred open: configuring the track from the first IDR's 2560x1440 SPS yields
+    // track_max=2560x1440 and leaves frame #1 dynamic dimensions at {0,0,0,0}.
+    EmssMediaSinkPolicy p;
+    p.set_video_info(1920, 1080, 60);
+    // Pre-open non-IDR delta arms a keyframe request via note_awaiting_initial_idr().
+    CHECK(p.offer_video(0, false, 0).decision == EmssVideoDecision::DropNotOpen);
+    p.note_awaiting_initial_idr();
+    CHECK(p.take_keyframe_request());
+    CHECK(!p.take_keyframe_request());
+    // Deferred AddTrack uses actual 2560x1440 SPS dimensions from the first IDR.
+    p.note_video_track_configured(2560, 1440, 60);
+    CHECK_EQ(p.track_max_width(), uint32_t{2560});
+    CHECK_EQ(p.track_max_height(), uint32_t{1440});
+    open_all(p);
+    CHECK(p.take_keyframe_request());
+    auto frame1 = p.offer_video(0, true, 1000, 2560, 1440, 60);
+    CHECK(frame1.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(frame1.dimensions.width, uint32_t{0});
+    CHECK_EQ(frame1.dimensions.height, uint32_t{0});
+    CHECK_EQ(frame1.dimensions.framerate_num, uint32_t{0});
+    CHECK_EQ(frame1.dimensions.framerate_den, uint32_t{0});
+    p.note_video_fed(1000, frame1.timing, frame1.dimensions);
+
+    // 2. Downward and within-bounds ABR changes (2560x1440 -> 1920x1080 -> 2560x1440) stamp
+    // dynamic dimensions cleanly without triggering ReopenTrack.
+    auto abr_down = p.offer_video(0, true, 2500, 1920, 1080, 60);
+    CHECK(abr_down.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(abr_down.dimensions.width, uint32_t{1920});
+    CHECK_EQ(abr_down.dimensions.height, uint32_t{1080});
+    p.note_video_fed(2500, abr_down.timing, abr_down.dimensions);
+    CHECK_EQ(p.track_max_width(), uint32_t{2560});
+    CHECK_EQ(p.track_max_height(), uint32_t{1440});
+    CHECK_EQ(p.configured_video_width(), uint32_t{1920});
+    CHECK_EQ(p.configured_video_height(), uint32_t{1080});
+
+    auto abr_recover = p.offer_video(0, true, 4000, 2560, 1440, 60);
+    CHECK(abr_recover.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(abr_recover.dimensions.width, uint32_t{2560});
+    CHECK_EQ(abr_recover.dimensions.height, uint32_t{1440});
+    p.note_video_fed(4000, abr_recover.timing, abr_recover.dimensions);
+    CHECK_EQ(p.configured_video_width(), uint32_t{2560});
+    CHECK_EQ(p.configured_video_height(), uint32_t{1440});
+
+    // 3. Upward change exceeding track_max (1920x1080 -> 2560x1440) returns ReopenTrack with
+    // zero dynamic dimensions and is not counted as accepted.
+    EmssMediaSinkPolicy up;
+    up.set_video_info(1920, 1080, 60);
+    up.note_video_track_configured(1920, 1080, 60);
+    open_all(up);
+    up.set_feed_epoch(4);
+    auto v1080 = up.offer_video(4, true, 1000, 1920, 1080, 60);
+    CHECK(v1080.decision == EmssVideoDecision::Accept);
+    up.note_video_fed(1000, v1080.timing, v1080.dimensions);
+    auto a0 = up.offer_audio(4, 960);
+    CHECK(a0.decision == EmssAudioDecision::Accept);
+    up.note_audio_fed(960);
+
+    auto jump = up.offer_video(4, true, 2500, 2560, 1440, 60);
+    CHECK(jump.decision == EmssVideoDecision::ReopenTrack);
+    CHECK(!emss_video_accepted(jump.decision));
+    CHECK_EQ(jump.dimensions.width, uint32_t{0});
+    CHECK_EQ(jump.dimensions.height, uint32_t{0});
+    CHECK_EQ(up.video_fed(), uint64_t{1});
+
+    // 4. Reopen schedule debounce, monotonic widening, cooldown, bound cap, and recycle reset.
+    constexpr int64_t kT0 = 10000;
+    uint32_t target_w = 0, target_h = 0;
+    uint8_t target_lvl = 0;
+    CHECK(up.try_schedule_reopen(2560, 1440, 51, kT0, target_w, target_h, target_lvl));
+    CHECK_EQ(target_w, uint32_t{2560});
+    CHECK_EQ(target_h, uint32_t{1440});
+    CHECK_EQ(target_lvl, uint8_t{51});
+    CHECK(up.reopen_pending());
+    CHECK_EQ(up.reopen_count(), 1);
+    // While reopen is pending, both tracks stop accepting packets immediately and duplicate
+    // reopen requests are debounced.
+    CHECK(!up.video_ready());
+    CHECK(!up.audio_ready());
+    CHECK(up.offer_video(4, true, 4000, 2560, 1440, 60).decision == EmssVideoDecision::DropNotOpen);
+    CHECK(up.offer_audio(4, 960).decision == EmssAudioDecision::DropNotOpen);
+    CHECK(!up.try_schedule_reopen(3840, 2160, 51, kT0 + 50, target_w, target_h, target_lvl));
+    CHECK_EQ(up.reopen_count(), 1);
+
+    // Source recycle resets PTS to 0.0 while keeping feed_epoch, reopen_count, and cumulative stats.
+    up.note_source_recycled();
+    CHECK(!up.reopen_pending());
+    CHECK(!up.source_open());
+    CHECK_EQ(up.feed_epoch(), uint64_t{4});
+    CHECK_EQ(up.reopen_count(), 1);
+    CHECK_EQ(up.video_fed(), uint64_t{1});
+    up.note_video_track_configured(static_cast<int>(target_w), static_cast<int>(target_h), 60);
+    open_all(up);
+    auto v1440 = up.offer_video(4, true, 5500, 2560, 1440, 60);
+    CHECK(v1440.decision == EmssVideoDecision::Accept);
+    CHECK(near(v1440.timing.pts, 0.0));
+    CHECK_EQ(v1440.dimensions.width, uint32_t{0});
+    CHECK_EQ(v1440.dimensions.height, uint32_t{0});
+    up.note_video_fed(5500, v1440.timing, v1440.dimensions);
+    auto a_post = up.offer_audio(4, 960);
+    CHECK(a_post.decision == EmssAudioDecision::Accept);
+    CHECK(near(a_post.timing.pts, 0.0));
+
+    // Cooldown rejects rapid follow-up upward jumps before kTrackReopenCooldownMs.
+    auto jump2 = up.offer_video(4, true, 7000, 3200, 1080, 51);
+    CHECK(jump2.decision == EmssVideoDecision::ReopenTrack);
+    CHECK(!up.try_schedule_reopen(3200, 1080, 51, kT0 + EmssMediaSinkPolicy::kTrackReopenCooldownMs - 1,
+                                  target_w, target_h, target_lvl));
+    CHECK_EQ(up.reopen_count(), 1);
+
+    // After cooldown, monotonic max preserves previous height (max(1080, 1440) = 1440).
+    CHECK(up.try_schedule_reopen(3200, 1080, 51, kT0 + EmssMediaSinkPolicy::kTrackReopenCooldownMs,
+                                 target_w, target_h, target_lvl));
+    CHECK_EQ(target_w, uint32_t{3200});
+    CHECK_EQ(target_h, uint32_t{1440});
+    CHECK_EQ(up.reopen_count(), 2);
+    // Cancelling a pending reopen (e.g. background transition) clears the pending latch.
+    up.cancel_pending_reopen();
+    CHECK(!up.reopen_pending());
+
+    // Third reopen reaches kMaxTrackReopens; fourth is permanently capped for this session.
+    const int64_t kT3 = kT0 + 2 * EmssMediaSinkPolicy::kTrackReopenCooldownMs;
+    CHECK(up.try_schedule_reopen(3840, 2160, 51, kT3, target_w, target_h, target_lvl));
+    CHECK_EQ(up.reopen_count(), EmssMediaSinkPolicy::kMaxTrackReopens);
+    up.note_source_recycled();
+    up.note_video_track_configured(3840, 2160, 60);
+    open_all(up);
+    CHECK(up.offer_video(4, true, 9000, 4096, 2160, 60).decision == EmssVideoDecision::ReopenTrack);
+    CHECK(!up.try_schedule_reopen(4096, 2160, 51, kT3 + 10000, target_w, target_h, target_lvl));
+    CHECK_EQ(up.reopen_count(), EmssMediaSinkPolicy::kMaxTrackReopens);
+
+    // Full session reset() restores the reopen budget for the next game session.
+    up.reset();
+    CHECK_EQ(up.reopen_count(), 0);
+    CHECK(!up.reopen_pending());
+    up.note_video_track_configured(1920, 1080, 60);
+    CHECK(up.try_schedule_reopen(2560, 1440, 51, kT3 + 10001, target_w, target_h, target_lvl));
+    CHECK_EQ(up.reopen_count(), 1);
+}
+
 int main() {
     test_emss_policy();
     test_emss_packet_dimensions();
+    test_emss_mime_and_upward_reopen();
     test_emss_track_gating();
     test_emss_track_open_fallback();
     test_emss_duplicate_source_open();

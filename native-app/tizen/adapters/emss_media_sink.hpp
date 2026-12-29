@@ -84,6 +84,7 @@ private:
     void remove_retired_tracks(bool detach_from_source = true);
     bool create_source();
     void recycle_source();
+    void begin_close_on_main_thread(bool for_reopen);
     void finish_close(samsung::wasm::OperationResult result);
     void on_source_open();
     void on_source_closed();
@@ -125,16 +126,22 @@ private:
     std::optional<samsung::wasm::ElementaryMediaStreamSource> source_;
     EmssCloseRetry close_retry_;
     bool source_used_ = false;  // Open() was requested on the current source
+    bool reopen_close_retried_ = false;  // Pause+detach already ran for a mid-stream reopen close
 
     mutable std::mutex policy_mutex_;
     EmssMediaSinkPolicy policy_;
     uint64_t audio_dropped_not_ready_ = 0;  // guarded by policy_mutex_
 
     std::mutex config_mutex_;
-    int video_width_ = 1920;
-    int video_height_ = 1080;
+    int fallback_width_ = 1920;
+    int fallback_height_ = 1080;
     int video_fps_ = 60;
     bool video_info_received_ = false;
+    uint32_t pending_open_width_ = 0;
+    uint32_t pending_open_height_ = 0;
+    uint8_t pending_open_level_idc_ = 0;
+    bool pending_open_ = false;
+    bool reopen_requested_ = false;
 
     // Per-track mutexes so a stalled append on one track can never block the other. Lock order:
     // video_track_mutex_ -> audio_track_mutex_ -> policy_mutex_.
@@ -154,6 +161,7 @@ private:
     bool tracks_added_ = false;  // guarded by both track mutexes
     std::atomic<int> video_append_error_logs_{0};
     std::atomic<int> audio_append_error_logs_{0};
+    std::atomic<int> reopen_suppressed_logs_{0};
     // Legacy firmware without appendPacketAsync: latched once, then AppendPacket is used.
     std::atomic<bool> use_sync_append_{false};
     std::atomic<bool> async_append_succeeded_{false};
@@ -164,6 +172,7 @@ private:
     std::atomic<bool> pipeline_started_{false};
     std::atomic<bool> close_requested_{false};
     std::atomic<bool> closing_{false};
+    std::atomic<bool> reopen_closing_{false};
     std::atomic<bool> failed_{false};
     std::atomic<bool> background_{false};
     std::atomic<bool> detach_pending_{false};

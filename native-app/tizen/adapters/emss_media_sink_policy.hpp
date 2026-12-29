@@ -28,6 +28,7 @@ enum class EmssVideoDecision : uint8_t {
     DropBackground,
     DropNotOpen,
     DropGate,
+    ReopenTrack,
 };
 
 enum class EmssAudioDecision : uint8_t {
@@ -53,6 +54,14 @@ struct EmssAudioOffer {
 // kNotSupported). Latch to synchronous AppendPacket only before any async append has succeeded.
 constexpr bool emss_should_latch_sync_append(bool async_succeeded_before, bool unsupported_or_failed) {
     return !async_succeeded_before && unsupported_or_failed;
+}
+
+// H.264 High L5.1 when the stream exceeds 1080p or Level 4.2 (e.g., 2560x1440@60 = 14,400 MBs);
+// High L4.2 otherwise so 1080p/720p behavior stays unchanged on legacy Tizen 5.5 hardware.
+constexpr const char *emss_video_mime_for_stream(uint32_t width, uint32_t height, uint8_t level_idc) {
+    return (width > 1920u || height > 1080u || level_idc > 42u)
+               ? "video/mp4; codecs=\"avc1.640033\""
+               : "video/mp4; codecs=\"avc1.64002A\"";
 }
 
 // Aspect mode from Settings::aspect_ratio: 0 = Fit ("contain"), 1 = Stretch ("fill").
@@ -103,6 +112,8 @@ public:
     // Legacy EMSS that never reports an open track (no OnTrackOpen, IsOpen() false) would drop
     // packets forever; after this long with the source open the track is treated as open.
     static constexpr int64_t kTrackOpenFallbackMs = 1500;
+    static constexpr int kMaxTrackReopens = 3;
+    static constexpr int64_t kTrackReopenCooldownMs = 3000;
     static constexpr int kVideoClockHz = 90000;
     static constexpr int kAudioSampleRate = 48000;
     static constexpr uint64_t kCounterCap = 1000000000ull;
@@ -130,9 +141,14 @@ public:
         video_last_duration_ = video_fallback_duration_;
         have_video_rtp_ = false;
         video_last_rtp_ = 0;
+        track_max_width_ = 0;
+        track_max_height_ = 0;
         configured_video_width_ = 0;
         configured_video_height_ = 0;
         configured_video_fps_ = 0;
+        reopen_pending_ = false;
+        reopen_count_ = 0;
+        last_reopen_ms_ = 0;
         audio_next_pts_ = 0.0;
         video_fed_ = 0;
         video_dropped_epoch_ = 0;
@@ -176,12 +192,18 @@ public:
         if (!have_video_rtp_) video_last_duration_ = video_fallback_duration_;
     }
 
-    // Records the dimensions passed to EMSS AddTrack(video_config) so steady-state packets leave
-    // width/height/framerate at 0 and only genuine changes trigger dynamic reconfiguration.
+    // Records the dimensions passed to EMSS AddTrack(video_config): track_max_* bounds dynamic
+    // reconfiguration (downward/within-bounds changes stamp packet dimensions; upward jumps beyond
+    // track_max_* require reopening the track), while configured_video_* suppresses unchanged stamps.
     void note_video_track_configured(int width, int height, int fps) {
-        configured_video_width_ = width > 0 ? static_cast<uint32_t>(width) : 0u;
-        configured_video_height_ = height > 0 ? static_cast<uint32_t>(height) : 0u;
+        const uint32_t w = width > 0 ? static_cast<uint32_t>(width) : 0u;
+        const uint32_t h = height > 0 ? static_cast<uint32_t>(height) : 0u;
+        track_max_width_ = w;
+        track_max_height_ = h;
+        configured_video_width_ = w;
+        configured_video_height_ = h;
         configured_video_fps_ = fps > 0 ? static_cast<uint32_t>(fps) : 0u;
+        reopen_pending_ = false;
     }
 
     // EMSS source open/close transitions: packets are accepted only after the source is open and
@@ -208,7 +230,52 @@ public:
         opened_ = false;
         await_keyframe_ = true;
         need_keyframe_ = false;
+        reopen_pending_ = false;
     }
+
+    // Mid-stream source recycle (upward resolution reopen): resets the EMSS source/track open
+    // state and PTS timeline to 0.0 for the new source while preserving session feed epoch,
+    // background/audio-reset flags, reopen bounds and cumulative stats.
+    void note_source_recycled() {
+        source_open_ = false;
+        video_track_open_ = false;
+        audio_track_open_ = false;
+        video_track_closed_explicitly_ = false;
+        audio_track_closed_explicitly_ = false;
+        opened_ = false;
+        await_keyframe_ = true;
+        need_keyframe_ = false;
+        reopen_pending_ = false;
+        video_next_pts_ = 0.0;
+        video_last_duration_ = video_fallback_duration_;
+        have_video_rtp_ = false;
+        video_last_rtp_ = 0;
+        audio_next_pts_ = 0.0;
+    }
+
+    // Pre-open non-IDR arrival while waiting for the first IDR to arm deferred AddTrack/Open:
+    // request a keyframe so a lost initial IDR does not stall stream startup.
+    void note_awaiting_initial_idr() {
+        if (!source_open_ && !background_) arm_keyframe_request();
+    }
+
+    // Debounced, bounded upward-resolution track reopen guard. Monotonically widens target
+    // dimensions against track_max_* so alternating aspect shapes never oscillate reopens.
+    bool try_schedule_reopen(uint32_t width, uint32_t height, uint8_t level_idc, int64_t now_ms,
+                             uint32_t &out_width, uint32_t &out_height, uint8_t &out_level_idc) {
+        if (width == 0 || height == 0 || background_ || reopen_pending_) return false;
+        if (reopen_count_ >= kMaxTrackReopens) return false;
+        if (reopen_count_ > 0 && now_ms - last_reopen_ms_ < kTrackReopenCooldownMs) return false;
+        out_width = std::max(width, track_max_width_);
+        out_height = std::max(height, track_max_height_);
+        out_level_idc = level_idc;
+        reopen_pending_ = true;
+        ++reopen_count_;
+        last_reopen_ms_ = now_ms;
+        return true;
+    }
+
+    void cancel_pending_reopen() { reopen_pending_ = false; }
 
     // Per-track open state (OnTrackOpen/OnTrackClosed or IsOpen fallback). Legacy EMSS accepts no
     // packets until the track itself is open, and a re-opened video track needs a fresh IDR.
@@ -285,6 +352,13 @@ public:
                 out.decision = EmssVideoDecision::DropGate;
                 return out;
             }
+        }
+        // Upward resolution jumps above the initial AddTrack allocation cannot be safely stamped
+        // dynamically on legacy Tizen 5.5 EMSS; trigger a clean track reopen instead.
+        if (width > 0 && height > 0 && track_max_width_ > 0 && track_max_height_ > 0 &&
+            (width > track_max_width_ || height > track_max_height_)) {
+            out.decision = EmssVideoDecision::ReopenTrack;
+            return out;
         }
 
         double duration = video_fallback_duration_;
@@ -397,15 +471,19 @@ public:
     }
 
     bool feed_epoch_current(uint64_t feed_epoch) const { return feed_epoch == feed_epoch_; }
+    uint32_t track_max_width() const { return track_max_width_; }
+    uint32_t track_max_height() const { return track_max_height_; }
     uint32_t configured_video_width() const { return configured_video_width_; }
     uint32_t configured_video_height() const { return configured_video_height_; }
     uint32_t configured_video_fps() const { return configured_video_fps_; }
+    bool reopen_pending() const { return reopen_pending_; }
+    int reopen_count() const { return reopen_count_; }
     bool background() const { return background_; }
     bool source_open() const { return source_open_; }
     bool video_track_open() const { return video_track_open_; }
     bool audio_track_open() const { return audio_track_open_; }
-    bool video_ready() const { return source_open_ && video_track_open_; }
-    bool audio_ready() const { return source_open_ && audio_track_open_; }
+    bool video_ready() const { return source_open_ && video_track_open_ && !reopen_pending_; }
+    bool audio_ready() const { return source_open_ && audio_track_open_ && !reopen_pending_; }
     bool opened() const { return opened_; }
     bool awaiting_keyframe() const { return await_keyframe_; }
     bool keyframe_request_pending() const { return need_keyframe_; }
@@ -466,9 +544,14 @@ private:
     double video_last_duration_ = 1.0 / 60.0;
     bool have_video_rtp_ = false;
     uint32_t video_last_rtp_ = 0;
+    uint32_t track_max_width_ = 0;
+    uint32_t track_max_height_ = 0;
     uint32_t configured_video_width_ = 0;
     uint32_t configured_video_height_ = 0;
     uint32_t configured_video_fps_ = 0;
+    bool reopen_pending_ = false;
+    int reopen_count_ = 0;
+    int64_t last_reopen_ms_ = 0;
 
     double audio_next_pts_ = 0.0;
 

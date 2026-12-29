@@ -99,13 +99,14 @@ bool skip_h264_scaling_list(H264RbspReader &bits, int size) {
     return true;
 }
 
-bool parse_h264_sps_dimensions(const uint8_t *nal, size_t size, uint32_t &width, uint32_t &height) {
+bool parse_h264_sps_dimensions(const uint8_t *nal, size_t size, uint32_t &width, uint32_t &height,
+                               uint8_t &profile_idc_out, uint8_t &level_idc_out) {
     // nal[0] is the NAL header; SPS RBSP starts at nal[1].
     if (!nal || size < 2) return false;
     H264RbspReader bits(nal + 1, size - 1);
-    uint32_t profile_idc = 0, ignored = 0;
+    uint32_t profile_idc = 0, constraint_flags = 0, level_idc = 0, ignored = 0;
     if (!bits.read_bits(8, profile_idc)) return false;
-    if (!bits.read_bits(8, ignored) || !bits.read_bits(8, ignored)) return false;
+    if (!bits.read_bits(8, constraint_flags) || !bits.read_bits(8, level_idc)) return false;
     if (!bits.read_ue(ignored)) return false;  // seq_parameter_set_id
 
     uint32_t chroma_format_idc = 1;
@@ -194,6 +195,8 @@ bool parse_h264_sps_dimensions(const uint8_t *nal, size_t size, uint32_t &width,
     if (w == 0 || h == 0 || w > 8192 || h > 8192) return false;
     width = static_cast<uint32_t>(w);
     height = static_cast<uint32_t>(h);
+    profile_idc_out = static_cast<uint8_t>(profile_idc);
+    level_idc_out = static_cast<uint8_t>(level_idc);
     return true;
 }
 
@@ -233,9 +236,12 @@ H264AccessUnitInfo inspect_h264_access_unit(const uint8_t *data, size_t size) {
         const size_t end = has_next ? next_code : size;
         if (type == 7 && info.width == 0 && info.height == 0) {
             uint32_t w = 0, h = 0;
-            if (parse_h264_sps_dimensions(data + payload, end - payload, w, h)) {
+            uint8_t profile_idc = 0, level_idc = 0;
+            if (parse_h264_sps_dimensions(data + payload, end - payload, w, h, profile_idc, level_idc)) {
                 info.width = w;
                 info.height = h;
+                info.profile_idc = profile_idc;
+                info.level_idc = level_idc;
             }
             if (info.has_idr) break;
         }

@@ -25,10 +25,12 @@ bool op_ok(samsung::wasm::OperationResult result) {
     return result == samsung::wasm::OperationResult::kSuccess;
 }
 
-// Close() refused only because a play/pause transition or Open() has not settled yet.
+// Close() refused only because a play/pause transition, Open() or an earlier Close() has not
+// settled yet.
 bool close_refusal_transient(samsung::wasm::OperationResult result) {
     return result == samsung::wasm::OperationResult::kPlaybackStateChangeInProgress ||
-           result == samsung::wasm::OperationResult::kOpenInProgress;
+           result == samsung::wasm::OperationResult::kOpenInProgress ||
+           result == samsung::wasm::OperationResult::kCloseInProgress;
 }
 
 template <typename T>
@@ -171,12 +173,15 @@ EmssMediaSink::EmssMediaSink(ports::AudioDecoderPort &audio, std::string element
 
 bool EmssMediaSink::create_source() {
     source_.emplace(samsung::wasm::ElementaryMediaStreamSource::Mode::kLowLatency);
+    source_used_ = false;
     if (!source_->IsValid()) {
         source_.reset();
         fail("EMSS ElementaryMediaStreamSource is unavailable");
         return false;
     }
-    source_used_ = false;
+    // Cleared before the token is read: a close() rotating the token after this point sets the
+    // flag again, so the pump re-attaches only when these listeners really are stale.
+    listeners_stale_.store(false, std::memory_order_release);
     attach_listeners();
     if (!result_ok(media_.SetSrc(&*source_))) {
         fail("HTMLMediaElement SetSrc failed");
@@ -237,6 +242,13 @@ EmssMediaSink::~EmssMediaSink() {
     close_requested_.store(true, std::memory_order_release);
     source_open_.store(false, std::memory_order_release);
     detach_listeners();
+    // The element keeps a raw pointer to source_, which is destroyed before media_.
+    if (source_ && media_.IsValid() && media_.HasSrc()) {
+        const auto pause = media_.Pause();
+        (void)pause;
+        const auto detach = media_.SetSrc(nullptr);
+        (void)detach;
+    }
     std::lock_guard<std::mutex> wake_lock(wake_mutex_);
     wake_ = nullptr;
 }
@@ -553,7 +565,6 @@ void EmssMediaSink::on_source_open() {
 
 void EmssMediaSink::on_source_closed() {
     if (!is_alive_now()) return;
-    if (!source_ && !create_source()) return;
     source_open_.store(false, std::memory_order_release);
     if (!closing_.load(std::memory_order_acquire)) {
         pipeline_started_.store(false, std::memory_order_release);
@@ -564,7 +575,6 @@ void EmssMediaSink::on_source_closed() {
 
 void EmssMediaSink::on_pipeline_error(const char *message) {
     if (!is_alive_now()) return;
-    if (!source_ && !create_source()) return;
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
         policy_.note_video_error();

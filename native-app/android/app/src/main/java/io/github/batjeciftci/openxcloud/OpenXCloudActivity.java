@@ -1032,7 +1032,7 @@ public class OpenXCloudActivity extends SDLActivity {
                 mWifiLock.acquire();
                 Log.i(TAG, "Acquired streaming WifiLock (mode=" + streamingWifiLockMode() + ")");
             }
-        } catch (SecurityException | RuntimeException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "Unable to acquire streaming WifiLock: " + e.getMessage());
         }
     }
@@ -1043,7 +1043,7 @@ public class OpenXCloudActivity extends SDLActivity {
                 mWifiLock.release();
                 Log.i(TAG, "Released streaming WifiLock");
             }
-        } catch (SecurityException | RuntimeException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "Unable to release streaming WifiLock: " + e.getMessage());
         }
     }

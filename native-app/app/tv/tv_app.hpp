@@ -330,16 +330,18 @@ private:
     void wipe_companion_state(bool reset_receiver_setting);
     void service_companion_events();
     void poll_companion_rpc();
-    void refresh_tv_pair_modal_locked(bool open_pin = false, bool rotate = false);
+    void apply_tv_pair_modal_info_locked(const companion::PairingSessionInfo &info, int paired_count,
+                                         bool receiver_active);
     void tick_tv_pair_modal_countdown();
     void open_tv_companion_pair_modal();
-    void close_tv_companion_pair_modal_locked();
+    bool close_tv_companion_pair_modal_locked();
     bool tv_pair_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool tv_pair_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
     void open_cast_modal(bool auto_scan = true);
     void open_cast_modal_for_game(const Game &g);
     void open_cast_modal_for_active_stream();
     void close_cast_modal_locked();
+    void sync_cast_modal_anim_atomic_locked();
     void start_cast_discover();
     void start_cast_pair(const std::string &host, uint16_t port, const std::string &pin);
     void start_cast_to_tv(const std::string &tv_id, bool replace_active);
@@ -348,6 +350,9 @@ private:
     void trigger_direct_cast_for_game(const Game &g);
     void start_stream_handoff(std::string tv_id, std::string tv_label, companion::CastRequest req,
                               Game fallback_game, Console fallback_console);
+    void start_stream_handoff_retry(std::string tv_id, std::string tv_label,
+                                    companion::CastRequest req, Game fallback_game,
+                                    Console fallback_console);
     bool cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool cast_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
     bool handle_cast_modal_text_key(const SDL_KeyboardEvent &k);
@@ -575,6 +580,9 @@ private:
     screens::TvCompanionPairState tv_pair_modal_;
     screens::CastModalState cast_modal_;
     std::atomic<bool> cast_modal_open_atomic_{false};
+    std::atomic<bool> cast_modal_animating_atomic_{false};
+    std::atomic<bool> companion_has_paired_tv_{false};
+    std::atomic<bool> companion_resync_pending_{false};
     struct PendingCastTarget {
         bool active = false;
         PlaySource source = PlaySource::Cloud;
@@ -589,6 +597,9 @@ private:
     int tv_pair_last_shown_s_ = -1;
     std::vector<companion::DiscoveredTv> last_discovered_tvs_;
     enum class CompanionRpcKind : uint8_t { Discover, Pair, CastPrepare, DirectLaunch, StopTv, ForgetTv };
+    enum class CompanionRpcDispatch : uint8_t { StartNow, QueuedAfterScan, Busy };
+    CompanionRpcDispatch schedule_or_preempt_companion_rpc(CompanionRpcKind kind,
+                                                           std::function<void()> launch);
     struct CompanionRpcResult {
         CompanionRpcKind kind = CompanionRpcKind::Discover;
         uint32_t gen = 0;
@@ -607,9 +618,12 @@ private:
     std::thread companion_rpc_thread_;
     std::atomic<bool> companion_rpc_done_{true};
     std::atomic<bool> companion_rpc_running_{false};
+    std::atomic<bool> companion_rpc_cancel_{false};
+    std::atomic<uint8_t> companion_rpc_active_kind_{0};
     std::atomic<uint32_t> companion_rpc_gen_{0};
     std::mutex companion_rpc_mutex_;
     std::optional<CompanionRpcResult> companion_rpc_result_;
+    std::function<void()> pending_companion_rpc_;
     bool drawn_stream_cast_modal_ = false;
     Screen settings_return_screen_ = Screen::Home;
     Screen pair_return_screen_ = Screen::Home;

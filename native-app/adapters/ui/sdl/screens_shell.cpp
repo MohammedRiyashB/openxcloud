@@ -916,9 +916,16 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         }
 
         const int ax = right_edge - hbtn;
-        const int search_x = ax - 12 - hbtn;
+        const int cast_x = ax - 12 - hbtn;
+        const int search_x = (sh.supports_cast ? cast_x : ax) - 12 - hbtn;
+        const bool f_search = sh.header_focused && sh.header_cursor == shell_focus::kSearch;
+        const bool hov_search = ui.hover(hit::kHeaderSearch, search_x, hy, hbtn, hbtn);
+        if (f_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+        else if (hov_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+        else if (active_nav == 4) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
+        ui.icon(Icon::Search, search_x + hbtn / 2, hy + hbtn / 2, 32, kText);
+        if (f_search) ds::focus_ring(ui, search_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
         if (sh.supports_cast) {
-            const int cast_x = search_x - 12 - hbtn;
             const bool f_cast = sh.header_focused && sh.header_cursor == shell_focus::kCast;
             const bool hov_cast = ui.hover(hit::kHeaderCast, cast_x, hy, hbtn, hbtn);
             if (f_cast) ui.rounded(cast_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
@@ -927,13 +934,6 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
                     sh.has_paired_tv ? kAccentHighlight : kText);
             if (f_cast) ds::focus_ring(ui, cast_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
         }
-        const bool f_search = sh.header_focused && sh.header_cursor == shell_focus::kSearch;
-        const bool hov_search = ui.hover(hit::kHeaderSearch, search_x, hy, hbtn, hbtn);
-        if (f_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
-        else if (hov_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
-        else if (active_nav == 4) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
-        ui.icon(Icon::Search, search_x + hbtn / 2, hy + hbtn / 2, 32, kText);
-        if (f_search) ds::focus_ring(ui, search_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
         draw_avatar_pill(ax);
 
         // Fixed bottom navigation tab bar (88px + safe.bottom).
@@ -1023,9 +1023,16 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
 
     // 2. Center navigation pills: exact 830, 927, 1025 at W=1920 TV; clamped on narrow screens.
     const bool header_cast = sh.supports_cast && mode != LayoutMode::Tv;
-    const int c_step = (mode == LayoutMode::Tv) ? 97 : (hbtn + 14);
     const int c_count = header_cast ? 4 : 3;
-    const int c_total_w = (c_count - 1) * c_step + hbtn;
+    int c_step = (mode == LayoutMode::Tv) ? 97 : (hbtn + 14);
+    int c_total_w = (c_count - 1) * c_step + hbtn;
+    if (mode != LayoutMode::Tv) {
+        const int gap_avail = rx_console - 12 - (left_end + 12);
+        if (gap_avail > hbtn && c_total_w > gap_avail) {
+            c_step = std::max(hbtn + 2, (gap_avail - hbtn) / std::max(1, c_count - 1));
+            c_total_w = (c_count - 1) * c_step + hbtn;
+        }
+    }
     const int ideal_center_x0 = (mode == LayoutMode::Tv) ? (W / 2 - 130) : ((W - c_total_w) / 2);
     const int center_x0 = (mode == LayoutMode::Tv)
                               ? ideal_center_x0

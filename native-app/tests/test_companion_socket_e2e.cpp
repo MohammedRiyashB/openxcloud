@@ -1126,6 +1126,87 @@ static void test_e2e_discovery_refreshes_paired_tv_endpoint() {
     rx2.stop();
 }
 
+// 12. Cancellable outbound RPCs: cancelling an active discover_tvs(1500) or silent TCP pairing
+//     call aborts promptly (< 200 ms) so shutdown never triggers Android ANR and user actions
+//     can supersede an active auto-scan immediately.
+static void test_e2e_outbound_rpc_cancellation() {
+    TempDir tx_dir("cancel-tx");
+    storage::FileStorage tx_fs(tx_dir.path);
+    MockClock clk(130000, 1798573260);
+    PosixCompanionService tx(tx_fs, clk);
+
+    // (a) Cancel a 1500 ms UDP discovery after 35 ms -> must return promptly (< 200 ms).
+    {
+        std::atomic<bool> cancel{false};
+        std::thread trigger([&cancel] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            cancel.store(true, std::memory_order_release);
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto found = tx.discover_tvs(1500, "127.0.0.1", 1, [&cancel] {
+            return cancel.load(std::memory_order_acquire);
+        });
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+        trigger.join();
+        CHECK(found.empty());
+        CHECK(elapsed_ms < 200);
+    }
+
+    // (b) Cancel a 4000 ms TCP pair_with_tv() stalled waiting for a server reply -> must abort
+    //     promptly (< 200 ms) with error code "cancelled".
+    {
+        int srv = ::socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(srv >= 0);
+        int yes = 1;
+        ::setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(0);
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        CHECK_EQ(::bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+        CHECK_EQ(::listen(srv, 2), 0);
+        socklen_t alen = sizeof(addr);
+        CHECK_EQ(::getsockname(srv, reinterpret_cast<sockaddr *>(&addr), &alen), 0);
+        const uint16_t stall_port = ntohs(addr.sin_port);
+
+        std::atomic<bool> stop_srv{false};
+        std::thread acceptor([&] {
+            pollfd pfd{srv, POLLIN, 0};
+            if (::poll(&pfd, 1, 1000) > 0) {
+                int cfd = ::accept(srv, nullptr, nullptr);
+                if (cfd >= 0) {
+                    while (!stop_srv.load(std::memory_order_acquire)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                    ::close(cfd);
+                }
+            }
+        });
+
+        std::atomic<bool> cancel{false};
+        std::thread trigger([&cancel] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            cancel.store(true, std::memory_order_release);
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        auto res = tx.pair_with_tv("127.0.0.1", stall_port, "123456", {}, "Phone", 4000,
+                                   [&cancel] { return cancel.load(std::memory_order_acquire); });
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+        trigger.join();
+        stop_srv.store(true, std::memory_order_release);
+        acceptor.join();
+        ::close(srv);
+
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("cancelled"));
+        CHECK(elapsed_ms < 200);
+    }
+}
+
 int main() {
     test_e2e_discovery();
     test_e2e_pairing_and_mitm_and_perms();
@@ -1138,6 +1219,7 @@ int main() {
     test_e2e_wipe_immediate_rejection();
     test_e2e_remote_retry_after_overflow_clamped();
     test_e2e_discovery_refreshes_paired_tv_endpoint();
+    test_e2e_outbound_rpc_cancellation();
     if (g_fail) {
         fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

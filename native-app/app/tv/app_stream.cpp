@@ -682,6 +682,9 @@ void App::clear_account_state_locked() {
     detail_ = {};
     detail_game_ = {};
     shell_ = {};
+    shell_.supports_cast = companion_sender_enabled();
+    shell_.has_paired_tv =
+        companion_sender_enabled() && companion_has_paired_tv_.load(std::memory_order_acquire);
     sync_shell_accounts_locked();
     signin_ = {};
     stream_social_view_ = {};
@@ -774,6 +777,13 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
     shell_.gamertag = p.gamertag;
     shell_.display_name = p.display_name;
     shell_.real_name = p.real_name;
+    shell_.supports_cast = companion_sender_enabled();
+    shell_.has_paired_tv =
+        companion_sender_enabled() && companion_has_paired_tv_.load(std::memory_order_acquire);
+    if (initial && companion_receiver_enabled() && settings_.companion_receiver != 0) {
+        companion_resync_pending_.store(true, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    }
     if (initial) {
         shell_.header_cursor = screens::shell_focus::kHome;
         home_ = {};

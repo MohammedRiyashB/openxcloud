@@ -595,6 +595,9 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
                                    (pad_lost != drawn_pad_lost_) || needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
+    if (cast_modal_animating_atomic_.load(std::memory_order_acquire)) {
+        in.overlay_anim_remaining_ms = application::kFrameWaitAnimatedMs;
+    }
     if (!menu_open_ && in.shell_active) {
         if (!pad_lost) {
             const auto now = std::chrono::steady_clock::now();
@@ -1434,6 +1437,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     }
     if (e.type == SDL_MOUSEMOTION) {
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !cast_modal_open_atomic_.load(std::memory_order_acquire) &&
             !stream_pad_lost_overlay_.load(std::memory_order_acquire))
             return true;
         set_pointer_from_window(e.motion.x, e.motion.y, e.motion.windowID);
@@ -1455,6 +1459,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
             return true;
         }
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !cast_modal_open_atomic_.load(std::memory_order_acquire) &&
             !stream_pad_lost_overlay_.load(std::memory_order_acquire))
             return true;
         set_pointer_from_window(e.button.x, e.button.y, e.button.windowID);

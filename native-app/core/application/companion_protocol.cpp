@@ -1136,6 +1136,20 @@ bool CompanionReceiverState::unpair_peer(const CryptoOps &crypto, const std::str
     return false;
 }
 
+TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
+                                          bool has_physical_controller) {
+    TvCastLaunchPrep prep;
+    if (!has_physical_controller) {
+        prep.stop_active_stream = active_session || screen == TvCastLaunchScreen::Streaming;
+        prep.switch_to_home = (screen != TvCastLaunchScreen::Shell);
+    } else {
+        prep.stop_active_stream = false;
+        prep.switch_to_home =
+            (screen != TvCastLaunchScreen::Shell && screen != TvCastLaunchScreen::Streaming);
+    }
+    return prep;
+}
+
 void CompanionReceiverState::wipe_all(const CryptoOps &crypto, std::string replacement_tv_id) {
     for (auto &slot : peers_) cleanse_string(crypto, slot.peer.shared_secret_hex);
     peers_.clear();

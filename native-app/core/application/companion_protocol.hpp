@@ -77,6 +77,26 @@ bool parse_pairing_uri(std::string_view raw, PairingUri &out);
 AdmissionDecision evaluate_cast_admission(const TvAdmissionContext &ctx, const CastRequest &req,
                                           bool is_launch);
 
+// Pure TV launch preparation policy: ensures an incoming CastLaunch without a physical
+// controller stops any replaced stream and leaves non-shell screens (Settings, Pair, Error,
+// Streaming) so the controller preflight modal is always visible and interactive on Home.
+enum class TvCastLaunchScreen : uint8_t {
+    Shell,      // Home, Library, Consoles, GameDetail
+    Settings,
+    Pair,
+    Error,
+    Streaming,
+    Other
+};
+
+struct TvCastLaunchPrep {
+    bool stop_active_stream = false;
+    bool switch_to_home = false;
+};
+
+TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
+                                          bool has_physical_controller);
+
 // Pure discovery list with tv_id deduplication, sanitization and 15s TTL pruning.
 class DiscoveryTable {
 public:

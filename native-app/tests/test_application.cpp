@@ -1544,6 +1544,12 @@ static void test_frame_wait_policy() {
     in.logs_remaining_ms = -1;
     in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
     CHECK_EQ(frame_wait_ms(in), application::kFrameWaitStreamMs);
+    // Active in-stream Cast modal spinner clamps stream wait to kFrameWaitAnimatedMs.
+    in.idle_warning_remaining_ms = -1;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.overlay_anim_remaining_ms = application::kFrameWaitAnimatedMs;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitAnimatedMs);
+    in.overlay_anim_remaining_ms = -1;
     // Opaque overlays never request a transparent clear, so an idle warning cannot leave the
     // main loop spinning with HUD/log deadlines while it owns the screen.
     CHECK(application::stream_shell_needs_transparent_clear(false, false, false));

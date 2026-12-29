@@ -438,11 +438,7 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                 } else if (action == 2) {
                     restore_defaults();
                     lock.unlock();
-                    if (companion_) {
-                        companion_->close_pairing();
-                        companion_->wipe_all();
-                    }
-                    sync_companion_receiver_state();
+                    wipe_companion_state(true);
                     lock.lock();
                     refresh_settings_rows();
                 }

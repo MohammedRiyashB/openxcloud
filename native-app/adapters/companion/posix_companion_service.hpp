@@ -50,19 +50,25 @@ public:
 
     std::vector<DiscoveredTv> discover_tvs(int timeout_ms = 1500,
                                            const std::string &target_host = {},
-                                           uint16_t target_udp_port = kDefaultPort) override;
+                                           uint16_t target_udp_port = kDefaultPort,
+                                           ports::CompanionPort::CancelCheck cancelled = {}) override;
     Result<PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,
                                   const std::string &pin, const std::string &expected_fp = {},
-                                  const std::string &device_label = {},
-                                  int timeout_ms = 4000) override;
+                                  const std::string &device_label = {}, int timeout_ms = 4000,
+                                  ports::CompanionPort::CancelCheck cancelled = {}) override;
     Result<CastReply> send_cast_prepare(const std::string &tv_id, const CastRequest &req,
-                                        int timeout_ms = 3000) override;
+                                        int timeout_ms = 3000,
+                                        ports::CompanionPort::CancelCheck cancelled = {}) override;
     Result<CastReply> send_cast_launch(const std::string &tv_id, const CastRequest &req,
-                                       int timeout_ms = 3000) override;
-    Result<CastReply> send_cast_stop(const std::string &tv_id, int timeout_ms = 3000) override;
-    Result<TvStatusSnapshot> query_status(const std::string &tv_id,
-                                          int timeout_ms = 3000) override;
-    Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000) override;
+                                       int timeout_ms = 3000,
+                                       ports::CompanionPort::CancelCheck cancelled = {}) override;
+    Result<CastReply> send_cast_stop(const std::string &tv_id, int timeout_ms = 3000,
+                                     ports::CompanionPort::CancelCheck cancelled = {}) override;
+    Result<TvStatusSnapshot> query_status(
+        const std::string &tv_id, int timeout_ms = 3000,
+        ports::CompanionPort::CancelCheck cancelled = {}) override;
+    Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000,
+                             ports::CompanionPort::CancelCheck cancelled = {}) override;
 
 private:
     struct Impl;

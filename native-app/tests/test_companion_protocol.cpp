@@ -1062,6 +1062,67 @@ static void test_store_crypto_wire_and_redaction() {
     }
 }
 
+// 8. TV CastLaunch screen-transition policy (ensures controller preflight is never stranded
+//    invisibly on Screen::Error, Screen::Streaming, Screen::Settings, or Screen::Pair).
+static void test_tv_cast_launch_prep_policy() {
+    // Without a physical controller: non-shell screens MUST switch to Home, and any active
+    // stream (including Screen::Streaming replace_active or PiP on Shell) MUST be stopped.
+    {
+        const auto err_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Error, false, false);
+        CHECK(err_prep.switch_to_home);
+        CHECK(!err_prep.stop_active_stream);
+
+        const auto stream_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Streaming, true, false);
+        CHECK(stream_prep.switch_to_home);
+        CHECK(stream_prep.stop_active_stream);
+
+        const auto stream_no_flag =
+            plan_tv_cast_launch_prep(TvCastLaunchScreen::Streaming, false, false);
+        CHECK(stream_no_flag.switch_to_home);
+        CHECK(stream_no_flag.stop_active_stream);
+
+        const auto settings_prep =
+            plan_tv_cast_launch_prep(TvCastLaunchScreen::Settings, false, false);
+        CHECK(settings_prep.switch_to_home);
+        CHECK(!settings_prep.stop_active_stream);
+
+        const auto pair_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Pair, false, false);
+        CHECK(pair_prep.switch_to_home);
+        CHECK(!pair_prep.stop_active_stream);
+
+        const auto pip_shell_prep =
+            plan_tv_cast_launch_prep(TvCastLaunchScreen::Shell, true, false);
+        CHECK(!pip_shell_prep.switch_to_home);
+        CHECK(pip_shell_prep.stop_active_stream);
+
+        const auto idle_shell_prep =
+            plan_tv_cast_launch_prep(TvCastLaunchScreen::Shell, false, false);
+        CHECK(!idle_shell_prep.switch_to_home);
+        CHECK(!idle_shell_prep.stop_active_stream);
+    }
+
+    // With a physical controller: connect_cloud/connect_console runs directly with stop_session=true
+    // on Streaming (no extra Home flash), while Settings/Pair/Error still close to Home cleanly.
+    {
+        const auto stream_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Streaming, true, true);
+        CHECK(!stream_prep.switch_to_home);
+        CHECK(!stream_prep.stop_active_stream);
+
+        const auto err_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Error, false, true);
+        CHECK(err_prep.switch_to_home);
+        CHECK(!err_prep.stop_active_stream);
+
+        const auto settings_prep =
+            plan_tv_cast_launch_prep(TvCastLaunchScreen::Settings, false, true);
+        CHECK(settings_prep.switch_to_home);
+        CHECK(!settings_prep.stop_active_stream);
+
+        const auto shell_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Shell, false, true);
+        CHECK(!shell_prep.switch_to_home);
+        CHECK(!shell_prep.stop_active_stream);
+    }
+}
+
 int main() {
     test_canonical_signing_and_tamper();
     test_pairing_pin_lifecycle();
@@ -1070,6 +1131,7 @@ int main() {
     test_admission_state_machine();
     test_uri_and_discovery();
     test_store_crypto_wire_and_redaction();
+    test_tv_cast_launch_prep_policy();
     if (g_fail) {
         fprintf(stderr, "companion-protocol: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

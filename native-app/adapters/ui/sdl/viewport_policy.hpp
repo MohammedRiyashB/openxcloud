@@ -486,4 +486,104 @@ inline ViewportVideoResyncMode resolve_viewport_video_resync(ports::FormFactor f
     return ViewportVideoResyncMode::None;
 }
 
+// Pure 2D D-pad navigation for the Cast-to-TV Picker modal.
+// Focus slots: [0..paired_n-1] Paired TVs (subfocus 0=Cast, 1=Stop, 2=Forget),
+// [paired_n..paired_n+disc_n-1] Nearby TVs, [footer_base+0]=Scan, +1=Manual IP, +2=Close.
+struct CastPickerFocus {
+    int focus = 0;
+    int subfocus = 0;
+};
+
+inline CastPickerFocus cast_picker_step_focus(LayoutMode mode, int paired_n, int disc_n,
+                                              CastPickerFocus cur, int dx, int dy) {
+    paired_n = std::max(0, paired_n);
+    disc_n = std::max(0, disc_n);
+    const int footer_base = paired_n + disc_n;
+    const int max_focus = footer_base + 2;
+    cur.focus = std::clamp(cur.focus, 0, max_focus);
+    cur.subfocus = std::clamp(cur.subfocus, 0, 2);
+
+    const bool portrait =
+        (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    if (portrait) {
+        // Portrait layout: stacked list above Row 1 [Scan | Manual IP] above Row 2 [Close].
+        if (dx < 0) {
+            if (cur.focus < paired_n) {
+                cur.subfocus = std::max(0, cur.subfocus - 1);
+            } else if (cur.focus == footer_base + 1) {
+                cur.focus = footer_base;
+            }
+        } else if (dx > 0) {
+            if (cur.focus < paired_n) {
+                cur.subfocus = std::min(2, cur.subfocus + 1);
+            } else if (cur.focus == footer_base) {
+                cur.focus = footer_base + 1;
+            }
+        } else if (dy < 0) {
+            if (cur.focus == footer_base + 2) {
+                cur.focus = footer_base;
+            } else if (cur.focus == footer_base || cur.focus == footer_base + 1) {
+                if (footer_base > 0) cur.focus = footer_base - 1;
+            } else if (cur.focus > 0) {
+                cur.focus--;
+            }
+        } else if (dy > 0) {
+            if (cur.focus < footer_base - 1) {
+                cur.focus++;
+            } else if (cur.focus == footer_base - 1) {
+                cur.focus = footer_base;
+            } else if (cur.focus == footer_base || cur.focus == footer_base + 1) {
+                cur.focus = footer_base + 2;
+            }
+        }
+        return cur;
+    }
+
+    // Landscape layout: 2-column body (Left = Paired TVs, Right = Nearby TVs) above a single
+    // horizontal 3-button footer [Scan | Manual IP | Close].
+    if (dx < 0) {
+        if (cur.focus < paired_n) {
+            if (cur.subfocus > 0) cur.subfocus--;
+        } else if (cur.focus < footer_base) {
+            if (paired_n > 0) {
+                cur.focus = std::min(cur.focus - paired_n, paired_n - 1);
+                cur.subfocus = 2;
+            }
+        } else if (cur.focus > footer_base) {
+            cur.focus--;
+        }
+    } else if (dx > 0) {
+        if (cur.focus < paired_n) {
+            if (cur.subfocus < 2) {
+                cur.subfocus++;
+            } else if (disc_n > 0) {
+                cur.focus = paired_n + std::min(cur.focus, disc_n - 1);
+            }
+        } else if (cur.focus >= footer_base && cur.focus < max_focus) {
+            cur.focus++;
+        }
+    } else if (dy < 0) {
+        if (cur.focus < paired_n) {
+            if (cur.focus > 0) cur.focus--;
+        } else if (cur.focus < footer_base) {
+            if (cur.focus > paired_n) cur.focus--;
+        } else if (cur.focus == footer_base) {
+            if (paired_n > 0) cur.focus = paired_n - 1;
+            else if (disc_n > 0) cur.focus = footer_base - 1;
+        } else {
+            if (disc_n > 0) cur.focus = footer_base - 1;
+            else if (paired_n > 0) cur.focus = paired_n - 1;
+        }
+    } else if (dy > 0) {
+        if (cur.focus < paired_n) {
+            if (cur.focus + 1 < paired_n) cur.focus++;
+            else cur.focus = footer_base;
+        } else if (cur.focus < footer_base) {
+            if (cur.focus + 1 < footer_base) cur.focus++;
+            else cur.focus = footer_base + 2;
+        }
+    }
+    return cur;
+}
+
 }  // namespace xs::ui

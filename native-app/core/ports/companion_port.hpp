@@ -61,25 +61,34 @@ public:
     virtual void wipe_all() = 0;
 
     // Sender RPCs: blocking LAN I/O; always invoke off the UI thread.
+    // Optional cancellation predicate lets callers abort in-flight poll() waits promptly.
+    using CancelCheck = std::function<bool()>;
+
     virtual std::vector<companion::DiscoveredTv> discover_tvs(
         int timeout_ms = 1500, const std::string &target_host = {},
-        uint16_t target_udp_port = companion::kDefaultPort) = 0;
+        uint16_t target_udp_port = companion::kDefaultPort, CancelCheck cancelled = {}) = 0;
     virtual Result<companion::PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,
                                                      const std::string &pin,
                                                      const std::string &expected_fp = {},
                                                      const std::string &device_label = {},
-                                                     int timeout_ms = 4000) = 0;
+                                                     int timeout_ms = 4000,
+                                                     CancelCheck cancelled = {}) = 0;
     virtual Result<companion::CastReply> send_cast_prepare(const std::string &tv_id,
                                                            const companion::CastRequest &req,
-                                                           int timeout_ms = 3000) = 0;
+                                                           int timeout_ms = 3000,
+                                                           CancelCheck cancelled = {}) = 0;
     virtual Result<companion::CastReply> send_cast_launch(const std::string &tv_id,
                                                           const companion::CastRequest &req,
-                                                          int timeout_ms = 3000) = 0;
+                                                          int timeout_ms = 3000,
+                                                          CancelCheck cancelled = {}) = 0;
     virtual Result<companion::CastReply> send_cast_stop(const std::string &tv_id,
-                                                        int timeout_ms = 3000) = 0;
+                                                        int timeout_ms = 3000,
+                                                        CancelCheck cancelled = {}) = 0;
     virtual Result<companion::TvStatusSnapshot> query_status(const std::string &tv_id,
-                                                             int timeout_ms = 3000) = 0;
-    virtual Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000) = 0;
+                                                             int timeout_ms = 3000,
+                                                             CancelCheck cancelled = {}) = 0;
+    virtual Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000,
+                                     CancelCheck cancelled = {}) = 0;
 };
 
 }  // namespace xs::ports

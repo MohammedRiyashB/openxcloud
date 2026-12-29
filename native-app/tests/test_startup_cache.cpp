@@ -765,6 +765,56 @@ void test_art_service_meta_failure_settles() {
     rmdir(base.c_str());
 }
 
+void test_art_service_stop_no_lost_wakeup() {
+    char dir_template[] = "/tmp/xc-stop-race-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+
+    // Bounded watchdog so a lost wakeup in stop() fails fast instead of hanging CI.
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
+    bool done = false;
+    std::thread watchdog([&] {
+        std::unique_lock<std::mutex> lock(done_mutex);
+        if (!done_cv.wait_for(lock, std::chrono::seconds(10), [&] { return done; })) {
+            fprintf(stderr, "FAIL %s:%d: ArtService stop/resume stress test timed out\n", __FILE__, __LINE__);
+            fflush(stderr);
+            _exit(1);
+        }
+    });
+
+    RecordingArtworkPort port;
+    for (int i = 0; i < 200; i++) {
+        ArtService service(port, cache_path);
+        service.start();
+        if ((i % 3) != 0) {
+            const std::string id = "S" + std::to_string(i);
+            service.request_meta({id});
+            service.request_image(id, "https://img.example/" + id);
+        }
+        service.suspend();
+        if ((i % 5) == 0) {
+            service.resume();
+            if ((i % 10) == 0) service.suspend();
+        }
+        service.stop();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(done_mutex);
+        done = true;
+    }
+    done_cv.notify_all();
+    watchdog.join();
+
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -775,6 +825,7 @@ int main() {
     test_art_service_stop_cancels_inflight();
     test_art_service_suspend_drops_inflight_image();
     test_art_service_meta_failure_settles();
+    test_art_service_stop_no_lost_wakeup();
     if (g_fail) {
         fprintf(stderr, "%d checks, %d failures\n", g_checks, g_fail);
         return 1;

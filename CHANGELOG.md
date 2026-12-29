@@ -8,6 +8,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-29
+
+### Fixed
+
+- Artwork service shutdown and resume reliability: guarded `ArtService::stop()` and `ArtService::resume()` condition-variable notifications under `mutex_` to close lost-wakeup races across webOS, Tizen, and Android (PR #114).
+- Samsung Tizen EMSS audio accounting parity: switched `EmssMediaSinkPolicy` audio tracking to symmetric two-phase commit (`offer_audio()` + `note_audio_fed()`) so rejected or failed appends never inflate `audio_fed_samples_` or advance `audio_next_pts_` (pending physical Samsung Tizen TV confirmation) (PR #114).
+
+### Changed
+
+- Platform contracts, conformance tests, and CI vendor gates: added `docs/PLATFORM_CONTRACTS.md`, cross-platform media-sink conformance tests (`test_media_sink_contract.cpp`), fail-closed changed-path CI routing with cached host RTP tests (`rtp-recovery`, `rtp-receive`), Chromium 69 ES2018 JS and expanded WASM opcode gates, and stricter Samsung EMSS state-machine assertions in Tizen E2E (PR #112, PR #113).
+
 ## [1.5.1] - 2026-12-29
 
 ### Fixed
@@ -1138,7 +1149,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/batjeciftci/openxcloud/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/batjeciftci/openxcloud/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/batjeciftci/openxcloud/compare/v1.4.8...v1.5.0
 [1.4.8]: https://github.com/batjeciftci/openxcloud/compare/v1.4.7...v1.4.8

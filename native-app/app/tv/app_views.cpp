@@ -213,7 +213,7 @@ void App::rebuild_home_tiles_locked() {
 application::LibraryGridLayout App::library_grid_layout_locked() const {
     const int64_t now =
         library_.now_epoch > 0 ? library_.now_epoch : static_cast<int64_t>(clock_.unix_seconds());
-    return screens::library_grid_layout(library_, ui_.height(), now);
+    return screens::library_grid_layout(library_, ui_.height(), now, ui_.width(), ui_.safe_insets());
 }
 
 // With m_ held: rebuild Library results from AND-combined filters and the inline query.

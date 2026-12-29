@@ -14,14 +14,26 @@ int64_t steady_now_ms() {
 }  // namespace
 
 void App::set_ndl_display_rect(const screens::PipRect &r) {
-    int sx = ui_.width() > 0 ? r.x * 1920 / ui_.width() : r.x;
-    int sy = ui_.height() > 0 ? r.y * 1080 / ui_.height() : r.y;
-    int sw = ui_.width() > 0 ? r.w * 1920 / ui_.width() : r.w;
-    int sh = ui_.height() > 0 ? r.h * 1080 / ui_.height() : r.h;
+    const int lw = ui_.width(), lh = ui_.height();
+    if (lw > 0 && lh > 0 && (lw != 1920 || lh != 1080)) {
+        sink_.set_display_area(r.x, r.y, r.w, r.h);
+        return;
+    }
+    int sx = lw > 0 ? r.x * 1920 / lw : r.x;
+    int sy = lh > 0 ? r.y * 1080 / lh : r.y;
+    int sw = lw > 0 ? r.w * 1920 / lw : r.w;
+    int sh = lh > 0 ? r.h * 1080 / lh : r.h;
     sink_.set_display_area(sx, sy, sw, sh);
 }
 
-void App::set_ndl_fullscreen() { sink_.set_display_area(0, 0, 1920, 1080); }
+void App::set_ndl_fullscreen() {
+    const int lw = ui_.width(), lh = ui_.height();
+    if (lw > 0 && lh > 0 && (lw != 1920 || lh != 1080)) {
+        sink_.set_display_area(0, 0, lw, lh);
+        return;
+    }
+    sink_.set_display_area(0, 0, 1920, 1080);
+}
 
 void App::enter_pip_browse() {
     std::unique_lock<std::mutex> lock(m_);

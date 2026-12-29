@@ -27,35 +27,50 @@ int library_visible_rows(int screen_h, bool keyboard_open) {
 }
 
 application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h,
-                                                   int64_t now_epoch_override) {
+                                                   int64_t now_epoch_override,
+                                                   int screen_w,
+                                                   SafeInsets safe) {
     const int64_t now_epoch = now_epoch_override > 0 ? now_epoch_override : l.now_epoch;
     std::vector<int64_t> epochs;
     epochs.reserve(l.titles.size());
     for (const auto &tile : l.titles) epochs.push_back(tile.last_played_epoch);
 
+    const int eff_w = screen_w > 0 ? screen_w : 1920;
+    const int m_l = kMargin + safe.left;
+    const int m_r = kMargin + safe.right;
+    const int avail_w = std::max(320, eff_w - m_l - m_r);
+    constexpr int kBaseGridW = kLibraryColumns * kLibraryCardW + (kLibraryColumns - 1) * kLibraryGapX;
+    const int grid_w = std::min(avail_w, kBaseGridW);
+    const int origin_x = (avail_w > kBaseGridW) ? (m_l + (avail_w - kBaseGridW) / 2) : m_l;
+    const int card_w = (grid_w >= kBaseGridW)
+                           ? kLibraryCardW
+                           : std::max(120, (grid_w - (kLibraryColumns - 1) * kLibraryGapX) / kLibraryColumns);
+
     application::LibraryGridMetrics m;
-    m.origin_x = kMargin;
+    m.origin_x = origin_x;
     m.columns = kLibraryColumns;
     m.gap_x = kLibraryGapX;
     m.gap_y = kLibraryGapY;
     if (l.search_mode) {
+        const int poster_w = (grid_w >= kBaseGridW) ? kSearchPosterW : card_w;
+        const int poster_h = (grid_w >= kBaseGridW) ? kSearchPosterH : (poster_w * 3 / 2);
         m.grouped = false;
         m.section_y = l.keyboard_open ? 560 : kSearchHeadingY;
         m.header_h = l.keyboard_open ? 56 : (kSearchGridY - kSearchHeadingY);
-        m.card_w = kSearchPosterW;
-        m.card_h = kSearchPosterH;
+        m.card_w = poster_w;
+        m.card_h = poster_h;
         m.group_gap_y = 0;
-        m.viewport_bottom = l.keyboard_open ? (560 + 56 + kSearchPosterH)
-                                            : std::max(screen_h, kSearchGridY + 2 * kSearchPosterH + kLibraryGapY);
+        m.viewport_bottom = l.keyboard_open ? (560 + 56 + poster_h)
+                                            : std::max(screen_h, kSearchGridY + 2 * poster_h + kLibraryGapY);
     } else {
         const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
         m.grouped = is_recent && l.sort == LibrarySort::Default && now_epoch > 0;
         m.section_y = kLibrarySectionY;
         m.header_h = kLibraryGridY - kLibrarySectionY;  // 48
-        m.card_w = kLibraryCardW;
-        m.card_h = kLibraryCardH;
+        m.card_w = card_w;
+        m.card_h = card_w;
         m.group_gap_y = 20;
-        m.viewport_bottom = screen_h - kLibraryFooterSafe;
+        m.viewport_bottom = screen_h - kLibraryFooterSafe - safe.bottom;
     }
     return application::build_library_grid_layout(epochs, now_epoch, m);
 }
@@ -143,9 +158,15 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
-// Exact xbox-tv-ui-port floating TV On-Screen Keyboard [440, 214, 1040, 320] r=32 #1B1D20FA.
+// Floating TV On-Screen Keyboard (centered, clamped to W - 2*M - safe).
 void draw_osk_panel(Ui &ui, int key_focus) {
-    const int px = 440, py = 214, pw = 1040, ph = 320;
+    const int W = ui.width();
+    const SafeInsets safe = ui.safe_insets();
+    const int avail_w = std::max(320, W - safe.left - safe.right - 2 * kMargin);
+    const int pw = std::min(1040, avail_w);
+    const int ph = 320;
+    const int px = safe.left + (W - safe.left - safe.right - pw) / 2;
+    const int py = 214;
     ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kElevation2Translucent, 180, kHairline);
 
     const auto rows = keyboard_rows();
@@ -227,13 +248,23 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                       MotionState *motion, double t) {
     (void)draw_hints;
     const int W = ui.width(), H = ui.height();
-    const int M = kMargin;
-    const int right = W - M;
-    const int cw = right - M;
+    const SafeInsets safe = ui.safe_insets();
+    const int m_l = kMargin + safe.left;
+    const int m_r = kMargin + safe.right;
+    const int avail_w = std::max(320, W - m_l - m_r);
+    constexpr int kBaseGridW = kLibraryColumns * kLibraryCardW + (kLibraryColumns - 1) * kLibraryGapX;
+    const int M = (avail_w > kBaseGridW) ? (m_l + (avail_w - kBaseGridW) / 2) : m_l;
+    const int cw = std::min(avail_w, kBaseGridW);
+    const int right = M + cw;
+    const int card_w = (cw >= kBaseGridW)
+                           ? kLibraryCardW
+                           : std::max(120, (cw - (kLibraryColumns - 1) * kLibraryGapX) / kLibraryColumns);
+    const int poster_w = (cw >= kBaseGridW) ? kSearchPosterW : card_w;
+    const int poster_h = (cw >= kBaseGridW) ? kSearchPosterH : (poster_w * 3 / 2);
     stage_bg(ui);
 
     // Subtle atmospheric top radial wash
-    ui.radial_wash(-32, 0, 1984, 920,
+    ui.radial_wash(-32, 0, W + 64, 920,
                    l.search_mode ? 0.50f : 0.48f, 0.0f, 0.44f, 0.56f,
                    l.search_mode ? Color{60, 74, 86, 120} : Color{64, 78, 72, 125});
 
@@ -242,26 +273,26 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
     // ---- SEARCH SCREEN (/en-us/search) -------------------------------------------------------
     if (l.search_mode) {
-        const int sx = kLibrarySearchX;  // 480
+        const int sw = std::min(kLibrarySearchW, avail_w);
+        const int sx = safe.left + (W - safe.left - safe.right - sw) / 2;
         const int sy = kLibrarySearchY;  // 129
-        const int sw = kLibrarySearchW;  // 960
         const int shh = kLibrarySearchH; // 65
         const bool search_focused = !sh.header_focused && l.focus == kLibraryFocusSearch && !l.keyboard_open;
         const bool editing = l.keyboard_open;
 
         if (l.loading) {
-            ui.shimmer_rect(M, 228, 340, 30, 8, shimmer, kStage);
+            ui.shimmer_rect(M, 228, std::min(340, cw), 30, 8, shimmer, kStage);
             for (int i = 0; i < 6; i++) {
-                const int px = M + i * (kSearchPosterW + kLibraryGapX);
-                ui.rounded(px, 292, kSearchPosterW, kSearchPosterH, kRadiusTile, kCard);
-                ui.shimmer_rect(px, 292, kSearchPosterW, kSearchPosterH, kRadiusTile,
+                const int px = M + i * (poster_w + kLibraryGapX);
+                ui.rounded(px, 292, poster_w, poster_h, kRadiusTile, kCard);
+                ui.shimmer_rect(px, 292, poster_w, poster_h, kRadiusTile,
                                 shimmer - static_cast<float>(i) * 0.05f, kStage);
             }
-            ui.shimmer_rect(M, 772, 260, 30, 8, shimmer - 0.10f, kStage);
+            ui.shimmer_rect(M, 772, std::min(260, cw), 30, 8, shimmer - 0.10f, kStage);
             for (int i = 0; i < 6; i++) {
-                const int px = M + i * (kSearchPosterW + kLibraryGapX);
-                ui.rounded(px, 836, kSearchPosterW, kSearchPosterH, kRadiusTile, kCard);
-                ui.shimmer_rect(px, 836, kSearchPosterW, kSearchPosterH, kRadiusTile,
+                const int px = M + i * (poster_w + kLibraryGapX);
+                ui.rounded(px, 836, poster_w, poster_h, kRadiusTile, kCard);
+                ui.shimmer_rect(px, 836, poster_w, poster_h, kRadiusTile,
                                 shimmer - 0.12f - static_cast<float>(i) * 0.05f, kStage);
             }
         } else {
@@ -282,7 +313,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                              Align::Left, 3);
             } else {
                 const int focus_idx = (l.focus >= 1 && l.focus <= n && !editing) ? (l.focus - 1) : -1;
-                const int row_pitch = kSearchPosterH + kLibraryGapY;
+                const int row_pitch = poster_h + kLibraryGapY;
                 const int vis_rows = editing ? 1 : 2;
                 const int scroll_row =
                     editing ? 0
@@ -297,7 +328,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 for (int i = start; i < end; i++) {
                     const int row = (i / kLibraryColumns) - scroll_row;
                     const int col = i % kLibraryColumns;
-                    const int px = M + col * (kSearchPosterW + kLibraryGapX);
+                    const int px = M + col * (poster_w + kLibraryGapX);
                     const int py = grid_y + row * (show_secondary_heading ? (row_pitch + 108) : row_pitch);
                     if (row == 1 && col == 0 && show_secondary_heading) {
                         ui.text(T("Recently added"), M, py - 68, kTypeSection, kText, Weight::Bold);
@@ -306,18 +337,18 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                         focus_draw = i;
                         continue;
                     }
-                    const bool hov = !editing && ui.hover(hit::kTitleBase + i, px, py, kSearchPosterW, kSearchPosterH);
+                    const bool hov = !editing && ui.hover(hit::kTitleBase + i, px, py, poster_w, poster_h);
                     draw_search_poster_tile(ui, l.titles[static_cast<size_t>(i)], px, py,
-                                            kSearchPosterW, kSearchPosterH, false, hov, kStage, motion, t);
+                                            poster_w, poster_h, false, hov, kStage, motion, t);
                 }
                 if (focus_draw >= 0) {
                     const int row = (focus_draw / kLibraryColumns) - scroll_row;
                     const int col = focus_draw % kLibraryColumns;
-                    const int px = M + col * (kSearchPosterW + kLibraryGapX);
+                    const int px = M + col * (poster_w + kLibraryGapX);
                     const int py = grid_y + row * (show_secondary_heading ? (row_pitch + 108) : row_pitch);
-                    ui.hover(hit::kTitleBase + focus_draw, px, py, kSearchPosterW, kSearchPosterH);
+                    ui.hover(hit::kTitleBase + focus_draw, px, py, poster_w, poster_h);
                     draw_search_poster_tile(ui, l.titles[static_cast<size_t>(focus_draw)], px, py,
-                                            kSearchPosterW, kSearchPosterH, true, false, kStage, motion, t);
+                                            poster_w, poster_h, true, false, kStage, motion, t);
                 }
             }
         }
@@ -361,16 +392,16 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
     // ---- LIBRARY SCREEN (/en-us/library) -----------------------------------------------------
     if (l.loading) {
-        ui.shimmer_rect(96, 140, 256, 63, kRadiusPill, shimmer, kStage);
-        ui.shimmer_rect(368, 140, 189, 63, kRadiusPill, shimmer - 0.06f, kStage);
-        ui.shimmer_rect(260, 259, 168, 63, kRadiusPill, shimmer - 0.10f, kStage);
+        ui.shimmer_rect(M + 16, 140, 256, 63, kRadiusPill, shimmer, kStage);
+        ui.shimmer_rect(M + 288, 140, 189, 63, kRadiusPill, shimmer - 0.06f, kStage);
+        ui.shimmer_rect(M + 180, 259, 168, 63, kRadiusPill, shimmer - 0.10f, kStage);
         for (int g = 0; g < 2; g++) {
-            const int gy = 355 + g * (48 + kLibraryCardH + 40);
+            const int gy = 355 + g * (48 + card_w + 40);
             ui.shimmer_rect(M, gy + 4, 160, 24, 6, shimmer - 0.05f * static_cast<float>(g), kStage);
             for (int i = 0; i < 6; i++) {
-                const int tx = M + i * (kLibraryCardW + kLibraryGapX);
-                ui.rounded(tx, gy + 48, kLibraryCardW, kLibraryCardH, kRadiusTile, kCard);
-                ui.shimmer_rect(tx, gy + 48, kLibraryCardW, kLibraryCardH, kRadiusTile,
+                const int tx = M + i * (card_w + kLibraryGapX);
+                ui.rounded(tx, gy + 48, card_w, card_w, kRadiusTile, kCard);
+                ui.shimmer_rect(tx, gy + 48, card_w, card_w, kRadiusTile,
                                 shimmer - static_cast<float>(i) * 0.05f - static_cast<float>(g) * 0.08f, kStage);
             }
         }
@@ -389,7 +420,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     const int tab_y = kLibraryTabsY, tab_h = kLibraryTabsH;
     const int tab_pad_x = 32, tab_gap = 16;
     const int tab_facets[3] = {0, 1, 5};
-    int tx = 96;
+    int tx = M + 16;
     for (int i : tab_facets) {
         const bool sel = catalog_filter_selected(l.filters, i);
         const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
@@ -588,7 +619,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                         cw, 320);
         }
     } else {
-        const application::LibraryGridLayout layout = library_grid_layout(l, H);
+        const application::LibraryGridLayout layout = library_grid_layout(l, H, -1, W, safe);
         const int scroll_row = layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
         const int64_t meta_now = is_recent ? l.now_epoch : 0;
 
@@ -672,7 +703,8 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     for (int i = 0; i < 7; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));
     hash_text(k, l.query);
-    const application::LibraryGridLayout layout = library_grid_layout(l, ui.height());
+    const application::LibraryGridLayout layout =
+        library_grid_layout(l, ui.height(), -1, ui.width(), ui.safe_insets());
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? l.focus - 1 : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
     const int scroll_row =

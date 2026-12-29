@@ -99,32 +99,41 @@ void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool
 void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints,
                        MotionState *motion, double t) {
     (void)draw_hints;
-    const int M = kMargin;
+    const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const int m_l = kMargin + safe.left;
+    const int avail_w = std::max(320, W - m_l - kMargin - safe.right);
+    constexpr int kBaseGridW = kConsolesPerPage * kConsolesCardW + (kConsolesPerPage - 1) * kConsolesGap;
+    const int M = (avail_w > kBaseGridW) ? (m_l + (avail_w - kBaseGridW) / 2) : m_l;
+    const int cw = std::min(avail_w, kBaseGridW);
+    const int card_w_eff = (cw >= kBaseGridW)
+                               ? kConsolesCardW
+                               : std::max(140, (cw - (kConsolesPerPage - 1) * kConsolesGap) / kConsolesPerPage);
     stage_bg(ui);
 
     // Subtle green-tinted atmospheric radial wash matching xbox-tv-ui-port Remote Play
-    ui.radial_wash(-32, 0, 1984, 1020, 0.44f, 0.0f, 0.44f, 0.62f, Color{66, 98, 76, 145});
+    ui.radial_wash(-32, 0, W + 64, H, 0.44f, 0.0f, 0.44f, 0.62f, Color{66, 98, 76, 145});
 
     if (c.loading) {
         const float shimmer = motion::shimmer_phase(t, motion ? motion->tier : MotionTier::Fluid);
-        ui.shimmer_rect(M, 178, 520, 44, 10, shimmer, kStage);
+        ui.shimmer_rect(M, 178, std::min(520, cw), 44, 10, shimmer, kStage);
         for (int i = 0; i < 3; i++) {
-            const int x = M + i * (kConsolesCardW + kConsolesGap);
-            ui.rounded(x, kConsolesTop, kConsolesCardW, kConsolesCardH, kRadiusWide, kCard);
-            ui.shimmer_rect(x, kConsolesTop, kConsolesCardW, kConsolesCardH, kRadiusWide,
+            const int x = M + i * (card_w_eff + kConsolesGap);
+            ui.rounded(x, kConsolesTop, card_w_eff, kConsolesCardH, kRadiusWide, kCard);
+            ui.shimmer_rect(x, kConsolesTop, card_w_eff, kConsolesCardH, kRadiusWide,
                             shimmer - static_cast<float>(i) * 0.08f, kStage);
         }
         draw_header(ui, sh, 2);
         return;
     }
 
-    // Exact [80, 172] 48px Bold "Play your console remotely"
+    // Exact [M, 172] 48px Bold "Play your console remotely"
     ui.text(T("Play your console remotely"), M, kPageTitleY, kTypePageTitle, kText, Weight::Bold);
 
     const int n = static_cast<int>(c.consoles.size());
     if (n == 0) {
-        // Exact xbox-tv-ui-port empty onboarding panel [80, 284, 1060, 464] r=32 #1B1D20
-        const int px = M, py = 284, pw = 1060, ph = 464;
+        // Empty onboarding panel (exact [80, 284, 1060, 464] at W=1920, clamped on narrow screens).
+        const int px = M, py = 284, pw = std::min(1060, avail_w), ph = 464;
         ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kElevation2, 120, kHairline);
         ui.icon(Icon::XboxSeriesX, px + 48 + 42, py + 44 + 42, 84, kAccentHighlight);
         ui.text(T("Set up a console for remote play"), px + 152, py + 54, kTypeSection, kText, Weight::Bold);
@@ -141,7 +150,7 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                      Weight::Regular);
         }
 
-        const int bw = 320, bh = 63;
+        const int bw = std::min(320, pw - 96), bh = 63;
         const int rbx = px + 48, rby = py + 352;
         const bool hov = ui.hover(hit::kConsolesRefresh, rbx, rby, bw, bh);
         const bool focused = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
@@ -151,7 +160,7 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                      kAccentCtaInk, Weight::Bold, Align::Center);
         if (focused) ds::focus_ring(ui, rbx, rby, bw, bh, kRadiusPill, 1.0f, kFocusRing);
     } else {
-        const int card_w = kConsolesCardW;
+        const int card_w = card_w_eff;
         const int card_h = kConsolesCardH;
         const int top = kConsolesTop;
         const int focus_idx = c.focus >= 0 ? c.focus : -1;

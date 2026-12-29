@@ -232,8 +232,18 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
                    MotionState *motion, double t) {
     (void)draw_hints;
     const int W = ui.width(), H = ui.height();
-    const int M = kHomeMargin;
-    const int cw = W - 2 * M;
+    const SafeInsets safe = ui.safe_insets();
+    const int M_l = kHomeMargin + safe.left;
+    const int M_r = kHomeMargin + safe.right;
+    const int avail_w = std::max(320, W - M_l - M_r);
+    const int row_base_w = kHomeColumns * kJumpCardW + (kHomeColumns - 1) * kJumpGap;  // 1760
+    const int M = (avail_w > row_base_w) ? (M_l + (avail_w - row_base_w) / 2) : M_l;
+    const int cw = std::min(avail_w, row_base_w);
+    const int jump_w = (cw >= row_base_w) ? kJumpCardW
+                                          : std::max(140, (cw - (kHomeColumns - 1) * kJumpGap) / kHomeColumns);
+    const int jump_h = jump_w;
+    const int lower_w = (cw >= row_base_w) ? kLowerCardW : std::max(320, (cw - kLowerGap) / 2);
+    const int lower_h = (cw >= row_base_w) ? kLowerCardH : (lower_w * 9 / 16);
 
     // 1. Measured #060709 XDS base surface
     ui.clear(kStage);
@@ -246,7 +256,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int scroll_y = lower_focused ? 200 : 0;
 
     // 2. Measured play.xbox.com atmospheric dithered radial ambient hero wash
-    ui.radial_wash(-32, -scroll_y * 35 / 100, 1984, 1116,
+    ui.radial_wash(-32, -scroll_y * 35 / 100, W + 64, H + 36,
                    kHomeAmbientCenterX, kHomeAmbientCenterY,
                    kHomeAmbientRadiusX, kHomeAmbientRadiusY,
                    kHomeAmbientDefault);
@@ -256,16 +266,16 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         const float shimmer = motion::shimmer_phase(t, motion ? motion->tier : MotionTier::Fluid);
         ui.shimmer_rect(M, 438, 244, 30, 8, shimmer, kStage);
         for (int i = 0; i < 6; i++) {
-            const int tx = M + i * (kJumpCardW + kJumpGap);
+            const int tx = M + i * (jump_w + kJumpGap);
             const int r = (i == 5) ? kRadiusWide : kRadiusTile;
-            ui.rounded(tx, kJumpCardsY, kJumpCardW, kJumpCardH, r, kCard);
-            ui.shimmer_rect(tx, kJumpCardsY, kJumpCardW, kJumpCardH, r,
+            ui.rounded(tx, kJumpCardsY, jump_w, jump_h, r, kCard);
+            ui.shimmer_rect(tx, kJumpCardsY, jump_w, jump_h, r,
                             shimmer - static_cast<float>(i) * 0.06f, kStage);
         }
         for (int i = 0; i < 3; i++) {
-            const int sx = M + i * (kLowerCardW + kLowerGap);
-            ui.rounded(sx, kLowerTilesY, kLowerCardW, kLowerCardH, kLowerCardRadius, kCard);
-            ui.shimmer_rect(sx, kLowerTilesY, kLowerCardW, kLowerCardH, kLowerCardRadius,
+            const int sx = M + i * (lower_w + kLowerGap);
+            ui.rounded(sx, kLowerTilesY, lower_w, lower_h, kLowerCardRadius, kCard);
+            ui.shimmer_rect(sx, kLowerTilesY, lower_w, lower_h, kLowerCardRadius,
                             shimmer - static_cast<float>(i) * 0.08f, kStage);
         }
         draw_header(ui, sh, 1);
@@ -275,7 +285,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     if (titles_n == 0 && lower_n == 0) {
         draw_header(ui, sh, 1);
         empty_panel(ui, Icon::Cloud, "Nothing here yet", "Cloud games and consoles will appear here.", M,
-                    kJumpCardsY, cw, kJumpCardH);
+                    kJumpCardsY, cw, jump_h);
         return;
     }
 
@@ -284,7 +294,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int jump_slots = has_recent_tile ? 6 : titles_n;
     const int jump_focus_idx = (h.focus >= 1 && h.focus <= jump_slots) ? h.focus - 1 : -1;
 
-    // 4. Row 1: "Jump back in" [80, 432 - scroll_y] + 5x 280x280 tiles + 6th 2x2 collage tile
+    // 4. Row 1: "Jump back in" [M, 432 - scroll_y] + 5x square tiles + 6th 2x2 collage tile
     const int heading_y = kJumpHeadingY - scroll_y;
     const int card_y = kJumpCardsY - scroll_y;
     if (heading_y + 40 > kHeaderHeight - 20) {
@@ -293,28 +303,28 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
 
     if (titles_n == 0) {
         empty_panel(ui, Icon::Cloud, "No recently played games", "Play a cloud game and it will appear here.", M,
-                    card_y, cw, kJumpCardH);
+                    card_y, cw, jump_h);
     } else {
         int focus_slot = -1;
         for (int col = 0; col < shown_games; col++) {
-            const int x = M + col * (kJumpCardW + kJumpGap);
+            const int x = M + col * (jump_w + kJumpGap);
             const bool focused = h.focus >= 1 && jump_focus_idx == col;
             if (focused) {
                 focus_slot = col;
                 continue;
             }
-            const bool hov = ui.hover(hit::kTitleBase + col, x, card_y, kJumpCardW, kJumpCardH);
-            home_jump_card_meta(ui, h.titles[static_cast<size_t>(col)], x, card_y, kJumpCardW, kJumpCardH,
+            const bool hov = ui.hover(hit::kTitleBase + col, x, card_y, jump_w, jump_h);
+            home_jump_card_meta(ui, h.titles[static_cast<size_t>(col)], x, card_y, jump_w, jump_h,
                                 false, hov, kStage, h.now_epoch, motion, t);
         }
         if (has_recent_tile) {
-            const int x = M + 5 * (kJumpCardW + kJumpGap);
+            const int x = M + 5 * (jump_w + kJumpGap);
             const bool focused = h.focus >= 1 && jump_focus_idx == 5;
             if (focused) {
                 focus_slot = 5;
             } else {
-                const bool hov = ui.hover(hit::kHomeRecentlyPlayed, x, card_y, kJumpCardW, kJumpCardH);
-                home_recently_played_tile(ui, h.titles, x, card_y, kJumpCardW, kJumpCardH, false, hov,
+                const bool hov = ui.hover(hit::kHomeRecentlyPlayed, x, card_y, jump_w, jump_h);
+                home_recently_played_tile(ui, h.titles, x, card_y, jump_w, jump_h, false, hov,
                                           kStage, motion, t);
             }
         }
@@ -322,34 +332,34 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         // Draw Row 2 unfocused items before Row 1 focused halo, or draw Row 2 after so focused item is always on top
         if (lower_n > 0 && !lower_focused) {
             const int tile_y = kLowerTilesY - scroll_y;
-            const int pitch = kLowerCardW + kLowerGap;
+            const int pitch = lower_w + kLowerGap;
             for (int i = 0; i < lower_n; i++) {
                 const int x = M + i * pitch;
                 if (x >= W) break;
                 const int x0 = std::max(0, x);
-                const int x1 = std::min(W, x + kLowerCardW);
-                const bool hov = (x1 > x0) && ui.hover(hit::kConsoleCardBase + i, x0, tile_y, x1 - x0, kLowerCardH);
+                const int x1 = std::min(W, x + lower_w);
+                const bool hov = (x1 > x0) && ui.hover(hit::kConsoleCardBase + i, x0, tile_y, x1 - x0, lower_h);
                 if (i < consoles_n) {
-                    wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
-                                      kLowerCardH, false, hov, kStage, motion, t);
+                    wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, lower_w,
+                                      lower_h, false, hov, kStage, motion, t);
                 } else {
                     wide_featured_tile(ui, h.featured[static_cast<size_t>(i - consoles_n)], x, tile_y,
-                                       kLowerCardW, kLowerCardH, false, hov, kStage, motion, t);
+                                       lower_w, lower_h, false, hov, kStage, motion, t);
                 }
             }
         }
 
         // Draw focused Row 1 tile + soft white halo ON TOP of neighbors
         if (focus_slot >= 0) {
-            const int x = M + focus_slot * (kJumpCardW + kJumpGap);
+            const int x = M + focus_slot * (jump_w + kJumpGap);
             if (focus_slot == 5 && has_recent_tile) {
-                ui.hover(hit::kHomeRecentlyPlayed, x, card_y, kJumpCardW, kJumpCardH);
-                home_recently_played_tile(ui, h.titles, x, card_y, kJumpCardW, kJumpCardH, true, false,
+                ui.hover(hit::kHomeRecentlyPlayed, x, card_y, jump_w, jump_h);
+                home_recently_played_tile(ui, h.titles, x, card_y, jump_w, jump_h, true, false,
                                           kStage, motion, t);
             } else {
-                ui.hover(hit::kTitleBase + focus_slot, x, card_y, kJumpCardW, kJumpCardH);
-                home_jump_card_meta(ui, h.titles[static_cast<size_t>(focus_slot)], x, card_y, kJumpCardW,
-                                    kJumpCardH, true, false, kStage, h.now_epoch, motion, t);
+                ui.hover(hit::kTitleBase + focus_slot, x, card_y, jump_w, jump_h);
+                home_jump_card_meta(ui, h.titles[static_cast<size_t>(focus_slot)], x, card_y, jump_w,
+                                    jump_h, true, false, kStage, h.now_epoch, motion, t);
             }
         }
     }
@@ -357,28 +367,28 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     // 5. Row 2 when focused (scrolled up by 200px to y=612, matching xbox-tv-ui-port 04_home_spotlight_scrolled)
     if (lower_n > 0 && (lower_focused || titles_n == 0)) {
         const int tile_y = kLowerTilesY - scroll_y;
-        const int pitch = kLowerCardW + kLowerGap;
+        const int pitch = lower_w + kLowerGap;
         const int scroll_x = tv::art::home_lower_shelf_scroll_x(
-            h.focus, h.lower_focus, lower_n, W, M, kLowerCardW, kLowerGap);
+            h.focus, h.lower_focus, lower_n, W, M, lower_w, kLowerGap);
         auto hover_clipped = [&](int id, int x) {
             const int x0 = std::max(0, x);
-            const int x1 = std::min(W, x + kLowerCardW);
+            const int x1 = std::min(W, x + lower_w);
             if (x1 <= x0) return false;
-            return ui.hover(id, x0, tile_y, x1 - x0, kLowerCardH);
+            return ui.hover(id, x0, tile_y, x1 - x0, lower_h);
         };
         auto draw_lower_item = [&](int i, int x, bool focused, bool hov) {
             if (i < consoles_n) {
-                wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
-                                  kLowerCardH, focused, hov, kStage, motion, t);
+                wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, lower_w,
+                                  lower_h, focused, hov, kStage, motion, t);
             } else {
                 wide_featured_tile(ui, h.featured[static_cast<size_t>(i - consoles_n)], x, tile_y,
-                                   kLowerCardW, kLowerCardH, focused, hov, kStage, motion, t);
+                                   lower_w, lower_h, focused, hov, kStage, motion, t);
             }
         };
         int focus_idx_draw = -1;
         for (int i = 0; i < lower_n; i++) {
             const int x = M + i * pitch - scroll_x;
-            if (x + kLowerCardW <= 0 || x >= W) continue;
+            if (x + lower_w <= 0 || x >= W) continue;
             const bool focused = h.focus == -4 && h.lower_focus == i;
             if (focused) {
                 focus_idx_draw = i;

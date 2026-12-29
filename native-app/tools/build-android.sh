@@ -171,7 +171,7 @@ for abi in "${abis[@]}"; do
     "$strip_bin" --strip-all "$out_abi/libmain.so"
     "$strip_bin" --strip-unneeded "$out_abi/libSDL2.so" "$out_abi/libc++_shared.so"
     dynsym=$("$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$out_abi/libmain.so")
-    for sym in SDL_main Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface; do
+    for sym in SDL_main Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets; do
         if ! grep -qw "$sym" <<< "$dynsym"; then
             echo "ERROR: $out_abi/libmain.so is missing required exported symbol $sym" >&2
             exit 1

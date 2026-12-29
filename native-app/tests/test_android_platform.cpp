@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "adapters/diagnostics/local/diagnostics_local.hpp"
+#include "adapters/ui/sdl/viewport_policy.hpp"
 #include "android/adapters/android_debug_bridge.hpp"
 #include "android/adapters/android_input_map.hpp"
 #include "android/adapters/android_platform_info.hpp"
@@ -1210,6 +1211,153 @@ static void test_egl_attempts_and_startup_hints() {
     }
 }
 
+static void test_viewport_policy_and_dynamic_canvas() {
+    // TV always stays locked to exact 1920x1080 regardless of output aspect ratio.
+    for (auto dims : {std::pair{1920, 1080}, {1280, 720}, {3840, 2160}, {2400, 1080}, {1440, 1080}, {0, 0}, {-1, 100}}) {
+        const auto vp = ui::compute_logical_viewport(ports::FormFactor::Tv, dims.first, dims.second);
+        CHECK_EQ(vp.width, 1920);
+        CHECK_EQ(vp.height, 1080);
+        CHECK(!vp.portrait);
+        CHECK(!vp.compact);
+    }
+
+    // Invalid/zero dims fall back safely to 1920x1080 on non-TV too.
+    for (auto ff : {ports::FormFactor::Phone, ports::FormFactor::Tablet, ports::FormFactor::Desktop}) {
+        const auto vp0 = ui::compute_logical_viewport(ff, 0, 1080);
+        CHECK_EQ(vp0.width, 1920);
+        CHECK_EQ(vp0.height, 1080);
+        const auto vp1 = ui::compute_logical_viewport(ff, 1080, -1);
+        CHECK_EQ(vp1.width, 1920);
+        CHECK_EQ(vp1.height, 1080);
+    }
+
+    // PR A: Phone and Tablet landscape both use short_edge = 1080, even-rounded, clamped [1.0, 2.6].
+    const auto phone_20x9 = ui::compute_logical_viewport(ports::FormFactor::Phone, 2400, 1080);
+    CHECK_EQ(phone_20x9.width, 2400);
+    CHECK_EQ(phone_20x9.height, 1080);
+    CHECK(!phone_20x9.portrait);
+    CHECK(phone_20x9.compact);
+
+    const auto tablet_4x3 = ui::compute_logical_viewport(ports::FormFactor::Tablet, 2048, 1536);
+    CHECK_EQ(tablet_4x3.width, 1440);
+    CHECK_EQ(tablet_4x3.height, 1080);
+    CHECK(!tablet_4x3.portrait);
+    CHECK(!tablet_4x3.compact);
+
+    const auto ultra = ui::compute_logical_viewport(ports::FormFactor::Phone, 3600, 1080);
+    CHECK_EQ(ultra.width, 2808);  // 1080 * 2.6
+    CHECK_EQ(ultra.height, 1080);
+    CHECK_EQ(ultra.width & 1, 0);
+
+    // Portrait branch (compute_logical_viewport handles portrait even before PR B unlocks it).
+    const auto phone_port = ui::compute_logical_viewport(ports::FormFactor::Phone, 1080, 2400);
+    CHECK_EQ(phone_port.width, 1080);
+    CHECK_EQ(phone_port.height, 2400);
+    CHECK(phone_port.portrait);
+    CHECK(phone_port.compact);
+
+    const auto tablet_port = ui::compute_logical_viewport(ports::FormFactor::Tablet, 1536, 2048);
+    CHECK_EQ(tablet_port.width, 1080);
+    CHECK_EQ(tablet_port.height, 1440);
+    CHECK(tablet_port.portrait);
+    CHECK(!tablet_port.compact);
+
+    // physical_to_logical_insets: non-positive dims return zero insets safely.
+    const auto zero_out = ui::physical_to_logical_insets({20, 30, 40, 50}, 0, 1080, 1920, 1080);
+    CHECK_EQ(zero_out.top, 0);
+    CHECK_EQ(zero_out.right, 0);
+    CHECK_EQ(zero_out.bottom, 0);
+    CHECK_EQ(zero_out.left, 0);
+    const auto neg_log = ui::physical_to_logical_insets({20, 30, 40, 50}, 2400, 1080, -1, 1080);
+    CHECK_EQ(neg_log.top, 0);
+    CHECK_EQ(neg_log.right, 0);
+    CHECK_EQ(neg_log.bottom, 0);
+    CHECK_EQ(neg_log.left, 0);
+    const auto zero_log_h = ui::physical_to_logical_insets({20, 30, 40, 50}, 2400, 1080, 2400, 0);
+    CHECK_EQ(zero_log_h.top, 0);
+    CHECK_EQ(zero_log_h.right, 0);
+    CHECK_EQ(zero_log_h.bottom, 0);
+    CHECK_EQ(zero_log_h.left, 0);
+
+    // physical_to_logical_insets: ceil() rounding so nothing clips under cutouts, plus edge clamping.
+    const auto exact = ui::physical_to_logical_insets({0, 48, 0, 96}, 2400, 1080, 2400, 1080);
+    CHECK_EQ(exact.top, 0);
+    CHECK_EQ(exact.right, 48);
+    CHECK_EQ(exact.bottom, 0);
+    CHECK_EQ(exact.left, 96);
+
+    const auto rounded_up = ui::physical_to_logical_insets({1, 3, 2, 1}, 1600, 720, 2400, 1080);
+    // 1 * 2400 / 1600 = 1.5 -> ceil = 2; 3 * 2400 / 1600 = 4.5 -> ceil = 5; 2 * 1080 / 720 = 3.
+    CHECK_EQ(rounded_up.top, 2);
+    CHECK_EQ(rounded_up.right, 5);
+    CHECK_EQ(rounded_up.bottom, 3);
+    CHECK_EQ(rounded_up.left, 2);
+
+    const auto clamped = ui::physical_to_logical_insets({5000, 5000, -10, 5000}, 2400, 1080, 2400, 1080);
+    CHECK_EQ(clamped.top, 360);    // 1080 / 3
+    CHECK_EQ(clamped.right, 800);  // 2400 / 3
+    CHECK_EQ(clamped.bottom, 0);
+    CHECK_EQ(clamped.left, 800);   // 2400 / 3
+
+    // clamp_display_rect with dynamic 2400x1080 canvas (fullscreen Fit/Stretch & PiP).
+    const auto fs_fit_phone = clamp_display_rect(0, 0, 2400, 1080, 2400, 1080, VideoAspectMode::Fit, 2400, 1080);
+    CHECK(fs_fit_phone.fullscreen);
+    CHECK_EQ(fs_fit_phone.x, 240);
+    CHECK_EQ(fs_fit_phone.y, 0);
+    CHECK_EQ(fs_fit_phone.w, 1920);
+    CHECK_EQ(fs_fit_phone.h, 1080);
+
+    const auto fs_stretch_phone = clamp_display_rect(0, 0, 2400, 1080, 2400, 1080, VideoAspectMode::Stretch, 2400, 1080);
+    CHECK(fs_stretch_phone.fullscreen);
+    CHECK_EQ(fs_stretch_phone.x, 0);
+    CHECK_EQ(fs_stretch_phone.w, 2400);
+    CHECK_EQ(fs_stretch_phone.h, 1080);
+
+    const auto fs_reset_zero = clamp_display_rect(0, 0, 0, 0, 2400, 1080, VideoAspectMode::Fit, 2400, 1080);
+    CHECK(fs_reset_zero.fullscreen);
+    CHECK_EQ(fs_reset_zero.x, 240);
+    CHECK_EQ(fs_reset_zero.w, 1920);
+
+    // PiP on 2400x1080 maps 1:1 with canvas_w=2400, canvas_h=1080.
+    const auto pip_phone = clamp_display_rect(1800, 650, 500, 281, 2400, 1080, VideoAspectMode::Stretch, 2400, 1080);
+    CHECK(!pip_phone.fullscreen);
+    CHECK_EQ(pip_phone.x, 1800);
+    CHECK_EQ(pip_phone.y, 650);
+    CHECK_EQ(pip_phone.w, 500);
+    CHECK_EQ(pip_phone.h, 281);
+
+    // PiP on 4:3 tablet (logical 1440x1080 on physical 2048x1536, scale = 1536/1080 = 1.42222...).
+    const auto pip_tab = clamp_display_rect(1040, 700, 320, 180, 2048, 1536, VideoAspectMode::Fit, 1440, 1080);
+    CHECK(!pip_tab.fullscreen);
+    CHECK(std::abs(pip_tab.x - 1479) <= 2);
+    CHECK(std::abs(pip_tab.y - 996) <= 2);
+    CHECK(std::abs(pip_tab.w - 455) <= 2);
+    CHECK(std::abs(pip_tab.h - 256) <= 2);
+
+    // Fullscreen Fit on 4:3 tablet preserves 16:9 letterboxed inside 2048x1536.
+    const auto fs_tab = clamp_display_rect(0, 0, 1440, 1080, 2048, 1536, VideoAspectMode::Fit, 1440, 1080);
+    CHECK(fs_tab.fullscreen);
+    CHECK_EQ(fs_tab.x, 0);
+    CHECK_EQ(fs_tab.w, 2048);
+    CHECK_EQ(fs_tab.h, 1152);
+    CHECK_EQ(fs_tab.y, 192);
+
+    // map_touch_to_logical round-trip on 2400x1080 and 1440x1080.
+    int lx = 0, ly = 0;
+    CHECK(map_touch_to_logical(0.5f, 0.5f, 2400, 1080, 2400, 1080, lx, ly));
+    CHECK_EQ(lx, 1200);
+    CHECK_EQ(ly, 540);
+    CHECK(map_touch_to_logical(0.1f, 0.25f, 2400, 1080, 2400, 1080, lx, ly));
+    CHECK_EQ(lx, 240);
+    CHECK_EQ(ly, 270);
+    CHECK(map_touch_to_logical(0.75f, 0.5f, 2048, 1536, 1440, 1080, lx, ly));
+    CHECK_EQ(lx, 1080);
+    CHECK_EQ(ly, 540);
+    CHECK(map_touch_to_logical(0.0f, 1.0f, 2048, 1536, 1440, 1080, lx, ly));
+    CHECK_EQ(lx, 0);
+    CHECK_EQ(ly, 1079);
+}
+
 int main() {
     test_platform_info();
     test_egl_attempts_and_startup_hints();
@@ -1218,6 +1366,7 @@ int main() {
     test_debug_bridge();
     test_touch_gamepad();
     test_touch_event_queue();
+    test_viewport_policy_and_dynamic_canvas();
     printf("android-platform: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

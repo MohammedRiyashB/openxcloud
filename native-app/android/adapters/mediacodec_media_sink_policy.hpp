@@ -36,12 +36,13 @@ struct VideoDisplayRect {
     bool fullscreen = true;
 };
 
-// Maps a logical 1920x1080 display area into physical Android container coordinates. Fullscreen
-// honors Fit (centered 16:9 with pure black bars) vs Stretch (full container); PiP always maps
-// into the exact 16:9 UI logical viewport regardless of aspect_mode.
+// Maps a logical (canvas_w x canvas_h) display area into physical Android container coordinates.
+// Fullscreen honors Fit (centered 16:9 with pure black bars) vs Stretch (full container); PiP
+// always maps from the active logical canvas into the container regardless of aspect_mode.
 VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w, int logical_h,
                                     int surface_w, int surface_h,
-                                    VideoAspectMode aspect_mode = VideoAspectMode::Fit);
+                                    VideoAspectMode aspect_mode = VideoAspectMode::Fit,
+                                    int canvas_w = 1920, int canvas_h = 1080);
 
 struct MediaCodecConfigureAttempt {
     const char *label = "";

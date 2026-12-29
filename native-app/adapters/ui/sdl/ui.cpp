@@ -281,16 +281,23 @@ uint64_t Ui::render_state_key() const {
     mix(static_cast<uint64_t>(std::lround(scale_y_ * 10000.0f)));
     mix(high_contrast_ ? 1u : 0u);
     mix(static_cast<uint64_t>(text_scale_));
+    mix(static_cast<uint64_t>(safe_insets_.top));
+    mix(static_cast<uint64_t>(safe_insets_.right));
+    mix(static_cast<uint64_t>(safe_insets_.bottom));
+    mix(static_cast<uint64_t>(safe_insets_.left));
     return h;
 }
 
 bool Ui::cached_layer_supported() const {
     if (!ren_ || !SDL_RenderTargetSupported(ren_)) return false;
     if (out_w_ <= 0 || out_h_ <= 0 || logical_w_ <= 0 || logical_h_ <= 0) return false;
-    if (static_cast<int64_t>(out_w_) * logical_h_ != static_cast<int64_t>(out_h_) * logical_w_) return false;
+    if (std::abs(static_cast<double>(out_w_) -
+                 static_cast<double>(logical_w_) * static_cast<double>(out_h_) / static_cast<double>(logical_h_)) > 2.5) {
+        return false;
+    }
     if (std::abs(scale_ - scale_y_) > 1e-4f) return false;
-    if (std::abs(scale_ * static_cast<float>(logical_w_) - static_cast<float>(out_w_)) > 1.5f) return false;
-    if (std::abs(scale_ * static_cast<float>(logical_h_) - static_cast<float>(out_h_)) > 1.5f) return false;
+    if (std::abs(scale_ * static_cast<float>(logical_w_) - static_cast<float>(out_w_)) > 2.5f) return false;
+    if (std::abs(scale_ * static_cast<float>(logical_h_) - static_cast<float>(out_h_)) > 2.5f) return false;
     const size_t bytes = static_cast<size_t>(out_w_) * static_cast<size_t>(out_h_) * 4u;
     return bytes <= kLayerMaxBytes;
 }

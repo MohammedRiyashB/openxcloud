@@ -6,6 +6,7 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
 
+#include <atomic>
 #include <mutex>
 #include <utility>
 
@@ -24,6 +25,12 @@ std::mutex g_surface_mutex;
 ANativeWindow *g_video_window = nullptr;
 uint64_t g_surface_gen = 0;
 std::function<void(bool, uint64_t)> g_surface_cb;
+
+std::atomic<int> g_inset_top{0};
+std::atomic<int> g_inset_right{0};
+std::atomic<int> g_inset_bottom{0};
+std::atomic<int> g_inset_left{0};
+std::atomic<uint64_t> g_inset_gen{0};
 
 class ScopedJniEnv {
 public:
@@ -215,6 +222,21 @@ void set_video_rect(int x, int y, int w, int h) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+void set_video_canvas_size(int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = env->GetStaticMethodID(cls, "setVideoCanvasSize", "(II)V");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    env->CallStaticVoidMethod(cls, mid, static_cast<jint>(w), static_cast<jint>(h));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
 void set_video_aspect_mode(int mode) {
     ScopedJniEnv scoped;
     JNIEnv *env = scoped.get();
@@ -228,6 +250,31 @@ void set_video_aspect_mode(int mode) {
     env->CallStaticVoidMethod(cls, mid, static_cast<jint>(mode));
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
+
+void set_streaming_orientation(bool streaming) {
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = env->GetStaticMethodID(cls, "setStreamingOrientation", "(Z)V");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    env->CallStaticVoidMethod(cls, mid, streaming ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+SafeInsetsPx get_safe_insets_px() {
+    return {
+        g_inset_top.load(std::memory_order_acquire),
+        g_inset_right.load(std::memory_order_acquire),
+        g_inset_bottom.load(std::memory_order_acquire),
+        g_inset_left.load(std::memory_order_acquire),
+    };
+}
+
+uint64_t safe_insets_generation() { return g_inset_gen.load(std::memory_order_acquire); }
 
 void report_startup_failure(const std::string &reason) {
     ScopedJniEnv scoped;
@@ -350,6 +397,25 @@ Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface(J
         ANativeWindow_release(next);
     }
     if (cb) cb(next != nullptr, gen);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets(JNIEnv *, jclass, jint top,
+                                                                             jint right, jint bottom,
+                                                                             jint left) {
+    const int t = top > 0 ? static_cast<int>(top) : 0;
+    const int r = right > 0 ? static_cast<int>(right) : 0;
+    const int b = bottom > 0 ? static_cast<int>(bottom) : 0;
+    const int l = left > 0 ? static_cast<int>(left) : 0;
+    const bool changed = (t != xs::android::jni::g_inset_top.load(std::memory_order_relaxed) ||
+                          r != xs::android::jni::g_inset_right.load(std::memory_order_relaxed) ||
+                          b != xs::android::jni::g_inset_bottom.load(std::memory_order_relaxed) ||
+                          l != xs::android::jni::g_inset_left.load(std::memory_order_relaxed));
+    xs::android::jni::g_inset_top.store(t, std::memory_order_release);
+    xs::android::jni::g_inset_right.store(r, std::memory_order_release);
+    xs::android::jni::g_inset_bottom.store(b, std::memory_order_release);
+    xs::android::jni::g_inset_left.store(l, std::memory_order_release);
+    if (changed) xs::android::jni::g_inset_gen.fetch_add(1, std::memory_order_acq_rel);
 }
 
 #endif  // defined(__ANDROID__)

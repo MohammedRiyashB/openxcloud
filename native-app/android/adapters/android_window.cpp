@@ -77,7 +77,9 @@ Result<void> AndroidWindow::open(const ports::WindowConfig &config) {
         return Result<void>::failure({"window.open", last_err});
     }
     SDL_DisableScreenSaver();
-    SDL_RenderSetLogicalSize(renderer_, 1920, 1080);
+    logical_w_ = 1920;
+    logical_h_ = 1080;
+    SDL_RenderSetLogicalSize(renderer_, logical_w_, logical_h_);
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
 
     SDL_RendererInfo info{};
@@ -102,6 +104,17 @@ void AndroidWindow::close() {
     renderer_ = nullptr;
     if (window_) SDL_DestroyWindow(window_);
     window_ = nullptr;
+    logical_w_ = 1920;
+    logical_h_ = 1080;
+}
+
+bool AndroidWindow::sync_logical_size(int logical_w, int logical_h) {
+    if (!renderer_ || logical_w <= 0 || logical_h <= 0) return false;
+    if (logical_w == logical_w_ && logical_h == logical_h_) return false;
+    logical_w_ = logical_w;
+    logical_h_ = logical_h;
+    SDL_RenderSetLogicalSize(renderer_, logical_w_, logical_h_);
+    return true;
 }
 
 void AndroidWindow::set_gamepad_exclusive(bool enabled) {

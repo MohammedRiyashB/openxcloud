@@ -35,6 +35,7 @@
 #include "adapters/transport/webrtc/stream_session_adapter.hpp"
 #include "adapters/ui/sdl/screens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
+#include "adapters/ui/sdl/viewport_policy.hpp"
 #include "android/adapters/android_debug_bridge.hpp"
 #include "android/adapters/android_gamepad_port.hpp"
 #include "android/adapters/android_jni_bridge.hpp"
@@ -426,6 +427,12 @@ int main(int argc, char *argv[]) {
             double stream_enter_s = 0.0;
             uint64_t last_drawn_rev = 0;
 
+            const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
+            uint64_t last_insets_gen = UINT64_MAX;
+            ui::SafeInsets last_safe_insets{};
+            int last_canvas_w = 0;
+            int last_canvas_h = 0;
+
             auto sync_touch_aspect = [&window, &touch_gamepad]() {
                 int out_w = 0;
                 int out_h = 0;
@@ -434,7 +441,34 @@ int main(int argc, char *argv[]) {
                     touch_gamepad.set_aspect(static_cast<float>(out_w) / static_cast<float>(out_h));
                 }
             };
-            sync_touch_aspect();
+            auto sync_viewport = [&window, &ui, &sync_touch_aspect, form_factor,
+                                  &last_insets_gen, &last_safe_insets, &last_canvas_w, &last_canvas_h]() {
+                int out_w = 0;
+                int out_h = 0;
+                SDL_GetRendererOutputSize(window.renderer(), &out_w, &out_h);
+                const ui::LogicalViewport vp = ui::compute_logical_viewport(form_factor, out_w, out_h);
+                const bool size_changed = window.sync_logical_size(vp.width, vp.height);
+                ui->refresh_render_state();
+                // Read generation before values to match release-before-fetch_add in nativeSetSafeInsets.
+                last_insets_gen = jni::safe_insets_generation();
+                const jni::SafeInsetsPx px = jni::get_safe_insets_px();
+                const ui::SafeInsets logical_insets =
+                    (form_factor == ports::FormFactor::Tv)
+                        ? ui::SafeInsets{}
+                        : ui::physical_to_logical_insets({px.top, px.right, px.bottom, px.left},
+                                                         out_w, out_h, vp.width, vp.height);
+                const bool insets_changed = (logical_insets != last_safe_insets);
+                last_safe_insets = logical_insets;
+                ui->set_safe_insets_logical(logical_insets);
+                if (vp.width != last_canvas_w || vp.height != last_canvas_h) {
+                    last_canvas_w = vp.width;
+                    last_canvas_h = vp.height;
+                    jni::set_video_canvas_size(vp.width, vp.height);
+                }
+                sync_touch_aspect();
+                return size_changed || insets_changed;
+            };
+            sync_viewport();
 
             gamepads.set_touch_state_provider([&touch_gamepad, &in_streaming]() -> TouchSnapshot {
                 if (!in_streaming.load(std::memory_order_acquire)) return {};
@@ -454,6 +488,7 @@ int main(int argc, char *argv[]) {
                  &platform_port](bool active) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
+                    jni::set_streaming_orientation(active);
                     touch_gamepad.reset();
                     shell_gesture.reset();
                     menu_may_be_open = false;
@@ -534,12 +569,16 @@ int main(int argc, char *argv[]) {
                     shell_gesture.reset();
                 }
                 if (touch_bridge.foreground_resume_pending.exchange(false, std::memory_order_acq_rel)) {
-                    sync_touch_aspect();
+                    if (sync_viewport()) app.mark_ui_dirty();
                     force_overlay_redraw = true;
                     last_drawn_rev = UINT64_MAX;
                 }
                 if (touch_bridge.render_reset_pending.exchange(false, std::memory_order_acq_rel)) {
-                    sync_touch_aspect();
+                    if (sync_viewport()) app.mark_ui_dirty();
+                    force_overlay_redraw = true;
+                }
+                if (jni::safe_insets_generation() != last_insets_gen) {
+                    if (sync_viewport()) app.mark_ui_dirty();
                     force_overlay_redraw = true;
                 }
                 const bool menu_check =

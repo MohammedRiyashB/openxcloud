@@ -41,11 +41,14 @@ void draw_modal_cta(Ui &ui, int x, int y, int w, int h, int hit_id, const std::s
 // ---------------------------------------------------------------------------------------------
 void idle_warning(Ui &ui, int seconds) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
     ui.clear({0, 0, 0, 0});
     ds::sheet_scrim(ui, 1.0f, 160);
 
-    const int w = 780, h = 360;
-    const int x = (W - w) / 2, y = (H - h) / 2;
+    const int w = std::min(780, std::max(320, W - safe.left - safe.right - 64));
+    const int h = std::min(360, std::max(280, H - safe.top - safe.bottom - 64));
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
 
     ui.icon(Icon::Warning, x + 68, y + 66, 38, kWarning);
@@ -71,11 +74,13 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     // amber #FFB900 status bar [618, 608, 683, 68], and bottom-docked 683x63 CTAs.
     (void)hint_pad;
     const int W = ui.width(), H = ui.height();
-    const int w = 780, h = 740;
-    const int x = (W - w) / 2;  // 570
-    const int y = (H - h) / 2;  // 170
-    const int ix = x + 48;      // 618
-    const int inner_w = 683;
+    const SafeInsets safe = ui.safe_insets();
+    const int w = std::min(780, std::max(320, W - safe.left - safe.right - 64));
+    const int h = std::min(740, std::max(420, H - safe.top - safe.bottom - 64));
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;  // 570
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;   // 170
+    const int ix = x + 48;                                           // 618
+    const int inner_w = w - 97;                                      // 683 at w=780
 
     ds::sheet_scrim(ui, 1.0f, 204);
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
@@ -128,11 +133,14 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
 void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     (void)hint_pad;
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
     ui.clear({0, 0, 0, 0});
     ds::sheet_scrim(ui, 1.0f, 196);
 
-    const int w = 780, h = 420;
-    const int x = (W - w) / 2, y = (H - h) / 2;
+    const int w = std::min(780, std::max(320, W - safe.left - safe.right - 64));
+    const int h = std::min(420, std::max(300, H - safe.top - safe.bottom - 64));
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
     const int ix = x + 48, inner_w = w - 96;
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
 
@@ -152,6 +160,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                  int remaining_playtime_seconds, int active_tab, const SocialListView *social,
                  const AchievementSummary *game_achievement, int hud_mode) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
     ui.clear({0, 0, 0, 0});
     const bool modal = confirm_dialog != 0;
     ui.set_hover_enabled(!modal);
@@ -159,7 +168,10 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     // Subtle dim scrim behind floating 520x1048 r=32 Guide drawer.
     ui.fill(0, 0, W, H, Color{0, 0, 0, 175});
 
-    const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = H - 2 * kGuideY;
+    const int px = safe.left + kGuideX;
+    const int py = safe.top + kGuideY;
+    const int pw = std::min(kGuideW, std::max(320, W - safe.left - safe.right - 2 * kGuideX));
+    const int ph = H - safe.top - safe.bottom - 2 * kGuideY;
     const int pad = kGuidePad;
     const int card_x = px + pad;
     const int card_w = pw - 2 * pad;
@@ -340,11 +352,12 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
 
 void stream_hint(Ui &ui, const std::string &text) {
     // Minimal top-left floating OpenXCloud Stream Guide pill (zero numeric telemetry, i18n-routed).
+    const SafeInsets safe = ui.safe_insets();
     const char *label = T(text.c_str());
     const int fs = kTypeBody;
     const int tw = ui.measure(label, fs, Weight::Bold);
-    const int x = 32, y = 28, h = 52;
-    const int max_w = std::max(280, ui.width() - 64);
+    const int x = 32 + safe.left, y = 28 + safe.top, h = 52;
+    const int max_w = std::max(280, ui.width() - safe.left - safe.right - 64);
     const int w = std::clamp(56 + tw + 24, 210, std::min(640, max_w));
     ui.rounded(x, y, w, h, kRadiusPill, Color{27, 29, 32, 205});
     ui.rounded_outline(x, y, w, h, kRadiusPill, 1, kGlassBorderBright);
@@ -389,15 +402,16 @@ void stream_hud(Ui &ui, const application::StreamHudView &hud) {
     const int row2_val_fs = 15;
     const bool detailed = hud.mode >= 2 && !hud.secondary.empty();
 
+    const SafeInsets safe = ui.safe_insets();
     const int w1 = measure_row(hud.primary, row1_label_fs, row1_val_fs);
     const int w2 = detailed ? measure_row(hud.secondary, row2_label_fs, row2_val_fs) : 0;
-    const int max_pill_w = std::max(320, ui.width() - 64);
+    const int max_pill_w = std::max(320, ui.width() - safe.left - safe.right - 64);
     const int pill_w = std::min(max_pill_w, std::max(w1, w2) + 2 * pad_x);
     const int row1_h = 40;
     const int row2_h = 34;
     const int pill_h = detailed ? (row1_h + row2_h + 1) : row1_h;
-    const int px = ui.width() - 32 - pill_w;
-    const int py = 28;
+    const int px = ui.width() - 32 - safe.right - pill_w;
+    const int py = 28 + safe.top;
 
     ui.rounded(px, py, pill_w, pill_h, kRadiusMd, Color{10, 12, 16, 200});
     ui.rounded_outline(px, py, pill_w, pill_h, kRadiusMd, 1, Color{255, 255, 255, 36});
@@ -446,6 +460,7 @@ struct DockGeom {
 
 DockGeom dock_geom(const Ui &ui) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
     DockGeom d;
     d.pw = pip_width(W);
     const int pad = std::max(scaled(10), d.pw * 12 / 440);
@@ -453,8 +468,8 @@ DockGeom dock_geom(const Ui &ui) {
     const int vh = vw * 9 / 16;
     const int strip = scaled(42);
     d.ph = strip + vh + strip;
-    d.px = pip_left(W);
-    d.py = H - scaled(78) - d.ph;
+    d.px = pip_left(W) - safe.right;
+    d.py = H - safe.bottom - scaled(78) - d.ph;
     d.video = {d.px + pad, d.py + strip, vw, vh};
     return d;
 }
@@ -501,17 +516,19 @@ struct ToastBox {
 };
 
 int toast_available_right(const Ui &ui, bool pip) {
-    int right = ui.width() - kMargin;
+    const SafeInsets safe = ui.safe_insets();
+    int right = ui.width() - kMargin - safe.right;
     if (pip) {
-        const int left_of_pip = pip_left(ui.width()) - kToastPipGap;
-        if (left_of_pip > kMargin + kToastMinW) right = std::min(right, left_of_pip);
+        const int left_of_pip = pip_left(ui.width()) - safe.right - kToastPipGap;
+        if (left_of_pip > kMargin + safe.left + kToastMinW) right = std::min(right, left_of_pip);
     }
     return right;
 }
 
 ToastBox measure_toast_box(Ui &ui, const std::string &text, bool pip) {
     ToastBox box;
-    const int left = kMargin, right = toast_available_right(ui, pip);
+    const SafeInsets safe = ui.safe_insets();
+    const int left = kMargin + safe.left, right = toast_available_right(ui, pip);
     const int max_w = std::max(kToastMinW, std::min(kToastMaxW, right - left));
     const int max_text_w = std::max(1, max_w - 2 * kToastPadX - kToastIcon - kToastGap);
     box.lines = wrap_lines(ui, text, kTypeBody, max_text_w, Weight::Regular);
@@ -539,7 +556,7 @@ std::vector<ToastBox> layout_toasts(Ui &ui, const std::vector<std::string> &mess
     if (messages.empty()) return boxes;
     const int n = std::min<int>(static_cast<int>(messages.size()), application::kMaxToasts);
     const int start = static_cast<int>(messages.size()) - n;
-    int cursor_bottom = ui.height() - kHintBottom - kHintKeyH - kToastBottomGap;
+    int cursor_bottom = ui.height() - ui.safe_insets().bottom - kHintBottom - kHintKeyH - kToastBottomGap;
     for (int i = static_cast<int>(messages.size()) - 1; i >= start; i--) {
         ToastBox box = measure_toast_box(ui, messages[static_cast<size_t>(i)], pip);
         box.y = cursor_bottom - box.h;

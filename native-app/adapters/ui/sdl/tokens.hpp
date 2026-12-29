@@ -357,7 +357,9 @@ constexpr int kPipMinW = 320;
 constexpr int kPipBaseW = 420;
 constexpr int pip_width(int screen_w) {
     const int w = screen_w * kPipBaseW / 1920;
-    return w < kPipMinW ? kPipMinW : w;
+    const int max_w = screen_w > 160 ? screen_w - 160 : screen_w;
+    const int min_w = kPipMinW < max_w ? kPipMinW : max_w;
+    return w < min_w ? min_w : (w > max_w ? max_w : w);
 }
 constexpr int pip_left(int screen_w) { return screen_w - kMargin - pip_width(screen_w); }
 

@@ -75,9 +75,10 @@ void boot_intro(Ui &ui, double elapsed_s, bool preview) {
 
     ui.clear(kBootBlack);
 
-    // Exact logical 1920x1080 Frame-0 geometry (never 1.15x UI-scaled) so splash.png hands off seamlessly.
+    // Exact logical 1920x1080 Frame-0 geometry on TV/1080p so splash.png hands off seamlessly.
     const int mark_x = (W - kFrame0MarkSize) / 2;
-    const int mark_y = kFrame0MarkY + static_cast<int>(std::lround(f.mark_offset_y));
+    const int base_mark_y = (H == 1080) ? kFrame0MarkY : (H / 2 - 184);
+    const int mark_y = base_mark_y + static_cast<int>(std::lround(f.mark_offset_y));
     SDL_Texture *mask = g_logo_mask ? g_logo_mask : g_logo;
     if (mask) {
         if (preview && f.crest_fill_frac > f.lime_fill_frac + 0.001f) {
@@ -105,7 +106,8 @@ void boot_intro(Ui &ui, double elapsed_s, bool preview) {
         constexpr int kWordTracking = 9;
         const int word_w = ui.measure_raw(word, kWordSize, Weight::Bold, kWordTracking);
         const int word_h = ui.line_height(kWordSize, Weight::Bold);
-        const int wy = kWordmarkY + static_cast<int>(std::lround(f.wordmark_offset_y));
+        const int base_word_y = (H == 1080) ? kWordmarkY : (H / 2 + 174);
+        const int wy = base_word_y + static_cast<int>(std::lround(f.wordmark_offset_y));
 
         const std::string pill_text = "PREVIEW";
         constexpr int kPillSize = 24;

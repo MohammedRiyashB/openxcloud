@@ -22,12 +22,15 @@ using namespace ui::tok;
 
 void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const int avail_w = std::max(320, W - safe.left - safe.right - 48);
+    const int avail_h = std::max(320, H - safe.top - safe.bottom - 48);
     const bool has_qr = !spec.qr_url.empty();
     const bool has_lines = !spec.body_lines.empty();
-    const int w = has_lines ? 920 : kDialogW;  // wider card keeps diagnostics lines photo-readable
-    const int h = has_lines ? 660 : (has_qr ? 640 : 480);
-    const int x = (W - w) / 2;
-    const int y = (H - h) / 2;
+    const int w = std::min(has_lines ? 920 : kDialogW, avail_w);
+    const int h = std::min(has_lines ? 660 : (has_qr ? 640 : 480), avail_h);
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
 
     ui.fill(0, 0, W, H, kScrim);
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 180, kGlassBorderBright);
@@ -143,7 +146,7 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     }
 
     // Stacked bottom-docked 683x63 r=12 XDS CTAs
-    const int bw = has_lines ? (w - 96) : kDialogButtonW;
+    const int bw = has_lines ? (w - 96) : std::min(kDialogButtonW, w - 96);
     const int bh = kDialogButtonH;  // 63
     const int bx = x + 48;
     const bool two = !spec.secondary.empty();
@@ -443,12 +446,13 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
 
 void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     const float p = motion::clamp01(progress);
+    const SafeInsets safe = ui.safe_insets();
     ds::sheet_scrim(ui, p, 158);
     const int slide_x = -static_cast<int>(std::lround((1.0f - p) * 540.0f));
-    const int px = kGuideX + slide_x;
-    const int py = kGuideY;
-    const int pw = kGuideW;
-    const int ph = ui.height() - 2 * kGuideY;
+    const int px = safe.left + kGuideX + slide_x;
+    const int py = safe.top + kGuideY;
+    const int pw = std::min(kGuideW, ui.width() - safe.left - safe.right - 2 * kGuideX);
+    const int ph = ui.height() - safe.top - safe.bottom - 2 * kGuideY;
     const int rx = px + kGuidePad;
     const int inner_w = pw - 2 * kGuidePad;  // 472
 
@@ -583,15 +587,16 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
 
 void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progress = 1.0f) {
     const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
     const float p = motion::clamp01(progress);
     if (interactive) ds::sheet_scrim(ui, p, 158);
 
     // Exact floating 480x1048 right-anchored sheet [1424, 16, 480, 1048] r=32 #1B1D20FA
-    const int pw = kProfileW;  // 480
-    const int ph = H - 2 * kProfileTop;  // 1048
+    const int pw = std::min(kProfileW, W - safe.left - safe.right - 2 * kProfileRight);  // 480
+    const int ph = H - safe.top - safe.bottom - 2 * kProfileTop;  // 1048
     const int slide_x = static_cast<int>(std::lround((1.0f - p) * 500.0f));
-    const int px = W - kProfileRight - pw + slide_x;  // 1424
-    const int py = kProfileTop;                       // 16
+    const int px = W - safe.right - kProfileRight - pw + slide_x;  // 1424
+    const int py = safe.top + kProfileTop;                         // 16
     const int cx = px + pw / 2;
 
     if (interactive) ui.hover(hit::kProfileDismiss, 0, 0, W, H);
@@ -789,13 +794,16 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
     }
 }
 
-// Persistent Top Shell Header [0, 0, 1920, 129] matching xbox-tv-ui-port 1:1.
+// Persistent Top Shell Header [0, 0, W, 129] with dynamic W/safe-inset anchors.
+// At W=1920 and safe={0,0,0,0}, positions match the TV reference 1:1.
 void draw_header(Ui &ui, const Shell &sh, int active_nav) {
-    const int hy = kHeaderY;      // 32
-    const int hbtn = kHeaderBtnSize;  // 65
+    const int W = ui.width();
+    const SafeInsets safe = ui.safe_insets();
+    const int hy = kHeaderY + safe.top;  // 32
+    const int hbtn = kHeaderBtnSize;     // 65
 
-    // 1. Left Guide pill [80, 32, 65 or 123, 65]: monochrome white Arched Cloud X mark + optional Bell & count
-    const int gx = kHeaderGuideX;
+    // 1. Left Guide pill [safe.left+80, 32, 65 or 123, 65] + optional portable Back pill.
+    const int gx = safe.left + kHeaderGuideX;
     int online_friends = 0;
     for (const auto &fr : sh.social.friends)
         if (fr.online) online_friends++;
@@ -821,7 +829,21 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     }
     if (f_guide) ds::focus_ring(ui, gx, hy, gw, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
-    // 2. Center navigation pills: Home [830,32], Library [927,32], Search [1025,32]
+    if (sh.show_back_button) {
+        const std::string back_lbl = T("Back");
+        const int bx = gx + gw + 16;
+        const int tw = ui.measure_raw(back_lbl, kTypeMeta, Weight::Bold);
+        const int bw = std::clamp(tw + 68, 128, 220);
+        const bool hov_back = ui.hover(hit::kHeaderBack, bx, hy, bw, hbtn);
+        ui.rounded(bx, hy, bw, hbtn, kRadiusPill, hov_back ? kGlassButtonHover : kGlassButton);
+        ui.rounded_outline(bx, hy, bw, hbtn, kRadiusPill, 1, kGlassBorderBright);
+        ui.icon(Icon::ChevronLeft, bx + 28, hy + hbtn / 2, 24, kText);
+        fit_text_raw(ui, back_lbl, bx + 48, vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta,
+                     14, bw - 64, kText, Weight::Bold);
+    }
+
+    // 2. Center navigation pills: exact 830, 927, 1025 at W=1920.
+    const int center_x0 = W / 2 - 130;
     struct NavItem {
         Icon icon;
         int x;
@@ -830,9 +852,9 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         bool active;
     };
     const NavItem nav[3] = {
-        {Icon::Home, kHeaderHomeX, hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
-        {Icon::Library, kHeaderLibraryX, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
-        {Icon::Search, kHeaderSearchX, hit::kHeaderSearch, shell_focus::kSearch, active_nav == 4},
+        {Icon::Home, center_x0, hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
+        {Icon::Library, center_x0 + 97, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
+        {Icon::Search, center_x0 + 195, hit::kHeaderSearch, shell_focus::kSearch, active_nav == 4},
     };
     for (int i = 0; i < 3; i++) {
         const int x = nav[i].x;
@@ -849,8 +871,11 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         if (f) ds::focus_ring(ui, x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
     }
 
-    // 3. Right utility pills: Remote Play [1620,32], Controller [1693,32], Profile [1767,32]
-    const int rx_console = kHeaderConsolesX;
+    // 3. Right utility pills: exact 1620, 1693, 1767 at W=1920 with safe.right=0.
+    const int right_edge = W - safe.right - kMargin;
+    const int ax = right_edge - 73;
+    const int cbx = ax - 74;
+    const int rx_console = cbx - 73;
     const bool f_console = sh.header_focused && sh.header_cursor == shell_focus::kConsoles;
     const bool hov_console = ui.hover(hit::kHeaderConsoles, rx_console, hy, hbtn, hbtn);
     if (f_console) {
@@ -863,7 +888,6 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     ui.icon(Icon::Console, rx_console + hbtn / 2, hy + hbtn / 2, kNavIcon, kText);
     if (f_console) ds::focus_ring(ui, rx_console, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
-    const int cbx = kHeaderControllersX;
     const bool f_ctrl = sh.header_focused && sh.header_cursor == shell_focus::kControllers;
     const bool hov_ctrl = ui.hover(hit::kHeaderControllers, cbx, hy, hbtn, hbtn);
     if (f_ctrl) {
@@ -875,7 +899,6 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
             cbx + hbtn / 2, hy + hbtn / 2, kHeaderControllerIcon, kText);
     if (f_ctrl) ds::focus_ring(ui, cbx, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
-    const int ax = kHeaderProfileX;
     const bool f_profile = sh.header_focused && sh.header_cursor == shell_focus::kProfile;
     const bool hov_profile = ui.hover(hit::kHeaderProfile, ax, hy, hbtn, hbtn);
     if (f_profile) {

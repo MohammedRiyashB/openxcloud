@@ -138,6 +138,7 @@ public:
     void click_hit_target(int hit_id);
     void virtual_stream_action(UiAction action);
     void dispatch_virtual_input(const ports::InputEvent &ev);
+    void mark_ui_dirty() { ui_dirty_.store(true, std::memory_order_release); }
     void clear_pointer_hover();
     void refresh_settings_rows();
     void refresh_input_live_locked();
@@ -258,7 +259,6 @@ private:
     bool shell_animating_locked(Screen s, double t) const;
     void sync_motion_tier_locked();
     int64_t toast_remaining_ms_locked() const;
-    void mark_ui_dirty() { ui_dirty_.store(true, std::memory_order_release); }
     void wake_ui();
     void wake_ui_controller();
     bool shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);

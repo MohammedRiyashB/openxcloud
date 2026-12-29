@@ -14,6 +14,7 @@
 
 #include "adapters/ui/sdl/bounded_lru.hpp"
 #include "adapters/ui/sdl/layer_cache_state.hpp"
+#include "adapters/ui/sdl/viewport_policy.hpp"
 
 namespace xs::ui {
 
@@ -60,6 +61,10 @@ public:
     // Re-reads renderer scale/logical and output size (called once per frame by begin_frame()).
     void refresh_render_state();
     uint64_t render_state_key() const;
+
+    // Logical safe-area insets (always {0,0,0,0} on TV).
+    void set_safe_insets_logical(SafeInsets insets) { safe_insets_ = insets; }
+    SafeInsets safe_insets() const { return safe_insets_; }
 
     // Accessibility controls: high-contrast borders/muted text/focus rings and UI text scale.
     void set_accessibility(bool high_contrast, int text_scale);
@@ -262,6 +267,7 @@ private:
 
     SDL_Renderer *ren_;
     int logical_w_ = 1920, logical_h_ = 1080, out_w_ = 1920, out_h_ = 1080;
+    SafeInsets safe_insets_{};
     float scale_ = 1.0f, scale_y_ = 1.0f;
     uint64_t draw_calls_ = 0;
     std::unique_ptr<Font> light_, regular_, bold_;

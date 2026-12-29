@@ -140,6 +140,10 @@ void App::dispatch_pointer(int hit_id) {
         resume_session();
         return;
     }
+    if (hit_id == kHeaderBack) {
+        on_key(UiAction::Back);
+        return;
+    }
     // Legacy semantic tab targets stay wired to the matching destinations.
     if (hit_id >= kTabBase && hit_id <= kTabBase + 3) {
         std::unique_lock<std::mutex> lock(m_);

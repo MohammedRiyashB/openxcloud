@@ -8,19 +8,20 @@
       "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png",
       "manifest": {
         "id": "io.github.batjeciftci.openxcloud",
-        "version": "1.6.0",
+        "version": "1.7.0",
         "type": "native",
         "title": "OpenXCloud",
         "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
         "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png",
         "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.6.0/io.github.batjeciftci.openxcloud_1.6.0_arm.ipk",
+        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.7.0/io.github.batjeciftci.openxcloud_1.7.0_arm.ipk",
         "ipkHash": {
-          "sha256": "34e77540c873fabd05e112db4c47e36aa68f574cdeb30780d8fa87b56063cc54"
+          "sha256": "2b6859b71389868d7bc1ecf1d4e9e3268962c915807c1a848066d3ddb16e84ef"
         },
-        "ipkSize": 4897674,
-        "installedSize": 11157583,
-        "rootRequired": false
+        "ipkSize": 4940952,
+        "installedSize": 11223461,
+        "rootRequired": false,
+        "releaseNotes": "- Cross-platform WebRTC transport hardening (libdatachannel + libjuice shared vendor patches): defaulted outgoing DTLS/SCTP/SRTP/SRTCP DSCP markings to CS0 (0) to prevent Wi-Fi WMM AC_BK background-queue starvation of..."
       }
     }
   ]

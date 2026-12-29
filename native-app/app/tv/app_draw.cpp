@@ -227,7 +227,7 @@ void App::draw(App::Screen screen, double t) {
     bool pip_modal = pip_active &&
                      ((screen == Screen::Settings &&
                        (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
-                        diagnostics_dialog_)) ||
+                        rollback_dialog_ || diagnostics_dialog_)) ||
                       (screen == Screen::Pair && pair_state_.confirm_unpair) ||
                       ((screen == Screen::Home || screen == Screen::Library ||
                         screen == Screen::Consoles) && shell_modal));
@@ -418,6 +418,12 @@ void App::draw(App::Screen screen, double t) {
             sv.update_latest_version = update_latest_version_;
             sv.update_dialog_url = update_dialog_url_;
             sv.supports_store_update = platform_.capabilities().supports_store_update;
+            sv.supports_browser_open = platform_.capabilities().supports_browser_open;
+            sv.rollback_dialog = rollback_dialog_;
+            sv.rollback_dialog_focus = rollback_dialog_focus_;
+            sv.rollback_version = rollback_version_;
+            sv.rollback_platform = platform_.platform_id();
+            sv.rollback_browser_error = rollback_browser_error_;
             sv.diagnostics_dialog = diagnostics_dialog_;
             sv.diagnostics_text = diagnostics_card_text_;
             sv.toast_height = toast_height;

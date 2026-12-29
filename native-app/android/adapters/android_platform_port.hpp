@@ -12,6 +12,7 @@ class AndroidPlatformPort : public ports::PlatformPort {
 public:
     AndroidPlatformPort();
 
+    const char *platform_id() const override { return "android"; }
     ports::PlatformCapabilities capabilities() const override;
     bool is_wifi() const override;
     bool open_url(const std::string &url) override;

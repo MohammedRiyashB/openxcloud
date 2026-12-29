@@ -39,7 +39,8 @@ bool App::toast_visible_locked() const {
         case Screen::Library:
             return !library_.keyboard_open;
         case Screen::Settings:
-            return settings_confirm_action_ == 0 && update_dialog_ == screens::update_dialog::kNone;
+            return settings_confirm_action_ == 0 && update_dialog_ == screens::update_dialog::kNone &&
+                   !diagnostics_dialog_ && !rollback_dialog_;
         case Screen::Streaming:
             return !menu_open_ && stream_confirm_ == 0;
         default:
@@ -154,7 +155,21 @@ void App::poll_browser_launch() {
     if (!browser_result_pending_.exchange(false, std::memory_order_acq_rel)) return;
     if (browser_thread_.joinable()) browser_thread_.join();
     browser_running_.store(false, std::memory_order_release);
+    const int kind = browser_launch_kind_.load(std::memory_order_acquire);
     std::lock_guard<std::mutex> lock(m_);
+    if (kind == 1) {
+        if (!rollback_dialog_) return;
+        if (browser_result_) {
+            rollback_browser_error_ = false;
+            close_rollback_dialog_locked();
+            toasts_.push("releases_opened", i18n::tr("Opened Releases in browser"),
+                         clock_.monotonic_ms(), 4000);
+        } else {
+            rollback_browser_error_ = true;
+        }
+        mark_ui_dirty();
+        return;
+    }
     if (update_dialog_ != screens::update_dialog::kAvailable) return;
     if (browser_result_) {
         close_update_dialog_locked();
@@ -242,6 +257,7 @@ void App::activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
         }
         const bool try_store = platform_.capabilities().supports_store_update;
         if (browser_thread_.joinable()) browser_thread_.join();
+        browser_launch_kind_.store(0, std::memory_order_release);
         browser_running_.store(true, std::memory_order_release);
         browser_result_pending_.store(false, std::memory_order_release);
         browser_thread_done_.store(false, std::memory_order_release);

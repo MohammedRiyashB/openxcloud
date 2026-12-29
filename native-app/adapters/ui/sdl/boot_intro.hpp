@@ -57,18 +57,29 @@ struct BootIntroGate {
         return active && can_skip(now_s);
     }
 
+    // Only silence the chime on background when BootIntro actually ended (or was already inactive);
+    // transient bounces inside the grace window keep both intro video and audio alive.
+    bool should_stop_chime_on_background(bool finished_boot, bool chime_started) const {
+        return finished_boot || (!active && chime_started);
+    }
+
     void note_background(double now_s) {
         if (!active || background_pending) return;
         background_pending = true;
         background_since_s = now_s;
     }
 
+    bool long_background_expired(double now_s) const {
+        return active && background_pending &&
+               (now_s - background_since_s) >= kBootIntroSkipGraceSec;
+    }
+
     bool consume_long_background(double now_s) {
         if (!background_pending) return false;
-        const bool long_bg = (now_s - background_since_s) >= kBootIntroSkipGraceSec;
+        const bool long_bg = long_background_expired(now_s);
         background_pending = false;
         background_since_s = 0.0;
-        return active && long_bg;
+        return long_bg;
     }
 
     void note_wait_start(double now_s) {

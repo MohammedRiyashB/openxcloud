@@ -106,6 +106,7 @@ void App::return_to_settings() {
         settings_dialog_focus_ = 1;
         settings_editing_ = false;
         close_update_dialog_locked();
+        close_rollback_dialog_locked();
         close_diagnostics_dialog_locked();
         shell_.header_focused = false;
         return;
@@ -188,12 +189,14 @@ void App::restore_defaults() {
     apply_language();
     ui_.clear_text_caches();
     mark_ui_dirty();
+    mark_stream_dirty();
     settings_category_ = screens::kGroupAudioVideo;
     settings_focus_ = 0;
     settings_category_focus_ = false;
     settings_editing_ = false;
     refresh_settings_rows();
     sync_settings_selection_locked();
+    toasts_.push("settings_reset", i18n::tr("Settings reset to defaults"), clock_.monotonic_ms(), 5000);
     if (coop_before != (settings_.local_coop != 0) && stream_) {
         LOGI("input", "Local co-op preference reset to off during active session; restart required to apply input mode");
         toasts_.push("coop_restart", i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
@@ -280,6 +283,48 @@ void App::close_diagnostics_dialog_locked() {
     mark_ui_dirty();
 }
 
+void App::open_rollback_dialog_locked() {
+    rollback_dialog_ = true;
+    rollback_version_ = current_version_.empty() ? std::string("dev") : current_version_;
+    rollback_browser_error_ = false;
+    // Default to Close on two-button modal so accidental presses never open the browser.
+    rollback_dialog_focus_ = platform_.capabilities().supports_browser_open ? 1 : 0;
+    mark_ui_dirty();
+}
+
+void App::close_rollback_dialog_locked() {
+    if (!rollback_dialog_) return;
+    rollback_dialog_ = false;
+    rollback_dialog_focus_ = 1;
+    rollback_browser_error_ = false;
+    mark_ui_dirty();
+}
+
+void App::activate_rollback_dialog_locked(std::unique_lock<std::mutex> &lock) {
+    (void)lock;
+    if (!platform_.capabilities().supports_browser_open || rollback_dialog_focus_ == 1) {
+        close_rollback_dialog_locked();
+        return;
+    }
+    if (browser_running_.load(std::memory_order_acquire)) return;
+    const std::string url = application::kReleasesListUrl;
+    if (!application::is_releases_list_url(url)) {
+        rollback_browser_error_ = true;
+        return;
+    }
+    if (browser_thread_.joinable()) browser_thread_.join();
+    browser_launch_kind_.store(1, std::memory_order_release);
+    browser_running_.store(true, std::memory_order_release);
+    browser_result_pending_.store(false, std::memory_order_release);
+    browser_thread_done_.store(false, std::memory_order_release);
+    browser_thread_ = std::thread([this, url] {
+        ThreadDoneGuard done{browser_thread_done_};
+        browser_result_ = platform_.open_url(url);
+        browser_result_pending_.store(true, std::memory_order_release);
+        wake_ui();
+    });
+}
+
 void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const std::string label = settings_rows_[static_cast<size_t>(settings_focus_)].label;
@@ -291,6 +336,10 @@ void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
     if (label == "Check for updates") {
         lock.unlock();
         start_manual_update_check();
+        return;
+    }
+    if (label == "Previous versions") {
+        open_rollback_dialog_locked();
         return;
     }
     if (label == "Diagnostics") {
@@ -321,6 +370,17 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     if (diagnostics_dialog_) {
         if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
             close_diagnostics_dialog_locked();
+        }
+        return;
+    }
+    if (rollback_dialog_) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            close_rollback_dialog_locked();
+        } else if (k == UiAction::Confirm) {
+            activate_rollback_dialog_locked(lock);
+        } else if (platform_.capabilities().supports_browser_open) {
+            rollback_dialog_focus_ =
+                application::step_two_button_dialog_focus(rollback_dialog_focus_, k, true);
         }
         return;
     }

@@ -501,7 +501,16 @@ bool App::tick(double t) {
     if (quit_) return !drain_before_exit();
     poll_signin_browser_launch();
     poll_browser_launch();
-    if (app_backgrounded_) return true;
+    if (app_backgrounded_) {
+        bool finished_boot = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+            if (boot_intro_.long_background_expired(cur_s)) finished_boot = finish_boot_intro_locked();
+        }
+        if (finished_boot) stop_boot_chime();
+        return true;
+    }
     if (virtual_input_ && virtual_input_->pending() != 0) {
         std::vector<ports::InputEvent> events = virtual_input_->poll();
         for (const auto &ev : events) dispatch_virtual_input(ev);
@@ -743,6 +752,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
                 boot_intro_.release_frame0(static_cast<double>(steady_now_us()) / 1000000.0);
             }
         }
+        if (wait_timed_out) LOGW("audio", "Boot chime timed out waiting for synthesis");
         if (cancel_late_synth || wait_timed_out) stop_boot_chime();
     }
     if (stop_chime_now) stop_boot_chime();
@@ -867,6 +877,7 @@ void App::set_app_background(bool background) {
     bool have_stream = false;
     if (background) {
         bool finished_boot = false;
+        bool stop_chime = false;
         const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -875,6 +886,7 @@ void App::set_app_background(bool background) {
             } else {
                 boot_intro_.note_background(cur_s);
             }
+            stop_chime = boot_intro_.should_stop_chime_on_background(finished_boot, boot_chime_started_);
             release_pad_locked();
             have_stream = stream_ != nullptr;
             if (stream_ && stream_->running() && !pip_paused_) {
@@ -884,7 +896,7 @@ void App::set_app_background(bool background) {
             refresh_input_live_locked();
         }
         reset_guide_detectors();
-        if (finished_boot || boot_chime_started_) stop_boot_chime();
+        if (stop_chime) stop_boot_chime();
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
         ui_.release_cached_layer();
@@ -1568,6 +1580,7 @@ void App::launch_signin_browser() {
     if (browser_thread_.joinable()) browser_thread_.join();
     browser_running_.store(true, std::memory_order_release);
     signin_browser_result_pending_.store(false, std::memory_order_release);
+    signin_browser_code_ = code;
     browser_thread_done_.store(false, std::memory_order_release);
     browser_thread_ = std::thread([this, url, code] {
         ThreadDoneGuard done{browser_thread_done_};
@@ -1584,8 +1597,10 @@ void App::poll_signin_browser_launch() {
     if (!signin_browser_result_pending_.exchange(false, std::memory_order_acq_rel)) return;
     if (browser_thread_.joinable()) browser_thread_.join();
     browser_running_.store(false, std::memory_order_release);
+    const std::string launched_code = std::move(signin_browser_code_);
+    signin_browser_code_.clear();
     std::lock_guard<std::mutex> lock(m_);
-    if (screen_ != Screen::SignIn) return;
+    if (screen_ != Screen::SignIn || signin_.code != launched_code) return;
     signin_.browser_opened = signin_browser_ok_;
     signin_.code_copied = signin_browser_copied_;
     if (signin_browser_ok_) {

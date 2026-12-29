@@ -11,7 +11,9 @@
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/storage/file/settings_store.hpp"
+#include "adapters/ui/sdl/boot_intro.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "core/application/update_check.hpp"
 #include "app/tv/app_worker.hpp"
 #include "app/tv/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
@@ -3254,7 +3256,129 @@ static void test_form_factor_signin_and_preflight_policy() {
     i18n::set_language(prev_lang);
 }
 
+static void test_boot_chime_bounce_rollback_and_defaults() {
+    // 1. Boot chime transient-bounce policy: never silence chime inside grace window.
+    {
+        ui::BootIntroGate gate;
+        CHECK(gate.arm(true));
+        // Before Frame 0 release: transient background keeps intro and chime alive.
+        CHECK(!gate.should_finish_on_background(1.00));
+        CHECK(!gate.should_stop_chime_on_background(false, false));
+        CHECK(!gate.should_stop_chime_on_background(false, true));
+
+        // Started and inside the 0.40 s grace window: bounce keeps both video and chime alive.
+        CHECK(gate.release_frame0(5.00));
+        CHECK(!gate.should_finish_on_background(5.20));
+        CHECK(!gate.should_stop_chime_on_background(false, true));
+        gate.note_background(5.20);
+        CHECK(!gate.long_background_expired(5.55));
+        // Background persisting >= 0.40 s expires and finishes cleanly on tick or foreground return.
+        CHECK(gate.long_background_expired(5.65));
+        CHECK(gate.consume_long_background(5.65));
+        CHECK(!gate.long_background_expired(5.80));
+
+        // Past grace window while active: background finishes intro and stops chime.
+        CHECK(gate.should_finish_on_background(5.45));
+        CHECK(gate.finish());
+        CHECK(gate.should_stop_chime_on_background(true, true));
+        // Already inactive with a late chime started: background still stops chime.
+        CHECK(gate.should_stop_chime_on_background(false, true));
+        CHECK(!gate.should_stop_chime_on_background(false, false));
+    }
+
+    // 2. SettingsState::defaults() resets every modified video/audio/controller/UI field safely.
+    {
+        SettingsState s;
+        s.bitrate = 5;
+        s.audio = 4;
+        s.resolution = 4;
+        s.fps_mode = 2;
+        s.locale = 3;
+        s.ui_locale = 4;
+        s.hud = 2;
+        s.layout = 3;
+        s.deadzone = 3;
+        s.rumble = 0;
+        s.logs = 1;
+        s.codec_profile = 2;
+        s.aspect_ratio = 1;
+        s.ui_animations = 3;
+        s.startup_sound = 0;
+        s.high_contrast = 1;
+        s.text_scale = 2;
+        s.prefer_ipv6 = 1;
+        s.local_coop = 1;
+        s.library_sort = 2;
+        s.region = "westeurope";
+        s.region_bypass = "jp";
+
+        s.defaults();
+        const SettingsState def;
+        CHECK_EQ(s.bitrate, def.bitrate);
+        CHECK_EQ(s.audio, def.audio);
+        CHECK_EQ(s.resolution, def.resolution);
+        CHECK_EQ(s.fps_mode, def.fps_mode);
+        CHECK_EQ(s.locale, def.locale);
+        CHECK_EQ(s.ui_locale, def.ui_locale);
+        CHECK_EQ(s.hud, def.hud);
+        CHECK_EQ(s.layout, def.layout);
+        CHECK_EQ(s.deadzone, def.deadzone);
+        CHECK_EQ(s.rumble, def.rumble);
+        CHECK_EQ(s.logs, def.logs);
+        CHECK_EQ(s.codec_profile, def.codec_profile);
+        CHECK_EQ(s.aspect_ratio, def.aspect_ratio);
+        CHECK_EQ(s.ui_animations, def.ui_animations);
+        CHECK_EQ(s.startup_sound, def.startup_sound);
+        CHECK_EQ(s.high_contrast, def.high_contrast);
+        CHECK_EQ(s.text_scale, def.text_scale);
+        CHECK_EQ(s.prefer_ipv6, def.prefer_ipv6);
+        CHECK_EQ(s.local_coop, def.local_coop);
+        CHECK_EQ(s.library_sort, def.library_sort);
+        CHECK_EQ(s.region, def.region);
+        CHECK_EQ(s.region_bypass, def.region_bypass);
+    }
+
+    // 3. Fixed Releases rollback URL validation + all 9 locales with zero U+2014 em dashes.
+    CHECK(application::is_releases_list_url("https://github.com/batjeciftci/openxcloud/releases"));
+    CHECK(!application::is_releases_list_url("http://github.com/batjeciftci/openxcloud/releases"));
+    CHECK(!application::is_releases_list_url("https://github.com/batjeciftci/openxcloud/releases/"));
+    CHECK(!application::is_releases_list_url("https://github.com/batjeciftci/openxcloud/releases?x=1"));
+    CHECK(!application::is_releases_list_url("https://github.com/batjeciftci/openxcloud/releases#top"));
+    CHECK(!application::is_releases_list_url("https://github.com/batjeciftci/openxcloud/releases/tag/v1.0.0"));
+    CHECK(!application::is_releases_list_url("https://evil.example/batjeciftci/openxcloud/releases"));
+    CHECK(!application::is_releases_list_url(""));
+
+    const char *const kLangs[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+    const char *const kKeys[] = {
+        "Previous versions",
+        "Browse older releases if a newer version has issues on your device. OpenXCloud never downloads or installs packages automatically.",
+        "Current version: {version}",
+        "Open Releases",
+        "Opened Releases in browser",
+        "Couldn't open browser. Scan the QR code instead.",
+        "Uninstall OpenXCloud first (Android blocks downgrades), then install an older APK from Releases.",
+        "Install an older IPK from Releases via Homebrew Channel or webOS Dev Manager.",
+        "Sideload an older WGT package from Releases.",
+        "Download an older package from Releases and follow your platform's install steps.",
+        "Restore defaults?",
+        "Resets video, audio, controller, and UI settings to defaults. Your Xbox sign-in stays intact.",
+        "Settings reset to defaults",
+    };
+    const std::string prev_lang = i18n::language();
+    for (const char *lang : kLangs) {
+        i18n::set_language(lang);
+        for (const char *key : kKeys) {
+            const char *val = i18n::tr(key);
+            CHECK(val != nullptr && val[0] != '\0');
+            CHECK(std::strcmp(val, key) != 0);
+            CHECK(std::string(val).find("\xE2\x80\x94") == std::string::npos);
+        }
+    }
+    i18n::set_language(prev_lang);
+}
+
 int main() {
+    test_boot_chime_bounce_rollback_and_defaults();
     test_form_factor_signin_and_preflight_policy();
     test_diagnostic_card();
     test_effective_recovery_rtt();

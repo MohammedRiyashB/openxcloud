@@ -59,6 +59,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Controller layout") return "controller_layout";
     if (label == "Controller deadzone") return "controller_deadzone";
     if (label == "Check for updates") return "check_for_updates";
+    if (label == "Previous versions") return "previous_versions";
     if (label == "High contrast") return "high_contrast";
     if (label == "Text size") return "text_size";
     if (label == "Diagnostics") return "diagnostics";

@@ -300,6 +300,9 @@ private:
     void close_update_dialog_locked();
     void open_diagnostics_dialog_locked();
     void close_diagnostics_dialog_locked();
+    void open_rollback_dialog_locked();
+    void close_rollback_dialog_locked();
+    void activate_rollback_dialog_locked(std::unique_lock<std::mutex> &lock);
     void record_diagnostic_error_locked(const std::string &stage, const std::string &raw_error);
     std::string build_diagnostic_card_locked() const;
     void apply_update_result_dialog_locked(const application::UpdateCheckResult &result);
@@ -447,10 +450,12 @@ private:
     std::atomic<bool> browser_thread_done_{true};
     std::atomic<bool> browser_running_{false};
     std::atomic<bool> browser_result_pending_{false};
+    std::atomic<int> browser_launch_kind_{0};  // 0 = update, 1 = rollback
     bool browser_result_ = false;
     std::atomic<bool> signin_browser_result_pending_{false};
     bool signin_browser_ok_ = false;
     bool signin_browser_copied_ = false;
+    std::string signin_browser_code_;
     std::atomic<bool> update_check_running_{false};
     std::atomic<bool> update_result_pending_{false};
     std::mutex update_mutex_;
@@ -462,6 +467,10 @@ private:
     int update_dialog_focus_ = 0;
     std::string update_latest_version_;
     std::string update_dialog_url_;
+    bool rollback_dialog_ = false;
+    int rollback_dialog_focus_ = 1;  // 0 = Open Releases, 1 = Close (safe default)
+    std::string rollback_version_;
+    bool rollback_browser_error_ = false;
     bool diagnostics_dialog_ = false;
     std::string diagnostics_card_text_;
     std::string last_diag_stage_ = "idle";

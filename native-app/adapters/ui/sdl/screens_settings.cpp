@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "adapters/ui/sdl/i18n.hpp"
 #include "core/application/update_check.hpp"
@@ -289,14 +290,54 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
     return spec;
 }
 
+const char *rollback_instruction_key(std::string_view platform_id) {
+    if (platform_id == "android") {
+        return "Uninstall OpenXCloud first (Android blocks downgrades), then install an older APK from Releases.";
+    }
+    if (platform_id == "webos") {
+        return "Install an older IPK from Releases via Homebrew Channel or webOS Dev Manager.";
+    }
+    if (platform_id == "tizen") {
+        return "Sideload an older WGT package from Releases.";
+    }
+    return "Download an older package from Releases and follow your platform's install steps.";
+}
+
+ModalDialogSpec rollback_dialog_spec(const SettingsState &v) {
+    ModalDialogSpec spec;
+    const std::string raw_ver = v.rollback_version.empty() ? std::string(app_version()) : v.rollback_version;
+    const std::string display_ver = (!raw_ver.empty() && raw_ver[0] != 'v' && raw_ver[0] != 'V' &&
+                                     raw_ver != "dev")
+                                        ? ("v" + raw_ver)
+                                        : raw_ver;
+    spec.title = T("Previous versions");
+    spec.body = i18n::tr_format("Current version: {version}", display_ver);
+    spec.icon = v.rollback_browser_error ? Icon::Warning : Icon::Reset;
+    spec.icon_color = v.rollback_browser_error ? kWarning : kAccentHighlight;
+    if (application::is_releases_list_url(application::kReleasesListUrl)) {
+        spec.qr_url = application::kReleasesListUrl;
+    }
+    spec.qr_note = v.rollback_browser_error
+                       ? std::string(T("Couldn't open browser. Scan the QR code instead."))
+                       : std::string(T(rollback_instruction_key(v.rollback_platform)));
+    if (v.supports_browser_open) {
+        spec.primary = T("Open Releases");
+        spec.secondary = T("Close");
+    } else {
+        spec.primary = T("Close");
+    }
+    return spec;
+}
+
 void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, const Home *backdrop,
               const Shell *backdrop_shell, double t, MotionState *motion) {
     (void)backdrop;
     (void)backdrop_shell;
     const bool confirm = v.confirm_action != 0;
     const bool update_modal = v.update_dialog != update_dialog::kNone;
+    const bool rollback_modal = v.rollback_dialog;
     const bool diag_modal = v.diagnostics_dialog;
-    const bool modal = confirm || update_modal || diag_modal;
+    const bool modal = confirm || update_modal || rollback_modal || diag_modal;
     const float op = (motion && !modal) ? motion->overlay_progress(t) : 1.0f;
 
     ui.set_hover_enabled(!modal);
@@ -310,12 +351,17 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
                                v.dialog_focus, Icon::SignOut, true);
         else
             draw_confirm_modal(ui, "Restore defaults?",
-                               "Reset all settings to their recommended values.", "Reset", v.dialog_focus,
-                               Icon::Reset, false);
+                               "Resets video, audio, controller, and UI settings to defaults. Your Xbox sign-in stays intact.",
+                               "Reset", v.dialog_focus, Icon::Reset, false);
     } else if (update_modal) {
         ui.set_hover_enabled(true);
         ModalDialogSpec spec = update_dialog_spec(v);
         const int focus = update_dialog::two_buttons(v.update_dialog) ? (v.update_dialog_focus == 1 ? 1 : 0) : 0;
+        draw_modal_dialog(ui, spec, focus, t);
+    } else if (rollback_modal) {
+        ui.set_hover_enabled(true);
+        ModalDialogSpec spec = rollback_dialog_spec(v);
+        const int focus = v.supports_browser_open ? (v.rollback_dialog_focus == 1 ? 1 : 0) : 0;
         draw_modal_dialog(ui, spec, focus, t);
     } else if (diag_modal) {
         ui.set_hover_enabled(true);

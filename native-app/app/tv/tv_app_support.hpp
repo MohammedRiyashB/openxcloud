@@ -141,6 +141,9 @@ struct Settings : SettingsState {
         out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
                        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});
+        out.push_back({"Previous versions", "Open",
+                       "Browse older releases if a newer version has issues on your device. OpenXCloud never downloads or installs packages automatically.",
+                       true, ui::Icon::Reset, screens::kGroupAccount, -1, 0});
         const int clamped_ui_locale = std::clamp(ui_locale, 0, kUiLocaleCount - 1);
         std::string ui_locale_value = clamped_ui_locale == 0
                                           ? std::string(i18n::tr("Auto"))
@@ -157,7 +160,9 @@ struct Settings : SettingsState {
         out.push_back({"Diagnostics", "Open",
                        "Show sanitized device, version and last error details for troubleshooting. No personal or account data is included.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});
-        out.push_back({"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset, screens::kGroupAccount, -1, 0});
+        out.push_back({"Restore defaults", "Reset",
+                       "Resets video, audio, controller, and UI settings to defaults. Your Xbox sign-in stays intact.",
+                       true, ui::Icon::Reset, screens::kGroupAccount, -1, 0});
         out.push_back({"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut, screens::kGroupAccount, -1, 0});
         return out;
     }

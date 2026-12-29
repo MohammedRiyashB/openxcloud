@@ -29,6 +29,11 @@ std::string release_page_url(std::string_view version,
 // True only for an exact validated release page URL or the fixed preview channel page URL.
 bool is_release_page_url(std::string_view url);
 
+// Fixed repository releases listing URL for notify-only rollback guidance.
+inline constexpr const char *kReleasesListUrl =
+    "https://github.com/batjeciftci/openxcloud/releases";
+inline bool is_releases_list_url(std::string_view url) { return url == kReleasesListUrl; }
+
 enum class UpdateCheckStatus { UpToDate, Available, Invalid, Error };
 
 struct UpdateInfo {

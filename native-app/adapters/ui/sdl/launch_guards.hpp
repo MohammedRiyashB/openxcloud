@@ -202,6 +202,21 @@ inline StreamPadLostDrawDecision evaluate_pad_lost_draw(bool pad_lost, bool drew
     return out;
 }
 
+// Resets mutually exclusive stream overlay drawn flags when stream_menu (idle_s == 0) or
+// idle_warning (idle_s > 0) paints over the full surface, so closing that higher-priority
+// overlay always repaints an active controller-disconnected or transparent/HUD surface.
+inline void note_stream_overlay_occluded(bool &drew_transparent, bool &drew_stream_hint,
+                                         bool &drew_pad_lost, int &drew_idle,
+                                         int &drawn_hud_mode, int64_t &last_hud_draw_ms,
+                                         int idle_s) {
+    drew_transparent = false;
+    drew_stream_hint = false;
+    drew_pad_lost = false;
+    drew_idle = idle_s;
+    drawn_hud_mode = 0;
+    last_hud_draw_ms = 0;
+}
+
 // Pre-flight modal shown before cloud/console launch when no physical controller is connected.
 struct ControllerPreflightState {
     enum class TargetKind { None, Cloud, Console };

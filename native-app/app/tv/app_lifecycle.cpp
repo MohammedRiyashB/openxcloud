@@ -286,17 +286,22 @@ void App::request_stream_overlay_redraw() {
 
 void App::on_viewport_changed() {
     ui_.refresh_render_state();
-    bool resync_pip = false;
+    ui::ViewportVideoResyncMode resync_mode = ui::ViewportVideoResyncMode::None;
     {
         std::lock_guard<std::mutex> lock(m_);
-        resync_pip = stream_ != nullptr && session_overlay_ && pip_live_ && !pip_paused_;
+        resync_mode = ui::resolve_viewport_video_resync(stream_ != nullptr, session_overlay_, pip_live_,
+                                                        pip_paused_);
     }
-    if (resync_pip) {
+    if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
         const screens::PipRect r = screens::pip_rect(ui_);
         set_ndl_display_rect(r);
+    } else if (resync_mode == ui::ViewportVideoResyncMode::Fullscreen) {
+        set_ndl_fullscreen();
     }
     drew_transparent_ = false;
     drew_stream_menu_ = false;
+    drawn_pad_lost_ = false;
+    drew_idle_ = 0;
     mark_ui_dirty();
     mark_stream_dirty();
 }

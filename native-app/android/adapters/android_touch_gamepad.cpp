@@ -548,7 +548,7 @@ void StreamMenuTouchBarrier::reset() {
     slot_id_.fill(0);
 }
 
-void StreamMenuTouchBarrier::sync(bool menu_open, bool post_close_frame_presented) {
+void StreamMenuTouchBarrier::begin_batch(bool menu_open) {
     if (menu_open) {
         prev_menu_open_ = true;
         barrier_active_ = false;
@@ -558,9 +558,23 @@ void StreamMenuTouchBarrier::sync(bool menu_open, bool post_close_frame_presente
         prev_menu_open_ = false;
         barrier_active_ = true;
     }
+}
+
+void StreamMenuTouchBarrier::finish_batch(bool menu_open, bool post_close_frame_presented) {
+    begin_batch(menu_open);
     if (barrier_active_ && post_close_frame_presented && active_finger_count() == 0) {
         barrier_active_ = false;
     }
+}
+
+void StreamMenuTouchBarrier::sync(bool menu_open, bool post_close_frame_presented) {
+    finish_batch(menu_open, post_close_frame_presented);
+}
+
+bool StreamMenuTouchBarrier::consume_if_blocked(TouchEventKind kind, TouchFingerId id) {
+    const bool was_blocked = barrier_active_;
+    note_touch(kind, id);
+    return was_blocked;
 }
 
 void StreamMenuTouchBarrier::note_touch(TouchEventKind kind, TouchFingerId id) {

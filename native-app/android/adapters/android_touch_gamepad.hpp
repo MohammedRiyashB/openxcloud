@@ -239,7 +239,16 @@ public:
     static constexpr size_t kMaxFingers = AndroidTouchGamepad::kMaxFingers;
 
     void reset();
+    // Called before processing a drained touch batch: records menu open/close transitions and
+    // arms the barrier on true -> false without clearing an active barrier before pre-present
+    // swap-wait events are processed.
+    void begin_batch(bool menu_open);
+    // Called after processing a drained batch (including empty batches): clears an active
+    // barrier once all fingers have lifted AND at least one post-close frame has presented.
+    void finish_batch(bool menu_open, bool post_close_frame_presented);
     void sync(bool menu_open, bool post_close_frame_presented);
+    // Records a streaming (!menu_open) touch event and returns true when the barrier swallows it.
+    bool consume_if_blocked(TouchEventKind kind, TouchFingerId id);
     void note_touch(TouchEventKind kind, TouchFingerId id);
     bool blocked() const { return barrier_active_; }
     int active_finger_count() const;

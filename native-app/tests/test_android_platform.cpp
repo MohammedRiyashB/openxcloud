@@ -1735,6 +1735,129 @@ static void test_portable_regression_fixes() {
         CHECK_EQ(clamped_hi.x, 1599);
         CHECK_EQ(clamped_hi.y, 719);
     }
+
+    // 6. Viewport-change native video display-rect resync mode selection (P0 Portrait PiP ->
+    //    Landscape fullscreen resume regression).
+    {
+        using ui::ViewportVideoResyncMode;
+        using ui::resolve_viewport_video_resync;
+
+        // Live PiP resyncs PiP rect.
+        CHECK(resolve_viewport_video_resync(true, true, true, false) == ViewportVideoResyncMode::PipRect);
+        // Active fullscreen stream (including Portrait PiP -> Resume Fullscreen rotating to Landscape)
+        // MUST resync fullscreen rect so mVideoLogical updates from 720x1600 to 1600x720.
+        CHECK(resolve_viewport_video_resync(true, false, false, false) ==
+              ViewportVideoResyncMode::Fullscreen);
+        CHECK(resolve_viewport_video_resync(true, false, true, false) ==
+              ViewportVideoResyncMode::Fullscreen);
+        // Paused PiP and non-live overlay keep video untouched.
+        CHECK(resolve_viewport_video_resync(true, true, true, true) == ViewportVideoResyncMode::None);
+        CHECK(resolve_viewport_video_resync(true, true, false, false) == ViewportVideoResyncMode::None);
+        // No active stream -> no-op.
+        CHECK(resolve_viewport_video_resync(false, false, false, false) == ViewportVideoResyncMode::None);
+        CHECK(resolve_viewport_video_resync(false, true, true, false) == ViewportVideoResyncMode::None);
+
+        // Verify Android applyVideoSurfaceLayout parity: stale 720x1600 logical rect on a 1600x720
+        // landscape canvas squashes to 1080x1080 (non-fullscreen), whereas resyncing to 1600x720
+        // restores fullscreen fit inside 2400x1080.
+        const auto stale = clamp_display_rect(0, 0, 720, 1600, 2400, 1080, VideoAspectMode::Fit, 1600, 720);
+        CHECK(!stale.fullscreen);
+        const auto resynced =
+            clamp_display_rect(0, 0, 1600, 720, 2400, 1080, VideoAspectMode::Fit, 1600, 720);
+        CHECK(resynced.fullscreen);
+        CHECK_EQ(resynced.w, 1920);
+        CHECK_EQ(resynced.h, 1080);
+    }
+
+    // 7. StreamMenuTouchBarrier swap-wait drain hardening (P2): stray Down queued during post-close
+    //    SDL_RenderPresent wait stays suppressed until lifted, while empty drain clears immediately.
+    {
+        StreamMenuTouchBarrier b;
+        TouchEventQueue q;
+        AndroidTouchGamepad pad(16.0f / 9.0f);
+        pad.set_visibility(TouchVisibility::Visible);
+        const auto &btn_a = find_ctrl(pad, TouchControlId::A);
+
+        // Tick N: menu open, finger 1 taps Close X -> menu closes before post-close frame presents.
+        b.begin_batch(true);
+        b.note_touch(TouchEventKind::Down, 1);
+        b.note_touch(TouchEventKind::Up, 1);
+        b.begin_batch(false);
+        b.finish_batch(false, false);
+        CHECK(b.blocked());
+
+        // During Tick N+1's SDL_RenderPresent swap wait, a stray tap Down(7) lands on Button A;
+        // then SDL_RenderPresent completes (post_close_presented == true).
+        q.push(TouchEventKind::Down, 7, btn_a.cx, btn_a.cy);
+        auto batch = q.drain();
+        b.begin_batch(false);
+        CHECK(b.blocked());
+        for (const auto &ev : batch) {
+            if (!b.consume_if_blocked(ev.kind, ev.finger_id)) {
+                pad.finger_down(ev.finger_id, ev.x, ev.y);
+            }
+        }
+        b.finish_batch(false, true);
+        CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+        CHECK(b.blocked());
+        CHECK_EQ(b.active_finger_count(), 1);
+
+        // Tick N+2: finger 7 moves while still held -> remains suppressed.
+        q.push(TouchEventKind::Motion, 7, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            CHECK(b.consume_if_blocked(ev.kind, ev.finger_id));
+        }
+        b.finish_batch(false, true);
+        CHECK(b.blocked());
+
+        // Tick N+3: finger 7 lifts -> swallowed, then barrier clears after batch.
+        q.push(TouchEventKind::Up, 7, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            CHECK(b.consume_if_blocked(ev.kind, ev.finger_id));
+        }
+        b.finish_batch(false, true);
+        CHECK(!b.blocked());
+        CHECK_EQ(b.active_finger_count(), 0);
+
+        // Tick N+4: fresh legitimate tap on Button A passes through cleanly, then lifts.
+        q.push(TouchEventKind::Down, 8, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            if (!b.consume_if_blocked(ev.kind, ev.finger_id)) {
+                pad.finger_down(ev.finger_id, ev.x, ev.y);
+            }
+        }
+        b.finish_batch(false, true);
+        CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+        q.push(TouchEventKind::Up, 8, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            if (!b.consume_if_blocked(ev.kind, ev.finger_id)) {
+                pad.finger_up(ev.finger_id, ev.x, ev.y);
+            }
+        }
+        b.finish_batch(false, true);
+        CHECK_EQ(b.active_finger_count(), 0);
+
+        // Empty-drain immediate clear: when no stray touch arrives during swap wait, Tick N+1
+        // clears the barrier immediately so Tick N+2 accepts input with zero extra lag.
+        b.begin_batch(true);
+        b.finish_batch(true, false);
+        b.begin_batch(false);
+        b.finish_batch(false, false);
+        CHECK(b.blocked());
+        batch = q.drain();
+        CHECK(batch.empty());
+        b.begin_batch(false);
+        b.finish_batch(false, true);
+        CHECK(!b.blocked());
+    }
 }
 
 int main() {

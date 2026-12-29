@@ -446,4 +446,20 @@ inline PointerCoords resolve_pointer_from_window(int wx, int wy, int ren_lw, int
     return {std::clamp(lx, 0, max_x), std::clamp(ly, 0, max_y)};
 }
 
+// Selects which native video display rect to resync when the logical viewport or safe insets
+// change (e.g. rotating between Portrait PiP and Landscape fullscreen).
+enum class ViewportVideoResyncMode : uint8_t {
+    None,
+    PipRect,
+    Fullscreen,
+};
+
+inline ViewportVideoResyncMode resolve_viewport_video_resync(bool stream_active, bool session_overlay,
+                                                             bool pip_live, bool pip_paused) {
+    if (!stream_active) return ViewportVideoResyncMode::None;
+    if (!session_overlay) return ViewportVideoResyncMode::Fullscreen;
+    if (pip_live && !pip_paused) return ViewportVideoResyncMode::PipRect;
+    return ViewportVideoResyncMode::None;
+}
+
 }  // namespace xs::ui

@@ -586,6 +586,11 @@ int main(int argc, char *argv[]) {
                     push_wake_event();
                 }
 
+                // Drain queued touches BEFORE any barrier-clearing check so a stray Down landing
+                // during the post-close SDL_RenderPresent swap wait is processed under the active
+                // barrier rather than leaking into touch_gamepad.
+                const auto events = touch_bridge.drain();
+
                 const bool streaming = in_streaming.load(std::memory_order_acquire);
                 const uint64_t rev_before = touch_gamepad.revision();
                 bool menu_open = streaming && app.stream_menu_open();
@@ -600,14 +605,18 @@ int main(int argc, char *argv[]) {
                         last_drawn_rev = UINT64_MAX;
                     }
                     prev_menu_open = menu_open;
-                    touch_barrier.sync(menu_open, app.stream_post_menu_frame_presented());
+                    touch_barrier.begin_batch(menu_open);
                 } else {
                     prev_menu_open = false;
                     touch_barrier.reset();
                 }
 
-                const auto events = touch_bridge.drain();
-                if (events.empty()) return touch_gamepad.revision() != rev_before;
+                if (events.empty()) {
+                    if (streaming) {
+                        touch_barrier.finish_batch(menu_open, app.stream_post_menu_frame_presented());
+                    }
+                    return touch_gamepad.revision() != rev_before;
+                }
                 sync_touch_aspect();
 
                 int out_w = 0;
@@ -617,12 +626,9 @@ int main(int argc, char *argv[]) {
                 for (const auto &ev : events) {
                     if (streaming && !menu_open) {
                         shell_gesture.reset();
-                        if (touch_barrier.blocked()) {
-                            touch_barrier.note_touch(ev.kind, ev.finger_id);
-                            touch_barrier.sync(menu_open, app.stream_post_menu_frame_presented());
+                        if (touch_barrier.consume_if_blocked(ev.kind, ev.finger_id)) {
                             continue;
                         }
-                        touch_barrier.note_touch(ev.kind, ev.finger_id);
                         if (ev.kind == TouchEventKind::Down) {
                             touch_gamepad.finger_down(ev.finger_id, ev.x, ev.y);
                         } else if (ev.kind == TouchEventKind::Motion) {
@@ -667,11 +673,14 @@ int main(int argc, char *argv[]) {
                                         last_drawn_rev = UINT64_MAX;
                                     }
                                     prev_menu_open = menu_open;
-                                    touch_barrier.sync(menu_open, app.stream_post_menu_frame_presented());
+                                    touch_barrier.begin_batch(menu_open);
                                 }
                             }
                         }
                     }
+                }
+                if (streaming) {
+                    touch_barrier.finish_batch(menu_open, app.stream_post_menu_frame_presented());
                 }
                 return touch_gamepad.revision() != rev_before;
             };

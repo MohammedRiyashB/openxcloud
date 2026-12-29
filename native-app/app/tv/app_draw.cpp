@@ -106,11 +106,8 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_friends_unavail_ = social_copy.friends_unavailable;
             drawn_menu_tab_bar_focused_ = social_copy.tab_bar_focused;
             drawn_menu_pointer_revision_ = pointer_revision_;
-            drew_transparent_ = false;
-            drew_stream_hint_ = false;
-            drew_idle_ = 0;
-            drawn_hud_mode_ = 0;
-            last_hud_draw_ms_ = 0;
+            ui::note_stream_overlay_occluded(drew_transparent_, drew_stream_hint_, drawn_pad_lost_,
+                                             drew_idle_, drawn_hud_mode_, last_hud_draw_ms_, 0);
             drawn_toast_lines_.clear();
         }
         stream_overlay_dirty_.store(false, std::memory_order_release);
@@ -133,10 +130,8 @@ void App::draw(App::Screen screen, double t) {
                 capture_pending_ui_screenshot(screen);
                 SDL_RenderPresent(ui_.renderer());
                 stream_non_menu_present_seq_.fetch_add(1, std::memory_order_acq_rel);
-                drew_idle_ = idle;
-                drew_transparent_ = false;
-                drawn_hud_mode_ = 0;
-                last_hud_draw_ms_ = 0;
+                ui::note_stream_overlay_occluded(drew_transparent_, drew_stream_hint_, drawn_pad_lost_,
+                                                 drew_idle_, drawn_hud_mode_, last_hud_draw_ms_, idle);
                 drawn_toast_lines_ = toast_messages;
             }
             stream_overlay_dirty_.store(false, std::memory_order_release);

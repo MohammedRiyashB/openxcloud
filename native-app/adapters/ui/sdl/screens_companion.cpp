@@ -1,0 +1,809 @@
+// Cast-to-TV modals: TV Pairing Modal (PIN + QR + LAN endpoint) and Portable Cast-to-TV
+// Modal (TV discovery/picker + touch/D-pad numeric PIN & manual IP keypad).
+#include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/screens_internal.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+namespace xs::screens {
+
+using namespace ui;
+using namespace ui::tok;
+
+namespace {
+
+void draw_btn(Ui &ui, int x, int y, int w, int h, int hit_id, const std::string &label,
+              bool primary, bool focused, bool danger = false, Icon icon = Icon::Close,
+              bool has_icon = false, int font_size = kTypeBody, int radius = kRadiusIcon) {
+    const bool hov = ui.hover(hit_id, x, y, w, h);
+    Color bg = kGlassButton;
+    if (primary) {
+        bg = (focused || hov) ? kAccentCtaHover : kAccentCta;
+    } else if (danger) {
+        bg = (focused || hov) ? Color{180, 32, 38, 235} : Color{96, 26, 30, 210};
+    } else {
+        bg = (focused || hov) ? kGlassButtonHover : kGlassButton;
+    }
+    ui.rounded(x, y, w, h, radius, bg);
+    if (!primary) {
+        ui.rounded_outline(x, y, w, h, radius, 1,
+                           danger ? alpha(kDanger, 130) : Color{107, 117, 132, 72});
+    }
+    const int icon_sz = std::min(22, std::max(16, h - 22));
+    const int pad = 12;
+    if (has_icon && label.empty()) {
+        ui.icon(icon, x + w / 2, y + h / 2, icon_sz, kText);
+    } else if (has_icon) {
+        const int gap = 8;
+        const int max_tw = std::max(24, w - 2 * pad - icon_sz - gap);
+        const int tw = std::min(ui.measure_raw(label, font_size, Weight::Bold), max_tw);
+        const int sx = x + (w - (icon_sz + gap + tw)) / 2;
+        ui.icon(icon, sx + icon_sz / 2, y + h / 2, icon_sz, kText);
+        fit_text_raw(ui, label, sx + icon_sz + gap, vcenter(ui, y, h, font_size, Weight::Bold),
+                     font_size, 12, max_tw, kText, Weight::Bold);
+    } else {
+        fit_text_raw(ui, label, x + w / 2, vcenter(ui, y, h, font_size, Weight::Bold), font_size,
+                     12, std::max(20, w - 2 * pad), kText, Weight::Bold, Align::Center);
+    }
+    if (focused) ds::focus_ring(ui, x, y, w, h, radius, 1.0f, kFocusRing);
+}
+
+std::string format_mm_ss(int secs) {
+    const int s = std::max(0, secs);
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%d:%02d", s / 60, s % 60);
+    return buf;
+}
+
+std::string format_endpoint(const std::string &host, uint16_t port) {
+    if (host.empty()) return {};
+    if (port == 0) return host;
+    return host + ":" + std::to_string(port);
+}
+
+void draw_tv_pair_panel(Ui &ui, const TvCompanionPairState &s, bool interactive) {
+    const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const int avail_w = std::max(320, W - safe.left - safe.right - 48);
+    const int avail_h = std::max(440, H - safe.top - safe.bottom - 48);
+    const int w = std::min(980, avail_w);
+    const int h = std::min(720, avail_h);
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
+    const int pad = (w < 720) ? 28 : 40;
+
+    ds::sheet_scrim(ui, 1.0f, 210);
+    if (interactive) ui.hover(hit::kCastModalDismiss, 0, 0, W, H);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 244, kGlassBorderBright);
+    if (interactive) ui.hover(hit::kCastModalPanel, x, y, w, h);
+
+    // Header: Cast icon + title + Close X.
+    const int close_s = 48;
+    const int close_x = x + w - 24 - close_s;
+    const int close_y = y + 26;
+    const bool hov_close = interactive && ui.hover(hit::kCastModalClose, close_x, close_y, close_s, close_s);
+    if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButtonHover);
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
+
+    const int hdr_cy = close_y + close_s / 2;
+    ui.icon(Icon::Cast, x + pad + 18, hdr_cy, 34, kAccentHighlight);
+    fit_text_raw(ui, T("Pair phone or tablet"), x + pad + 48,
+                 vcenter(ui, close_y, close_s, kTypeSection, Weight::Bold), kTypeSection, 18,
+                 std::max(120, close_x - (x + pad + 48) - 16), kText, Weight::Bold);
+    const int div_y = close_y + close_s + 16;
+    ui.fill(x + 28, div_y, w - 56, 1, kHairline);
+
+    // Bottom stacked CTAs (D-pad Up/Down; safe default focus == 2 Close).
+    const bool show_unpair = s.paired_count > 0;
+    const int btn_count = show_unpair ? 3 : 2;
+    const int btn_h = (btn_count == 3) ? 54 : 58;
+    const int btn_gap = 10;
+    const int cta_block_h = btn_count * btn_h + (btn_count - 1) * btn_gap;
+    const int cta_y0 = y + h - 26 - cta_block_h;
+    const int bw = w - 2 * pad;
+    const int bx = x + pad;
+
+    const bool pin_needs_refresh = s.locked_out || s.pin.size() != 6 || s.expires_in_s <= 0;
+    int by = cta_y0;
+    draw_btn(ui, bx, by, bw, btn_h, hit::kCastModalNewPin, T("New PIN"), pin_needs_refresh,
+             interactive && s.focus == 0, false, Icon::Reset, false, kTypeTitle);
+    by += btn_h + btn_gap;
+    if (show_unpair) {
+        draw_btn(ui, bx, by, bw, btn_h, hit::kCastModalUnpairAll, T("Unpair all devices"), false,
+                 interactive && s.focus == 1, true, Icon::Warning, false, kTypeTitle);
+        by += btn_h + btn_gap;
+    }
+    draw_btn(ui, bx, by, bw, btn_h, hit::kCastModalClose, T("Close"), !pin_needs_refresh,
+             interactive && s.focus == 2, false, Icon::Close, false, kTypeTitle);
+
+    // Middle 2-column body: Left = TV info + PIN card + paired count; Right = QR + caption.
+    const int body_y = div_y + 20;
+    const int body_h = std::max(160, cta_y0 - 20 - body_y);
+    const int qr_col_w = std::min(300, (w - 2 * pad) * 37 / 100);
+    const int qr_col_x = x + w - pad - qr_col_w;
+    const int left_x = x + pad;
+    const int left_w = std::max(220, qr_col_x - left_x - 32);
+
+    int ly = body_y;
+    const std::string tv_name = s.tv_label.empty() ? std::string("OpenXCloud TV") : s.tv_label;
+    fit_text_raw(ui, tv_name, left_x, ly, kTypeTitle, 16, left_w, kText, Weight::Bold);
+    ly += ui.line_height(kTypeTitle, Weight::Bold) + 6;
+
+    const std::string ep = format_endpoint(s.host, s.tcp_port);
+    if (!ep.empty()) {
+        fit_text_raw(ui, ep, left_x, ly, kTypeBody, 14, left_w, kAccentHighlight, Weight::Bold);
+    } else {
+        fit_text_raw(ui, T("No local network address detected"), left_x, ly, kTypeBody, 14, left_w,
+                     kWarning, Weight::Bold);
+    }
+    ly += ui.line_height(kTypeBody, Weight::Bold) + 16;
+
+    // High-contrast 6-digit PIN box with expiry / lockout status.
+    const int pin_h = std::min(126, std::max(96, body_h - 140));
+    ui.rounded(left_x, ly, left_w, pin_h, kRadiusCard, kSurfaceRaised);
+    ui.rounded_outline(left_x, ly, left_w, pin_h, kRadiusCard, 2,
+                       alpha(s.locked_out ? kWarning : kBrandLime, 165));
+    if (s.locked_out) {
+        const std::string msg = i18n::tr_count("Locked for {n} s", std::max(1, s.lockout_remaining_s));
+        ui.icon(Icon::Warning, left_x + 34, ly + pin_h / 2, 28, kWarning);
+        fit_text_raw(ui, msg, left_x + 62, vcenter(ui, ly, pin_h, kTypeTitle, Weight::Bold), kTypeTitle,
+                     15, left_w - 82, kWarning, Weight::Bold);
+    } else if (s.pin.size() == 6) {
+        const std::string pretty_pin = s.pin.substr(0, 3) + " " + s.pin.substr(3, 3);
+        const std::string exp_label =
+            s.expires_in_s > 0
+                ? i18n::tr_replace("Expires in {time}", "{time}", format_mm_ss(s.expires_in_s))
+                : std::string(T("PIN expired"));
+        const int pin_top = ly + 14;
+        const int pin_h_band = std::max(44, pin_h - 52);
+        fit_text_raw(ui, pretty_pin, left_x + 24, vcenter(ui, pin_top, pin_h_band, 46, Weight::Bold),
+                     46, 28, left_w - 48, kText, Weight::Bold);
+        fit_text_raw(ui, exp_label, left_x + 24, ly + pin_h - 32, kTypeCaption, 12, left_w - 48,
+                     s.expires_in_s > 0 ? muted_color(ui) : kWarning, Weight::Bold);
+    } else {
+        fit_text_raw(ui, T("PIN expired"), left_x + 24, vcenter(ui, ly, pin_h, kTypeTitle, Weight::Bold),
+                     kTypeTitle, 16, left_w - 48, kWarning, Weight::Bold);
+    }
+    ly += pin_h + 16;
+
+    // Paired devices count pill.
+    const std::string paired_text =
+        s.paired_count <= 0 ? std::string(T("No paired devices"))
+                            : (s.paired_count == 1 ? std::string(T("1 paired device"))
+                                                   : i18n::tr_count("{n} paired devices", s.paired_count));
+    const int pill_h = 38;
+    const int pill_w = std::min(left_w, ui.measure_raw(paired_text, kTypeCaption, Weight::Bold) + 56);
+    ui.rounded(left_x, ly, pill_w, pill_h, kRadiusPill,
+               s.paired_count > 0 ? Color{22, 46, 30, 220} : kCard);
+    ui.rounded_outline(left_x, ly, pill_w, pill_h, kRadiusPill, 1,
+                       s.paired_count > 0 ? alpha(kBrandLime, 140) : kHairline);
+    ui.icon(s.paired_count > 0 ? Icon::Check : Icon::Info, left_x + 22, ly + pill_h / 2, 18,
+            s.paired_count > 0 ? kAccentHighlight : muted_color(ui));
+    fit_text_raw(ui, paired_text, left_x + 40, vcenter(ui, ly, pill_h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 12, pill_w - 52, s.paired_count > 0 ? kText : muted_color(ui), Weight::Bold);
+    ly += pill_h + 10;
+
+    if (!s.status_error.empty() && ly + 24 < body_y + body_h) {
+        draw_wrapped(ui, s.status_error, left_x, ly, kTypeCaption, left_w, 4, kWarning, Weight::Bold,
+                     Align::Left, 2);
+    }
+
+    // Right column: QR code + caption.
+    const int qr_sz = std::clamp(std::min(qr_col_w - 16, body_h - 72), 140, 232);
+    const int qr_x = qr_col_x + (qr_col_w - qr_sz) / 2;
+    const int qr_y = body_y + 4;
+    if (!s.qr_uri.empty() && !s.locked_out && ui.qr(s.qr_uri, qr_x, qr_y, qr_sz)) {
+        // Rendered scannable QR code cleanly.
+    } else {
+        ui.rounded(qr_x, qr_y, qr_sz, qr_sz, kRadiusTile, kCard);
+        ui.rounded_outline(qr_x, qr_y, qr_sz, qr_sz, kRadiusTile, 1, kHairline);
+        ui.icon(Icon::Cast, qr_x + qr_sz / 2, qr_y + qr_sz / 2, 48, muted_color(ui));
+    }
+    const int cap_y = qr_y + qr_sz + 12;
+    const int cap_avail = body_y + body_h - cap_y;
+    if (cap_avail >= 20) {
+        const int cap_lines = max_wrapped_lines_for_height(
+            cap_avail, ui.line_height(kTypeCaption, Weight::Regular), 4);
+        draw_wrapped(ui, T("Enter this PIN or IP in OpenXCloud on your phone"),
+                     qr_col_x + qr_col_w / 2, cap_y, kTypeCaption, qr_col_w, 4, muted_color(ui),
+                     Weight::Regular, Align::Center, std::min(cap_lines, 3));
+    }
+}
+
+void draw_pin_boxes(Ui &ui, int x, int y, int w, int h, const std::string &pin, bool active) {
+    const int gap = 8;
+    const int mid_gap = 18;
+    const int box_w = std::min(78, std::max(36, (w - 4 * gap - mid_gap) / 6));
+    const int total_w = 6 * box_w + 4 * gap + mid_gap;
+    int bx = x + (w - total_w) / 2;
+    const size_t next_slot = std::min<size_t>(pin.size(), 5);
+    for (size_t i = 0; i < 6; ++i) {
+        if (i == 3) bx += mid_gap - gap;
+        const bool filled = i < pin.size();
+        const bool cur = active && i == next_slot && pin.size() < 6;
+        ui.rounded(bx, y, box_w, h, kRadiusTile, filled ? kSurfaceRaised : kCard);
+        ui.rounded_outline(bx, y, box_w, h, kRadiusTile, cur ? 2 : 1,
+                           cur ? kAccentHighlight : (filled ? alpha(kBrandLime, 130) : kHairline));
+        if (filled) {
+            const std::string digit(1, pin[i]);
+            fit_text_raw(ui, digit, bx + box_w / 2, vcenter(ui, y, h, 40, Weight::Bold), 40, 22,
+                         box_w - 8, kText, Weight::Bold, Align::Center);
+        } else if (cur) {
+            ui.rounded(bx + box_w / 2 - 10, y + h - 16, 20, 3, 2, kAccentHighlight);
+        }
+        bx += box_w + gap;
+    }
+}
+
+void draw_keypad(Ui &ui, int x, int y, int w, int key_h, int gap, bool manual_ip, int key_focus) {
+    const int col_w = (w - 2 * gap) / 3;
+    const char *labels[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9",
+                              manual_ip ? "." : "", "0", ""};
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            const int idx = row * 3 + col;
+            const int kx = x + col * (col_w + gap);
+            const int ky = y + row * (key_h + gap);
+            const bool f = (key_focus == idx);
+            if (idx == 9 && !manual_ip) {
+                draw_btn(ui, kx, ky, col_w, key_h, hit::kCastModalKeyBase + idx, T("Clear"), false, f,
+                         false, Icon::Close, false, kTypeBody, kRadiusTile);
+            } else if (idx == 11) {
+                draw_btn(ui, kx, ky, col_w, key_h, hit::kCastModalKeyBase + idx, "", false, f, false,
+                         Icon::Backspace, true, kTypeTitle, kRadiusTile);
+            } else {
+                draw_btn(ui, kx, ky, col_w, key_h, hit::kCastModalKeyBase + idx, labels[idx], false, f,
+                         false, Icon::Close, false, kTypeTitle, kRadiusTile);
+            }
+        }
+    }
+    if (manual_ip) {
+        const int uy = y + 4 * (key_h + gap);
+        const int uh = std::max(46, key_h - 10);
+        const int hw = (w - gap) / 2;
+        draw_btn(ui, x, uy, hw, uh, hit::kCastModalKeyBase + 12, ":", false, key_focus == 12, false,
+                 Icon::Close, false, kTypeTitle, kRadiusTile);
+        draw_btn(ui, x + hw + gap, uy, w - hw - gap, uh, hit::kCastModalKeyBase + 13, T("Clear"), false,
+                 key_focus == 13, false, Icon::Close, false, kTypeBody, kRadiusTile);
+    }
+}
+
+void draw_paired_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, int w, int h,
+                         bool row_focused, int subfocus, bool phone_port, int clip_top, int clip_bottom) {
+    ui.rounded(x, y, w, h, kRadiusCard, row_focused ? kSurfaceRaised : kCard);
+    ui.rounded_outline(x, y, w, h, kRadiusCard, 1,
+                       row_focused ? alpha(kBrandLime, 150) : kHairline);
+
+    const int pad = 16;
+    const int top_y = y + 14;
+    const std::string badge = T("Paired");
+    const int badge_w = std::clamp(ui.measure_raw(badge, kTypeBadge, Weight::Bold) + 28, 74, 130);
+    const int badge_h = 26;
+    const int badge_x = x + w - pad - badge_w;
+    ui.rounded(badge_x, top_y, badge_w, badge_h, kRadiusPill,
+               tv.online ? Color{20, 62, 34, 230} : Color{40, 44, 52, 220});
+    if (tv.online) {
+        ui.rounded(badge_x + 10, top_y + (badge_h - 8) / 2, 8, 8, 4, kAccentBright);
+    }
+    fit_text_raw(ui, badge, badge_x + (tv.online ? 24 : badge_w / 2),
+                 vcenter(ui, top_y, badge_h, kTypeBadge, Weight::Bold), kTypeBadge, 11,
+                 badge_w - (tv.online ? 32 : 16), tv.online ? kAccentHighlight : muted_color(ui),
+                 Weight::Bold, tv.online ? Align::Left : Align::Center);
+
+    ui.icon(Icon::Display, x + pad + 14, top_y + 14, 24, kAccentHighlight);
+    fit_text_raw(ui, tv.label.empty() ? std::string("OpenXCloud TV") : tv.label, x + pad + 34, top_y,
+                 kTypeBody, 14, std::max(80, badge_x - (x + pad + 34) - 10), kText, Weight::Bold);
+    const std::string ep = format_endpoint(tv.host, tv.tcp_port);
+    const int ep_y = top_y + ui.line_height(kTypeBody, Weight::Bold) + 2;
+    fit_text_raw(ui, ep, x + pad + 34, ep_y, kTypeCaption, 12, w - 2 * pad - 34,
+                 muted_color(ui), Weight::Regular);
+
+    // Action bar: [Cast] [Stop on TV] [Forget].
+    const int btn_h = phone_port ? 68 : 44;
+    const int btn_y = y + h - 14 - btn_h;
+    const int btn_gap = 8;
+    const int inner_w = w - 2 * pad;
+    const int cast_w = std::max(86, inner_w * 38 / 100);
+    const int stop_w = std::max(86, inner_w * 35 / 100);
+    const int forget_w = std::max(72, inner_w - cast_w - stop_w - 2 * btn_gap);
+    const int fs = phone_port ? kTypeMeta : kTypeCaption;
+
+    auto draw_clipped_action = [&](int bx, int bw, int hit_id, const std::string &lbl, bool primary,
+                                   bool foc, bool danger) {
+        const ClippedRect cr = clip_hit_rect_vertical(bx, btn_y, bw, btn_h, clip_top, clip_bottom);
+        const bool hov = !cr.empty() && ui.hover(hit_id, cr.x, cr.y, cr.w, cr.h);
+        Color bg = primary ? (foc || hov ? kAccentCtaHover : kAccentCta)
+                           : (danger ? (foc || hov ? Color{176, 30, 36, 235} : Color{86, 24, 28, 200})
+                                     : (foc || hov ? kGlassButtonHover : kGlassButton));
+        ui.rounded(bx, btn_y, bw, btn_h, kRadiusTile, bg);
+        if (!primary) {
+            ui.rounded_outline(bx, btn_y, bw, btn_h, kRadiusTile, 1,
+                               danger ? alpha(kDanger, 120) : kHairline);
+        }
+        fit_text_raw(ui, lbl, bx + bw / 2, vcenter(ui, btn_y, btn_h, fs, Weight::Bold), fs, 11,
+                     bw - 12, kText, Weight::Bold, Align::Center);
+        if (foc) ds::focus_ring(ui, bx, btn_y, bw, btn_h, kRadiusTile, 1.0f, kFocusRing);
+    };
+
+    draw_clipped_action(x + pad, cast_w, hit::kCastModalPeerBase + idx, T("Cast"), true,
+                        row_focused && subfocus == 0, false);
+    draw_clipped_action(x + pad + cast_w + btn_gap, stop_w, hit::kCastModalPeerStopBase + idx,
+                        T("Stop on TV"), false, row_focused && subfocus == 1, false);
+    draw_clipped_action(x + pad + cast_w + btn_gap + stop_w + btn_gap, forget_w,
+                        hit::kCastModalPeerForgetBase + idx, T("Forget"), false,
+                        row_focused && subfocus == 2, true);
+}
+
+void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, int w, int h,
+                             bool focused, bool phone_port, int clip_top, int clip_bottom) {
+    const ClippedRect cr = clip_hit_rect_vertical(x, y, w, h, clip_top, clip_bottom);
+    const bool hov = !cr.empty() && ui.hover(hit::kCastModalDiscoveredBase + idx, cr.x, cr.y, cr.w, cr.h);
+    ui.rounded(x, y, w, h, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
+    ui.rounded_outline(x, y, w, h, kRadiusCard, 1, focused ? alpha(kBrandLime, 150) : kHairline);
+
+    const int pad = 16;
+    const int btn_w = phone_port ? 132 : 110;
+    const int btn_h = phone_port ? 68 : 46;
+    const int btn_x = x + w - pad - btn_w;
+    const int btn_y = y + (h - btn_h) / 2;
+
+    const int text_w = std::max(80, btn_x - (x + pad + 34) - 12);
+    ui.icon(Icon::Cast, x + pad + 14, y + h / 2, 24,
+            tv.pairing_open ? kAccentHighlight : muted_color(ui));
+    fit_text_raw(ui, tv.label.empty() ? std::string("OpenXCloud TV") : tv.label, x + pad + 34, y + 14,
+                 kTypeBody, 14, text_w, kText, Weight::Bold);
+    const std::string sub = format_endpoint(tv.host, tv.tcp_port) + "  " +
+                            std::string(T(tv.pairing_open ? "Ready to pair" : "Open pairing on TV"));
+    fit_text_raw(ui, sub, x + pad + 34, y + h - 34, kTypeCaption, 11, text_w,
+                 tv.pairing_open ? kAccentHighlight : muted_color(ui), Weight::Regular);
+
+    ui.rounded(btn_x, btn_y, btn_w, btn_h, kRadiusTile,
+               focused || hov ? kAccentCtaHover : kAccentCta);
+    fit_text_raw(ui, T("Pair"), btn_x + btn_w / 2,
+                 vcenter(ui, btn_y, btn_h, phone_port ? kTypeMeta : kTypeCaption, Weight::Bold),
+                 phone_port ? kTypeMeta : kTypeCaption, 12, btn_w - 16, kText, Weight::Bold,
+                 Align::Center);
+    if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusCard, 1.0f, kFocusRing);
+}
+
+}  // namespace
+
+void companion_tv_pair_modal(Ui &ui, const TvCompanionPairState &s, double t) {
+    (void)t;
+    if (!s.open) return;
+    if (s.confirm_unpair_all) {
+        ui.set_hover_enabled(false);
+        draw_tv_pair_panel(ui, s, false);
+        ui.set_hover_enabled(true);
+        draw_confirm_modal(
+            ui, "Unpair all devices?",
+            "All paired phones and tablets will need a new PIN to cast to this TV.", "Unpair",
+            s.confirm_focus, Icon::Warning, true);
+        return;
+    }
+    draw_tv_pair_panel(ui, s, true);
+}
+
+void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
+    if (!s.open) return;
+    if (s.view == CastModalView::ReplaceConfirm) {
+        draw_confirm_modal(ui, "Cast to TV", "TV is playing another game. Replace it?", "Replace",
+                           s.replace_focus, Icon::Cast, false);
+        return;
+    }
+
+    const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+    const bool portrait = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const bool phone_port = (mode == LayoutMode::PhonePortrait);
+    const bool compact_land = (!portrait && H <= 760);
+
+    const int avail_w = std::max(320, W - safe.left - safe.right - (phone_port ? 20 : 40));
+    const int avail_h = std::max(360, H - safe.top - safe.bottom - (phone_port ? 32 : 28));
+    const int w = portrait ? std::min(phone_port ? 684 : 860, avail_w)
+                           : std::min(compact_land ? 1380 : 1120, avail_w);
+    const int portrait_max_h =
+        s.view == CastModalView::PinEntry
+            ? (phone_port ? 920 : 880)
+            : (s.view == CastModalView::ManualIp ? (phone_port ? 1040 : 980)
+                                                 : (phone_port ? 1340 : 1200));
+    const int h = portrait ? std::min(portrait_max_h, avail_h)
+                           : std::min(compact_land ? 672 : 760, avail_h);
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
+    const int pad = phone_port ? 22 : (compact_land ? 26 : 36);
+    const int inner_x = x + pad;
+    const int inner_w = w - 2 * pad;
+
+    ds::sheet_scrim(ui, 1.0f, 210);
+    ui.hover(hit::kCastModalDismiss, 0, 0, W, H);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 244, kGlassBorderBright);
+    ui.hover(hit::kCastModalPanel, x, y, w, h);
+
+    // Header row.
+    const int close_s = phone_port ? 54 : 46;
+    const int close_x = x + w - pad - close_s;
+    const int close_y = y + (compact_land ? 16 : 22);
+    const bool hov_close = ui.hover(hit::kCastModalClose, close_x, close_y, close_s, close_s);
+    if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButtonHover);
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
+
+    const char *hdr_title =
+        s.view == CastModalView::PinEntry
+            ? "Pair with TV"
+            : (s.view == CastModalView::ManualIp ? "Enter IP manually" : "Cast to TV");
+    const int hdr_cy = close_y + close_s / 2;
+    ui.icon(Icon::Cast, inner_x + 16, hdr_cy, 30, kAccentHighlight);
+    int title_max_w = std::max(120, close_x - (inner_x + 44) - 16);
+    if (s.scanning || s.busy) {
+        ui.spinner(close_x - 24, hdr_cy, 14, t, kAccentHighlight);
+        title_max_w = std::max(100, title_max_w - 40);
+    }
+    fit_text_raw(ui, T(hdr_title), inner_x + 44,
+                 vcenter(ui, close_y, close_s, compact_land ? kTypeTitle : kTypeSection, Weight::Bold),
+                 compact_land ? kTypeTitle : kTypeSection, 18, title_max_w, kText, Weight::Bold);
+
+    int cur_y = close_y + close_s + (compact_land ? 10 : 14);
+    if (!s.pending_target_title.empty() && s.view == CastModalView::Picker) {
+        fit_text_raw(ui, s.pending_target_title, inner_x, cur_y, kTypeCaption, 13, inner_w,
+                     kAccentHighlight, Weight::Bold);
+        cur_y += ui.line_height(kTypeCaption, Weight::Bold) + 8;
+    }
+    ui.fill(inner_x, cur_y, inner_w, 1, kHairline);
+    cur_y += compact_land ? 10 : 16;
+
+    // Optional error or busy status banner.
+    if (!s.error.empty() || !s.busy_message.empty()) {
+        const bool is_err = !s.error.empty();
+        const int bh = 46;
+        ui.rounded(inner_x, cur_y, inner_w, bh, kRadiusTile,
+                   is_err ? Color{92, 26, 30, 225} : Color{22, 46, 30, 220});
+        ui.rounded_outline(inner_x, cur_y, inner_w, bh, kRadiusTile, 1,
+                           is_err ? alpha(kDanger, 150) : alpha(kBrandLime, 130));
+        ui.icon(is_err ? Icon::Warning : Icon::Info, inner_x + 24, cur_y + bh / 2, 20,
+                is_err ? kWarning : kAccentHighlight);
+        fit_text_raw(ui, is_err ? s.error : s.busy_message, inner_x + 46,
+                     vcenter(ui, cur_y, bh, kTypeCaption, Weight::Bold), kTypeCaption, 12,
+                     inner_w - 60, kText, Weight::Bold);
+        cur_y += bh + (compact_land ? 10 : 14);
+    }
+
+    // ---- View A: TV Picker ------------------------------------------------------------------
+    if (s.view == CastModalView::Picker) {
+        const int paired_n = static_cast<int>(s.paired.size());
+        const int disc_n = static_cast<int>(s.discovered.size());
+        const int footer_base = paired_n + disc_n;
+
+        // Bottom footer action bar.
+        const int footer_btn_h = phone_port ? 68 : (compact_land ? 52 : 56);
+        const int footer_gap = 10;
+        const int footer_h = portrait ? (2 * footer_btn_h + footer_gap) : footer_btn_h;
+        const int footer_y = y + h - (compact_land ? 18 : 22) - footer_h;
+
+        if (portrait) {
+            const int half_w = (inner_w - footer_gap) / 2;
+            draw_btn(ui, inner_x, footer_y, half_w, footer_btn_h, hit::kCastModalScan,
+                     T(s.scanning ? "Scanning..." : "Scan again"), false, s.focus == footer_base,
+                     false, Icon::Reset, false, kTypeMeta);
+            draw_btn(ui, inner_x + half_w + footer_gap, footer_y, inner_w - half_w - footer_gap,
+                     footer_btn_h, hit::kCastModalManual, T("Enter IP manually"), false,
+                     s.focus == footer_base + 1, false, Icon::Keyboard, false, kTypeMeta);
+            draw_btn(ui, inner_x, footer_y + footer_btn_h + footer_gap, inner_w, footer_btn_h,
+                     hit::kCastModalClose, T("Close"), false, s.focus == footer_base + 2, false,
+                     Icon::Close, false, kTypeMeta);
+        } else {
+            const int third_w = (inner_w - 2 * footer_gap) / 3;
+            draw_btn(ui, inner_x, footer_y, third_w, footer_btn_h, hit::kCastModalScan,
+                     T(s.scanning ? "Scanning..." : "Scan again"), false, s.focus == footer_base,
+                     false, Icon::Reset, false, kTypeBody);
+            draw_btn(ui, inner_x + third_w + footer_gap, footer_y, third_w, footer_btn_h,
+                     hit::kCastModalManual, T("Enter IP manually"), false,
+                     s.focus == footer_base + 1, false, Icon::Keyboard, false, kTypeBody);
+            draw_btn(ui, inner_x + 2 * (third_w + footer_gap), footer_y,
+                     inner_w - 2 * (third_w + footer_gap), footer_btn_h, hit::kCastModalClose,
+                     T("Close"), false, s.focus == footer_base + 2, false, Icon::Close, false,
+                     kTypeBody);
+        }
+
+        const int body_top = cur_y;
+        const int body_bottom = footer_y - (compact_land ? 12 : 16);
+        const int body_h = std::max(80, body_bottom - body_top);
+
+        if (!portrait) {
+            // Landscape 2-column split: Left = Paired TVs, Right = Nearby TVs.
+            const int col_gap = 22;
+            const int col_w = (inner_w - col_gap) / 2;
+            const int left_x = inner_x;
+            const int right_x = inner_x + col_w + col_gap;
+            const int heading_h = ui.line_height(kTypeBody, Weight::Bold) + 10;
+
+            fit_text_raw(ui, T("Paired TVs"), left_x, body_top, kTypeBody, 15, col_w, kText,
+                         Weight::Bold);
+            fit_text_raw(ui, T("Nearby TVs"), right_x, body_top, kTypeBody, 15, col_w, kText,
+                         Weight::Bold);
+
+            const int list_top = body_top + heading_h;
+            const int list_h = std::max(60, body_bottom - list_top);
+            {
+                ScopedClipRect clip(ui, left_x - 8, list_top - 6, col_w + 16, list_h + 12);
+                if (s.paired.empty()) {
+                    ui.rounded(left_x, list_top, col_w, std::min(116, list_h), kRadiusCard, kCard);
+                    draw_wrapped(ui, T("No paired devices"), left_x + col_w / 2, list_top + 36,
+                                 kTypeCaption, col_w - 32, 4, muted_color(ui), Weight::Regular,
+                                 Align::Center, 2);
+                } else {
+                    const int card_h = compact_land ? 134 : 140;
+                    const int card_gap = 10;
+                    const int vis = std::max(1, (list_h + card_gap) / (card_h + card_gap));
+                    const int start = (s.focus >= 0 && s.focus < paired_n)
+                                          ? std::clamp(s.focus - vis + 1, 0, std::max(0, paired_n - vis))
+                                          : 0;
+                    int py = list_top;
+                    for (int i = start; i < paired_n && i < 8 && py + 24 < body_bottom; ++i) {
+                        draw_paired_tv_card(ui, s.paired[static_cast<size_t>(i)], i, left_x, py, col_w,
+                                            card_h, s.focus == i, s.peer_subfocus, false, list_top,
+                                            body_bottom);
+                        py += card_h + card_gap;
+                    }
+                }
+            }
+            {
+                ScopedClipRect clip(ui, right_x - 8, list_top - 6, col_w + 16, list_h + 12);
+                if (s.discovered.empty()) {
+                    ui.rounded(right_x, list_top, col_w, std::min(156, list_h), kRadiusCard, kCard);
+                    fit_text_raw(ui, T(s.scanning ? "Scanning..." : "No TVs found on your network"),
+                                 right_x + col_w / 2, list_top + 28, kTypeBody, 14, col_w - 32, kText,
+                                 Weight::Bold, Align::Center);
+                    if (!s.scanning) {
+                        draw_wrapped(
+                            ui,
+                            T("Enable 'Allow Cast from phones' in Settings on your TV, or enter its IP manually."),
+                            right_x + col_w / 2, list_top + 66, kTypeCaption, col_w - 36, 4,
+                            muted_color(ui), Weight::Regular, Align::Center, 3);
+                    }
+                } else {
+                    const int card_h = compact_land ? 82 : 88;
+                    const int card_gap = 10;
+                    const int vis = std::max(1, (list_h + card_gap) / (card_h + card_gap));
+                    const int disc_focus = s.focus - paired_n;
+                    const int start = (disc_focus >= 0 && disc_focus < disc_n)
+                                          ? std::clamp(disc_focus - vis + 1, 0, std::max(0, disc_n - vis))
+                                          : 0;
+                    int dy = list_top;
+                    for (int i = start; i < disc_n && i < 8 && dy + 24 < body_bottom; ++i) {
+                        draw_discovered_tv_card(ui, s.discovered[static_cast<size_t>(i)], i, right_x, dy,
+                                                col_w, card_h, s.focus == paired_n + i, false, list_top,
+                                                body_bottom);
+                        dy += card_h + card_gap;
+                    }
+                }
+            }
+        } else {
+            // Portrait stacked list with generous >= 68px touch buttons.
+            ScopedClipRect clip(ui, inner_x - 8, body_top - 6, inner_w + 16, body_h + 12);
+            const int paired_card_h = phone_port ? 172 : 142;
+            const int disc_card_h = phone_port ? 108 : 94;
+            const int gap = 12;
+            const int sec_h = ui.line_height(kTypeBody, Weight::Bold) + 8;
+
+            // Compute total content height & keep focused row scrolled into view.
+            int total_h = 0;
+            int focus_y = 0;
+            int focus_h = 0;
+            if (!s.paired.empty()) {
+                total_h += sec_h;
+                for (int i = 0; i < paired_n && i < 8; ++i) {
+                    if (s.focus == i) {
+                        focus_y = total_h;
+                        focus_h = paired_card_h;
+                    }
+                    total_h += paired_card_h + gap;
+                }
+                total_h += 8;
+            }
+            total_h += sec_h;
+            if (s.discovered.empty()) {
+                total_h += 156;
+            } else {
+                for (int i = 0; i < disc_n && i < 8; ++i) {
+                    if (s.focus == paired_n + i) {
+                        focus_y = total_h;
+                        focus_h = disc_card_h;
+                    }
+                    total_h += disc_card_h + gap;
+                }
+            }
+            int scroll_y = 0;
+            if (total_h > body_h && s.focus < footer_base) {
+                scroll_y = std::clamp(focus_y + focus_h / 2 - body_h / 2, 0, total_h - body_h);
+            }
+
+            int py = body_top - scroll_y;
+            if (!s.paired.empty()) {
+                fit_text_raw(ui, T("Paired TVs"), inner_x, py, kTypeBody, 15, inner_w, kText,
+                             Weight::Bold);
+                py += sec_h;
+                for (int i = 0; i < paired_n && i < 8; ++i) {
+                    if (py + paired_card_h > body_top && py < body_bottom) {
+                        draw_paired_tv_card(ui, s.paired[static_cast<size_t>(i)], i, inner_x, py, inner_w,
+                                            paired_card_h, s.focus == i, s.peer_subfocus, phone_port,
+                                            body_top, body_bottom);
+                    }
+                    py += paired_card_h + gap;
+                }
+                py += 8;
+            }
+            fit_text_raw(ui, T("Nearby TVs"), inner_x, py, kTypeBody, 15, inner_w, kText, Weight::Bold);
+            py += sec_h;
+            if (s.discovered.empty()) {
+                ui.rounded(inner_x, py, inner_w, 156, kRadiusCard, kCard);
+                fit_text_raw(ui, T(s.scanning ? "Scanning..." : "No TVs found on your network"),
+                             inner_x + inner_w / 2, py + 28, kTypeBody, 15, inner_w - 32, kText,
+                             Weight::Bold, Align::Center);
+                if (!s.scanning) {
+                    draw_wrapped(
+                        ui,
+                        T("Enable 'Allow Cast from phones' in Settings on your TV, or enter its IP manually."),
+                        inner_x + inner_w / 2, py + 68, kTypeCaption, inner_w - 40, 4, muted_color(ui),
+                        Weight::Regular, Align::Center, 3);
+                }
+            } else {
+                for (int i = 0; i < disc_n && i < 8; ++i) {
+                    if (py + disc_card_h > body_top && py < body_bottom) {
+                        draw_discovered_tv_card(ui, s.discovered[static_cast<size_t>(i)], i, inner_x, py,
+                                                inner_w, disc_card_h, s.focus == paired_n + i, phone_port,
+                                                body_top, body_bottom);
+                    }
+                    py += disc_card_h + gap;
+                }
+            }
+        }
+        return;
+    }
+
+    // ---- View B: 6-Digit PIN Entry & Manual IP:Port Entry -----------------------------------
+    const bool manual = (s.view == CastModalView::ManualIp);
+    const int action_h = phone_port ? 72 : (compact_land ? 54 : 60);
+    const int action_gap = 12;
+
+    if (portrait) {
+        int iy = cur_y;
+        if (!manual) {
+            const std::string target_name =
+                s.target_label.empty() ? std::string("OpenXCloud TV") : s.target_label;
+            fit_text_raw(ui, target_name, inner_x, iy, kTypeTitle, 16, inner_w, kText, Weight::Bold);
+            iy += ui.line_height(kTypeTitle, Weight::Bold) + 4;
+            if (!s.host_input.empty()) {
+                fit_text_raw(ui, s.host_input, inner_x, iy, kTypeCaption, 13, inner_w, kAccentHighlight,
+                             Weight::Bold);
+                iy += ui.line_height(kTypeCaption, Weight::Bold) + 12;
+            }
+            fit_text_raw(ui, T("Enter the 6-digit PIN shown on your TV"), inner_x, iy, kTypeBody, 14,
+                         inner_w, muted_color(ui), Weight::Regular);
+            iy += ui.line_height(kTypeBody, Weight::Regular) + 18;
+            const int box_h = phone_port ? 90 : 80;
+            draw_pin_boxes(ui, inner_x, iy, inner_w, box_h, s.pin_input, true);
+            iy += box_h + 24;
+        } else {
+            // Tappable Host field.
+            const int field_h = phone_port ? 84 : 74;
+            const bool hov_host = ui.hover(hit::kCastModalFieldHost, inner_x, iy, inner_w, field_h);
+            ui.rounded(inner_x, iy, inner_w, field_h, kRadiusCard,
+                       s.editing_host || hov_host ? kSurfaceRaised : kCard);
+            ui.rounded_outline(inner_x, iy, inner_w, field_h, kRadiusCard, s.editing_host ? 2 : 1,
+                               s.editing_host ? kAccentHighlight : kHairline);
+            fit_text_raw(ui, T("TV IP address"), inner_x + 18, iy + 10, kTypeBadge, 12, inner_w - 36,
+                         muted_color(ui), Weight::Bold);
+            const std::string host_disp =
+                s.host_input.empty() ? std::string("192.168.1.42") : s.host_input;
+            fit_text_raw(ui, host_disp, inner_x + 18, iy + field_h - 38, kTypeTitle, 16, inner_w - 36,
+                         s.host_input.empty() ? muted_color(ui) : kText, Weight::Bold);
+            iy += field_h + 12;
+
+            // Tappable PIN field.
+            const bool hov_pin = ui.hover(hit::kCastModalFieldPin, inner_x, iy, inner_w, field_h);
+            ui.rounded(inner_x, iy, inner_w, field_h, kRadiusCard,
+                       !s.editing_host || hov_pin ? kSurfaceRaised : kCard);
+            ui.rounded_outline(inner_x, iy, inner_w, field_h, kRadiusCard, !s.editing_host ? 2 : 1,
+                               !s.editing_host ? kAccentHighlight : kHairline);
+            fit_text_raw(ui, T("6-digit PIN"), inner_x + 18, iy + 10, kTypeBadge, 12, inner_w - 36,
+                         muted_color(ui), Weight::Bold);
+            const std::string pin_disp =
+                s.pin_input.empty()
+                    ? std::string("------")
+                    : (s.pin_input.size() > 3
+                           ? s.pin_input.substr(0, 3) + " " + s.pin_input.substr(3)
+                           : s.pin_input);
+            fit_text_raw(ui, pin_disp, inner_x + 18, iy + field_h - 38, kTypeTitle, 16, inner_w - 36,
+                         s.pin_input.empty() ? muted_color(ui) : kText, Weight::Bold);
+            iy += field_h + 18;
+        }
+
+        const int action_y = y + h - 22 - action_h;
+        const int keypad_avail = std::max(240, action_y - 16 - iy);
+        const int rows = manual ? 5 : 4;
+        const int k_gap = 10;
+        const int key_h = std::clamp((keypad_avail - (rows - 1) * k_gap) / rows, 56, phone_port ? 82 : 74);
+        draw_keypad(ui, inner_x, iy, inner_w, key_h, k_gap, manual, s.key_focus);
+
+        const int half_w = (inner_w - action_gap) / 2;
+        draw_btn(ui, inner_x, action_y, half_w, action_h, hit::kCastModalKeyBase + 14, T("Back"), false,
+                 s.key_focus == 14, false, Icon::ChevronLeft, false, kTypeTitle);
+        draw_btn(ui, inner_x + half_w + action_gap, action_y, inner_w - half_w - action_gap, action_h,
+                 hit::kCastModalKeyBase + 15, T(s.busy ? "Pairing..." : "Pair"), true,
+                 s.key_focus == 15, false, Icon::Check, false, kTypeTitle);
+    } else {
+        // Landscape 2-column View B: Left = fields + Back/Pair; Right = numeric keypad.
+        const int col_gap = 28;
+        const int left_w = (inner_w - col_gap) * 52 / 100;
+        const int right_x = inner_x + left_w + col_gap;
+        const int right_w = inner_w - left_w - col_gap;
+        const int bottom_y = y + h - 20;
+
+        int ly = cur_y + 4;
+        if (!manual) {
+            const std::string target_name =
+                s.target_label.empty() ? std::string("OpenXCloud TV") : s.target_label;
+            fit_text_raw(ui, target_name, inner_x, ly, kTypeTitle, 16, left_w, kText, Weight::Bold);
+            ly += ui.line_height(kTypeTitle, Weight::Bold) + 4;
+            if (!s.host_input.empty()) {
+                fit_text_raw(ui, s.host_input, inner_x, ly, kTypeCaption, 13, left_w, kAccentHighlight,
+                             Weight::Bold);
+                ly += ui.line_height(kTypeCaption, Weight::Bold) + 12;
+            }
+            fit_text_raw(ui, T("Enter the 6-digit PIN shown on your TV"), inner_x, ly, kTypeBody, 14,
+                         left_w, muted_color(ui), Weight::Regular);
+            ly += ui.line_height(kTypeBody, Weight::Regular) + 18;
+            draw_pin_boxes(ui, inner_x, ly, left_w, 82, s.pin_input, true);
+        } else {
+            const int field_h = 74;
+            const bool hov_host = ui.hover(hit::kCastModalFieldHost, inner_x, ly, left_w, field_h);
+            ui.rounded(inner_x, ly, left_w, field_h, kRadiusCard,
+                       s.editing_host || hov_host ? kSurfaceRaised : kCard);
+            ui.rounded_outline(inner_x, ly, left_w, field_h, kRadiusCard, s.editing_host ? 2 : 1,
+                               s.editing_host ? kAccentHighlight : kHairline);
+            fit_text_raw(ui, T("TV IP address"), inner_x + 16, ly + 8, kTypeBadge, 12, left_w - 32,
+                         muted_color(ui), Weight::Bold);
+            fit_text_raw(ui, s.host_input.empty() ? std::string("192.168.1.42") : s.host_input,
+                         inner_x + 16, ly + field_h - 36, kTypeTitle, 15, left_w - 32,
+                         s.host_input.empty() ? muted_color(ui) : kText, Weight::Bold);
+            ly += field_h + 12;
+
+            const bool hov_pin = ui.hover(hit::kCastModalFieldPin, inner_x, ly, left_w, field_h);
+            ui.rounded(inner_x, ly, left_w, field_h, kRadiusCard,
+                       !s.editing_host || hov_pin ? kSurfaceRaised : kCard);
+            ui.rounded_outline(inner_x, ly, left_w, field_h, kRadiusCard, !s.editing_host ? 2 : 1,
+                               !s.editing_host ? kAccentHighlight : kHairline);
+            fit_text_raw(ui, T("6-digit PIN"), inner_x + 16, ly + 8, kTypeBadge, 12, left_w - 32,
+                         muted_color(ui), Weight::Bold);
+            const std::string pin_disp =
+                s.pin_input.empty()
+                    ? std::string("------")
+                    : (s.pin_input.size() > 3
+                           ? s.pin_input.substr(0, 3) + " " + s.pin_input.substr(3)
+                           : s.pin_input);
+            fit_text_raw(ui, pin_disp, inner_x + 16, ly + field_h - 36, kTypeTitle, 15, left_w - 32,
+                         s.pin_input.empty() ? muted_color(ui) : kText, Weight::Bold);
+        }
+
+        const int action_y = bottom_y - action_h;
+        const int half_w = (left_w - action_gap) / 2;
+        draw_btn(ui, inner_x, action_y, half_w, action_h, hit::kCastModalKeyBase + 14, T("Back"), false,
+                 s.key_focus == 14, false, Icon::ChevronLeft, false, kTypeBody);
+        draw_btn(ui, inner_x + half_w + action_gap, action_y, left_w - half_w - action_gap, action_h,
+                 hit::kCastModalKeyBase + 15, T(s.busy ? "Pairing..." : "Pair"), true,
+                 s.key_focus == 15, false, Icon::Check, false, kTypeBody);
+
+        const int keypad_avail = std::max(220, bottom_y - cur_y);
+        const int rows = manual ? 5 : 4;
+        const int k_gap = 8;
+        const int key_h = std::clamp((keypad_avail - (rows - 1) * k_gap) / rows, 48, 72);
+        draw_keypad(ui, right_x, cur_y, right_w, key_h, k_gap, manual, s.key_focus);
+    }
+}
+
+}  // namespace xs::screens

@@ -2006,6 +2006,123 @@ static void test_portable_regression_fixes() {
         b.finish_batch(false, true);
         CHECK(!b.blocked());
     }
+
+    // 8. GameDetail focus navigation with supports_cast = true/false (Portrait 2D stacked
+    //    Play -> [Cast | Favorite], Landscape horizontal [Play | Cast | Favorite], TV unchanged).
+    {
+        // PhonePortrait / TabletPortrait with supports_cast = true & cloud_playable = true:
+        // Row 0: Play (0), Row 1: Cast (3) | Favorite (1).
+        for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, -1, true), -1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, 1, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 3, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, -1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 3, true, 0, -1, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 0, -1, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 1, 0, true), 1);
+            // Non-cloud-playable hides Cast and preserves [Favorite (1) | Back (2)].
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, false, 0, 1, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, false, 1, 0, true), 2);
+        }
+        // PhoneLandscape / TabletLandscape with supports_cast = true & cloud_playable = true:
+        // Single horizontal row: [Play (0) | Cast (3) | Favorite (1)].
+        for (ui::LayoutMode land : {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, 1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, -1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, -1, 0, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, -1, 0, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, 0, -1, true), -1);
+        }
+        // TV (supports_cast = false): unchanged [Play (0) | Favorite (1)], never visits Cast (3).
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 0, true, 1, 0, false), 1);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, -1, 0, false), 0);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, 1, 0, false), 1);
+    }
+
+    // 9. Cast Modal Picker 2D D-pad navigation parity across Portrait (stacked list + 2-row
+    //    footer [Scan | Manual IP] / [Close]) and Landscape (2-column body + 3-button footer).
+    {
+        // Portrait: 1 Paired TV (0), 2 Nearby TVs (1, 2), Footer Scan(3) | Manual(4), Close(5).
+        for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
+            // Paired row horizontal subfocus 0 -> 1 -> 2 -> 2, back 2 -> 1 -> 0 -> 0.
+            auto f = ui::cast_picker_step_focus(port, 1, 2, {0, 0}, 1, 0);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 1);
+            f = ui::cast_picker_step_focus(port, 1, 2, f, 1, 0);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 2);
+            f = ui::cast_picker_step_focus(port, 1, 2, f, 1, 0);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 2);
+
+            // Down walks stacked list -> Footer Row 1 Scan(3) -> Footer Row 2 Close(5).
+            f = ui::cast_picker_step_focus(port, 1, 2, {0, 0}, 0, 1);
+            CHECK_EQ(f.focus, 1);
+            f = ui::cast_picker_step_focus(port, 1, 2, f, 0, 1);
+            CHECK_EQ(f.focus, 2);
+            f = ui::cast_picker_step_focus(port, 1, 2, f, 0, 1);
+            CHECK_EQ(f.focus, 3);  // Scan again
+            // Down from Scan again MUST go down to Close(5), NEVER right to Manual IP(4)!
+            f = ui::cast_picker_step_focus(port, 1, 2, {3, 0}, 0, 1);
+            CHECK_EQ(f.focus, 5);
+            // Left from Close(5) MUST stay on Close(5), NEVER jump up to Manual IP(4)!
+            f = ui::cast_picker_step_focus(port, 1, 2, {5, 0}, -1, 0);
+            CHECK_EQ(f.focus, 5);
+            // Up from Close(5) returns to Footer Row 1 Scan(3); Right moves to Manual IP(4).
+            f = ui::cast_picker_step_focus(port, 1, 2, {5, 0}, 0, -1);
+            CHECK_EQ(f.focus, 3);
+            f = ui::cast_picker_step_focus(port, 1, 2, {3, 0}, 1, 0);
+            CHECK_EQ(f.focus, 4);
+            // Right from Manual IP(4) MUST stay on Manual IP(4), NEVER jump down to Close(5)!
+            f = ui::cast_picker_step_focus(port, 1, 2, {4, 0}, 1, 0);
+            CHECK_EQ(f.focus, 4);
+            // Down from Manual IP(4) moves to Close(5); Up from Manual IP(4) returns to list(2).
+            f = ui::cast_picker_step_focus(port, 1, 2, {4, 0}, 0, 1);
+            CHECK_EQ(f.focus, 5);
+            f = ui::cast_picker_step_focus(port, 1, 2, {4, 0}, 0, -1);
+            CHECK_EQ(f.focus, 2);
+        }
+
+        // Landscape: 2-column body (Left Paired 0..1 | Right Nearby 2..3) over 1-row footer
+        // [Scan(4) | Manual IP(5) | Close(6)].
+        for (ui::LayoutMode land :
+             {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
+            // Crossing Right from Paired row 1 Forget(subfocus=2) enters Nearby row 1 (focus=3).
+            auto f = ui::cast_picker_step_focus(land, 2, 2, {1, 2}, 1, 0);
+            CHECK_EQ(f.focus, 3);
+            // Crossing Left from Nearby row 1 (focus=3) returns to Paired row 1 Forget(subfocus=2).
+            f = ui::cast_picker_step_focus(land, 2, 2, {3, 0}, -1, 0);
+            CHECK_EQ(f.focus, 1);
+            CHECK_EQ(f.subfocus, 2);
+
+            // Down from Left column bottom (1) -> Scan(4); Down from Scan(4) stays on Scan(4)!
+            f = ui::cast_picker_step_focus(land, 2, 2, {1, 0}, 0, 1);
+            CHECK_EQ(f.focus, 4);
+            f = ui::cast_picker_step_focus(land, 2, 2, {4, 0}, 0, 1);
+            CHECK_EQ(f.focus, 4);
+
+            // Down from Right column bottom (3) -> Close(6); Up from Close(6) -> Right column (3)!
+            f = ui::cast_picker_step_focus(land, 2, 2, {3, 0}, 0, 1);
+            CHECK_EQ(f.focus, 6);
+            f = ui::cast_picker_step_focus(land, 2, 2, {6, 0}, 0, -1);
+            CHECK_EQ(f.focus, 3);
+
+            // Horizontal footer movement: Scan(4) <-> Manual(5) <-> Close(6).
+            CHECK_EQ(ui::cast_picker_step_focus(land, 2, 2, {4, 0}, 1, 0).focus, 5);
+            CHECK_EQ(ui::cast_picker_step_focus(land, 2, 2, {5, 0}, 1, 0).focus, 6);
+            CHECK_EQ(ui::cast_picker_step_focus(land, 2, 2, {6, 0}, -1, 0).focus, 5);
+            CHECK_EQ(ui::cast_picker_step_focus(land, 2, 2, {5, 0}, -1, 0).focus, 4);
+
+            // Empty Paired column fallback: Up from Scan(2) lands on Nearby bottom (1).
+            CHECK_EQ(ui::cast_picker_step_focus(land, 0, 2, {2, 0}, 0, -1).focus, 1);
+            // Empty Nearby column fallback: Up from Close(4) lands on Paired bottom (1).
+            CHECK_EQ(ui::cast_picker_step_focus(land, 2, 0, {4, 0}, 0, -1).focus, 1);
+            // Both columns empty: Up from any footer button stays safely on footer.
+            CHECK_EQ(ui::cast_picker_step_focus(land, 0, 0, {2, 0}, 0, -1).focus, 2);
+        }
+    }
 }
 
 int main() {

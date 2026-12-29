@@ -4,9 +4,14 @@ namespace xs::tv::app_detail {
 
 void App::refresh_settings_rows() {
     const ports::PlatformCapabilities caps = platform_.capabilities();
+    const bool rx = caps.supports_companion_receiver && companion_ != nullptr;
+    const bool tx = caps.supports_companion_sender && companion_ != nullptr;
+    int paired_count = 0;
+    if (rx) paired_count = static_cast<int>(companion_->paired_peers().size());
+    else if (tx) paired_count = static_cast<int>(companion_->paired_tvs().size());
     settings_rows_ = settings_.rows(caps.modern_decoder, caps.in_app_bluetooth_pairing,
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
-                                    caps.supports_fluid_motion);
+                                    caps.supports_fluid_motion, rx, tx, paired_count);
     sync_settings_selection_locked();
 }
 
@@ -79,6 +84,8 @@ void App::cycle_setting(int dir) {
             (settings_.ui_animations + dir + Settings::kUiAnimationCount) % Settings::kUiAnimationCount;
         sync_motion_tier_locked();
     } else if (label == "Startup sound") settings_.startup_sound = (settings_.startup_sound + dir + 2) % 2;
+    else if (label == "Allow Cast from phones")
+        settings_.companion_receiver = (settings_.companion_receiver + dir + 2) % 2;
     else if (label == "High contrast") {
         settings_.high_contrast = (settings_.high_contrast + dir + 2) % 2;
         sync_accessibility_locked();
@@ -194,6 +201,10 @@ void App::restore_defaults() {
     settings_focus_ = 0;
     settings_category_focus_ = false;
     settings_editing_ = false;
+    if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
+    if (cast_modal_.open) close_cast_modal_locked();
+    last_discovered_tvs_.clear();
+    shell_.has_paired_tv = false;
     refresh_settings_rows();
     sync_settings_selection_locked();
     toasts_.push("settings_reset", i18n::tr("Settings reset to defaults"), clock_.monotonic_ms(), 5000);
@@ -205,13 +216,15 @@ void App::restore_defaults() {
     LOGI("main", "Settings restored to defaults");
 }
 
-void App::apply_cycle_settings_locked(int dir) {
+void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &lock) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const bool coop_before = settings_.local_coop != 0;
+    const bool rx_before = settings_.companion_receiver != 0;
     const int ui_locale_before = settings_.ui_locale;
     cycle_setting(dir);
     cycle_controller_setting(dir);
     const bool coop_changed = coop_before != (settings_.local_coop != 0);
+    const bool rx_changed = rx_before != (settings_.companion_receiver != 0);
     if (settings_.ui_locale != ui_locale_before) {
         apply_language();
         ui_.clear_text_caches();
@@ -219,6 +232,11 @@ void App::apply_cycle_settings_locked(int dir) {
     }
     apply_language();
     settings_.save(storage_);
+    if (rx_changed) {
+        lock.unlock();
+        sync_companion_receiver_state();
+        lock.lock();
+    }
     refresh_settings_rows();
     sync_settings_selection_locked();
     if (coop_changed && stream_) {
@@ -333,6 +351,16 @@ void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
         open_controllers();
         return;
     }
+    if (label == "Pair phone or tablet") {
+        lock.unlock();
+        open_tv_companion_pair_modal();
+        return;
+    }
+    if (label == "Cast to TV") {
+        lock.unlock();
+        open_cast_modal(true);
+        return;
+    }
     if (label == "Check for updates") {
         lock.unlock();
         start_manual_update_check();
@@ -409,6 +437,10 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     sign_out();
                 } else if (action == 2) {
                     restore_defaults();
+                    lock.unlock();
+                    wipe_companion_state(true);
+                    lock.lock();
+                    refresh_settings_rows();
                 }
             }
         } else {
@@ -453,11 +485,11 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
             close_settings_locked();
             return;
         case application::SettingsNavOutcome::CyclePrev:
-            apply_cycle_settings_locked(-1);
+            apply_cycle_settings_locked(-1, lock);
             return;
         case application::SettingsNavOutcome::CycleNext:
         case application::SettingsNavOutcome::ToggleImmediate:
-            apply_cycle_settings_locked(1);
+            apply_cycle_settings_locked(1, lock);
             return;
         case application::SettingsNavOutcome::TriggerAction:
             activate_settings_action_locked(lock);

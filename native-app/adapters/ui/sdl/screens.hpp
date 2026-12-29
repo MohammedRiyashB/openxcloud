@@ -96,11 +96,12 @@ struct TitleTile {
 
 struct GameDetailState {
     TitleTile tile;
-    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Favorite, 2 = Back
+    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Favorite, 2 = Back, 3 = Cast
     bool pad_present = false;
     std::string pad_name;
     bool hint_pad = false;
     bool suppress_hints = false;
+    bool supports_cast = false;
     int total_playtime_minutes = 0;
     int64_t now_epoch = 0;
     bool loading = false;
@@ -164,6 +165,8 @@ constexpr int kConsoles = 4;
 constexpr int kControllers = 5;
 constexpr int kProfile = 6;
 constexpr int kCount = 7;
+constexpr int kCast = 7;
+constexpr int kCountWithCast = 8;
 }  // namespace shell_focus
 
 namespace guide_focus {
@@ -213,6 +216,8 @@ struct Shell {
     bool session_active = false;
     bool portable_shell = false;
     bool show_back_button = false;
+    bool supports_cast = false;
+    bool has_paired_tv = false;
     Overlay overlay = Overlay::None;
     int overlay_focus = guide_focus::kHome;
     int guide_tab = guide_tab::kPrimary;
@@ -374,7 +379,70 @@ void stream_menu(ui::Ui &ui, int focus, bool local_coop_on,
                  bool local_coop_pending, const std::string &title = "", bool cloud = true,
                  int confirm_dialog = 0, int confirm_focus = 1, int remaining_playtime_seconds = 0,
                  int active_tab = guide_tab::kPrimary, const SocialListView *social = nullptr,
-                 const AchievementSummary *game_achievement = nullptr, int hud_mode = 0);
+                 const AchievementSummary *game_achievement = nullptr, int hud_mode = 0,
+                 bool supports_cast = false);
+
+// ---- Cast-to-TV Companion Modals (TV Pairing & Portable Sender Picker/PIN) ------------------
+
+struct TvCompanionPairState {
+    bool open = false;
+    bool receiver_active = false;
+    bool locked_out = false;
+    std::string tv_label;
+    std::string host;
+    uint16_t tcp_port = 0;
+    std::string pin;
+    std::string qr_uri;
+    int expires_in_s = 0;
+    int lockout_remaining_s = 0;
+    int paired_count = 0;
+    std::string status_error;
+    int focus = 2;  // 0 = New PIN, 1 = Unpair all (when paired_count > 0), 2 = Close
+    bool confirm_unpair_all = false;
+    int confirm_focus = 1;  // 0 = Unpair, 1 = Cancel
+};
+void companion_tv_pair_modal(ui::Ui &ui, const TvCompanionPairState &s, double t = 0.0);
+
+enum class CastModalView : uint8_t {
+    Picker = 0,
+    PinEntry = 1,
+    ManualIp = 2,
+    ReplaceConfirm = 3,
+};
+
+struct CastPeerRow {
+    std::string tv_id;
+    std::string label;
+    std::string host;
+    uint16_t tcp_port = 47961;
+    bool online = false;
+    bool active_session = false;
+    bool pairing_open = false;
+};
+
+struct CastModalState {
+    bool open = false;
+    CastModalView view = CastModalView::Picker;
+    bool scanning = false;
+    bool busy = false;
+    std::string busy_message;
+    std::string error;
+    std::string pending_target_title;
+    bool is_handoff = false;
+    std::vector<CastPeerRow> paired;
+    std::vector<CastPeerRow> discovered;
+    int focus = 0;
+    int peer_subfocus = 0;  // 0 = Cast, 1 = Stop on TV, 2 = Forget
+    int scroll = 0;
+    std::string target_tv_id;
+    std::string target_label;
+    std::string host_input;
+    std::string pin_input;
+    bool editing_host = false;
+    int key_focus = 0;      // 0..15 keypad index
+    int replace_focus = 1;  // 0 = Replace, 1 = Cancel
+};
+void companion_cast_modal(ui::Ui &ui, const CastModalState &s, double t = 0.0);
 void stream_hint(ui::Ui &ui, const std::string &text);
 void stream_hud(ui::Ui &ui, const application::StreamHudView &hud);
 
@@ -417,8 +485,10 @@ constexpr int kHeaderControllers = 324;
 constexpr int kHeaderProfile = 325;
 constexpr int kHeaderSearch = 326;
 constexpr int kHeaderBack = 327;
+constexpr int kHeaderCast = 328;          // portable Cast-to-TV header pill
 constexpr int kProfileRowBase = 330;      // + fixed profile row (330..334)
 constexpr int kProfileAddAccount = 335;   // Profile overlay "Add account" row
+constexpr int kProfileCast = 336;         // Profile overlay "Cast to TV" row (portable)
 constexpr int kGuideProfile = 340;
 constexpr int kGuidePlay = 341;
 constexpr int kGuideRowBase = 350;        // + Guide nav row (350..354)
@@ -440,6 +510,7 @@ constexpr int kErrorAlt = 391;            // error screen secondary button
 constexpr int kDetailPlay = 400;          // game detail Play button
 constexpr int kDetailBack = 401;          // game detail Back button
 constexpr int kDetailFavorite = 402;      // game detail Favorite toggle button
+constexpr int kDetailCast = 403;          // game detail Cast to TV button (portable)
 constexpr int kPreflightConnect = 410;    // controller pre-flight Connect controller button
 constexpr int kPreflightContinue = 411;   // controller pre-flight Continue anyway button
 constexpr int kPreflightClose = 412;      // controller pre-flight top-right close button
@@ -455,6 +526,33 @@ constexpr int kSignInCancel = 470;              // Sign-In screen Back/Cancel pi
 constexpr int kSignInOpenBrowser = 471;         // Sign-In screen one-tap browser button
 constexpr int kStreamMenuDismiss = 472;         // full-screen outside-click close target for stream menu
 constexpr int kStreamMenuPanel = 473;           // blank stream menu panel area: swallows clicks
+// Cast-to-TV modal targets (TV Pairing & Phone Cast picker/keypad): strictly disjoint in [480..547].
+constexpr int kCastModalDismiss = 480;
+constexpr int kCastModalPanel = 481;
+constexpr int kCastModalClose = 482;
+constexpr int kCastModalScan = 483;
+constexpr int kCastModalManual = 484;
+constexpr int kCastModalUnpairAll = 485;
+constexpr int kCastModalNewPin = 486;
+constexpr int kCastModalFieldHost = 487;
+constexpr int kCastModalFieldPin = 488;
+constexpr int kCastModalPeerBase = 490;         // + paired TV index (490..497): Cast
+constexpr int kCastModalKeyBase = 500;          // + keypad index (500..515)
+constexpr int kCastModalPeerStopBase = 520;     // + paired TV index (520..527): Stop on TV
+constexpr int kCastModalPeerForgetBase = 530;   // + paired TV index (530..537): Forget TV
+constexpr int kCastModalDiscoveredBase = 540;   // + discovered TV index (540..547): Pair
+
+static_assert(kHeaderCast < kProfileRowBase, "header cast must not alias profile rows");
+static_assert(kProfileCast < kGuideProfile, "profile cast hit must not alias guide profile");
+static_assert(kDetailCast < kPreflightConnect, "detail cast hit must not alias preflight targets");
+static_assert(kCastModalDismiss > kStreamMenuPanel,
+              "cast modal hit range must stay above stream menu targets");
+static_assert(kCastModalFieldPin < kCastModalPeerBase && kCastModalPeerBase + 8 <= kCastModalKeyBase &&
+                  kCastModalKeyBase + 16 <= kCastModalPeerStopBase &&
+                  kCastModalPeerStopBase + 8 <= kCastModalPeerForgetBase &&
+                  kCastModalPeerForgetBase + 8 <= kCastModalDiscoveredBase &&
+                  kCastModalDiscoveredBase + 8 < kTitleBase,
+              "cast modal hit subranges must stay strictly disjoint and below title range");
 
 static_assert(kProfileAddAccount < kGuideProfile,
               "profile add account hit must not alias guide profile");
@@ -519,6 +617,7 @@ inline int profile_hit_for_item(const application::ProfileRowItem &item) {
         case application::ProfileRowKind::AddAccount: return hit::kProfileAddAccount;
         case application::ProfileRowKind::Consoles: return hit::kProfileRowBase + profile_focus::kConsoles;
         case application::ProfileRowKind::Controllers: return hit::kProfileRowBase + profile_focus::kControllers;
+        case application::ProfileRowKind::CastToTv: return hit::kProfileCast;
         case application::ProfileRowKind::Settings: return hit::kProfileRowBase + profile_focus::kSettings;
         case application::ProfileRowKind::Search: return hit::kProfileRowBase + profile_focus::kSearch;
         case application::ProfileRowKind::SignOut: return hit::kProfileRowBase + profile_focus::kSignOut;
@@ -527,7 +626,8 @@ inline int profile_hit_for_item(const application::ProfileRowItem &item) {
 }
 
 inline std::optional<application::ProfileRowItem> profile_item_for_hit(int hit_id, size_t other_count,
-                                                                       bool can_add_account) {
+                                                                       bool can_add_account,
+                                                                       bool supports_cast = false) {
     if (hit_id >= hit::kProfileSwitchAccountBase &&
         hit_id < hit::kProfileSwitchAccountBase + static_cast<int>(other_count)) {
         return application::ProfileRowItem{application::ProfileRowKind::SwitchAccount,
@@ -535,6 +635,9 @@ inline std::optional<application::ProfileRowItem> profile_item_for_hit(int hit_i
     }
     if (hit_id == hit::kProfileAddAccount && can_add_account) {
         return application::ProfileRowItem{application::ProfileRowKind::AddAccount, -1};
+    }
+    if (hit_id == hit::kProfileCast && supports_cast) {
+        return application::ProfileRowItem{application::ProfileRowKind::CastToTv, -1};
     }
     if (hit_id == hit::kProfileRowBase + profile_focus::kConsoles)
         return application::ProfileRowItem{application::ProfileRowKind::Consoles, -1};

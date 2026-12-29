@@ -17,6 +17,7 @@ public:
     bool is_wifi() const override;
     bool open_url(const std::string &url) override;
     bool copy_to_clipboard(const std::string &text) override;
+    void set_companion_multicast_lock(bool active) override;
     UiAction map_key(int scancode, int keycode) const override;
     uint16_t map_stream_pad_key(int scancode, int keycode) const override;
     bool is_stream_menu_key(int scancode, int keycode) const override;

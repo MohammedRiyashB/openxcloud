@@ -167,6 +167,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.text_scale = read_text_scale(j);
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
+    state.companion_receiver = read_toggle_or_int("companion_receiver");
     state.library_sort = read_library_sort(j);
     state.region = j.value("cloud_region", "");
     std::string bypass = "off";
@@ -195,6 +196,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"text_scale", std::clamp(state.text_scale, 0, SettingsState::kTextScaleCount - 1)},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
+                {"companion_receiver", state.companion_receiver != 0},
                 {"library_sort", SettingsState::kLibrarySortCodes[std::clamp(state.library_sort, 0, SettingsState::kLibrarySortCount - 1)]},
                 {"cloud_region", state.region},
                 {"region_bypass", normalize_region_bypass(state.region_bypass)}}

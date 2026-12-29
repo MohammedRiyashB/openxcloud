@@ -13,6 +13,7 @@ enum class ShellEvent : uint32_t {
     ShellOpenRequest = 1u << 1, // dedicated Guide/Home long-hold detector crossed 650 ms
     CoopEvent = 1u << 2,        // physical pad presence or local co-op mode changed
     StreamStarted = 1u << 3,    // session published; shell resets per-session notices
+    CompanionEvent = 1u << 4,   // incoming Cast-to-TV command or companion RPC completion
 };
 
 constexpr uint32_t shell_event_bit(ShellEvent event) { return static_cast<uint32_t>(event); }

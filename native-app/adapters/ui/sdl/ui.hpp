@@ -32,7 +32,7 @@ enum class Icon {
     Warning, Info, Pause, PictureInPicture, Check, Power, Exit, ChevronRight, ChevronLeft, User, Globe,
     Brand, ChevronUp, ChevronDown, Keyboard, Bluetooth, Library, Clock, Close, Trophy, Users,
     Bell, Mic, MicOff, Wifi, WifiWarning, Plus, Backspace, BadgeGamePass, BadgeEAPlay, BadgeUbisoftPlus,
-    Star, StarOutline, Sort
+    Star, StarOutline, Sort, Cast
 };
 
 struct DecodedImage {

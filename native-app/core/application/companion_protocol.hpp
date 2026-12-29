@@ -49,6 +49,7 @@ bool is_valid_nonce(std::string_view nonce);
 bool is_valid_key_hex(std::string_view hex);
 bool is_valid_fingerprint(std::string_view fp);
 bool is_valid_ipv4(std::string_view host);
+bool parse_manual_host_port(std::string_view input, std::string &host_out, uint16_t &port_out);
 bool is_valid_target_id(std::string_view target_id);
 bool has_control_or_nul(std::string_view text);
 std::string sanitize_label(std::string_view raw, std::string_view fallback);
@@ -75,6 +76,26 @@ bool parse_pairing_uri(std::string_view raw, PairingUri &out);
 // Pure TV cast admission state machine.
 AdmissionDecision evaluate_cast_admission(const TvAdmissionContext &ctx, const CastRequest &req,
                                           bool is_launch);
+
+// Pure TV launch preparation policy: ensures an incoming CastLaunch without a physical
+// controller stops any replaced stream and leaves non-shell screens (Settings, Pair, Error,
+// Streaming) so the controller preflight modal is always visible and interactive on Home.
+enum class TvCastLaunchScreen : uint8_t {
+    Shell,      // Home, Library, Consoles, GameDetail
+    Settings,
+    Pair,
+    Error,
+    Streaming,
+    Other
+};
+
+struct TvCastLaunchPrep {
+    bool stop_active_stream = false;
+    bool switch_to_home = false;
+};
+
+TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
+                                          bool has_physical_controller);
 
 // Pure discovery list with tv_id deduplication, sanitization and 15s TTL pruning.
 class DiscoveryTable {

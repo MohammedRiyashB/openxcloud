@@ -22,27 +22,20 @@ bool is_shell_account_screen(App::Screen s) {
 // Full TV/NDL composite capture via webOS executeOneShot when available. Refuses screens
 // that can expose credentials, account chips, device addresses or raw log panels.
 diagnostics::DiagnosticImage App::capture_full_screenshot(std::string &error) {
-    Screen cur = Screen::Busy;
-    bool log_visible = false;
+    application::ScreenshotRefusalInput refusal;
     {
         std::lock_guard<std::mutex> lock(m_);
-        cur = screen_;
-        log_visible = (cur == Screen::Busy && busy_show_log_) || (cur == Screen::Error && err_show_log_);
+        refusal.is_sign_in = (screen_ == Screen::SignIn);
+        refusal.is_pair = (screen_ == Screen::Pair);
+        refusal.is_shell_account_screen = is_shell_account_screen(screen_);
+        refusal.log_overlay_visible = (screen_ == Screen::Busy && busy_show_log_) ||
+                                      (screen_ == Screen::Error && err_show_log_) ||
+                                      (screen_ == Screen::Streaming && settings_.logs != 0);
+        refusal.companion_tv_pair_open = tv_pair_modal_.open;
+        refusal.companion_cast_open = cast_modal_.open;
     }
-    if (cur == Screen::SignIn) {
-        error = "sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs";
-        return {};
-    }
-    if (is_shell_account_screen(cur)) {
-        error = "This screen shows the account avatar; use UI readback (account chip masked) or capture Streaming";
-        return {};
-    }
-    if (cur == Screen::Pair) {
-        error = "pairing screen shows controller device addresses; use sanitized state/logs instead";
-        return {};
-    }
-    if (log_visible || (cur == Screen::Streaming && settings_.logs != 0)) {
-        error = "log overlay is visible and raw debug logs may contain private endpoints; disable the log overlay";
+    if (const char *reason = application::screenshot_refusal_reason(refusal, true)) {
+        error = reason;
         return {};
     }
     diagnostics::DiagnosticImage img;
@@ -84,18 +77,20 @@ void App::capture_pending_ui_screenshot(App::Screen screen) {
     auto done = std::move(pending_ui_screenshot_);
     pending_ui_screenshot_ = nullptr;
     auto fail = [&](const std::string &err) { done({}, err); };
-    if (screen == Screen::SignIn) {
-        fail("sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs");
-        return;
+    application::ScreenshotRefusalInput refusal;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        refusal.is_sign_in = (screen == Screen::SignIn);
+        refusal.is_pair = (screen == Screen::Pair);
+        refusal.is_shell_account_screen = is_shell_account_screen(screen);
+        refusal.log_overlay_visible = (screen == Screen::Busy && busy_show_log_) ||
+                                      (screen == Screen::Error && err_show_log_) ||
+                                      (screen == Screen::Streaming && settings_.logs != 0);
+        refusal.companion_tv_pair_open = tv_pair_modal_.open;
+        refusal.companion_cast_open = cast_modal_.open;
     }
-    if (screen == Screen::Pair) {
-        fail("pairing screen shows controller device addresses; use sanitized state/logs instead");
-        return;
-    }
-    if ((screen == Screen::Busy && busy_show_log_) || (screen == Screen::Error && err_show_log_) ||
-        (screen == Screen::Streaming && settings_.logs != 0)) {
-        fail("log overlay is visible and raw debug logs may contain private endpoints; use the sanitized logs "
-             "command or disable the log overlay");
+    if (const char *reason = application::screenshot_refusal_reason(refusal, false)) {
+        fail(reason);
         return;
     }
     SDL_Renderer *ren = ui_.renderer();

@@ -194,9 +194,15 @@ bool bind_tcp_listen_socket(const std::string &host, uint16_t preferred_port, in
     return true;
 }
 
+bool is_cancelled(const ports::CompanionPort::CancelCheck &cancelled) {
+    return cancelled && cancelled();
+}
+
 bool connect_tcp_nonblocking(const std::string &host, uint16_t port, int timeout_ms,
-                             ScopedFd &sock_out) {
+                             ScopedFd &sock_out,
+                             const ports::CompanionPort::CancelCheck &cancelled) {
     sock_out.reset();
+    if (is_cancelled(cancelled)) return false;
     if (!is_valid_ipv4(host) || port == 0) return false;
     ScopedFd sock(create_nonblocking_socket(SOCK_STREAM, IPPROTO_TCP));
     if (!sock.valid()) return false;
@@ -212,10 +218,11 @@ bool connect_tcp_nonblocking(const std::string &host, uint16_t port, int timeout
         if (errno != EINPROGRESS) return false;
         const int64_t deadline = steady_now_ms() + std::max(1, timeout_ms);
         while (true) {
+            if (is_cancelled(cancelled)) return false;
             const int64_t rem = deadline - steady_now_ms();
             if (rem <= 0) return false;
             pollfd pfd{sock.fd, POLLOUT, 0};
-            const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+            const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 25)));
             if (pr < 0) {
                 if (errno == EINTR) continue;
                 return false;
@@ -234,13 +241,15 @@ bool connect_tcp_nonblocking(const std::string &host, uint16_t port, int timeout
     return true;
 }
 
-bool send_all_nonblocking(int fd, const std::string &data, int64_t deadline_ms) {
+bool send_all_nonblocking(int fd, const std::string &data, int64_t deadline_ms,
+                          const ports::CompanionPort::CancelCheck &cancelled) {
     size_t off = 0;
     while (off < data.size()) {
+        if (is_cancelled(cancelled)) return false;
         const int64_t rem = deadline_ms - steady_now_ms();
         if (rem <= 0) return false;
         pollfd pfd{fd, POLLOUT, 0};
-        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 25)));
         if (pr < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -258,16 +267,18 @@ bool send_all_nonblocking(int fd, const std::string &data, int64_t deadline_ms) 
     return true;
 }
 
-bool recv_line_nonblocking(int fd, std::string &inbuf, int64_t deadline_ms, std::string &line_out) {
+bool recv_line_nonblocking(int fd, std::string &inbuf, int64_t deadline_ms, std::string &line_out,
+                           const ports::CompanionPort::CancelCheck &cancelled) {
     while (true) {
         const LineStatus st = take_ndjson_line(inbuf, kMaxTcpFrameBytes, line_out);
         if (st == LineStatus::Line) return true;
         if (st == LineStatus::TooLarge || st == LineStatus::InvalidChars) return false;
+        if (is_cancelled(cancelled)) return false;
 
         const int64_t rem = deadline_ms - steady_now_ms();
         if (rem <= 0) return false;
         pollfd pfd{fd, POLLIN, 0};
-        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+        const int pr = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 25)));
         if (pr < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -1300,9 +1311,10 @@ struct PosixCompanionService::Impl {
     }
 
     std::vector<DiscoveredTv> discover_tvs(int timeout_ms, const std::string &target_host,
-                                           uint16_t target_udp_port) {
+                                           uint16_t target_udp_port,
+                                           const ports::CompanionPort::CancelCheck &cancelled) {
         const int clamped_timeout = std::clamp(timeout_ms, 100, 10000);
-        if (target_udp_port == 0) return {};
+        if (target_udp_port == 0 || is_cancelled(cancelled)) return {};
 
         int raw_fd = -1;
         uint16_t local_port = 0;
@@ -1343,6 +1355,7 @@ struct PosixCompanionService::Impl {
         send_probe();
 
         while (true) {
+            if (is_cancelled(cancelled)) break;
             const int64_t now_wall = steady_now_ms();
             if (now_wall >= deadline) break;
             if (!sent1 && now_wall >= retry1) {
@@ -1354,7 +1367,7 @@ struct PosixCompanionService::Impl {
                 sent2 = true;
             }
 
-            const int wait_ms = static_cast<int>(std::min<int64_t>(50, deadline - now_wall));
+            const int wait_ms = static_cast<int>(std::min<int64_t>(25, deadline - now_wall));
             pollfd pfd{sock.fd, POLLIN, 0};
             const int pr = ::poll(&pfd, 1, std::max(1, wait_ms));
             if (pr <= 0) continue;
@@ -1380,13 +1393,39 @@ struct PosixCompanionService::Impl {
             }
         }
 
+        if (is_cancelled(cancelled)) return {};
         table.prune(clock_.monotonic_ms());
-        return table.entries();
+        const std::vector<DiscoveredTv> found = table.entries();
+        bool store_dirty = false;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            for (const auto &d : found) {
+                for (auto &tv : tvs_) {
+                    if (tv.tv_id != d.tv_id) continue;
+                    const std::string clean_label = sanitize_label(d.label, tv.label);
+                    if (tv.last_host != d.host || tv.tcp_port != d.tcp_port ||
+                        tv.label != clean_label || tv.caps != d.caps) {
+                        tv.last_host = d.host;
+                        tv.tcp_port = d.tcp_port;
+                        tv.label = clean_label;
+                        tv.caps = d.caps;
+                        store_dirty = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if (store_dirty) persist_current_state();
+        return found;
     }
 
     Result<PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,
                                   const std::string &pin, const std::string &expected_fp,
-                                  const std::string &device_label, int timeout_ms) {
+                                  const std::string &device_label, int timeout_ms,
+                                  const ports::CompanionPort::CancelCheck &cancelled) {
+        if (is_cancelled(cancelled)) {
+            return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+        }
         if (!is_valid_ipv4(host) || tcp_port == 0 || !is_valid_pin(pin)) {
             return Result<PairedTv>::failure({"invalid_message", "companion.invalid_pairing_input"});
         }
@@ -1417,21 +1456,30 @@ struct PosixCompanionService::Impl {
         const int64_t deadline = steady_now_ms() + clamped_timeout;
 
         ScopedFd sock;
-        if (!connect_tcp_nonblocking(host, tcp_port, clamped_timeout, sock)) {
+        if (!connect_tcp_nonblocking(host, tcp_port, clamped_timeout, sock, cancelled)) {
             cleanup_kp();
+            if (is_cancelled(cancelled)) {
+                return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<PairedTv>::failure({"network_error", "companion.tv_unreachable"});
         }
 
         const std::string req_wire = encode_pair_request(req_msg) + "\n";
-        if (!send_all_nonblocking(sock.fd, req_wire, deadline)) {
+        if (!send_all_nonblocking(sock.fd, req_wire, deadline, cancelled)) {
             cleanup_kp();
+            if (is_cancelled(cancelled)) {
+                return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<PairedTv>::failure({"network_error", "companion.send_failed"});
         }
 
         std::string inbuf;
         std::string line;
-        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line)) {
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line, cancelled)) {
             cleanup_kp();
+            if (is_cancelled(cancelled)) {
+                return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<PairedTv>::failure({"timeout", "companion.timeout"});
         }
 
@@ -1462,15 +1510,21 @@ struct PosixCompanionService::Impl {
         }
 
         const std::string confirm_wire = encode_pair_confirm(confirm_msg) + "\n";
-        if (!send_all_nonblocking(sock.fd, confirm_wire, deadline)) {
+        if (!send_all_nonblocking(sock.fd, confirm_wire, deadline, cancelled)) {
             openssl_cleanse(pair_key.data(), pair_key.size());
             cleanup_kp();
+            if (is_cancelled(cancelled)) {
+                return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<PairedTv>::failure({"network_error", "companion.send_failed"});
         }
 
-        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line)) {
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line, cancelled)) {
             openssl_cleanse(pair_key.data(), pair_key.size());
             cleanup_kp();
+            if (is_cancelled(cancelled)) {
+                return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<PairedTv>::failure({"timeout", "companion.timeout"});
         }
 
@@ -1541,8 +1595,12 @@ struct PosixCompanionService::Impl {
         return tv;
     }
 
-    Result<DecodedMessage> send_signed_command(const std::string &tv_id, MessageType type,
-                                               const CastRequest *cast_req, int timeout_ms) {
+    Result<DecodedMessage> send_signed_command(
+        const std::string &tv_id, MessageType type, const CastRequest *cast_req, int timeout_ms,
+        const ports::CompanionPort::CancelCheck &cancelled) {
+        if (is_cancelled(cancelled)) {
+            return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+        }
         std::string host;
         uint16_t port = 0;
         std::string secret_hex;
@@ -1593,16 +1651,25 @@ struct PosixCompanionService::Impl {
         const int clamped_timeout = std::clamp(timeout_ms, 200, 15000);
         const int64_t deadline = steady_now_ms() + clamped_timeout;
         ScopedFd sock;
-        if (!connect_tcp_nonblocking(host, port, clamped_timeout, sock)) {
+        if (!connect_tcp_nonblocking(host, port, clamped_timeout, sock, cancelled)) {
+            if (is_cancelled(cancelled)) {
+                return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<DecodedMessage>::failure({"network_error", "companion.tv_unreachable"});
         }
-        if (!send_all_nonblocking(sock.fd, wire + "\n", deadline)) {
+        if (!send_all_nonblocking(sock.fd, wire + "\n", deadline, cancelled)) {
+            if (is_cancelled(cancelled)) {
+                return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<DecodedMessage>::failure({"network_error", "companion.send_failed"});
         }
 
         std::string inbuf;
         std::string line;
-        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line)) {
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line, cancelled)) {
+            if (is_cancelled(cancelled)) {
+                return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+            }
             return Result<DecodedMessage>::failure({"timeout", "companion.timeout"});
         }
         DecodedMessage decoded;
@@ -1613,8 +1680,9 @@ struct PosixCompanionService::Impl {
     }
 
     Result<CastReply> send_cast_rpc(const std::string &tv_id, MessageType type,
-                                    const CastRequest *req, int timeout_ms) {
-        auto res = send_signed_command(tv_id, type, req, timeout_ms);
+                                    const CastRequest *req, int timeout_ms,
+                                    const ports::CompanionPort::CancelCheck &cancelled) {
+        auto res = send_signed_command(tv_id, type, req, timeout_ms, cancelled);
         if (!res) return Result<CastReply>::failure(res.error());
         if (res->type == MessageType::Error) {
             CastReply reply;
@@ -1628,8 +1696,9 @@ struct PosixCompanionService::Impl {
         return Result<CastReply>::failure({"invalid_message", "companion.unexpected_reply"});
     }
 
-    Result<TvStatusSnapshot> query_status(const std::string &tv_id, int timeout_ms) {
-        auto res = send_signed_command(tv_id, MessageType::Status, nullptr, timeout_ms);
+    Result<TvStatusSnapshot> query_status(const std::string &tv_id, int timeout_ms,
+                                          const ports::CompanionPort::CancelCheck &cancelled) {
+        auto res = send_signed_command(tv_id, MessageType::Status, nullptr, timeout_ms, cancelled);
         if (!res) return Result<TvStatusSnapshot>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
@@ -1639,9 +1708,10 @@ struct PosixCompanionService::Impl {
         return Result<TvStatusSnapshot>::failure({"invalid_message", "companion.unexpected_reply"});
     }
 
-    Result<void> send_unpair(const std::string &tv_id, int timeout_ms) {
-        auto res = send_signed_command(tv_id, MessageType::Unpair, nullptr, timeout_ms);
-        forget_tv(tv_id);
+    Result<void> send_unpair(const std::string &tv_id, int timeout_ms,
+                             const ports::CompanionPort::CancelCheck &cancelled) {
+        auto res = send_signed_command(tv_id, MessageType::Unpair, nullptr, timeout_ms, cancelled);
+        if (!is_cancelled(cancelled)) forget_tv(tv_id);
         if (!res) return Result<void>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
@@ -1704,42 +1774,45 @@ bool PosixCompanionService::forget_tv(const std::string &tv_id) { return impl_->
 
 void PosixCompanionService::wipe_all() { impl_->wipe_all(); }
 
-std::vector<DiscoveredTv> PosixCompanionService::discover_tvs(int timeout_ms,
-                                                              const std::string &target_host,
-                                                              uint16_t target_udp_port) {
-    return impl_->discover_tvs(timeout_ms, target_host, target_udp_port);
+std::vector<DiscoveredTv> PosixCompanionService::discover_tvs(
+    int timeout_ms, const std::string &target_host, uint16_t target_udp_port,
+    ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->discover_tvs(timeout_ms, target_host, target_udp_port, cancelled);
 }
 
-Result<PairedTv> PosixCompanionService::pair_with_tv(const std::string &host, uint16_t tcp_port,
-                                                     const std::string &pin,
-                                                     const std::string &expected_fp,
-                                                     const std::string &device_label,
-                                                     int timeout_ms) {
-    return impl_->pair_with_tv(host, tcp_port, pin, expected_fp, device_label, timeout_ms);
+Result<PairedTv> PosixCompanionService::pair_with_tv(
+    const std::string &host, uint16_t tcp_port, const std::string &pin,
+    const std::string &expected_fp, const std::string &device_label, int timeout_ms,
+    ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->pair_with_tv(host, tcp_port, pin, expected_fp, device_label, timeout_ms,
+                               cancelled);
 }
 
-Result<CastReply> PosixCompanionService::send_cast_prepare(const std::string &tv_id,
-                                                           const CastRequest &req,
-                                                           int timeout_ms) {
-    return impl_->send_cast_rpc(tv_id, MessageType::CastPrepare, &req, timeout_ms);
+Result<CastReply> PosixCompanionService::send_cast_prepare(
+    const std::string &tv_id, const CastRequest &req, int timeout_ms,
+    ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->send_cast_rpc(tv_id, MessageType::CastPrepare, &req, timeout_ms, cancelled);
 }
 
-Result<CastReply> PosixCompanionService::send_cast_launch(const std::string &tv_id,
-                                                          const CastRequest &req, int timeout_ms) {
-    return impl_->send_cast_rpc(tv_id, MessageType::CastLaunch, &req, timeout_ms);
+Result<CastReply> PosixCompanionService::send_cast_launch(
+    const std::string &tv_id, const CastRequest &req, int timeout_ms,
+    ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->send_cast_rpc(tv_id, MessageType::CastLaunch, &req, timeout_ms, cancelled);
 }
 
-Result<CastReply> PosixCompanionService::send_cast_stop(const std::string &tv_id, int timeout_ms) {
-    return impl_->send_cast_rpc(tv_id, MessageType::CastStop, nullptr, timeout_ms);
+Result<CastReply> PosixCompanionService::send_cast_stop(
+    const std::string &tv_id, int timeout_ms, ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->send_cast_rpc(tv_id, MessageType::CastStop, nullptr, timeout_ms, cancelled);
 }
 
-Result<TvStatusSnapshot> PosixCompanionService::query_status(const std::string &tv_id,
-                                                             int timeout_ms) {
-    return impl_->query_status(tv_id, timeout_ms);
+Result<TvStatusSnapshot> PosixCompanionService::query_status(
+    const std::string &tv_id, int timeout_ms, ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->query_status(tv_id, timeout_ms, cancelled);
 }
 
-Result<void> PosixCompanionService::send_unpair(const std::string &tv_id, int timeout_ms) {
-    return impl_->send_unpair(tv_id, timeout_ms);
+Result<void> PosixCompanionService::send_unpair(const std::string &tv_id, int timeout_ms,
+                                                ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->send_unpair(tv_id, timeout_ms, cancelled);
 }
 
 }  // namespace xs::companion

@@ -137,6 +137,17 @@ void App::dispatch_pointer(int hit_id) {
     mark_ui_dirty();
     if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
     using namespace screens::hit;
+    {
+        std::unique_lock<std::mutex> lock(m_);
+        if (tv_pair_modal_.open) {
+            tv_pair_modal_pointer_locked(hit_id, lock);
+            return;
+        }
+        if (cast_modal_.open) {
+            cast_modal_pointer_locked(hit_id, lock);
+            return;
+        }
+    }
     if (hit_id == kPip && session_overlay_ && stream_) {
         resume_session();
         return;
@@ -172,6 +183,10 @@ void App::dispatch_pointer(int hit_id) {
         } else {
             toggle_library_facet_locked(hit_id - kFilterBase);
         }
+        return;
+    }
+    if (hit_id == kHeaderCast && companion_sender_enabled()) {
+        open_cast_modal(true);
         return;
     }
     if (hit_id >= kHeaderGuide && hit_id <= kHeaderSearch) {
@@ -292,10 +307,11 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         if (shell_.overlay == screens::Overlay::Profile) {
+            const bool supports_cast = companion_sender_enabled();
             if (const auto item = screens::profile_item_for_hit(hit_id, shell_.other_accounts.size(),
-                                                                shell_.can_add_account)) {
-                const auto rows =
-                    application::build_profile_rows(shell_.other_accounts.size(), shell_.can_add_account);
+                                                                shell_.can_add_account, supports_cast)) {
+                const auto rows = application::build_profile_rows(
+                    shell_.other_accounts.size(), shell_.can_add_account, supports_cast);
                 const int idx = application::find_profile_row_index(rows, item->kind, item->account_index);
                 if (idx >= 0) shell_.overlay_focus = idx;
                 activate_profile_item_locked(*item, lock);
@@ -314,6 +330,13 @@ void App::dispatch_pointer(int hit_id) {
                     lock.unlock();
                     connect_cloud(t);
                 }
+            } else if (hit_id == kDetailCast && detail_game_.cloud_playable &&
+                       companion_sender_enabled()) {
+                shell_.header_focused = false;
+                detail_.focus = screens::detail_focus::kCast;
+                Game t = detail_game_;
+                lock.unlock();
+                trigger_direct_cast_for_game(t);
             } else if (hit_id == kDetailFavorite) {
                 shell_.header_focused = false;
                 detail_.focus = screens::detail_focus::kFavorite;
@@ -523,7 +546,7 @@ void App::dispatch_pointer(int hit_id) {
                     if (settings_rows_[static_cast<size_t>(i)].action) {
                         activate_settings_action_locked(lock);
                     } else {
-                        apply_cycle_settings_locked(1);
+                        apply_cycle_settings_locked(1, lock);
                     }
                 }
             }
@@ -609,7 +632,8 @@ void App::dispatch_pointer(int hit_id) {
                 mark_stream_dirty();
                 return;
             }
-            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
+            const int menu_count =
+                application::stream_menu_row_count(stream_kind_cloud_, companion_sender_enabled());
             if (hit_id >= kStreamDockBase && hit_id < kStreamDockBase + application::kStreamMenuDockCount) {
                 stream_menu_tab_ = screens::guide_tab::kPrimary;
                 menu_focus_ = menu_count + (hit_id - kStreamDockBase);

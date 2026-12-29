@@ -553,7 +553,7 @@ void initialize_runtime(Runtime *rt) {
             *rt->catalog_use_case, *rt->session_use_case, *rt->stream_adapter, *rt->storage,
             *rt->account_storage, rt->clock, *rt->window, *rt->http_client, *rt->artwork_client, *rt->sink,
             *rt->update_client, *rt->ui, nullptr, nullptr, rt->platform->release(),
-            std::string(XC_APP_VERSION), rt->social_client.get());
+            std::string(XC_APP_VERSION), rt->social_client.get(), /*companion=*/nullptr);
     } catch (const std::exception &e) {
         LOGE("main", "App init failed: %s", e.what());
         destroy_runtime(rt);

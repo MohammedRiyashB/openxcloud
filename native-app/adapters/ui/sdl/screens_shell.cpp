@@ -646,7 +646,8 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     if (hov_close) ui.rounded(close_x, close_y, cs, cs, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + cs / 2, close_y + cs / 2, 24, hov_close ? kText : muted_color(ui));
 
-    const auto rows = application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account);
+    const auto rows =
+        application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account, sh.supports_cast);
     const int other_n = static_cast<int>(sh.other_accounts.size());
     const bool has_others = other_n > 0;
     const bool tight_multi = compact_h && has_others;
@@ -774,13 +775,17 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         const char *label;
         bool danger;
     };
-    const ActionSpec actions[5] = {
-        {application::ProfileRowKind::Consoles, Icon::Console, "My consoles", false},
-        {application::ProfileRowKind::Controllers, Icon::Controller, "Controllers", false},
-        {application::ProfileRowKind::Settings, Icon::Settings, "Settings", false},
-        {application::ProfileRowKind::Search, Icon::Search, "Search", false},
-        {application::ProfileRowKind::SignOut, Icon::SignOut, has_others ? "Remove account" : "Sign out", true},
-    };
+    std::vector<ActionSpec> actions;
+    actions.reserve(6);
+    actions.push_back({application::ProfileRowKind::Consoles, Icon::Console, "My consoles", false});
+    actions.push_back({application::ProfileRowKind::Controllers, Icon::Controller, "Controllers", false});
+    if (sh.supports_cast) {
+        actions.push_back({application::ProfileRowKind::CastToTv, Icon::Cast, "Cast to TV", false});
+    }
+    actions.push_back({application::ProfileRowKind::Settings, Icon::Settings, "Settings", false});
+    actions.push_back({application::ProfileRowKind::Search, Icon::Search, "Search", false});
+    actions.push_back(
+        {application::ProfileRowKind::SignOut, Icon::SignOut, has_others ? "Remove account" : "Sign out", true});
     for (const auto &act : actions) {
         const application::ProfileRowItem item{act.kind, -1};
         const int row_idx = application::find_profile_row_index(rows, act.kind);
@@ -788,7 +793,12 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         const bool hov = interactive && ui.hover(profile_hit_for_item(item), rx, ry, rw, row_h);
         if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
         else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
-        ui.icon(act.icon, rx + 32, ry + row_h / 2, 24, act.danger ? kDanger : kText);
+        const Color ic_col = act.danger
+                                 ? kDanger
+                                 : (act.kind == application::ProfileRowKind::CastToTv && sh.has_paired_tv
+                                        ? kAccentHighlight
+                                        : kText);
+        ui.icon(act.icon, rx + 32, ry + row_h / 2, 24, ic_col);
         fit_text(ui, T(act.label), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
                  kTypeMeta, 15, rw - 102, kText, Weight::Bold);
         ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
@@ -906,7 +916,8 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         }
 
         const int ax = right_edge - hbtn;
-        const int search_x = ax - 12 - hbtn;
+        const int cast_x = ax - 12 - hbtn;
+        const int search_x = (sh.supports_cast ? cast_x : ax) - 12 - hbtn;
         const bool f_search = sh.header_focused && sh.header_cursor == shell_focus::kSearch;
         const bool hov_search = ui.hover(hit::kHeaderSearch, search_x, hy, hbtn, hbtn);
         if (f_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
@@ -914,6 +925,15 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         else if (active_nav == 4) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
         ui.icon(Icon::Search, search_x + hbtn / 2, hy + hbtn / 2, 32, kText);
         if (f_search) ds::focus_ring(ui, search_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+        if (sh.supports_cast) {
+            const bool f_cast = sh.header_focused && sh.header_cursor == shell_focus::kCast;
+            const bool hov_cast = ui.hover(hit::kHeaderCast, cast_x, hy, hbtn, hbtn);
+            if (f_cast) ui.rounded(cast_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+            else if (hov_cast) ui.rounded(cast_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+            ui.icon(Icon::Cast, cast_x + hbtn / 2, hy + hbtn / 2, 32,
+                    sh.has_paired_tv ? kAccentHighlight : kText);
+            if (f_cast) ds::focus_ring(ui, cast_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+        }
         draw_avatar_pill(ax);
 
         // Fixed bottom navigation tab bar (88px + safe.bottom).
@@ -1002,8 +1022,17 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const int rx_console = (mode == LayoutMode::Tv) ? (cbx - 73) : (cbx - r_step);
 
     // 2. Center navigation pills: exact 830, 927, 1025 at W=1920 TV; clamped on narrow screens.
-    const int c_step = (mode == LayoutMode::Tv) ? 97 : (hbtn + 14);
-    const int c_total_w = 2 * c_step + hbtn;
+    const bool header_cast = sh.supports_cast && mode != LayoutMode::Tv;
+    const int c_count = header_cast ? 4 : 3;
+    int c_step = (mode == LayoutMode::Tv) ? 97 : (hbtn + 14);
+    int c_total_w = (c_count - 1) * c_step + hbtn;
+    if (mode != LayoutMode::Tv) {
+        const int gap_avail = rx_console - 12 - (left_end + 12);
+        if (gap_avail > hbtn && c_total_w > gap_avail) {
+            c_step = std::max(hbtn + 2, (gap_avail - hbtn) / std::max(1, c_count - 1));
+            c_total_w = (c_count - 1) * c_step + hbtn;
+        }
+    }
     const int ideal_center_x0 = (mode == LayoutMode::Tv) ? (W / 2 - 130) : ((W - c_total_w) / 2);
     const int center_x0 = (mode == LayoutMode::Tv)
                               ? ideal_center_x0
@@ -1015,13 +1044,15 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         int id;
         int cursor;
         bool active;
+        bool accent;
     };
-    const NavItem nav[3] = {
-        {Icon::Home, center_x0, hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
-        {Icon::Library, center_x0 + c_step, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
-        {Icon::Search, center_x0 + (mode == LayoutMode::Tv ? 195 : 2 * c_step), hit::kHeaderSearch, shell_focus::kSearch, active_nav == 4},
+    const NavItem nav[4] = {
+        {Icon::Home, center_x0, hit::kHeaderHome, shell_focus::kHome, active_nav == 1, false},
+        {Icon::Library, center_x0 + c_step, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3, false},
+        {Icon::Search, center_x0 + (mode == LayoutMode::Tv ? 195 : 2 * c_step), hit::kHeaderSearch, shell_focus::kSearch, active_nav == 4, false},
+        {Icon::Cast, center_x0 + 3 * c_step, hit::kHeaderCast, shell_focus::kCast, false, sh.has_paired_tv},
     };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < c_count; i++) {
         const int x = nav[i].x;
         const bool f = sh.header_focused && sh.header_cursor == nav[i].cursor;
         const bool hov = ui.hover(nav[i].id, x, hy, hbtn, hbtn);
@@ -1032,7 +1063,8 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         } else if (nav[i].active) {
             ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
         }
-        ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, kNavIcon, kText);
+        ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, kNavIcon,
+                nav[i].accent ? kAccentHighlight : kText);
         if (f) ds::focus_ring(ui, x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
     }
 

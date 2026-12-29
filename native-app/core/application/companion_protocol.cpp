@@ -186,6 +186,24 @@ bool is_valid_ipv4(std::string_view host) {
     return pos == host.size();
 }
 
+bool parse_manual_host_port(std::string_view input, std::string &host_out, uint16_t &port_out) {
+    while (!input.empty() && (input.front() == ' ' || input.front() == '\t')) input.remove_prefix(1);
+    while (!input.empty() && (input.back() == ' ' || input.back() == '\t')) input.remove_suffix(1);
+    if (input.empty()) return false;
+    const size_t colon = input.find(':');
+    std::string_view host_part = input;
+    uint16_t port = kDefaultPort;
+    if (colon != std::string_view::npos) {
+        if (input.find(':', colon + 1) != std::string_view::npos) return false;
+        host_part = input.substr(0, colon);
+        if (!parse_strict_port(input.substr(colon + 1), port)) return false;
+    }
+    if (!is_valid_ipv4(host_part)) return false;
+    host_out.assign(host_part.data(), host_part.size());
+    port_out = port;
+    return true;
+}
+
 bool is_valid_target_id(std::string_view target_id) {
     if (target_id.empty() || target_id.size() > kMaxTargetIdBytes) return false;
     for (char ch : target_id) {
@@ -1116,6 +1134,20 @@ bool CompanionReceiverState::unpair_peer(const CryptoOps &crypto, const std::str
         }
     }
     return false;
+}
+
+TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
+                                          bool has_physical_controller) {
+    TvCastLaunchPrep prep;
+    if (!has_physical_controller) {
+        prep.stop_active_stream = active_session || screen == TvCastLaunchScreen::Streaming;
+        prep.switch_to_home = (screen != TvCastLaunchScreen::Shell);
+    } else {
+        prep.stop_active_stream = false;
+        prep.switch_to_home =
+            (screen != TvCastLaunchScreen::Shell && screen != TvCastLaunchScreen::Streaming);
+    }
+    return prep;
 }
 
 void CompanionReceiverState::wipe_all(const CryptoOps &crypto, std::string replacement_tv_id) {

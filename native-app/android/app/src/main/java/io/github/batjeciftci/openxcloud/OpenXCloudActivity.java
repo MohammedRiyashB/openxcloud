@@ -135,6 +135,8 @@ public class OpenXCloudActivity extends SDLActivity {
     private AlertDialog mPreviousCrashDialog = null;
     private WifiManager.WifiLock mWifiLock = null;
     private boolean mStreamingWifiLockWanted = false;
+    private WifiManager.MulticastLock mMulticastLock = null;
+    private boolean mCompanionMulticastWanted = false;
     private boolean mInForeground = false;
 
     private static native void nativeSetVideoSurface(Surface surface);
@@ -255,12 +257,14 @@ public class OpenXCloudActivity extends SDLActivity {
         mInForeground = true;
         applyKeepScreenOn();
         updateStreamingWifiLock();
+        updateCompanionMulticastLock();
     }
 
     @Override
     protected void onPause() {
         mInForeground = false;
         releaseStreamingWifiLock();
+        releaseCompanionMulticastLock();
         super.onPause();
     }
 
@@ -371,9 +375,12 @@ public class OpenXCloudActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         mStreamingWifiLockWanted = false;
+        mCompanionMulticastWanted = false;
         mInForeground = false;
         releaseStreamingWifiLock();
+        releaseCompanionMulticastLock();
         mWifiLock = null;
+        mMulticastLock = null;
         mShowingStartupFailure = false;
         if (mStartupFailureDialog != null) {
             try {
@@ -1045,6 +1052,59 @@ public class OpenXCloudActivity extends SDLActivity {
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to release streaming WifiLock: " + e.getMessage());
+        }
+    }
+
+    public static void setCompanionMulticastLock(final boolean active) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        if (active && !isTv()) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.mCompanionMulticastWanted = active && isTv();
+                act.updateCompanionMulticastLock();
+            }
+        });
+    }
+
+    private void updateCompanionMulticastLock() {
+        if (mCompanionMulticastWanted && mInForeground && !isFinishing() && !isDestroyed()) {
+            acquireCompanionMulticastLock();
+        } else {
+            releaseCompanionMulticastLock();
+        }
+    }
+
+    private void acquireCompanionMulticastLock() {
+        try {
+            if (mMulticastLock == null) {
+                Context appCtx = getApplicationContext();
+                if (appCtx == null) return;
+                WifiManager wm = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
+                if (wm == null) return;
+                mMulticastLock = wm.createMulticastLock("OpenXCloud:Companion");
+                if (mMulticastLock != null) {
+                    mMulticastLock.setReferenceCounted(false);
+                }
+            }
+            if (mMulticastLock != null && !mMulticastLock.isHeld()) {
+                mMulticastLock.acquire();
+                Log.i(TAG, "Acquired companion MulticastLock");
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to acquire companion MulticastLock: " + e.getMessage());
+        }
+    }
+
+    private void releaseCompanionMulticastLock() {
+        try {
+            if (mMulticastLock != null && mMulticastLock.isHeld()) {
+                mMulticastLock.release();
+                Log.i(TAG, "Released companion MulticastLock");
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to release companion MulticastLock: " + e.getMessage());
         }
     }
 

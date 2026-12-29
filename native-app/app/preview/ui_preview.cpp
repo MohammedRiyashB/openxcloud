@@ -1536,6 +1536,170 @@ int main(int argc, char *argv[]) {
             screens::stream_hud(ui, hud);
         }});
 
+        // ---- Cast-to-TV Companion previews (TV receiver + Phone portrait/landscape sender) ---
+        auto make_tv_companion_settings_rows = [&]() {
+            auto rows = settings_rows;
+            // Insert Allow Cast + Pair rows at end of kGroupStreaming (right after Startup sound).
+            size_t insert_at = rows.size();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                if (rows[i].group == screens::kGroupInput) {
+                    insert_at = i;
+                    break;
+                }
+            }
+            rows.insert(
+                rows.begin() + static_cast<std::ptrdiff_t>(insert_at),
+                {{"Allow Cast from phones", "On",
+                  "Allow paired phones and tablets on your local network to launch games on this TV.",
+                  false, ui::Icon::Cast, screens::kGroupStreaming, -1, 0, true},
+                 {"Pair phone or tablet", i18n::tr_count("{n} paired", 2),
+                  "Show a pairing PIN and QR code to link a phone or tablet on your local network.",
+                  true, ui::Icon::Cast, screens::kGroupStreaming, -1, 0}});
+            return rows;
+        };
+        auto make_tv_pair_state = [&]() {
+            screens::TvCompanionPairState p;
+            p.open = true;
+            p.receiver_active = true;
+            p.tv_label = "OpenXCloud TV (webOS)";
+            p.host = "192.168.1.42";
+            p.tcp_port = 47961;
+            p.pin = "482917";
+            p.qr_uri = "openxcloud-cast://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&"
+                       "pin=482917&fp=a1b2c3d4e5f60718";
+            p.expires_in_s = 174;
+            p.paired_count = 2;
+            p.focus = 2;
+            return p;
+        };
+        auto make_cast_modal_picker = [&]() {
+            screens::CastModalState c;
+            c.open = true;
+            c.view = screens::CastModalView::Picker;
+            c.pending_target_title = "Sea of Thieves";
+            c.paired = {
+                {"0123456789abcdef", "OpenXCloud TV (webOS)", "192.168.1.42", 47961, true, false, false},
+            };
+            c.discovered = {
+                {"fedcba9876543210", "OpenXCloud TV (Android TV)", "192.168.1.58", 47961, true, false, true},
+                {"1122334455667788", "Bedroom TV (webOS)", "192.168.1.73", 47961, true, false, false},
+            };
+            c.focus = 0;
+            c.peer_subfocus = 0;
+            return c;
+        };
+
+        shots.push_back({"settings-companion-tv", [&] {
+            auto rows = make_tv_companion_settings_rows();
+            screens::SettingsState v;
+            v.category = screens::kGroupStreaming;
+            v.focus = 13;  // Allow Cast from phones
+            screens::settings(ui, rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"tv-companion-pair-modal", [&] {
+            auto rows = make_tv_companion_settings_rows();
+            screens::SettingsState v;
+            v.category = screens::kGroupStreaming;
+            v.focus = 14;
+            screens::settings(ui, rows, v, &base_home, &base_shell);
+            screens::companion_tv_pair_modal(ui, make_tv_pair_state(), 0.2);
+        }});
+        shots.push_back({"tv-companion-pair-modal-de", [&] {
+            i18n::set_language("de");
+            auto rows = make_tv_companion_settings_rows();
+            screens::SettingsState v;
+            v.category = screens::kGroupStreaming;
+            v.focus = 14;
+            screens::settings(ui, rows, v, &base_home, &base_shell);
+            screens::companion_tv_pair_modal(ui, make_tv_pair_state(), 0.2);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"tv-companion-pair-modal-ru-large", [&] {
+            i18n::set_language("ru");
+            ui.set_accessibility(false, 1);
+            auto rows = make_tv_companion_settings_rows();
+            screens::SettingsState v;
+            v.category = screens::kGroupStreaming;
+            v.focus = 14;
+            screens::settings(ui, rows, v, &base_home, &base_shell);
+            screens::companion_tv_pair_modal(ui, make_tv_pair_state(), 0.2);
+            ui.set_accessibility(false, 0);
+            i18n::set_language("en");
+        }});
+        shots.push_back({"detail-cast", [&] {
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "PEGI 12";
+            d.tile.supported_language_count = 14;
+            d.tile.last_played_epoch = 1735170000 - 7200;
+            d.tile.description =
+                "Set sail in a shared-world pirate adventure filled with treasure voyages, naval battles, "
+                "and legendary tales across an expansive ocean sandbox.";
+            d.tile.badges.game_pass = true;
+            d.tile.badges.owned = true;
+            d.tile.badges.cloud_playable = true;
+            d.tile.capabilities.optimized_nextgen = true;
+            d.tile.capabilities.achievements = true;
+            d.tile.capabilities.cloud_saves = true;
+            d.total_playtime_minutes = 750;
+            d.now_epoch = 1735170000;
+            d.focus = screens::detail_focus::kCast;
+            d.supports_cast = true;
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.show_back_button = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::game_detail(ui, d, nullptr, 0.0, &sh);
+        }});
+        shots.push_back({"cast-modal-discovered", [&] {
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::home(ui, base_home, sh);
+            screens::companion_cast_modal(ui, make_cast_modal_picker(), 0.4);
+        }});
+        shots.push_back({"cast-modal-pin-entry", [&] {
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::home(ui, base_home, sh);
+            screens::CastModalState c;
+            c.open = true;
+            c.view = screens::CastModalView::PinEntry;
+            c.target_tv_id = "0123456789abcdef";
+            c.target_label = "OpenXCloud TV (webOS)";
+            c.host_input = "192.168.1.42:47961";
+            c.pin_input = "4829";
+            c.key_focus = 0;
+            screens::companion_cast_modal(ui, c, 0.4);
+        }});
+        shots.push_back({"cast-modal-manual-ip", [&] {
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::home(ui, base_home, sh);
+            screens::CastModalState c;
+            c.open = true;
+            c.view = screens::CastModalView::ManualIp;
+            c.host_input = "192.168.1.42:47961";
+            c.pin_input = "482";
+            c.editing_host = true;
+            c.key_focus = 1;
+            screens::companion_cast_modal(ui, c, 0.4);
+        }});
+        shots.push_back({"stream-menu-cast", [&] {
+            screens::stream_menu(ui, 2, false, false, "Sea of Thieves", true, 0, 1, 2640,
+                                 screens::guide_tab::kPrimary, &base_social,
+                                 &base_social.achievements[0], 1, /*supports_cast=*/true);
+        }});
+
         for (auto &[name, draw] : shots) {
             if (!only_shots.empty() &&
                 std::find(only_shots.begin(), only_shots.end(), name) == only_shots.end()) {

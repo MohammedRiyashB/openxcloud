@@ -288,6 +288,7 @@ std::function<bool()> current_cancel_check();
 
 void global_init();
 void set_ca_bundle(const std::string &path);      // empty = curl's default
+void set_ca_dir(const std::string &path);         // OpenSSL hash dir, used only without a bundle
 void set_client_cert(const ClientCertConfig &config);  // empty paths clear BYO mTLS
 bool has_client_cert();
 

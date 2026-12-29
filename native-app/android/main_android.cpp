@@ -299,12 +299,23 @@ int main(int argc, char *argv[]) {
 
     http::global_init();
     std::string ca_bundle = files_dir + "/ca-certificates.crt";
-    if (::access(ca_bundle.c_str(), R_OK) == 0) {
+    std::string ca_dir;
+    struct stat ca_stat {};
+    if (::access(ca_bundle.c_str(), R_OK) == 0 && ::stat(ca_bundle.c_str(), &ca_stat) == 0 &&
+        S_ISREG(ca_stat.st_mode) && ca_stat.st_size > 0) {
         http::set_ca_bundle(ca_bundle);
         LOGI("main", "Bundled CA store ready: %s", ca_bundle.c_str());
     } else {
+        // Verification stays on: fall back to Android's hashed system trust store.
         ca_bundle.clear();
-        LOGW("main", "Bundled CA store missing; using system default");
+        constexpr const char *kSystemCaDir = "/system/etc/security/cacerts";
+        if (::access(kSystemCaDir, R_OK | X_OK) == 0) {
+            ca_dir = kSystemCaDir;
+            http::set_ca_dir(ca_dir);
+            LOGW("main", "Bundled CA store missing or unreadable; using system CA dir %s", kSystemCaDir);
+        } else {
+            LOGW("main", "Bundled CA store missing and system CA dir unreadable; using curl default");
+        }
     }
 
     {
@@ -378,7 +389,7 @@ int main(int argc, char *argv[]) {
         XboxArtworkClient artwork_client(http_client);
         StreamSessionAdapter stream_adapter(auth_client, sink);
         application::SessionUseCase session_use_case(stream_adapter, stream_adapter, stream_adapter);
-        update::HomebrewUpdateClient update_client(ca_bundle, update_channel());
+        update::HomebrewUpdateClient update_client(ca_bundle, update_channel(), ca_dir);
 
         std::unique_ptr<ui::Ui> ui;
         try {

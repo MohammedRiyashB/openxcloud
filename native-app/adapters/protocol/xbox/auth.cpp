@@ -97,6 +97,16 @@ json jwt_claims(const std::string &jwt) {
     throw std::runtime_error(what + " failed (" + std::to_string(r.status) + "): " + detail);
 }
 
+constexpr int kMaxTransientPollErrors = 5;
+
+bool is_transient_status(long status) { return status == 0 || status >= 500; }
+
+[[noreturn]] void throw_sign_in_transport_failure(const char *what, const Response &r) {
+    const XboxAuthFailure failure = classify_sign_in_transport_failure(r.status, r.error);
+    LOGW("auth", "%s failed (HTTP %ld): %s", what, r.status, failure.code.c_str());
+    throw Auth::AuthError(failure.code, failure.message);
+}
+
 [[noreturn]] void throw_xsts_failure(const char *what, const Response &r) {
     const json body = r.json_body();
     const uint64_t xerr = parse_xsts_xerr(body);
@@ -381,7 +391,10 @@ bool Auth::has_refresh_token() const {
 void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
     auto r = http::post_form("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
                              {{"client_id", client_id()}, {"scope", kScope}});
-    if (!r.ok()) fail("Device code request", r);
+    if (!r.ok()) {
+        if (is_transient_status(r.status)) throw_sign_in_transport_failure("Device code request", r);
+        fail("Device code request", r);
+    }
     const json dc = r.json_body();
     if (!dc.is_object()) fail("Device code request", r);
     const int expires_in = json_seconds_int(dc, "expires_in", 900, 1, 86400);
@@ -394,6 +407,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
     // Clamp to at least 1s so interval=0 cannot spin without sleeping or skip cancellation checks.
     int interval = json_seconds_int(dc, "interval", 5, 1, 60);
     double deadline = now() + expires_in;
+    int transient_errors = 0;
     while (now() < deadline) {
         // Sleep in short steps so a cancel is noticed quickly.
         for (int i = 0; i < interval * 5; i++) {
@@ -438,8 +452,16 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
         }
         const std::string err = json_string(tok, "error");
         if (err == "slow_down") {
+            transient_errors = 0;
             interval += 5;
-        } else if (err != "authorization_pending") {
+        } else if (err == "authorization_pending") {
+            transient_errors = 0;
+        } else if (is_transient_status(t.status)) {
+            // The user may be in the browser entering the code; keep polling through short network drops.
+            if (++transient_errors > kMaxTransientPollErrors) throw_sign_in_transport_failure("Sign-in", t);
+            LOGW("auth", "Device-code poll transient failure %d/%d (HTTP %ld)", transient_errors,
+                 kMaxTransientPollErrors, t.status);
+        } else {
             fail("Sign-in", t);
         }
     }

@@ -491,6 +491,20 @@ XboxAuthFailure classify_xsts_failure(long http_status, const json &body, const 
     return {"xsts_failed", "Xbox Live authorization failed. Check your account and try again."};
 }
 
+XboxAuthFailure classify_sign_in_transport_failure(long http_status, const std::string &transport_error) {
+    if (http_status != 0)
+        return {"service_unavailable", "Microsoft sign-in is temporarily unavailable. Try again in a moment."};
+    const std::string lower = ascii_lower(transport_error);
+    if (lower.find("ssl") != std::string::npos || lower.find("tls") != std::string::npos ||
+        lower.find("cert") != std::string::npos)
+        return {"tls_error",
+                "Couldn't verify a secure connection to Microsoft sign-in. Check the device's date, time and "
+                "network, then try again."};
+    if (lower.find("timeout") != std::string::npos || lower.find("timed out") != std::string::npos)
+        return {"timeout", "Microsoft sign-in timed out. Check your connection and try again."};
+    return {"network", "Couldn't reach Microsoft sign-in. Check your connection and try again."};
+}
+
 bool is_cloud_offering_denied(long http_status, const std::string &body) {
     if (http_status != 400 && http_status != 401 && http_status != 403) return false;
     const std::string lower = ascii_lower(body);

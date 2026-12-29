@@ -48,6 +48,9 @@ struct XboxAuthFailure {
 uint64_t parse_xsts_xerr(const nlohmann::json &body);
 XboxAuthFailure classify_xsts_failure(long http_status, const nlohmann::json &body,
                                       const std::string &transport_error);
+// Microsoft device-code sign-in transport/5xx failure -> code and user-safe message that tell a
+// TLS, timeout, connectivity or service problem apart (status 0 = no HTTP response).
+XboxAuthFailure classify_sign_in_transport_failure(long http_status, const std::string &transport_error);
 // True when xCloud offering login failed because of region or entitlement denial.
 bool is_cloud_offering_denied(long http_status, const std::string &body);
 

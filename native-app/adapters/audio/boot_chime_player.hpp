@@ -5,8 +5,11 @@
 
 #include <SDL2/SDL.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -27,10 +30,18 @@ public:
         if (failed_ || synth_started_ || dev_ != 0) return;
         synth_cancel_.store(false, std::memory_order_release);
         synth_ready_.store(false, std::memory_order_release);
+        synth_ms_.store(0, std::memory_order_release);
         synth_started_ = true;
         synth_thread_ = std::thread([this] {
+            const auto t0 = std::chrono::steady_clock::now();
             std::vector<int16_t> generated = application::synthesize_boot_chime_pcm(
                 [this] { return synth_cancel_.load(std::memory_order_acquire); });
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - t0)
+                                        .count();
+            const uint32_t clamped_ms = static_cast<uint32_t>(std::clamp<int64_t>(
+                elapsed_ms, 0, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())));
+            synth_ms_.store(clamped_ms, std::memory_order_release);
             if (!synth_cancel_.load(std::memory_order_acquire)) {
                 pcm_ = std::move(generated);
             }
@@ -49,6 +60,7 @@ public:
         if (!synth_ready_.load(std::memory_order_acquire)) return false;
 
         if (synth_thread_.joinable()) synth_thread_.join();
+        const uint32_t synth_ms = synth_ms_.load(std::memory_order_acquire);
         synth_started_ = false;
         synth_ready_.store(false, std::memory_order_release);
 
@@ -84,13 +96,37 @@ public:
             stop();
             return true;
         }
+        drain_grace_ms_ = application::compute_boot_chime_drain_grace_ms(
+            have.size, have.freq, have.channels, static_cast<int>(SDL_AUDIO_BITSIZE(have.format) / 8));
+        draining_ = false;
+        drain_started_ = {};
+        const char *driver = SDL_GetCurrentAudioDriver();
+        const Uint32 queued = SDL_GetQueuedAudioSize(dev_);
+        LOGI("audio",
+             "Boot chime playing (synth=%u ms, driver=%s, %d Hz, %d ch, samples=%u, buf=%u B, queued=%u B)",
+             synth_ms, driver ? driver : "unknown", have.freq, have.channels,
+             static_cast<unsigned>(have.samples), static_cast<unsigned>(have.size),
+             static_cast<unsigned>(queued));
         SDL_PauseAudioDevice(dev_, 0);
         return true;
     }
 
     void poll() {
         if (dev_ == 0) return;
-        if (SDL_GetQueuedAudioSize(dev_) == 0) stop();
+        if (SDL_GetQueuedAudioSize(dev_) > 0) {
+            draining_ = false;
+            return;
+        }
+        // Keep device open across the hardware ring-buffer tail before teardown.
+        const auto now = std::chrono::steady_clock::now();
+        if (!draining_) {
+            draining_ = true;
+            drain_started_ = now;
+            return;
+        }
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - drain_started_).count();
+        if (elapsed_ms >= static_cast<int64_t>(drain_grace_ms_)) stop();
     }
 
     void stop() {
@@ -100,6 +136,9 @@ public:
         synth_ready_.store(false, std::memory_order_release);
         pcm_.clear();
         pcm_.shrink_to_fit();
+        draining_ = false;
+        drain_started_ = {};
+        drain_grace_ms_ = application::kBootChimeDefaultDrainGraceMs;
 
         if (dev_ != 0) {
             SDL_PauseAudioDevice(dev_, 1);
@@ -119,11 +158,15 @@ private:
     std::thread synth_thread_;
     std::atomic<bool> synth_ready_{false};
     std::atomic<bool> synth_cancel_{false};
+    std::atomic<uint32_t> synth_ms_{0};
     bool synth_started_ = false;
     std::vector<int16_t> pcm_;
     SDL_AudioDeviceID dev_ = 0;
     bool audio_init_ = false;
     bool failed_ = false;
+    bool draining_ = false;
+    uint32_t drain_grace_ms_ = application::kBootChimeDefaultDrainGraceMs;
+    std::chrono::steady_clock::time_point drain_started_{};
 };
 
 }  // namespace xs::audio

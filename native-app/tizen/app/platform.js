@@ -435,24 +435,52 @@
         }
     };
 
+    function logBootChime(level, msg) {
+        try {
+            if (typeof console === 'undefined') return;
+            var fn = (level === 'warn' && typeof console.warn === 'function')
+                ? console.warn
+                : console.info;
+            if (typeof fn === 'function') fn.call(console, '[boot-chime] ' + msg);
+        } catch (e) {}
+    }
+
+    function bootChimeErrText(err) {
+        var raw = (err && (err.message || err.name)) ? (err.message || err.name) : err;
+        return sanitizeDiagText(raw, 160);
+    }
+
     window.__xcPlayBootChime = function (pcmPtr, frames, sampleRate, samples) {
         window.__xcStopBootChime();
         try {
             var Ctor = window.AudioContext || window.webkitAudioContext;
-            if (!Ctor || !(frames > 0) || !(sampleRate > 0)) return false;
+            if (!Ctor || !(frames > 0) || !(sampleRate > 0)) {
+                logBootChime('warn', 'unavailable (ctor=' + Boolean(Ctor) + ', frames=' + frames + ', rate=' + sampleRate + ')');
+                return false;
+            }
             var needed = frames * 2;
             var s16 = samples;
             if (s16) {
-                if (typeof s16.length !== 'number' || s16.length < needed) return false;
+                if (typeof s16.length !== 'number' || s16.length < needed) {
+                    logBootChime('warn', 'invalid sample buffer length');
+                    return false;
+                }
             } else {
                 var heap = window.HEAP16 || (window.Module && window.Module.HEAP16);
-                if (!heap || !(pcmPtr > 0) || (pcmPtr & 1) !== 0) return false;
+                if (!heap || !(pcmPtr > 0) || (pcmPtr & 1) !== 0) {
+                    logBootChime('warn', 'invalid heap pointer for boot chime');
+                    return false;
+                }
                 var start = pcmPtr >> 1;
-                if (start + needed > heap.length) return false;
+                if (start + needed > heap.length) {
+                    logBootChime('warn', 'sample range exceeds heap length');
+                    return false;
+                }
                 s16 = heap.subarray(start, start + needed);
             }
             var ctx = new Ctor();
             bootChimeCtx = ctx;
+            logBootChime('info', 'AudioContext created (state=' + String(ctx.state) + ', frames=' + frames + ', rate=' + sampleRate + ')');
             var buf = ctx.createBuffer(2, frames, sampleRate);
             var left = buf.getChannelData(0);
             var right = buf.getChannelData(1);
@@ -472,10 +500,17 @@
                 var res = ctx.resume();
                 if (res && typeof res.then === 'function') {
                     res.then(function () {
+                        logBootChime('info', 'AudioContext resume resolved (state=' + String(ctx.state) + ')');
                         if (bootChimeSrc === src) {
-                            try { src.start(0); } catch (e) { window.__xcStopBootChime(); }
+                            try {
+                                src.start(0);
+                            } catch (e) {
+                                logBootChime('warn', 'start after resume failed: ' + bootChimeErrText(e));
+                                window.__xcStopBootChime();
+                            }
                         }
-                    }, function () {
+                    }, function (err) {
+                        logBootChime('warn', 'AudioContext resume rejected (state=' + String(ctx.state) + '): ' + bootChimeErrText(err));
                         if (bootChimeSrc === src) window.__xcStopBootChime();
                     });
                     return true;
@@ -484,6 +519,7 @@
             src.start(0);
             return true;
         } catch (e) {
+            logBootChime('warn', 'playback failed: ' + bootChimeErrText(e));
             window.__xcStopBootChime();
             return false;
         }

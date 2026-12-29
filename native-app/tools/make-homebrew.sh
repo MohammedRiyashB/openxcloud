@@ -39,6 +39,49 @@ def control_field(text, key):
             return line.split(":", 1)[1].strip()
     return None
 
+def compact_changelog_notes(changelog_path, version, preview, max_chars=220):
+    try:
+        with open(changelog_path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    lines = text.splitlines()
+    heading = re.compile(r"^## \[Unreleased\](?:\s|$)") if preview else re.compile(
+        rf"^## \[{re.escape(version)}\](?:\s|$)"
+    )
+    start = None
+    for idx, line in enumerate(lines):
+        if heading.match(line):
+            start = idx
+            break
+    if start is None:
+        return ""
+    bullets = []
+    for line in lines[start + 1:]:
+        if line.startswith("## ") or re.match(r"^\[[^\]]+\]:", line):
+            break
+        stripped = line.lstrip()
+        if not (stripped.startswith("- ") or stripped.startswith("* ")):
+            continue
+        item = stripped[2:].strip()
+        item = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", item)
+        item = re.sub(r"<[^>]*>", " ", item)
+        item = re.sub(r"https?://\S+", "", item, flags=re.IGNORECASE)
+        item = item.replace("`", "").replace("\u2014", "-")
+        item = re.sub(r"[\x00-\x1f\x7f\x80-\x9f]", "", item)
+        item = re.sub(r"\s+", " ", item).strip()
+        if not item:
+            continue
+        bullets.append(f"- {item}")
+        if len(bullets) >= 3:
+            break
+    if not bullets:
+        return ""
+    notes = "\n".join(bullets)
+    if len(notes) > max_chars:
+        notes = notes[: max_chars - 3].rstrip() + "..."
+    return notes
+
 ipk, out, appinfo_path, base, preview_arg = sys.argv[1:6]
 preview = preview_arg == "1"
 expected_id = PREVIEW_ID if preview else RELEASE_ID
@@ -220,6 +263,12 @@ manifest = {
     "installedSize": installed,
     "rootRequired": False,
 }
+changelog_path = os.path.join(
+    os.path.dirname(os.path.abspath(appinfo_path)), "..", "..", "..", "CHANGELOG.md"
+)
+release_notes = compact_changelog_notes(changelog_path, version, preview)
+if release_notes:
+    manifest["releaseNotes"] = release_notes
 # webosbrew HomebrewRepository schema: packages[] with an inline manifest (or manifestUrl).
 repository = {
     "packages": [

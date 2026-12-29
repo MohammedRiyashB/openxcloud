@@ -805,7 +805,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
             bg_allowed)
             maybe_refresh();
         if (bg_allowed) update_art();
-        if (screen == Screen::Home && bg_allowed) maybe_auto_update_check();
+        if ((screen == Screen::Home || screen == Screen::SignIn) && bg_allowed) maybe_auto_update_check();
     } else if ((art_pending || dirty) && bg_allowed) {
         update_art();
     }

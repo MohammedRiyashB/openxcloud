@@ -417,6 +417,7 @@ void App::draw(App::Screen screen, double t) {
             sv.update_dialog_focus = update_dialog_focus_;
             sv.update_latest_version = update_latest_version_;
             sv.update_dialog_url = update_dialog_url_;
+            sv.update_release_notes = update_release_notes_;
             sv.supports_store_update = platform_.capabilities().supports_store_update;
             sv.supports_browser_open = platform_.capabilities().supports_browser_open;
             sv.rollback_dialog = rollback_dialog_;

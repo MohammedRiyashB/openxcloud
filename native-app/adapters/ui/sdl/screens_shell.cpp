@@ -54,15 +54,47 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
         const int qr_x = x + w - 284;
         const int qr_y = y + 120;
         const int left_w = qr_x - (x + 48) - 24;
+        const int content_bottom = y + h - 182;
         int cy = y + 114;
         if (!spec.body.empty()) {
             cy = draw_wrapped(ui, spec.body, x + 48, cy, kTypeTitle, left_w, 6, muted_color(ui),
                               Weight::Regular, Align::Left, 4);
         }
-        if (!spec.qr_note.empty()) {
+        if (!spec.details.empty()) {
+            const int note_max_lines = 3;
+            int note_h = 0;
+            if (!spec.qr_note.empty()) {
+                const WrappedLines note_lines =
+                    wrap_lines(ui, spec.qr_note, kTypeMeta, left_w, Weight::Bold);
+                const int note_count =
+                    note_lines ? std::min<int>(static_cast<int>(note_lines->size()), note_max_lines) : 0;
+                const int note_lh = ui.line_height(kTypeMeta, Weight::Bold);
+                note_h = note_count > 0 ? note_count * note_lh + (note_count - 1) * 4 : 0;
+            }
+            const int note_reserve = note_h > 0 ? note_h + 16 : 0;
+            int details_y = cy + 16;
+            const int details_bottom = content_bottom - note_reserve;
+            const int title_lh = ui.line_height(kTypeCaption, Weight::Bold);
+            const int detail_step = std::max(1, ui.line_height(kTypeCaption, Weight::Regular) + 4);
+            if (!spec.details_title.empty() && details_y + title_lh + 6 + detail_step <= details_bottom) {
+                fit_text_raw(ui, spec.details_title, x + 48, details_y, kTypeCaption, 13, left_w,
+                             kTextSoft, Weight::Bold);
+                details_y += title_lh + 6;
+            }
+            const int detail_avail = details_bottom - details_y;
+            if (detail_avail >= detail_step) {
+                const int detail_lines = std::clamp(detail_avail / detail_step, 1, 6);
+                draw_wrapped(ui, spec.details, x + 48, details_y, kTypeCaption, left_w, 4,
+                             muted_color(ui), Weight::Regular, Align::Left, detail_lines);
+            }
+            if (!spec.qr_note.empty() && note_h > 0) {
+                draw_wrapped(ui, spec.qr_note, x + 48, content_bottom - note_h, kTypeMeta, left_w, 4,
+                             kAccentHighlight, Weight::Bold, Align::Left, note_max_lines);
+            }
+        } else if (!spec.qr_note.empty()) {
             const int note_y = std::max(cy + 18, y + 190);
             const int step = std::max(1, ui.line_height(kTypeMeta, Weight::Bold) + 4);
-            const int avail_h = std::max(step, (y + h - 182) - note_y);
+            const int avail_h = std::max(step, content_bottom - note_y);
             const int note_lines = std::clamp(avail_h / step, 1, 7);
             draw_wrapped(ui, spec.qr_note, x + 48, note_y, kTypeMeta, left_w, 4,
                          kAccentHighlight, Weight::Bold, Align::Left, note_lines);

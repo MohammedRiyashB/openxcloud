@@ -546,6 +546,9 @@ void MediaCodecMediaSink::on_audio_device_removed(uint32_t device_id) {
     if (audio_dev_ != 0 && static_cast<uint32_t>(audio_dev_) == device_id) {
         LOGW("audio", "Android audio device %u removed; reopening on next packet", device_id);
         close_audio_locked();
+        // policy_mutex_ is a leaf lock (never takes audio_mutex_ or codec_mutex_).
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        policy_.reset_audio_drop_streak();
     }
 }
 

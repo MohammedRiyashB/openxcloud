@@ -250,6 +250,7 @@ void MediaCodecSinkPolicy::set_feed_epoch(uint64_t epoch) {
     if (epoch == feed_epoch_) return;
     feed_epoch_ = epoch;
     await_keyframe_ = true;
+    consecutive_audio_drops_ = 0;
 }
 
 void MediaCodecSinkPolicy::set_background(bool background) {

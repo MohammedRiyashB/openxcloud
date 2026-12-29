@@ -597,6 +597,15 @@ static void test_mediacodec_policy() {
         ap.set_background(false);
         CHECK_EQ(ap.consecutive_audio_drops(), 0);
 
+        // set_feed_epoch() resets streak.
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        ap.set_feed_epoch(2);
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+        CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
+        ap.reset_audio_drop_streak();
+        CHECK_EQ(ap.consecutive_audio_drops(), 0);
+
         // reset() resets streak.
         CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);
         CHECK(ap.classify_audio_queue_step(drop_q, 40) == AudioQueueDecision::DropIncoming);

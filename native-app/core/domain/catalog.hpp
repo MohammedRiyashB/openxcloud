@@ -41,6 +41,24 @@ inline constexpr CatalogFilterMask kFavorites = 1u << 5;
 inline constexpr CatalogFilterMask kAll = 0u;
 }  // namespace catalog_filter
 
+inline constexpr CatalogFilterMask catalog_filter_bit(int facet) {
+    switch (facet) {
+        case 0: return catalog_filter::kRecent;
+        case 2: return catalog_filter::kGamePass;
+        case 3: return catalog_filter::kCloudPlayable;
+        case 4: return catalog_filter::kFreeToPlay;
+        case 5: return catalog_filter::kOwned;
+        case 6: return catalog_filter::kFavorites;
+        default: return catalog_filter::kAll;
+    }
+}
+
+// Top-level "My games" (facet 1) stays active whenever neither kRecent nor kOwned is set.
+inline constexpr bool catalog_filter_selected(CatalogFilterMask filters, int facet) {
+    if (facet == 1) return (filters & (catalog_filter::kRecent | catalog_filter::kOwned)) == 0;
+    return (filters & catalog_filter_bit(facet)) != 0;
+}
+
 struct CatalogQuery {
     std::string text;
     CatalogFilterMask filters = catalog_filter::kAll;

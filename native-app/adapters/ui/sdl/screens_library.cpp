@@ -79,28 +79,11 @@ const char *library_filter_name(int f) {
     return T(names[std::clamp(f, 0, 6)]);
 }
 
-CatalogFilterMask library_filter_bit(int facet) {
-    switch (facet) {
-        case 0: return catalog_filter::kRecent;
-        case 2: return catalog_filter::kGamePass;
-        case 3: return catalog_filter::kCloudPlayable;
-        case 4: return catalog_filter::kFreeToPlay;
-        case 5: return catalog_filter::kOwned;
-        case 6: return catalog_filter::kFavorites;
-        default: return catalog_filter::kAll;
-    }
-}
-
-bool library_filter_selected(const LibraryState &l, int facet) {
-    if (facet == 1) return (l.filters & (catalog_filter::kRecent | catalog_filter::kOwned)) == 0;
-    return (l.filters & library_filter_bit(facet)) != 0;
-}
-
-int library_active_facet_count(const LibraryState &l) {
+int library_active_facet_count(CatalogFilterMask filters) {
     static constexpr int kFacets[4] = {2, 3, 4, 6};
     int count = 0;
     for (int facet : kFacets)
-        if (library_filter_selected(l, facet)) ++count;
+        if (catalog_filter_selected(filters, facet)) ++count;
     return count;
 }
 
@@ -408,7 +391,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     const int tab_facets[3] = {0, 1, 5};
     int tx = 96;
     for (int i : tab_facets) {
-        const bool sel = library_filter_selected(l, i);
+        const bool sel = catalog_filter_selected(l.filters, i);
         const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
         const char *label = library_filter_name(i);
         const int lw = ui.measure(label, kTypeTitle, Weight::Bold);
@@ -445,12 +428,12 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
     const char *row_lbl = is_recent ? T("Last played on") : T("Filter by");
     const int filter_facets[4] = {2, 3, 4, 6};  // Game Pass, Cloud gaming, Free to play, Favorites
-    const int active_filter_count = library_active_facet_count(l);
+    const int active_filter_count = library_active_facet_count(l.filters);
     const std::string count_badge_lbl =
         active_filter_count > 0 ? std::to_string(active_filter_count) : std::string();
-    const int badge_h = 28;
     const int badge_gap = 10;
     const int badge_fs = kTypeCaption;
+    const int badge_h = std::max(28, ui.line_height(badge_fs, Weight::Bold) + 8);
     const int badge_w =
         active_filter_count > 0
             ? std::max(badge_h, ui.measure_raw(count_badge_lbl, badge_fs, Weight::Bold) + 16)
@@ -477,7 +460,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         int total = with_lbl ? (row_lbl_w + lbl_badge_w + lbl_gap) : 0;
         for (int idx = 0; idx < 4; ++idx) {
             const int facet = filter_facets[idx];
-            const bool sel = library_filter_selected(l, facet);
+            const bool sel = catalog_filter_selected(l.filters, facet);
             const Weight wgt = sel ? Weight::Bold : Weight::Regular;
             const int lw = ui.measure_raw(library_filter_name(facet), fs, wgt);
             const int extra_icon = (facet == 6 || sel) ? (icon_sz + icon_gap) : 0;
@@ -545,7 +528,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     }
     for (int idx = 0; idx < 4; ++idx) {
         const int i = filter_facets[idx];
-        const bool sel = library_filter_selected(l, i);
+        const bool sel = catalog_filter_selected(l.filters, i);
         const bool is_fav = (i == 6);
         const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
         const char *label = library_filter_name(i);

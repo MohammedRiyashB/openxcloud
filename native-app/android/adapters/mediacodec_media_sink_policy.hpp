@@ -159,6 +159,7 @@ public:
     AudioQueueDecision classify_audio_queue_step(uint32_t queued_bytes, int target_ms,
                                                  int sample_rate = 48000, int channels = 2,
                                                  uint32_t device_buffer_bytes = 0);
+    void reset_audio_drop_streak() { consecutive_audio_drops_ = 0; }
     int consecutive_audio_drops() const { return consecutive_audio_drops_; }
 
     bool feed_epoch_current(uint64_t epoch) const { return epoch == feed_epoch_; }

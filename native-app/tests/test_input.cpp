@@ -580,6 +580,13 @@ static void test_controller_input_state_and_router() {
         held.lx = 12345;
         held.ry = -23456;
         guide_state.update_pad(0, held, true, "Pad 0", false);
+        // When not live (menu/PiP), remote Guide must not leak into stream state.
+        guide_state.set_live(false);
+        auto suppressed_guide = guide_state.set_remote_buttons(GamepadButton::kGuide);
+        CHECK(!suppressed_guide.stream_changed);
+        CHECK_EQ(suppressed_guide.stream_pads[0].buttons, uint16_t(0));
+        guide_state.set_remote_buttons(0);
+        guide_state.set_live(true);
         auto non_guide = guide_state.set_remote_buttons(GamepadButton::kUp);
         CHECK(!non_guide.stream_changed);
         CHECK_EQ(non_guide.stream_pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kRB));

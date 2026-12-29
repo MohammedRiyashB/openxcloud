@@ -714,7 +714,8 @@ def build_tizen_shim_js(tizen_version):
         batchCalls: [],
         singleCalls: [],
         rejectedKeys: [],
-        exitCalls: []
+        exitCalls: [],
+        emssViolations: []
     }};
 
     function makeInvalidValuesError(key) {{
@@ -794,16 +795,79 @@ def build_tizen_shim_js(tizen_version):
         }}
     }};
 
-    function MockElementaryMediaTrack() {{}}
+    function recordEmssViolation(code, detail) {{
+        state.emssViolations.push({{ code: String(code), detail: String(detail || ''), ts: Date.now() }});
+    }}
+
+    function makeEmssError(name, message) {{
+        var err = new Error(message);
+        err.name = name;
+        return err;
+    }}
+
+    var nextTrackId = 1;
+    var trackById = Object.create(null);
+    var urlToSource = Object.create(null);
+    var activeAttachedSource = null;
+
+    function MockElementaryMediaTrack(source, kind, trackId) {{
+        this._source = source || null;
+        this._kind = kind || 'video';
+        this.trackId = (typeof trackId === 'number') ? trackId : (nextTrackId++);
+        this._open = false;
+        this._closed = false;
+        this._sessionId = 0;
+        this._listeners = Object.create(null);
+        trackById[this.trackId] = this;
+    }}
     Object.defineProperty(MockElementaryMediaTrack.prototype, 'sessionId', {{
-        get: function () {{ return 0; }},
+        get: function () {{ return this._sessionId; }},
         configurable: true
     }});
+    Object.defineProperty(MockElementaryMediaTrack.prototype, 'isOpen', {{
+        get: function () {{ return this._open === true && !this._closed; }},
+        configurable: true
+    }});
+    MockElementaryMediaTrack.prototype.addEventListener = function (type, cb) {{
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(cb);
+    }};
+    MockElementaryMediaTrack.prototype.removeEventListener = function (type, cb) {{
+        var list = this._listeners[type];
+        if (!list) return;
+        var idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+    }};
+    MockElementaryMediaTrack.prototype._appendPacketImpl = function (methodName) {{
+        if (!this._open || this._closed || !this._source || this._source.readyState !== 'open') {{
+            var code = this._closed ? 'append_after_close' : 'append_before_open';
+            recordEmssViolation(
+                code,
+                methodName + ' on ' + this._kind + ' track open=' + this._open +
+                ' closed=' + this._closed + ' sourceState=' + (this._source ? this._source.readyState : 'none')
+            );
+            throw makeEmssError('AppendInvalidTrackStateError', 'Append failed: invalid track state');
+        }}
+    }};
+    MockElementaryMediaTrack.prototype.appendPacket = function () {{
+        return this._appendPacketImpl('appendPacket');
+    }};
+    MockElementaryMediaTrack.prototype.appendPacketAsync = function () {{
+        return this._appendPacketImpl('appendPacketAsync');
+    }};
 
     function MockElementaryMediaStreamSource(latencyMode, renderingMode) {{
+        if (activeAttachedSource !== null && activeAttachedSource !== this) {{
+            recordEmssViolation(
+                'source_constructed_while_previous_attached',
+                'new ElementaryMediaStreamSource constructed while previous source was never detached via SetSrc(nullptr)'
+            );
+        }}
         this.latencyMode = latencyMode;
         this.renderingMode = renderingMode;
-        this.readyState = 'closed';
+        this.readyState = 'detached';
+        this._mediaElement = null;
+        this._tracks = [];
         this._listeners = Object.create(null);
     }}
     MockElementaryMediaStreamSource.prototype.addEventListener = function (type, cb) {{
@@ -816,30 +880,180 @@ def build_tizen_shim_js(tizen_version):
         var idx = list.indexOf(cb);
         if (idx >= 0) list.splice(idx, 1);
     }};
+    MockElementaryMediaStreamSource.prototype._addTypedTrack = function (kind) {{
+        if (this.readyState !== 'closed') {{
+            recordEmssViolation('add_track_invalid_state', 'addTrack(' + kind + ') in readyState=' + this.readyState);
+            throw makeEmssError('SourceMustBeClosedError', "Adding new tracks is allowed only in 'closed' state");
+        }}
+        var track = new MockElementaryMediaTrack(this, kind, nextTrackId++);
+        this._tracks.push(track);
+        return track;
+    }};
+    MockElementaryMediaStreamSource.prototype.addTrack = function (cfg) {{
+        var kind = (cfg && cfg.kind) ? String(cfg.kind) : 'video';
+        return this._addTypedTrack(kind);
+    }};
+    MockElementaryMediaStreamSource.prototype.addVideoTrack = function () {{
+        return this._addTypedTrack('video');
+    }};
+    MockElementaryMediaStreamSource.prototype.addAudioTrack = function () {{
+        return this._addTypedTrack('audio');
+    }};
+    MockElementaryMediaStreamSource.prototype.removeTrack = function (track) {{
+        if (this.readyState !== 'closed') {{
+            recordEmssViolation('remove_track_invalid_state', 'removeTrack in readyState=' + this.readyState);
+            throw makeEmssError('SourceMustBeClosedError', "Removing tracks is allowed only in 'closed' state");
+        }}
+        var idx = this._tracks.indexOf(track);
+        if (idx >= 0) {{
+            this._tracks.splice(idx, 1);
+            track._closed = true;
+            track._open = false;
+            delete trackById[track.trackId];
+        }}
+    }};
     MockElementaryMediaStreamSource.prototype.open = function (done) {{
+        if (this.readyState !== 'closed') {{
+            recordEmssViolation('open_invalid_state', 'EMSS open() in readyState=' + this.readyState);
+            var openErr = makeEmssError('InvalidStateError', 'Cannot open source in readyState=' + this.readyState);
+            if (typeof done === 'function') throw openErr;
+            return Promise.reject(openErr);
+        }}
         this.readyState = 'open';
-        if (typeof done === 'function') done();
+        for (var i = 0; i < this._tracks.length; i++) {{
+            this._tracks[i]._open = true;
+            this._tracks[i]._closed = false;
+        }}
+        if (typeof done === 'function') {{
+            done();
+            return;
+        }}
+        return Promise.resolve();
     }};
     MockElementaryMediaStreamSource.prototype.close = function (done) {{
+        if (this._mediaElement && this._mediaElement._emssPaused === false) {{
+            recordEmssViolation(
+                'close_while_playing',
+                'EMSS close() called while media element is playing without prior pause()'
+            );
+            var err = makeEmssError('InvalidStateError', 'Cannot close source while media element is playing');
+            if (typeof done === 'function') throw err;
+            return Promise.reject(err);
+        }}
         this.readyState = 'closed';
-        if (typeof done === 'function') done();
+        for (var i = 0; i < this._tracks.length; i++) {{
+            this._tracks[i]._open = false;
+            this._tracks[i]._closed = true;
+        }}
+        if (typeof done === 'function') {{
+            done();
+            return;
+        }}
+        return Promise.resolve();
     }};
-    MockElementaryMediaStreamSource.prototype.addTrack = function () {{
-        return new MockElementaryMediaTrack();
-    }};
-    MockElementaryMediaStreamSource.prototype.removeTrack = function () {{}};
     MockElementaryMediaStreamSource.prototype.destroy = function () {{
-        this.readyState = 'closed';
+        for (var i = 0; i < this._tracks.length; i++) {{
+            this._tracks[i]._open = false;
+            this._tracks[i]._closed = true;
+            delete trackById[this._tracks[i].trackId];
+        }}
+        this._tracks = [];
+        this.readyState = 'detached';
+        if (this._mediaElement && this._mediaElement._emssSource === this) {{
+            this._mediaElement._emssSource = null;
+        }}
+        this._mediaElement = null;
+        if (activeAttachedSource === this) activeAttachedSource = null;
     }};
+
+    function detachMediaElementSource(el) {{
+        var prev = el._emssSource;
+        if (!prev) return;
+        for (var i = 0; i < prev._tracks.length; i++) {{
+            prev._tracks[i]._open = false;
+            prev._tracks[i]._closed = true;
+        }}
+        prev.readyState = 'detached';
+        prev._mediaElement = null;
+        el._emssSource = null;
+        if (activeAttachedSource === prev) activeAttachedSource = null;
+        el._emssPaused = true;
+    }}
+
+    function attachMediaElementSource(el, srcObj) {{
+        if (activeAttachedSource !== null && activeAttachedSource !== srcObj) {{
+            recordEmssViolation(
+                'source_bound_while_previous_attached',
+                'new ElementaryMediaStreamSource bound to media element while previous source was never detached via SetSrc(nullptr)'
+            );
+        }}
+        if (el._emssSource && el._emssSource !== srcObj) {{
+            detachMediaElementSource(el);
+        }}
+        el._emssSource = srcObj;
+        el._emssPaused = true;
+        srcObj._mediaElement = el;
+        srcObj.readyState = 'closed';
+        activeAttachedSource = srcObj;
+    }}
+
+    if (typeof window.HTMLMediaElement !== 'undefined' && window.HTMLMediaElement.prototype) {{
+        var mediaProto = window.HTMLMediaElement.prototype;
+        var srcDesc = Object.getOwnPropertyDescriptor(mediaProto, 'src');
+        if (srcDesc && typeof srcDesc.set === 'function' && typeof srcDesc.get === 'function') {{
+            Object.defineProperty(mediaProto, 'src', {{
+                configurable: true,
+                enumerable: srcDesc.enumerable,
+                get: function () {{ return srcDesc.get.call(this); }},
+                set: function (val) {{
+                    if (val === null || val === undefined || val === '') {{
+                        detachMediaElementSource(this);
+                    }} else if (typeof val === 'string' && urlToSource[val]) {{
+                        attachMediaElementSource(this, urlToSource[val]);
+                    }} else if (this._emssSource) {{
+                        recordEmssViolation(
+                            'source_bound_while_previous_attached',
+                            'media element src overwritten while EMSS source was still attached'
+                        );
+                        detachMediaElementSource(this);
+                    }}
+                    return srcDesc.set.call(this, val);
+                }}
+            }});
+        }}
+        if (typeof mediaProto.play === 'function') {{
+            var nativePlay = mediaProto.play;
+            mediaProto.play = function () {{
+                this._emssPaused = false;
+                return nativePlay.apply(this, arguments);
+            }};
+        }}
+        if (typeof mediaProto.pause === 'function') {{
+            var nativePause = mediaProto.pause;
+            mediaProto.pause = function () {{
+                this._emssPaused = true;
+                return nativePause.apply(this, arguments);
+            }};
+        }}
+    }}
 
     if (typeof window.URL !== 'undefined' && typeof window.URL.createObjectURL === 'function') {{
         var nativeCreateObjectURL = window.URL.createObjectURL.bind(window.URL);
         window.URL.createObjectURL = function (obj) {{
             if (obj instanceof MockElementaryMediaStreamSource) {{
-                return nativeCreateObjectURL(new Blob([], {{ type: 'application/octet-stream' }}));
+                var url = nativeCreateObjectURL(new Blob([], {{ type: 'application/octet-stream' }}));
+                urlToSource[url] = obj;
+                return url;
             }}
             return nativeCreateObjectURL(obj);
         }};
+        if (typeof window.URL.revokeObjectURL === 'function') {{
+            var nativeRevokeObjectURL = window.URL.revokeObjectURL.bind(window.URL);
+            window.URL.revokeObjectURL = function (url) {{
+                if (typeof url === 'string' && urlToSource[url]) delete urlToSource[url];
+                return nativeRevokeObjectURL(url);
+            }};
+        }}
     }}
 
     window.tizentvwasm = {{
@@ -855,6 +1069,24 @@ def build_tizen_shim_js(tizen_version):
         }},
         ElementaryMediaStreamSource: MockElementaryMediaStreamSource,
         ElementaryMediaTrack: MockElementaryMediaTrack,
+        SideThreadElementaryMediaTrack: {{
+            appendPacketSync: function (trackHandle) {{
+                var track = trackById[trackHandle];
+                if (!track) {{
+                    recordEmssViolation('append_unknown_track', 'appendPacketSync on unknown track handle ' + trackHandle);
+                    throw makeEmssError('AppendInvalidTrackStateError', 'Append failed: invalid track state');
+                }}
+                return track._appendPacketImpl('appendPacketSync');
+            }},
+            appendPacketAsync: function (trackHandle) {{
+                var track = trackById[trackHandle];
+                if (!track) {{
+                    recordEmssViolation('append_unknown_track', 'appendPacketAsync on unknown track handle ' + trackHandle);
+                    throw makeEmssError('AppendInvalidTrackStateError', 'Append failed: invalid track state');
+                }}
+                return track._appendPacketImpl('appendPacketAsync');
+            }}
+        }},
         // Model the main-thread tizentvwasm surface observed on Samsung TVs. Native socket
         // detection must ignore these main-thread objects and probe the calling pthread Worker.
         SocketsHostBindings: {{
@@ -1342,6 +1574,10 @@ class _FreezeRegressionMock:
         self.cloud_play_event = threading.Event()
         self.urls = []
 
+    def get_cloud_play_calls(self):
+        with self._lock:
+            return self.cloud_play_calls
+
     def seed_entries(self):
         future_exp = int(time.time()) + 86400
         tokens = {
@@ -1741,11 +1977,12 @@ def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
                         if mock.cloud_play_event.is_set():
                             break
                     reached_play = mock.cloud_play_event.is_set()
+                    play_calls = mock.get_cloud_play_calls()
                     suffix = "" if session == 1 else "_second_session"
                     record_check(
                         f"cloud_launch_reaches_session_api{suffix}",
                         reached_play,
-                        f"session={session} cloud_play_calls={mock.cloud_play_calls} saw_busy={saw_busy}",
+                        f"session={session} cloud_play_calls={play_calls} saw_busy={saw_busy}",
                     )
 
                     # Cancel out of Screen::Busy via Back (Return=10009) and confirm clean return to Home.
@@ -1767,11 +2004,14 @@ def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
                     if not (reached_play and returned_home):
                         break
 
+                total_play_calls = mock.get_cloud_play_calls()
                 record_check(
                     "cloud_second_session_play_count",
-                    mock.cloud_play_calls >= 2,
-                    f"cloud_play_calls={mock.cloud_play_calls}",
+                    total_play_calls >= 2,
+                    f"cloud_play_calls={total_play_calls}",
                 )
+
+            _check_emss_violations(cdp, "regression_emss_zero_violations", record_check, remaining_timeout(5.0))
 
             rem = deadline - time.monotonic()
             if rem > 0:
@@ -1803,6 +2043,25 @@ def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
         "worker_errors": worker_errors,
         "console_lines": console_lines,
     }
+
+
+def _check_emss_violations(cdp, check_name, record_check, timeout):
+    """Fail closed unless __xcTizenShim.emssViolations is present, a list, and empty."""
+    emss_violations, emss_exc = cdp.evaluate(
+        "(window.__xcTizenShim && Array.isArray(window.__xcTizenShim.emssViolations))"
+        " ? window.__xcTizenShim.emssViolations.slice() : null",
+        timeout=timeout,
+    )
+    if emss_exc is not None:
+        record_check(check_name, False, f"eval_error={emss_exc}")
+    elif not isinstance(emss_violations, list):
+        record_check(check_name, False, "shim_missing_or_invalid")
+    else:
+        record_check(
+            check_name,
+            not emss_violations,
+            f"count={len(emss_violations)}" + (f" first={emss_violations[0]}" if emss_violations else ""),
+        )
 
 
 def _has_modal(state):
@@ -2392,6 +2651,7 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         rem = deadline - time.monotonic()
         if rem > 0:
             cdp.pump_events(min(0.3, rem))
+        _check_emss_violations(cdp, "emss_zero_violations", record_check, remaining_timeout(5.0))
         record_check("zero_js_exceptions", not exceptions, f"count={len(exceptions)}")
         record_check("zero_wasm_aborts", not wasm_aborts, f"count={len(wasm_aborts)}")
         record_check("zero_tizentvwasm_errors", not tizentvwasm_errors, f"count={len(tizentvwasm_errors)}")

@@ -152,17 +152,20 @@ PY
     chmod 0644 "$tmp_wasm"
     mv "$tmp_wasm" "$wasm_bin"
 fi
-echo "== Checking xcloud-tizen.wasm for forbidden i64.atomic opcodes"
-i64_atomic_matches=$("$wasm_dis" "$wasm_bin" | grep -n 'i64\.atomic' || true)
+echo "== Checking xcloud-tizen.wasm for forbidden i64.atomic opcodes and Chromium 69 post-MVP opcodes"
+# Chromium 69 / V8 6.9 (Tizen 5.5) only supports WebAssembly MVP + threads (no i64.atomic,
+# bulk memory, SIMD, sign-extension, saturating trunc, or reference types).
+forbidden_wasm_re='(^|[[:space:](])(i64\.atomic|memory\.(copy|fill|init)|data\.drop|v128\.|i32\.extend(8|16)_s|i64\.extend(8|16|32)_s|(i32|i64)\.trunc_sat_(f32|f64)_(s|u)|ref\.(null|is_null|func))'
+wasm_forbidden_matches=$("$wasm_dis" "$wasm_bin" | grep -nE "$forbidden_wasm_re" | grep -vE '^[0-9]+:[[:space:]]*\(data([[:space:]]|$)' || true)
 rm -f "$tmp_wat" "$tmp_fixed_wat" "$tmp_wasm"
 trap - EXIT
-if [[ -n $i64_atomic_matches ]]; then
-    i64_atomic_count=$(printf '%s\n' "$i64_atomic_matches" | wc -l | tr -d ' ')
-    echo "ERROR: $wasm_bin contains $i64_atomic_count forbidden i64.atomic opcode(s) (unsupported on Tizen 5.5 Chromium 69 ARM32):" >&2
-    printf '%s\n' "$i64_atomic_matches" | head -n 20 >&2
+if [[ -n $wasm_forbidden_matches ]]; then
+    wasm_forbidden_count=$(printf '%s\n' "$wasm_forbidden_matches" | wc -l | tr -d ' ')
+    echo "ERROR: $wasm_bin contains $wasm_forbidden_count forbidden Chromium 69 WASM opcode(s) (unsupported on Tizen 5.5 V8 6.9):" >&2
+    printf '%s\n' "$wasm_forbidden_matches" | head -n 20 >&2
     exit 1
 fi
-echo "i64.atomic check passed (0 matches)"
+echo "Chromium 69 WASM opcode gate passed (0 forbidden matches)"
 
 echo "== Staging web app"
 stage="$here/build/stage-tizen"

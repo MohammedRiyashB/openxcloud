@@ -9,6 +9,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       publish_preview:
@@ -37,64 +38,71 @@ jobs:
     timeout-minutes: 5
     outputs:
       app: ${{ steps.filter.outputs.app }}
+      host: ${{ steps.filter.outputs.host }}
+      webos: ${{ steps.filter.outputs.webos }}
+      tizen: ${{ steps.filter.outputs.tizen }}
+      android: ${{ steps.filter.outputs.android }}
       preview: ${{ steps.filter.outputs.preview }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - name: Detect changed paths
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }}
+      - name: Detect changed paths and route jobs
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           PUBLISH_PREVIEW: ${{ inputs.publish_preview || 'false' }}
         run: |
           set -euo pipefail
-          app=true
           diff_file=$(mktemp)
           trap 'rm -f "$diff_file"' EXIT
+          diff_ok=false
+          diff_range=""
           if [[ $EVENT_NAME == workflow_dispatch ]]; then
-            app=true
-          else
             diff_ok=false
-            if [[ $EVENT_NAME == pull_request ]]; then
-              if [[ -n $PR_BASE_SHA && -n $PR_HEAD_SHA ]] &&
-                 git diff --name-only "$PR_BASE_SHA" "$PR_HEAD_SHA" > "$diff_file"; then
-                diff_ok=true
-              fi
-            elif [[ -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]] &&
-                 git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" > "$diff_file"; then
+          elif [[ $EVENT_NAME == pull_request ]]; then
+            if git rev-parse --verify -q HEAD^1 >/dev/null 2>&1 &&
+               git diff --name-only --no-renames HEAD^1..HEAD > "$diff_file"; then
               diff_ok=true
+              diff_range="HEAD^1..HEAD"
             fi
-            if [[ $diff_ok == true ]]; then
-              app=false
-              while IFS= read -r file; do
-                [[ -z $file ]] && continue
-                case "$file" in
-                  *.md|docs/*|LICENSE|.github/pull_request_template.md) ;;
-                  *) app=true ;;
-                esac
-              done < "$diff_file"
-            else
-              app=true
-            fi
+          elif [[ -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]] &&
+               git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null &&
+               git diff --name-only --no-renames "${BEFORE_SHA}..${HEAD_SHA}" > "$diff_file"; then
+            diff_ok=true
+            diff_range="${BEFORE_SHA}..${HEAD_SHA}"
           fi
-          preview=false
-          if [[ $app == true ]]; then
-            if [[ $EVENT_NAME == push && $REF == refs/heads/main ]]; then
-              preview=true
-            fi
-            if [[ $EVENT_NAME == workflow_dispatch && $REF == refs/heads/main && $PUBLISH_PREVIEW == true ]]; then
-              preview=true
-            fi
+          route_args=(
+            --files-from "$diff_file"
+            --event "$EVENT_NAME"
+            --ref "$REF"
+            --draft "$IS_DRAFT"
+            --publish-preview "$PUBLISH_PREVIEW"
+            --format github
+          )
+          if [[ $diff_ok != true ]]; then
+            route_args+=(--fail-closed)
           fi
-          echo "app=$app" >> "$GITHUB_OUTPUT"
-          echo "preview=$preview" >> "$GITHUB_OUTPUT"
-          echo "Changed paths: app=$app preview=$preview"
+          echo "Changed files (diff_ok=$diff_ok range=${diff_range:-none}):"
+          if [[ -s $diff_file ]]; then
+            cat "$diff_file"
+          else
+            echo "(empty)"
+          fi
+          python3 native-app/tools/ci-route.py "${route_args[@]}" | tee -a "$GITHUB_OUTPUT"
+          if [[ $diff_ok == true && -n $diff_range ]]; then
+            git diff --check "$diff_range"
+          fi
+      - name: Static repository guards
+        run: |
+          set -euo pipefail
+          native-app/tools/check-core-boundaries.sh native-app
+          python3 native-app/tests/test_ci_routing.py
+          python3 native-app/tools/check-tizen-js-es2018.py
 
   host-tests:
     name: Host tests
@@ -105,18 +113,39 @@ jobs:
       run:
         working-directory: native-app
     steps:
+      - name: Skip unaffected change
+        if: needs.changes.outputs.host != 'true'
+        run: echo "No host-relevant changes; skipping host tests"
       - uses: actions/checkout@v4
-      - name: Docs-only skip
-        if: needs.changes.outputs.app != 'true'
-        run: echo "Docs-only change; skipping host tests"
+        if: needs.changes.outputs.host == 'true'
       - name: Toolchain (host)
-        if: needs.changes.outputs.app == 'true'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libopus-dev
-      - name: Fetch third-party sources (host header deps)
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.host == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libopus-dev libssl-dev zlib1g-dev
+      - name: Fetch third-party sources (host deps)
+        if: needs.changes.outputs.host == 'true'
         run: tools/fetch-deps.sh
+      - name: Cache host RTP dependencies
+        if: needs.changes.outputs.host == 'true'
+        id: cache-host-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party/install-host
+          key: host-deps-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+      - name: Build host RTP dependencies
+        if: needs.changes.outputs.host == 'true'
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.cache-host-deps.outputs.cache-hit }}" != "true" ||
+                ! -f third_party/install-host/lib/libdatachannel.a ||
+                ! -f third_party/install-host/lib/libusrsctp.a ||
+                ! -f third_party/install-host/lib/libsrtp2.a ||
+                ! -f third_party/install-host/lib/libjuice.a ]]; then
+            tools/build-deps.sh host
+          else
+            echo "Using cached host RTP dependencies"
+          fi
       - name: Run host tests
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.host == 'true'
         run: CXX=clang++ tests/run-host-tests.sh
 
   cross-build:
@@ -128,22 +157,23 @@ jobs:
       run:
         working-directory: native-app
     steps:
+      - name: Skip unaffected change
+        if: needs.changes.outputs.webos != 'true'
+        run: echo "No webOS-relevant changes; skipping ARMv7 cross-build"
       - uses: actions/checkout@v4
-      - name: Docs-only skip
-        if: needs.changes.outputs.app != 'true'
-        run: echo "Docs-only change; skipping ARMv7 cross-build"
+        if: needs.changes.outputs.webos == 'true'
       - name: Tools
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
       - name: Cache webOS SDK
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         id: cache-sdk
         uses: actions/cache@v4
         with:
           path: /tmp/webos-sdk
           key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
       - name: Install webOS SDK
-        if: needs.changes.outputs.app == 'true' && steps.cache-sdk.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.webos == 'true' && steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           rm -rf /tmp/webos-sdk
@@ -155,17 +185,17 @@ jobs:
           arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
           test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
       - name: Expose webOS toolchain
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
       - name: Cache webOS dependencies
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         id: cache-deps
         uses: actions/cache@v4
         with:
           path: native-app/third_party
           key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
       - name: Dependencies (fetch + build for webOS)
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         run: |
           set -euo pipefail
           need_build=0
@@ -179,12 +209,12 @@ jobs:
             echo "Using cached webOS dependencies"
           fi
       - name: Cross-build IPK + Homebrew manifest
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         run: |
           version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
           tools/build-webos.sh "$version"
       - uses: actions/upload-artifact@v4
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.webos == 'true'
         with:
           name: ipk
           path: |
@@ -196,6 +226,7 @@ jobs:
   tizen-build-e2e:
     name: Tizen 5.5+ WASM build & E2E
     needs: changes
+    if: needs.changes.outputs.tizen == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -203,24 +234,17 @@ jobs:
         working-directory: native-app
     steps:
       - uses: actions/checkout@v4
-      - name: Docs-only skip
-        if: needs.changes.outputs.app != 'true'
-        run: echo "Docs-only change; skipping Tizen WASM build & E2E"
       - name: Fetch third-party sources
-        if: needs.changes.outputs.app == 'true'
         run: tools/fetch-deps.sh
       - name: Cache Tizen dependencies
-        if: needs.changes.outputs.app == 'true'
         id: cache-tizen-deps
         uses: actions/cache@v4
         with:
           path: native-app/third_party/install-tizen
           key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/tizen/patches/*') }}
       - name: Set up Docker Buildx
-        if: needs.changes.outputs.app == 'true'
         uses: docker/setup-buildx-action@v3
       - name: Build xc-tizen-build image
-        if: needs.changes.outputs.app == 'true'
         uses: docker/build-push-action@v6
         with:
           context: native-app/tools/containers
@@ -230,7 +254,6 @@ jobs:
           cache-from: type=gha,scope=tizen-build
           cache-to: type=gha,scope=tizen-build
       - name: Build signed Tizen WGT
-        if: needs.changes.outputs.app == 'true'
         run: |
           set -euo pipefail
           repo_root=$(cd .. && pwd)
@@ -256,7 +279,6 @@ jobs:
           echo "Built $wgt ($size bytes)"
           sha256sum "$wgt"
       - name: Build xc-tizen-e2e image
-        if: needs.changes.outputs.app == 'true'
         uses: docker/build-push-action@v6
         with:
           context: native-app/tools/containers
@@ -266,7 +288,6 @@ jobs:
           cache-from: type=gha,scope=tizen-e2e
           cache-to: type=gha,scope=tizen-e2e
       - name: Run containerized Tizen E2E
-        if: needs.changes.outputs.app == 'true'
         run: |
           set -euo pipefail
           repo_root=$(cd .. && pwd)
@@ -277,7 +298,6 @@ jobs:
             xc-tizen-e2e:latest python3 tools/e2e_tizen.py \
             --wgt "dist/OpenXCloud_${version}_tizen.wgt" --all-versions --assert-only --out /tmp/e2e-tizen
       - uses: actions/upload-artifact@v4
-        if: needs.changes.outputs.app == 'true'
         with:
           name: tizen-wgt
           path: native-app/dist/OpenXCloud_*_tizen.wgt
@@ -285,6 +305,7 @@ jobs:
   android-build:
     name: Android & Android TV APK build
     needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -294,11 +315,7 @@ jobs:
       ANDROID_NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@v4
-      - name: Docs-only skip
-        if: needs.changes.outputs.app != 'true'
-        run: echo "Docs-only change; skipping Android APK build"
       - name: Install Android build tools & NDK
-        if: needs.changes.outputs.app == 'true'
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -322,7 +339,6 @@ jobs:
           echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
           echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
       - name: Generate ephemeral CI signing keystore
-        if: needs.changes.outputs.app == 'true'
         run: |
           set -euo pipefail
           rm -f /tmp/openxcloud-ci.keystore
@@ -337,17 +353,14 @@ jobs:
             -dname "CN=OpenXCloud Dev, OU=Dev, O=OpenXCloud, L=Local, ST=Local, C=US"
           echo "XC_ANDROID_KEYSTORE=/tmp/openxcloud-ci.keystore" >> "$GITHUB_ENV"
       - name: Fetch Android third-party sources
-        if: needs.changes.outputs.app == 'true'
         run: tools/fetch-deps.sh android
       - name: Cache Android third-party dependencies
-        if: needs.changes.outputs.app == 'true'
         id: cache-android-deps
         uses: actions/cache@v4
         with:
           path: native-app/third_party/install-android
           key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
       - name: Build Android universal APKs (Release & Debug)
-        if: needs.changes.outputs.app == 'true'
         run: |
           set -euo pipefail
           version=$(cat ../VERSION 2>/dev/null || echo 1.0.1)
@@ -357,7 +370,6 @@ jobs:
             --apk "dist/OpenXCloud_${version}_android.apk" \
             --debug-apk "dist/OpenXCloud_${version}_android-debug.apk"
       - uses: actions/upload-artifact@v4
-        if: needs.changes.outputs.app == 'true'
         with:
           name: android-apk
           path: |

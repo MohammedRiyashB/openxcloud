@@ -54,6 +54,9 @@ compile account-roster -I . -I core \
     adapters/storage/file/startup_cache_store.cpp
 compile media-sink -I . -I core -I third_party/ss4s/include -pthread \
     tests/test_media_sink.cpp
+compile media-sink-contract -I . -I core -pthread \
+    tests/test_media_sink_contract.cpp \
+    android/adapters/mediacodec_media_sink_policy.cpp
 compile network -I . -I core \
     tests/test_network_policy.cpp
 compile media-queue -I . -I core -pthread \
@@ -198,6 +201,7 @@ run_test startup-cache
 run_test favorites
 run_test account-roster
 run_test media-sink
+run_test media-sink-contract
 run_test network
 run_test media-queue
 run_test update

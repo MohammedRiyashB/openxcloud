@@ -50,6 +50,9 @@ device test unless you actually ran it.
 
 ## Checks and verification
 
+- Research first: before designing or changing platform, protocol, SDK, or OS lifecycle
+  code, verify assumptions against primary vendor/OS/SDK headers, documentation, or runtime
+  sources (and `docs/PLATFORM_CONTRACTS.md`); never guess undocumented API behavior.
 - Before finishing, run the cheapest checks covering your change. For C++/pure-model
   changes that is `./tests/run-host-tests.sh`; for tooling, run the script and validate its
   output; for docs only, check links/commands you changed.
@@ -87,6 +90,10 @@ device test unless you actually ran it.
    fails if reverted (keeping tests off wiring, copy, constants, and UI behavior); check UI
    changes with long translations and scaled text, and state untested physical hardware
    behavior explicitly.
+6. Cross-platform parity: fixing a lifecycle, compositing/alpha, audio buffering,
+   keep-awake, shutdown, TLS, or error-recovery bug on one platform requires auditing the
+   other two platforms against `docs/PLATFORM_CONTRACTS.md` and tightening shared
+   conformance or vendor gates before merge.
 
 ## Feedback loop and expensive checks
 

@@ -355,10 +355,7 @@
             if (window.XC_TIZEN_VERSION && looksLikeVersion(window.XC_TIZEN_VERSION)) {
                 return String(window.XC_TIZEN_VERSION);
             }
-            if (window.webapis && webapis.productinfo && typeof webapis.productinfo.getVersion === 'function') {
-                var product = webapis.productinfo.getVersion();
-                if (looksLikeVersion(product)) return String(product);
-            }
+            // Do not call webapis.productinfo.getVersion(): it returns the plugin version (e.g. "3.0"), not Tizen OS.
             if (window.tizen && tizen.systeminfo && typeof tizen.systeminfo.getCapability === 'function') {
                 var capability = tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version');
                 if (looksLikeVersion(capability)) return String(capability);

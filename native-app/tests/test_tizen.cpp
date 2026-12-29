@@ -1175,8 +1175,79 @@ static void test_atomic64() {
     CHECK_EQ(max_seen.load(), static_cast<int64_t>(kThreads * kIters - 1));
 }
 
+static void test_emss_packet_dimensions() {
+    EmssMediaSinkPolicy p;
+    p.set_video_info(1920, 1080, 60);
+    p.note_video_track_configured(1920, 1080, 60);
+    open_all(p);
+
+    // Steady-state keyframe matching AddTrack config emits 0 for all dynamic fields.
+    auto key_same = p.offer_video(0, true, 0, 1920, 1080, 60);
+    CHECK(key_same.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(key_same.dimensions.width, uint32_t{0});
+    CHECK_EQ(key_same.dimensions.height, uint32_t{0});
+    CHECK_EQ(key_same.dimensions.framerate_num, uint32_t{0});
+    CHECK_EQ(key_same.dimensions.framerate_den, uint32_t{0});
+    p.note_video_fed(0, key_same.timing, key_same.dimensions);
+
+    // Delta frame without SPS dimensions and matching fps also emits 0.
+    auto delta_same = p.offer_video(0, false, 1500, 0, 0, 60);
+    CHECK(delta_same.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(delta_same.dimensions.width, uint32_t{0});
+    CHECK_EQ(delta_same.dimensions.height, uint32_t{0});
+    CHECK_EQ(delta_same.dimensions.framerate_num, uint32_t{0});
+    CHECK_EQ(delta_same.dimensions.framerate_den, uint32_t{0});
+    p.note_video_fed(1500, delta_same.timing, delta_same.dimensions);
+
+    // Real resolution change stamps new dimensions; uncommitted offer keeps previous config.
+    auto resize_uncommitted = p.offer_video(0, true, 3000, 1280, 720, 60);
+    CHECK(resize_uncommitted.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(resize_uncommitted.dimensions.width, uint32_t{1280});
+    CHECK_EQ(resize_uncommitted.dimensions.height, uint32_t{720});
+    CHECK_EQ(resize_uncommitted.dimensions.framerate_num, uint32_t{0});
+    CHECK_EQ(resize_uncommitted.dimensions.framerate_den, uint32_t{0});
+    CHECK_EQ(p.configured_video_width(), uint32_t{1920});
+    CHECK_EQ(p.configured_video_height(), uint32_t{1080});
+
+    // Retry after failed append still stamps 1280x720 until note_video_fed() commits it.
+    auto resize_retry = p.offer_video(0, true, 4500, 1280, 720, 60);
+    CHECK(resize_retry.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(resize_retry.dimensions.width, uint32_t{1280});
+    CHECK_EQ(resize_retry.dimensions.height, uint32_t{720});
+    p.note_video_fed(4500, resize_retry.timing, resize_retry.dimensions);
+    CHECK_EQ(p.configured_video_width(), uint32_t{1280});
+    CHECK_EQ(p.configured_video_height(), uint32_t{720});
+
+    // Subsequent keyframes at 1280x720 return to 0 (no reconfiguration).
+    auto steady_720 = p.offer_video(0, true, 6000, 1280, 720, 60);
+    CHECK(steady_720.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(steady_720.dimensions.width, uint32_t{0});
+    CHECK_EQ(steady_720.dimensions.height, uint32_t{0});
+    p.note_video_fed(6000, steady_720.timing, steady_720.dimensions);
+
+    // Real framerate change stamps num/den once and commits on note_video_fed().
+    auto fps_change = p.offer_video(0, false, 9000, 0, 0, 30);
+    CHECK(fps_change.decision == EmssVideoDecision::Accept);
+    CHECK_EQ(fps_change.dimensions.width, uint32_t{0});
+    CHECK_EQ(fps_change.dimensions.height, uint32_t{0});
+    CHECK_EQ(fps_change.dimensions.framerate_num, uint32_t{30});
+    CHECK_EQ(fps_change.dimensions.framerate_den, uint32_t{1});
+    p.note_video_fed(9000, fps_change.timing, fps_change.dimensions);
+    CHECK_EQ(p.configured_video_fps(), uint32_t{30});
+    auto fps_steady = p.offer_video(0, false, 12000, 0, 0, 30);
+    CHECK_EQ(fps_steady.dimensions.framerate_num, uint32_t{0});
+    CHECK_EQ(fps_steady.dimensions.framerate_den, uint32_t{0});
+
+    // reset() clears configured track dimensions.
+    p.reset();
+    CHECK_EQ(p.configured_video_width(), uint32_t{0});
+    CHECK_EQ(p.configured_video_height(), uint32_t{0});
+    CHECK_EQ(p.configured_video_fps(), uint32_t{0});
+}
+
 int main() {
     test_emss_policy();
+    test_emss_packet_dimensions();
     test_emss_track_gating();
     test_emss_track_open_fallback();
     test_emss_duplicate_source_open();

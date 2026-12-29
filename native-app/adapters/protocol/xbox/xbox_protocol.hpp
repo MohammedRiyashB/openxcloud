@@ -122,7 +122,8 @@ struct H264OfferSpec {
     int rtx = 0;
     const char *fmtp = "";
 };
-std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_profile, int max_fps);
+std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_profile, int max_fps,
+                                              int width = 0, int height = 0);
 std::string message_envelope(const std::string &target, const nlohmann::json &content);
 std::string candidate_endpoint(const std::string &candidate);
 std::string candidate_with_priority(const std::string &candidate, uint32_t priority);

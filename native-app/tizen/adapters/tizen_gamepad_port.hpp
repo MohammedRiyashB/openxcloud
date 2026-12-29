@@ -14,6 +14,7 @@ namespace xs::tizen {
 
 class TizenGamepadPort : public ports::GamepadBackendPort {
 public:
+    ~TizenGamepadPort() override;
     void start(EventCallback cb) override;
     void stop() override;
     void set_deadzone(int percent) override;
@@ -50,6 +51,7 @@ private:
     std::mutex mutex_;
     EventCallback callback_;
     std::array<Slot, 4> last_{};
+    std::array<std::string, 4> nonstandard_logged_id_{};
     std::array<DebugSlot, 4> debug_{};
     std::array<PendingRumble, 4> pending_rumble_{};
     std::atomic<int> deadzone_{0};

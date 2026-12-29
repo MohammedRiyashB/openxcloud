@@ -14,6 +14,14 @@ struct EmssPacketTiming {
     double duration = 0.0;
 };
 
+// Non-zero fields request dynamic resolution/framerate reconfiguration in EMSS; 0 means unchanged.
+struct EmssPacketDimensions {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t framerate_num = 0;
+    uint32_t framerate_den = 0;
+};
+
 enum class EmssVideoDecision : uint8_t {
     Accept,
     DropEpoch,
@@ -33,6 +41,7 @@ enum class EmssAudioDecision : uint8_t {
 struct EmssVideoOffer {
     EmssVideoDecision decision = EmssVideoDecision::DropGate;
     EmssPacketTiming timing{};
+    EmssPacketDimensions dimensions{};
 };
 
 struct EmssAudioOffer {
@@ -121,6 +130,9 @@ public:
         video_last_duration_ = video_fallback_duration_;
         have_video_rtp_ = false;
         video_last_rtp_ = 0;
+        configured_video_width_ = 0;
+        configured_video_height_ = 0;
+        configured_video_fps_ = 0;
         audio_next_pts_ = 0.0;
         video_fed_ = 0;
         video_dropped_epoch_ = 0;
@@ -162,6 +174,14 @@ public:
         const double duration = fps > 0 ? 1.0 / static_cast<double>(fps) : 1.0 / 60.0;
         video_fallback_duration_ = std::clamp(duration, kMinVideoDuration, kMaxVideoDuration);
         if (!have_video_rtp_) video_last_duration_ = video_fallback_duration_;
+    }
+
+    // Records the dimensions passed to EMSS AddTrack(video_config) so steady-state packets leave
+    // width/height/framerate at 0 and only genuine changes trigger dynamic reconfiguration.
+    void note_video_track_configured(int width, int height, int fps) {
+        configured_video_width_ = width > 0 ? static_cast<uint32_t>(width) : 0u;
+        configured_video_height_ = height > 0 ? static_cast<uint32_t>(height) : 0u;
+        configured_video_fps_ = fps > 0 ? static_cast<uint32_t>(fps) : 0u;
     }
 
     // EMSS source open/close transitions: packets are accepted only after the source is open and
@@ -238,7 +258,8 @@ public:
         arm_keyframe_request();
     }
 
-    EmssVideoOffer offer_video(uint64_t feed_epoch, bool keyframe, uint32_t rtp_ts) {
+    EmssVideoOffer offer_video(uint64_t feed_epoch, bool keyframe, uint32_t rtp_ts,
+                               uint32_t width = 0, uint32_t height = 0, uint32_t fps = 0) {
         EmssVideoOffer out;
         if (!feed_epoch_current(feed_epoch)) {
             add_bounded(video_dropped_epoch_, 1);
@@ -281,16 +302,33 @@ public:
         out.timing.pts = video_next_pts_;
         out.timing.dts = video_next_pts_;
         out.timing.duration = duration;
+        if (width > 0 && height > 0 &&
+            (width != configured_video_width_ || height != configured_video_height_)) {
+            out.dimensions.width = width;
+            out.dimensions.height = height;
+        }
+        if (fps > 0 && fps != configured_video_fps_) {
+            out.dimensions.framerate_num = fps;
+            out.dimensions.framerate_den = 1;
+        }
         out.decision = EmssVideoDecision::Accept;
         return out;
     }
 
     // Commit a previously accepted video offer after append succeeds so video_fed_, the IDR gate,
-    // and the video PTS timeline stay truthful if an append fails or races close.
-    void note_video_fed(uint32_t rtp_ts, const EmssPacketTiming &timing) {
+    // the video PTS timeline and configured dimensions stay truthful if an append fails or races close.
+    void note_video_fed(uint32_t rtp_ts, const EmssPacketTiming &timing,
+                        const EmssPacketDimensions &dimensions = {}) {
         opened_ = true;
         await_keyframe_ = false;
         need_keyframe_ = false;
+        if (dimensions.width > 0 && dimensions.height > 0) {
+            configured_video_width_ = dimensions.width;
+            configured_video_height_ = dimensions.height;
+        }
+        if (dimensions.framerate_num > 0 && dimensions.framerate_den > 0) {
+            configured_video_fps_ = std::max(1u, dimensions.framerate_num / dimensions.framerate_den);
+        }
         if (!have_video_rtp_) {
             have_video_rtp_ = true;
             video_last_rtp_ = rtp_ts;
@@ -359,6 +397,9 @@ public:
     }
 
     bool feed_epoch_current(uint64_t feed_epoch) const { return feed_epoch == feed_epoch_; }
+    uint32_t configured_video_width() const { return configured_video_width_; }
+    uint32_t configured_video_height() const { return configured_video_height_; }
+    uint32_t configured_video_fps() const { return configured_video_fps_; }
     bool background() const { return background_; }
     bool source_open() const { return source_open_; }
     bool video_track_open() const { return video_track_open_; }
@@ -425,6 +466,9 @@ private:
     double video_last_duration_ = 1.0 / 60.0;
     bool have_video_rtp_ = false;
     uint32_t video_last_rtp_ = 0;
+    uint32_t configured_video_width_ = 0;
+    uint32_t configured_video_height_ = 0;
+    uint32_t configured_video_fps_ = 0;
 
     double audio_next_pts_ = 0.0;
 

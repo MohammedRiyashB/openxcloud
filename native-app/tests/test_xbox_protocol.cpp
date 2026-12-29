@@ -1789,7 +1789,7 @@ static void test_h264_access_unit_inspection() {
 
     // Modern 60fps Auto: High L4.2 first, then Main, Baseline 42e, Baseline 420.
     {
-        const auto offers = select_h264_offers(true, 0, 60);
+        const auto offers = select_h264_offers(true, 0, 60, 1920, 1080);
         CHECK_EQ(offers.size(), 4u);
         CHECK_EQ(offers[0].pt, 105);
         CHECK_EQ(offers[0].rtx, 106);
@@ -1805,19 +1805,51 @@ static void test_h264_access_unit_inspection() {
         CHECK_EQ(offers[0].pt, 105);
         CHECK_EQ(offers[1].pt, 103);
     }
-    // Modern Auto at 30fps: High omitted, Baseline preferred with Main fallback.
+    // 1080p@30 Auto with !capable_1080p60: Baseline L3.1 cannot decode 1080p, so Main L4.2 leads
+    // and High L4.2 stays omitted.
+    {
+        const auto offers = select_h264_offers(false, 0, 30, 1920, 1080);
+        CHECK_EQ(offers.size(), 3u);
+        CHECK_EQ(offers[0].pt, 103);
+        CHECK_EQ(offers[0].rtx, 104);
+        CHECK(std::string(offers[0].fmtp).find("profile-level-id=4d002a") != std::string::npos);
+        CHECK_EQ(offers[1].pt, 101);
+        CHECK_EQ(offers[2].pt, 99);
+        for (const auto &o : offers) CHECK(o.pt != 105);
+    }
+    // 1080p@30 Auto with capable_1080p60=true: High L4.2 leads, then Main L4.2.
+    {
+        const auto offers = select_h264_offers(true, 0, 30, 1920, 1080);
+        CHECK_EQ(offers.size(), 4u);
+        CHECK_EQ(offers[0].pt, 105);
+        CHECK_EQ(offers[1].pt, 103);
+    }
+    // 720p@30 Auto: Baseline L3.1 leads with Main L4.2 fallback and no High profile.
+    {
+        const auto offers = select_h264_offers(false, 0, 30, 1280, 720);
+        CHECK_EQ(offers.size(), 3u);
+        CHECK_EQ(offers[0].pt, 101);
+        CHECK_EQ(offers[1].pt, 99);
+        CHECK_EQ(offers[2].pt, 103);
+        for (const auto &o : offers) CHECK(o.pt != 105);
+    }
+    // Modern Auto at 30fps without explicit >=1080p dims: High omitted, Baseline preferred with Main fallback.
     {
         const auto offers = select_h264_offers(true, 0, 30);
         CHECK_EQ(offers.size(), 3u);
         CHECK_EQ(offers[0].pt, 101);
         for (const auto &o : offers) CHECK(o.pt != 105);
     }
-    // Compatibility: strictly Baseline on both modern and legacy hardware.
+    // Compatibility: strictly Baseline on both modern and legacy hardware, even at 1080p.
     for (bool modern : {true, false}) {
-        const auto offers = select_h264_offers(modern, 1, 60);
+        const auto offers = select_h264_offers(modern, 1, 60, 1920, 1080);
         CHECK_EQ(offers.size(), 2u);
         CHECK_EQ(offers[0].pt, 99);
         CHECK_EQ(offers[1].pt, 101);
+        const auto offers30 = select_h264_offers(modern, 1, 30, 1920, 1080);
+        CHECK_EQ(offers30.size(), 2u);
+        CHECK_EQ(offers30[0].pt, 99);
+        CHECK_EQ(offers30[1].pt, 101);
     }
     // Legacy webOS 4 (!capable_1080p60): NEVER offers High profile, even on Auto or Higher quality.
     for (int profile : {0, 2}) {

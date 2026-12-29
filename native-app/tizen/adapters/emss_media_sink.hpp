@@ -99,7 +99,8 @@ private:
     void fail(const std::string &reason);
     void notify_wake();
     bool append_video_locked(const std::byte *data, size_t size, bool keyframe,
-                             const EmssPacketTiming &timing);
+                             const EmssPacketTiming &timing,
+                             const EmssPacketDimensions &dimensions);
     bool append_audio_locked(const int16_t *pcm, int samples, const EmssPacketTiming &timing);
 
     ports::AudioDecoderPort &audio_;

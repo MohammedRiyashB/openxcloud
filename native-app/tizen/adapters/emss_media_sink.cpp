@@ -10,6 +10,7 @@
 #include <emscripten.h>
 #include <emscripten/threading.h>
 
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs::tizen {
@@ -775,6 +776,8 @@ void EmssMediaSink::pump() {
         video_track_ = std::move(new_video);
         audio_track_ = std::move(new_audio);
         tracks_added_ = true;
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        policy_.note_video_track_configured(width, height, std::max(1, fps));
     }
 
     if (close_requested_.load(std::memory_order_acquire)) return;
@@ -801,16 +804,10 @@ void EmssMediaSink::pump() {
 }
 
 bool EmssMediaSink::append_video_locked(const std::byte *data, size_t size, bool keyframe,
-                                        const EmssPacketTiming &timing) {
+                                        const EmssPacketTiming &timing,
+                                        const EmssPacketDimensions &dimensions) {
     if (!video_track_ || !video_track_->IsValid()) return false;
     const int32_t session_id = video_session_id_.load(std::memory_order_acquire);
-    int width = 0, height = 0, fps = 0;
-    {
-        std::lock_guard<std::mutex> lock(config_mutex_);
-        width = video_width_;
-        height = video_height_;
-        fps = video_fps_;
-    }
     samsung::wasm::ElementaryMediaPacket packet{};
     packet.pts = samsung::wasm::Seconds(timing.pts);
     packet.dts = samsung::wasm::Seconds(timing.dts);
@@ -818,10 +815,10 @@ bool EmssMediaSink::append_video_locked(const std::byte *data, size_t size, bool
     packet.is_key_frame = keyframe;
     packet.data_size = size;
     packet.data = data;
-    packet.width = static_cast<uint32_t>(std::max(1, width));
-    packet.height = static_cast<uint32_t>(std::max(1, height));
-    packet.framerate_num = static_cast<uint32_t>(std::max(1, fps));
-    packet.framerate_den = 1;
+    packet.width = dimensions.width;
+    packet.height = dimensions.height;
+    packet.framerate_num = dimensions.framerate_num;
+    packet.framerate_den = dimensions.framerate_den;
     packet.session_id = session_id;
     return append_traced(*video_track_, packet, timing, "video", video_append_trace_.calls,
                          video_append_trace_.failures, use_sync_append_, async_append_succeeded_);
@@ -847,6 +844,22 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     if (failed_.load(std::memory_order_acquire)) return false;
     const auto token = alive_token();
     if (!token || !token->load(std::memory_order_acquire)) return false;
+    uint32_t frame_width = 0;
+    uint32_t frame_height = 0;
+    if (keyframe && data && size > 0 && source_open_.load(std::memory_order_acquire) &&
+        !background_.load(std::memory_order_acquire)) {
+        const H264AccessUnitInfo info =
+            inspect_h264_access_unit(reinterpret_cast<const uint8_t *>(data), size);
+        if (info.width > 0 && info.height > 0) {
+            frame_width = info.width;
+            frame_height = info.height;
+        }
+    }
+    uint32_t target_fps = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        target_fps = video_fps_ > 0 ? static_cast<uint32_t>(video_fps_) : 0u;
+    }
     EmssVideoOffer offer;
     EmssTrackFallback fallback;
     uint64_t not_open_drops = 0;
@@ -855,7 +868,8 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
         fallback = policy_.poll_track_open_fallback(steady_ms());
-        offer = policy_.offer_video(feed_epoch, keyframe, rtp_ts);
+        offer = policy_.offer_video(feed_epoch, keyframe, rtp_ts, frame_width, frame_height,
+                                    target_fps);
         if (offer.decision == EmssVideoDecision::DropNotOpen) {
             not_open_drops = policy_.video_dropped_not_open();
             source_open = policy_.source_open();
@@ -879,17 +893,24 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);
             if (!policy_.video_ready()) return false;
         }
-        ok = timed_debug_call(video_feed_timing_, [&] { return append_video_locked(data, size, keyframe, offer.timing); });
+        ok = timed_debug_call(video_feed_timing_, [&] {
+            return append_video_locked(data, size, keyframe, offer.timing, offer.dimensions);
+        });
         if (!token->load(std::memory_order_acquire)) return false;
         std::lock_guard<std::mutex> policy_lock(policy_mutex_);
         if (!policy_.video_ready()) return false;
         if (ok) {
             if (policy_.feed_epoch_current(feed_epoch) && !policy_.background()) {
-                policy_.note_video_fed(rtp_ts, offer.timing);
+                policy_.note_video_fed(rtp_ts, offer.timing, offer.dimensions);
             }
         } else {
             policy_.note_video_error();
         }
+    }
+    if (ok && (offer.dimensions.width != 0 || offer.dimensions.height != 0 ||
+               offer.dimensions.framerate_num != 0)) {
+        LOGI("video", "EMSS dynamic video config stamped %ux%u fps=%u/%u", offer.dimensions.width,
+             offer.dimensions.height, offer.dimensions.framerate_num, offer.dimensions.framerate_den);
     }
     return ok;
 }

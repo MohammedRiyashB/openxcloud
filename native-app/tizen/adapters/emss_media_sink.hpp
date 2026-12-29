@@ -81,7 +81,9 @@ private:
     void attach_listeners();
     void detach_listeners();
     void retire_current_listeners();
-    void remove_retired_tracks();
+    void remove_retired_tracks(bool detach_from_source = true);
+    bool create_source();
+    void recycle_source();
     void finish_close(samsung::wasm::OperationResult result);
     void on_source_open();
     void on_source_closed();
@@ -114,8 +116,14 @@ private:
     std::vector<std::shared_ptr<MediaListener>> retired_media_listeners_;
     std::vector<std::shared_ptr<TrackListener>> retired_track_listeners_;
 
+    // media_ must outlive source_ (SDK contract). Every session gets a fresh source so the TV
+    // decoder pipeline of the previous one is fully released. The main thread owns source_, the
+    // close retry state and source_used_: pump(), EMSS callbacks and the ctor/dtor run there, and
+    // feed workers only touch tracks.
     samsung::html::HTMLMediaElement media_;
-    samsung::wasm::ElementaryMediaStreamSource source_;
+    std::optional<samsung::wasm::ElementaryMediaStreamSource> source_;
+    EmssCloseRetry close_retry_;
+    bool source_used_ = false;  // Open() was requested on the current source
 
     mutable std::mutex policy_mutex_;
     EmssMediaSinkPolicy policy_;

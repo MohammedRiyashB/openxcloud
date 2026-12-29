@@ -1711,52 +1711,66 @@ def run_freeze_regression_checks(chromium, extract_dir, tizen_version, timeout):
 
                 # (b) Inject a virtual gamepad so controller preflight is bypassed, launch a cloud
                 # title, verify /v5/sessions/cloud/play is reached with zero worker/ReferenceError
-                # console errors, and verify Back cleanly cancels back to Home.
+                # console errors, and verify Back cleanly cancels back to Home. The whole
+                # launch-and-cancel cycle runs twice: the second session must reach the session API
+                # again after the first one was torn down (Refs #90).
                 cdp.evaluate(
                     "window.__xcDiag.gamepad(0, true, 0, 0, 0, 0, 0, 0, 0, false);",
                     timeout=remaining_timeout(5.0),
                 )
                 cdp.pump_events(remaining_timeout(0.2))
-                cur = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
-                # Focus a title on Home if header is focused, then press Enter -> GameDetail -> Enter.
-                if (cur.get("focus") or {}).get("kind") == "nav":
-                    _press_key(cdp, 40, timeout=remaining_timeout(5.0), settle=0.3)
-                _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.5)
-                det = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
-                if det.get("screen") == "game_detail":
-                    _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.4)
 
-                play_deadline = min(deadline, time.monotonic() + 12.0)
-                saw_busy = False
-                while time.monotonic() < play_deadline:
-                    cdp.pump_events(remaining_timeout(0.25))
-                    st = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
-                    if st.get("screen") == "busy":
-                        saw_busy = True
-                    if mock.cloud_play_event.is_set():
-                        break
-                reached_play = mock.cloud_play_event.is_set()
-                record_check(
-                    "cloud_launch_reaches_session_api",
-                    reached_play,
-                    f"cloud_play_calls={mock.cloud_play_calls} saw_busy={saw_busy}",
-                )
+                for session in (1, 2):
+                    mock.cloud_play_event.clear()
+                    cur = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    # Focus a title on Home if header is focused, then press Enter -> GameDetail -> Enter.
+                    if (cur.get("focus") or {}).get("kind") == "nav":
+                        _press_key(cdp, 40, timeout=remaining_timeout(5.0), settle=0.3)
+                    _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.5)
+                    det = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                    if det.get("screen") == "game_detail":
+                        _press_key(cdp, 13, timeout=remaining_timeout(5.0), settle=0.4)
 
-                # Cancel out of Screen::Busy via Back (Return=10009) and confirm clean return to Home.
-                _press_key(cdp, 10009, timeout=remaining_timeout(5.0), settle=0.4)
-                cancel_deadline = min(deadline, time.monotonic() + 10.0)
-                returned_home = False
-                final_state = {}
-                while time.monotonic() < cancel_deadline:
-                    cdp.pump_events(remaining_timeout(0.25))
-                    final_state = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
-                    if final_state.get("screen") == "home" and not final_state.get("busy"):
-                        returned_home = True
+                    play_deadline = min(deadline, time.monotonic() + 12.0)
+                    saw_busy = False
+                    while time.monotonic() < play_deadline:
+                        cdp.pump_events(remaining_timeout(0.25))
+                        st = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                        if st.get("screen") == "busy":
+                            saw_busy = True
+                        if mock.cloud_play_event.is_set():
+                            break
+                    reached_play = mock.cloud_play_event.is_set()
+                    suffix = "" if session == 1 else "_second_session"
+                    record_check(
+                        f"cloud_launch_reaches_session_api{suffix}",
+                        reached_play,
+                        f"session={session} cloud_play_calls={mock.cloud_play_calls} saw_busy={saw_busy}",
+                    )
+
+                    # Cancel out of Screen::Busy via Back (Return=10009) and confirm clean return to Home.
+                    _press_key(cdp, 10009, timeout=remaining_timeout(5.0), settle=0.4)
+                    cancel_deadline = min(deadline, time.monotonic() + 10.0)
+                    returned_home = False
+                    final_state = {}
+                    while time.monotonic() < cancel_deadline:
+                        cdp.pump_events(remaining_timeout(0.25))
+                        final_state = _get_diag_state(cdp, timeout=remaining_timeout(5.0))
+                        if final_state.get("screen") == "home" and not final_state.get("busy"):
+                            returned_home = True
+                            break
+                    record_check(
+                        f"cloud_launch_cancel_returns_home{suffix}",
+                        returned_home,
+                        f"session={session} screen={final_state.get('screen')} busy={final_state.get('busy')}",
+                    )
+                    if not (reached_play and returned_home):
                         break
+
                 record_check(
-                    "cloud_launch_cancel_returns_home",
-                    returned_home,
-                    f"screen={final_state.get('screen')} busy={final_state.get('busy')}",
+                    "cloud_second_session_play_count",
+                    mock.cloud_play_calls >= 2,
+                    f"cloud_play_calls={mock.cloud_play_calls}",
                 )
 
             rem = deadline - time.monotonic()

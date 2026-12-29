@@ -481,6 +481,42 @@ static void test_emss_video_accept_contract() {
     CHECK(EmssMediaSinkPolicy::kPcmPacketIsKeyFrame);
 }
 
+// Legacy EMSS refuses Close() while a play/pause transition or Open() is in flight; the sink
+// retries for a bounded window then tears down anyway so session 2 never inherits session 1.
+static void test_emss_close_retry_window() {
+    constexpr int64_t kT0 = 10000;
+    EmssCloseRetry retry;
+    CHECK(retry.should_retry(kT0));
+    CHECK(retry.should_retry(kT0 + EmssCloseRetry::kWindowMs - 1));
+    CHECK(!retry.should_retry(kT0 + EmssCloseRetry::kWindowMs));
+    CHECK(!retry.should_retry(kT0 + EmssCloseRetry::kWindowMs + 5000));
+
+    // The window starts at the first refusal, not at construction, and restarts after reset().
+    EmssCloseRetry late;
+    CHECK(late.should_retry(kT0 + 60000));
+    CHECK(late.should_retry(kT0 + 60000 + EmssCloseRetry::kWindowMs - 1));
+    retry.reset();
+    CHECK(retry.should_retry(kT0 + 90000));
+    CHECK(!retry.should_retry(kT0 + 90000 + EmssCloseRetry::kWindowMs));
+
+    // Close then second session on the same policy: the new source open restarts the track-open
+    // fallback clock, so a legacy source that never reports OnTrackOpen is still fed afterwards.
+    EmssMediaSinkPolicy p;
+    p.set_video_info(1920, 1080, 60);
+    CHECK(p.note_source_open(kT0));
+    p.note_video_track_open();
+    p.note_audio_track_open();
+    p.note_source_closed();
+    p.reset();
+    p.set_video_info(1920, 1080, 60);
+    CHECK(p.note_source_open(kT0 + 20000));
+    CHECK(!p.video_ready());
+    const auto fb = p.poll_track_open_fallback(kT0 + 20000 + EmssMediaSinkPolicy::kTrackOpenFallbackMs);
+    CHECK(fb.video);
+    CHECK(fb.audio);
+    CHECK(p.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+}
+
 static void test_emss_two_phase_and_controls() {
     // Two-phase video accounting: failed or uncommitted offers do not advance video_fed_,
     // clear await_keyframe_, clear keyframe_request_pending_, or advance PTS/RTP state.
@@ -1125,6 +1161,7 @@ int main() {
     test_emss_sync_append_latch();
     test_emss_video_accept_contract();
     test_emss_two_phase_and_controls();
+    test_emss_close_retry_window();
     test_input_map();
     test_platform_info();
     test_http_policy();

@@ -396,6 +396,8 @@ int64_t App::toast_remaining_ms_locked() const {
 // Sign in if needed, then load the profile and consoles and show the start screen.
 void App::load_home() {
     bool prepare_chime = false;
+    // Signed-out startup shows the sign-in screen itself; a retry from Error needs a visible busy state.
+    const bool retry_from_error = current() == Screen::Error;
     {
         std::lock_guard<std::mutex> lock(m_);
         err_focus_ = 0;
@@ -416,7 +418,8 @@ void App::load_home() {
         }
     }
     if (prepare_chime) prepare_boot_chime();
-    run([this] { job_home(); }, sign_in_.has_session() ? "Loading your profile" : "");
+    run([this] { job_home(); },
+        sign_in_.has_session() ? "Loading your profile" : (retry_from_error ? "Connecting..." : ""));
     on_error_ok_ = [this] { load_home(); };
     on_error_back_ = [this] { quit_ = true; };
 }

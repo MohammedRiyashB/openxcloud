@@ -32,6 +32,7 @@ namespace http {
 namespace {
 
 std::string g_ca_bundle;
+std::string g_ca_dir;
 std::mutex g_client_cert_mutex;
 ClientCertConfig g_client_cert;
 
@@ -120,6 +121,7 @@ std::function<bool()> current_cancel_check() { return thread_cancel(); }
 void global_init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
 void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
+void set_ca_dir(const std::string &path) { g_ca_dir = path; }
 
 void set_client_cert(const ClientCertConfig &config) {
     std::lock_guard<std::mutex> lock(g_client_cert_mutex);
@@ -184,6 +186,7 @@ Response request(const std::string &method, const std::string &url, const Header
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &active_cancel);
     }
     if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
+    else if (!g_ca_dir.empty()) curl_easy_setopt(curl, CURLOPT_CAPATH, g_ca_dir.c_str());
     if (use_client_cert) {
         curl_easy_setopt(curl, CURLOPT_SSLCERT, client_cert.cert_path.c_str());
         curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, "PEM");

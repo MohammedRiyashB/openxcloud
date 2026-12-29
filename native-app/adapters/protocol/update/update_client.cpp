@@ -93,6 +93,7 @@ Result<ports::LatestRelease> HomebrewUpdateClient::fetch_latest_release() {
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
 #endif
     if (!ca_bundle_.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle_.c_str());
+    else if (!ca_dir_.empty()) curl_easy_setopt(curl, CURLOPT_CAPATH, ca_dir_.c_str());
 
     const CURLcode rc = curl_easy_perform(curl);
     long status = 0;

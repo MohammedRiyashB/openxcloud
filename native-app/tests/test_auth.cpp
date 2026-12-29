@@ -66,6 +66,11 @@ struct FakeHttp {
     std::string device_code_body =
         R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link",
             "expires_in":1,"interval":0})";
+    // Scripted device-code poll replies, consumed in order; once exhausted the default success applies.
+    std::vector<Response> device_poll_script;
+    size_t device_poll_calls = 0;
+    long device_code_status = 200;
+    std::string device_code_error;
     long profile_status = 200;
     long xboxlive_xsts_status = 200;
     std::string xboxlive_xsts_error;
@@ -133,9 +138,20 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
             return r;
         };
         if (url.find("login.microsoftonline.com/consumers/oauth2/v2.0/devicecode") != std::string::npos) {
+            if (device_code_status != 200) {
+                Response r;
+                r.status = device_code_status;
+                r.error = device_code_error;
+                return r;
+            }
             return ok(device_code_body);
         }
         if (url.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") != std::string::npos) {
+            if (body.find("grant_type=urn:ietf:params:oauth:grant-type:device_code") != std::string::npos) {
+                std::lock_guard<std::mutex> lock(g_http_mutex);
+                if (device_poll_calls < device_poll_script.size()) return device_poll_script[device_poll_calls++];
+                device_poll_calls++;
+            }
             if (body.find("grant_type=refresh_token") != std::string::npos)
                 return ok(R"({"access_token":"msa2","refresh_token":"ref2","expires_in":3600})");
             return ok(R"({"access_token":"msa","refresh_token":"ref1","expires_in":3600})");
@@ -1815,6 +1831,120 @@ static void test_device_code_interval_zero_clamped_to_one_second() {
     CHECK(elapsed_ms >= 900);
 }
 
+namespace {
+Response poll_reply(long status, const std::string &body = {}, const std::string &error = {}) {
+    Response r;
+    r.status = status;
+    r.body = body;
+    r.error = error;
+    return r;
+}
+
+const char *kPending = R"({"error":"authorization_pending"})";
+
+// Runs login() against a scripted poll sequence; returns "" on success, else the thrown type.
+std::string poll_login(Auth &auth, std::string &code, std::string &message) {
+    try {
+        auth.login([](const std::string &, const std::string &, int) {}, {});
+    } catch (const Auth::Expired &) {
+        return "expired";
+    } catch (const Auth::AuthError &e) {
+        code = e.code;
+        message = e.user_message;
+        return "auth_error";
+    } catch (const std::exception &e) {
+        message = e.what();
+        return "runtime_error";
+    }
+    return "";
+}
+
+void use_poll_script(std::vector<Response> script, int expires_in) {
+    g_http = FakeHttp{};
+    g_http.device_code_body =
+        std::string(R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":)") +
+        std::to_string(expires_in) + R"(,"interval":0})";
+    g_http.device_poll_script = std::move(script);
+}
+}  // namespace
+
+static void test_device_code_poll_tolerates_transient_errors_and_resets_on_pending() {
+    // 3 + 3 transient errors separated by authorization_pending: only a reset keeps each run <= 5.
+    use_poll_script({poll_reply(0, "", "Couldn't connect to server"), poll_reply(503), poll_reply(0, "", "Timeout was reached"),
+                     poll_reply(400, kPending), poll_reply(502), poll_reply(0, "", "Failure when receiving data"),
+                     poll_reply(500)},
+                    30);
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string code, message;
+    CHECK_EQ(poll_login(auth, code, message), std::string(""));
+    CHECK_EQ(g_http.device_poll_calls, size_t{8});
+}
+
+static void test_device_code_poll_fails_cleanly_after_six_consecutive_transient_errors() {
+    use_poll_script({poll_reply(503), poll_reply(0, "", "Timeout was reached"), poll_reply(0, "", "Couldn't connect to server"),
+                     poll_reply(504), poll_reply(0, "", "Timeout was reached"),
+                     poll_reply(0, "", "SSL certificate problem: unable to get local issuer certificate"),
+                     poll_reply(400, kPending)},
+                    30);
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string code, message;
+    CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
+    CHECK_EQ(g_http.device_poll_calls, size_t{6});
+    CHECK_EQ(code, std::string("tls_error"));
+    CHECK(message.find("secure connection") != std::string::npos);
+    CHECK(message.find("certificate") == std::string::npos);
+    CHECK(storage.files.count("tokens.json") == 0);
+}
+
+static void test_device_code_poll_non_transient_errors_fail_immediately() {
+    for (const char *wire : {"expired_token", "authorization_declined"}) {
+        use_poll_script({poll_reply(400, std::string("{\"error\":\"") + wire + "\"}"), poll_reply(400, kPending)}, 30);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string code, message;
+        CHECK_EQ(poll_login(auth, code, message), std::string("runtime_error"));
+        CHECK_EQ(g_http.device_poll_calls, size_t{1});
+        CHECK(message.find("400") != std::string::npos);
+    }
+}
+
+static void test_device_code_poll_transient_errors_still_honor_expiry() {
+    use_poll_script({poll_reply(503), poll_reply(503), poll_reply(503), poll_reply(503), poll_reply(503)}, 2);
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string code, message;
+    CHECK_EQ(poll_login(auth, code, message), std::string("expired"));
+    CHECK(g_http.device_poll_calls <= size_t{2});
+}
+
+static void test_device_code_request_transport_failure_is_classified() {
+    g_http = FakeHttp{};
+    g_http.device_code_status = 0;
+    g_http.device_code_error = "Couldn't resolve host name";
+    fake::StoragePort storage;
+    Auth auth(storage, "tokens.json");
+    std::string code, message;
+    CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
+    CHECK_EQ(code, std::string("network"));
+    CHECK(message.find("Check your connection") != std::string::npos);
+    CHECK(message.find("resolve") == std::string::npos);
+    CHECK_EQ(g_http.device_poll_calls, size_t{0});
+
+    g_http.device_code_status = 400;
+    CHECK_EQ(poll_login(auth, code, message), std::string("runtime_error"));
+}
+
+static void test_sign_in_transport_failure_classification() {
+    CHECK_EQ(classify_sign_in_transport_failure(0, "Timeout was reached").code, std::string("timeout"));
+    CHECK_EQ(classify_sign_in_transport_failure(0, "Operation timed out after 30000 ms").code, std::string("timeout"));
+    CHECK_EQ(classify_sign_in_transport_failure(0, "SSL connect error").code, std::string("tls_error"));
+    CHECK_EQ(classify_sign_in_transport_failure(0, "Couldn't resolve host name").code, std::string("network"));
+    CHECK_EQ(classify_sign_in_transport_failure(0, "").code, std::string("network"));
+    CHECK_EQ(classify_sign_in_transport_failure(503, "").code, std::string("service_unavailable"));
+}
+
 static void test_all_expired_cloud_falls_back_to_remote_play_on_transient_error() {
     double fake_now = 1700000000.0;
     auto clock = [&] { return fake_now; };
@@ -2001,6 +2131,12 @@ int main() {
     test_prune_expired_cloud_entries_preserves_valid_tokens();
     test_cooldown_resets_on_region_and_bypass_changes();
     test_device_code_interval_zero_clamped_to_one_second();
+    test_sign_in_transport_failure_classification();
+    test_device_code_request_transport_failure_is_classified();
+    test_device_code_poll_tolerates_transient_errors_and_resets_on_pending();
+    test_device_code_poll_fails_cleanly_after_six_consecutive_transient_errors();
+    test_device_code_poll_non_transient_errors_fail_immediately();
+    test_device_code_poll_transient_errors_still_honor_expiry();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

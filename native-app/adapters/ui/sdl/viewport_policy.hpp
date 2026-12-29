@@ -78,6 +78,236 @@ inline int library_columns_for_viewport(LayoutMode mode, int usable_w) {
     return 6;
 }
 
+// Single-source chrome geometry shared by screens_internal.hpp and library_grid_layout().
+struct ShellChromeMetrics {
+    int margin_x = 80;
+    int top_bar_y = 32;
+    int top_btn_h = 65;
+    int header_bottom = 129;
+    int bottom_bar_h = 0;  // non-zero on PhonePortrait (touch bar only; add safe.bottom)
+};
+
+inline ShellChromeMetrics compute_shell_chrome_metrics(LayoutMode mode, int logical_w,
+                                                       SafeInsets safe = {}) {
+    ShellChromeMetrics m;
+    switch (mode) {
+        case LayoutMode::Tv:
+            m.margin_x = 80;
+            m.top_bar_y = 32;
+            m.top_btn_h = 65;
+            m.header_bottom = 129;
+            m.bottom_bar_h = 0;
+            break;
+        case LayoutMode::PhonePortrait:
+            m.margin_x = 24;
+            m.top_bar_y = 12 + safe.top;
+            m.top_btn_h = 76;
+            m.header_bottom = m.top_bar_y + m.top_btn_h + 12;
+            m.bottom_bar_h = 88;
+            break;
+        case LayoutMode::PhoneLandscape:
+            m.margin_x = 32;
+            m.top_bar_y = 10 + safe.top;
+            m.top_btn_h = 68;
+            m.header_bottom = m.top_bar_y + m.top_btn_h + 10;
+            m.bottom_bar_h = 0;
+            break;
+        case LayoutMode::TabletPortrait:
+            m.margin_x = 40;
+            m.top_bar_y = 20 + safe.top;
+            m.top_btn_h = 72;
+            m.header_bottom = m.top_bar_y + m.top_btn_h + 16;
+            m.bottom_bar_h = 0;
+            break;
+        case LayoutMode::TabletLandscape:
+            m.margin_x = logical_w >= 1640 ? 80 : 48;
+            m.top_bar_y = 24 + safe.top;
+            m.top_btn_h = 65;
+            m.header_bottom = m.top_bar_y + m.top_btn_h + 20;
+            m.bottom_bar_h = 0;
+            break;
+    }
+    return m;
+}
+
+// Single-source Home grid and lower-shelf descriptor consumed by draw, nav, views, art, diagnostics.
+struct HomeLayoutDescriptor {
+    int jump_cols = 6;
+    int jump_rows = 1;
+    int max_jump_slots = 6;
+    int lower_cols = 3;
+    int lower_rows_visible = 1;
+    int lower_visible_count = 3;
+    bool lower_stacked = false;
+    bool responsive = false;
+
+    bool has_recent_tile(int titles_n) const { return titles_n >= max_jump_slots; }
+    int jump_game_slots(int titles_n) const {
+        const int n = std::max(0, titles_n);
+        return has_recent_tile(n) ? std::max(0, max_jump_slots - 1) : n;
+    }
+    int jump_slot_count(int titles_n) const {
+        const int n = std::max(0, titles_n);
+        return has_recent_tile(n) ? max_jump_slots : n;
+    }
+    int clamped_lower_count(int lower_n) const {
+        const int n = std::max(0, lower_n);
+        return responsive ? std::min(n, lower_visible_count) : n;
+    }
+    int jump_collage_limit(int titles_n) const {
+        const int n = std::max(0, titles_n);
+        if (!has_recent_tile(n)) return n;
+        const int game_slots = jump_game_slots(n);
+        return std::min(n, game_slots + 4);
+    }
+};
+
+inline HomeLayoutDescriptor home_layout_for_mode(LayoutMode mode) {
+    switch (mode) {
+        case LayoutMode::PhonePortrait:
+            return {2, 3, 6, 1, 2, 2, true, true};
+        case LayoutMode::PhoneLandscape:
+            return {4, 1, 4, 3, 1, 3, false, true};
+        case LayoutMode::TabletPortrait:
+            return {3, 2, 6, 2, 1, 2, false, true};
+        case LayoutMode::Tv:
+        case LayoutMode::TabletLandscape:
+        default:
+            return {6, 1, 6, 3, 1, 3, false, false};
+    }
+}
+
+// Steps 1-based Jump Back In focus inside the active Home grid.
+// Returns 0 when moving Up out of row 0 (caller focuses header), -4 when moving Down past the
+// last row (caller focuses lower shelf when available), else the new 1-based focus slot.
+inline int home_step_jump_focus(const HomeLayoutDescriptor &d, int titles_n, int focus_1based,
+                                int dx, int dy) {
+    const int slots = d.jump_slot_count(titles_n);
+    if (slots <= 0) return 0;
+    const int idx = std::clamp(focus_1based - 1, 0, slots - 1);
+    const int cols = std::max(1, d.jump_cols);
+    const int row = idx / cols;
+    const int col = idx % cols;
+    const int rows = (slots + cols - 1) / cols;
+    if (dx < 0) {
+        return (col > 0 ? idx - 1 : idx) + 1;
+    }
+    if (dx > 0) {
+        const int row_end = std::min(slots - 1, row * cols + cols - 1);
+        return (idx < row_end ? idx + 1 : idx) + 1;
+    }
+    if (dy < 0) {
+        if (row <= 0) return 0;
+        return (row - 1) * cols + col + 1;
+    }
+    if (dy > 0) {
+        if (row + 1 >= rows) return -4;
+        const int next_start = (row + 1) * cols;
+        const int next_count = std::min(cols, slots - next_start);
+        return next_start + std::min(col, next_count - 1) + 1;
+    }
+    return idx + 1;
+}
+
+// Steps 0-based lower-shelf focus matching stacked (PhonePortrait) or horizontal layouts.
+// Returns -1 when moving Up out of row 0 (caller focuses Jump Back In or header).
+inline int home_step_lower_focus(const HomeLayoutDescriptor &d, int lower_n, int lower_focus,
+                                 int dx, int dy) {
+    const int visible = d.clamped_lower_count(lower_n);
+    if (visible <= 0) return -1;
+    const int idx = std::clamp(lower_focus, 0, visible - 1);
+    if (d.lower_stacked) {
+        if (dy < 0) return idx > 0 ? idx - 1 : -1;
+        if (dy > 0) return idx + 1 < visible ? idx + 1 : idx;
+        return idx;
+    }
+    if (dx < 0) return idx > 0 ? idx - 1 : idx;
+    if (dx > 0) return idx + 1 < visible ? idx + 1 : idx;
+    if (dy < 0) return -1;
+    return idx;
+}
+
+inline int consoles_columns_for_mode(LayoutMode mode) {
+    switch (mode) {
+        case LayoutMode::PhonePortrait: return 1;
+        case LayoutMode::TabletPortrait:
+        case LayoutMode::PhoneLandscape: return 2;
+        case LayoutMode::Tv:
+        case LayoutMode::TabletLandscape:
+        default: return 6;
+    }
+}
+
+// Steps responsive Consoles grid (items = consoles_n + 1 including "Connect a console").
+// Returns -1 when moving Up from row 0 (caller focuses header).
+inline int consoles_step_grid_item(int total_items, int current_item, int cols, int dx, int dy) {
+    if (total_items <= 0) return -1;
+    const int c = std::max(1, cols);
+    const int idx = std::clamp(current_item, 0, total_items - 1);
+    const int row = idx / c;
+    const int col = idx % c;
+    const int rows = (total_items + c - 1) / c;
+    if (c == 1) {
+        if (dy < 0) return idx > 0 ? idx - 1 : -1;
+        if (dy > 0) return idx + 1 < total_items ? idx + 1 : idx;
+        return idx;
+    }
+    if (dx < 0) return col > 0 ? idx - 1 : idx;
+    if (dx > 0) {
+        const int row_end = std::min(total_items - 1, row * c + c - 1);
+        return idx < row_end ? idx + 1 : idx;
+    }
+    if (dy < 0) {
+        if (row <= 0) return -1;
+        return (row - 1) * c + col;
+    }
+    if (dy > 0) {
+        if (row + 1 >= rows) return idx;
+        const int next_start = (row + 1) * c;
+        const int next_count = std::min(c, total_items - next_start);
+        return next_start + std::min(col, next_count - 1);
+    }
+    return idx;
+}
+
+// Computes first visible row so `focus_item` stays fully inside `[0, visible_rows)`.
+inline int responsive_scroll_row_for_focus(int current_scroll_row, int focus_item, int total_items,
+                                           int cols, int visible_rows) {
+    if (total_items <= 0) return 0;
+    const int c = std::max(1, cols);
+    const int vis = std::max(1, visible_rows);
+    const int row_count = (total_items + c - 1) / c;
+    const int max_scroll = std::max(0, row_count - vis);
+    const int focus_row = std::clamp(focus_item, 0, total_items - 1) / c;
+    int s = std::clamp(current_scroll_row, 0, max_scroll);
+    if (focus_row < s) s = focus_row;
+    else if (focus_row >= s + vis) s = focus_row - vis + 1;
+    return std::clamp(s, 0, max_scroll);
+}
+
+// GameDetail focus step matching stacked portrait buttons (Play over Favorite / [Favorite | Back])
+// vs horizontal TV/landscape row. Returns -1 when moving Up to the shell header.
+inline int detail_step_focus_for_mode(LayoutMode mode, int current, bool cloud_playable,
+                                      int dx, int dy) {
+    const bool stacked = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const int max_focus = cloud_playable ? 1 : 2;
+    const int cur = std::clamp(current, 0, max_focus);
+    if (!stacked) {
+        if (dy < 0) return -1;
+        if (dx < 0) return std::max(0, cur - 1);
+        if (dx > 0) return std::min(max_focus, cur + 1);
+        return cur;
+    }
+    // Stacked: row 0 = Play (0), row 1 = Favorite (1) or [Favorite (1) | Back (2)].
+    if (dy < 0) return cur == 0 ? -1 : 0;
+    if (dy > 0) return cur == 0 ? 1 : cur;
+    if (!cloud_playable && cur >= 1) {
+        if (dx < 0) return 1;
+        if (dx > 0) return 2;
+    }
+    return cur;
+}
+
 // Converts physical pixel safe-area insets into logical canvas units using ceil() so content
 // never clips under rounded cutouts or notches, clamped per edge to prevent collapsing the UI.
 inline SafeInsets physical_to_logical_insets(SafeInsets px, int out_w, int out_h, int logical_w,

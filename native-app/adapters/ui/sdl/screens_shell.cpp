@@ -23,8 +23,10 @@ using namespace ui::tok;
 void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
-    const int avail_w = std::max(320, W - safe.left - safe.right - 32);
-    const int avail_h = std::max(300, H - safe.top - safe.bottom - 32);
+    const LayoutMode mode = ui.layout_mode();
+    const bool is_tv = (mode == LayoutMode::Tv);
+    const int avail_w = std::max(320, W - safe.left - safe.right - (is_tv ? 48 : 32));
+    const int avail_h = std::max(300, H - safe.top - safe.bottom - (is_tv ? 48 : 32));
     const bool has_qr = !spec.qr_url.empty();
     const bool has_lines = !spec.body_lines.empty();
     const int w = std::min(has_lines ? 920 : kDialogW, avail_w);
@@ -32,7 +34,7 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     const int x = safe.left + (W - safe.left - safe.right - w) / 2;
     const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
     const int pad = (w < 640) ? 28 : 48;
-    const bool compact_h = h < 500;
+    const bool compact_h = !is_tv && h < 500;
 
     ui.fill(0, 0, W, H, kScrim);
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 180, kGlassBorderBright);
@@ -45,31 +47,34 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButton);
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
 
-    // Header icon + title.
-    const int hdr_cy = close_y + close_s / 2;
+    // Header icon + title (exact TV coordinates when is_tv).
+    const int hdr_cy = is_tv ? (y + 61) : (close_y + close_s / 2);
+    const int hdr_icon_x = is_tv ? (x + 67) : (x + pad + 19);
+    const int hdr_title_x = is_tv ? (x + 102) : (x + pad + 52);
+    const int hdr_title_y = is_tv ? (y + 40) : vcenter(ui, close_y, close_s, kTypeSection, Weight::Bold);
     if (spec.spinner) {
-        ui.spinner(x + pad + 19, hdr_cy, 19, t, spec.icon_color);
+        ui.spinner(hdr_icon_x, hdr_cy, 19, t, spec.icon_color);
     } else {
-        ui.icon(spec.icon, x + pad + 19, hdr_cy, 36, spec.icon_color);
+        ui.icon(spec.icon, hdr_icon_x, hdr_cy, is_tv ? 38 : 36, spec.icon_color);
     }
-    fit_text_raw(ui, spec.title, x + pad + 52, vcenter(ui, close_y, close_s, kTypeSection, Weight::Bold),
-                 kTypeSection, 20, std::max(120, close_x - (x + pad + 52) - 12), kText, Weight::Bold);
+    fit_text_raw(ui, spec.title, hdr_title_x, hdr_title_y, kTypeSection, 20,
+                 std::max(120, close_x - hdr_title_x - 12), kText, Weight::Bold);
 
-    // Stacked bottom-docked CTAs.
-    const int bw = std::max(200, w - 2 * pad);
-    const int bh = (ui.layout_mode() == LayoutMode::PhonePortrait) ? 72 : kDialogButtonH;
-    const int bx = x + pad;
+    // Stacked bottom-docked CTAs (exact TV positions when is_tv).
+    const int bw = is_tv ? (has_lines ? (w - 96) : std::min(kDialogButtonW, w - 96)) : std::max(200, w - 2 * pad);
+    const int bh = (mode == LayoutMode::PhonePortrait) ? 72 : kDialogButtonH;
+    const int bx = is_tv ? (x + 48) : (x + pad);
     const bool two = !spec.secondary.empty();
-    const int btn_bottom_pad = compact_h ? 24 : 24;
-    const int btn_gap = compact_h ? 10 : 16;
-    const int by2 = y + h - btn_bottom_pad - bh;
-    const int by1 = two ? (by2 - btn_gap - bh) : by2;
-    const int content_top = close_y + close_s + (compact_h ? 16 : 26);
-    const int content_bottom = by1 - (compact_h ? 16 : 22);
+    const int by2 = is_tv ? (y + h - 87) : (y + h - 24 - bh);
+    const int by1 = is_tv ? (two ? (y + h - 166) : (y + h - 98))
+                          : (two ? (by2 - (compact_h ? 10 : 16) - bh) : by2);
+    const int content_top = is_tv ? (has_lines ? (y + 108) : (has_qr ? (y + 114) : (y + 118)))
+                                  : (close_y + close_s + (compact_h ? 16 : 26));
+    const int content_bottom = is_tv ? (y + h - 182) : (by1 - (compact_h ? 16 : 22));
 
-    // Body + optional real scannable qrcodegen QR matrix on right (or centered smaller when narrow).
+    // Body + optional real scannable qrcodegen QR matrix (stacked on narrow or PhonePortrait).
     if (has_qr) {
-        const bool stack_qr = w < 600;
+        const bool stack_qr = (w < 600 || mode == LayoutMode::PhonePortrait);
         const int qr_sz = stack_qr ? std::min(168, std::max(120, (content_bottom - content_top) / 2 - 20))
                                    : std::min(232, std::max(148, std::min(w / 3, content_bottom - content_top - 32)));
         const int qr_x = stack_qr ? (x + (w - qr_sz) / 2) : (x + w - pad - qr_sz);
@@ -472,7 +477,9 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
 
     // Top Guide Tabs: Arched Cloud X (0), Trophy (1), People (2) + Close X
     const int rail_y = compact_h ? 12 : 24;
-    draw_guide_tabs(ui, px + kGuidePad, py + rail_y, inner_w, sh.guide_tab, sh.social.tab_bar_focused,
+    const int tabs_x = (!compact_h && pw == kGuideW) ? (px + 28) : (px + kGuidePad);
+    const int tabs_w = (!compact_h && pw == kGuideW) ? (pw - 56) : inner_w;
+    draw_guide_tabs(ui, tabs_x, py + rail_y, tabs_w, sh.guide_tab, sh.social.tab_bar_focused,
                     "Guide", hit::kGuideTabBase, false, hit::kGuideClose, 0);
 
     // Subtle divider below tab bar
@@ -639,15 +646,18 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     if (hov_close) ui.rounded(close_x, close_y, cs, cs, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + cs / 2, close_y + cs / 2, 24, hov_close ? kText : muted_color(ui));
 
-    // Centered circular avatar + real presence dot (hidden when Unknown)
-    const int av = compact_h ? 60 : 84;
+    const auto rows = application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account);
+    const int other_n = static_cast<int>(sh.other_accounts.size());
+    const bool has_others = other_n > 0;
+    const bool tight_multi = compact_h && has_others;
+    const int av = tight_multi ? 54 : (compact_h ? 60 : 84);
     const int ax = cx - av / 2;
-    const int ay = py + (compact_h ? 20 : 44);
+    const int ay = py + (tight_multi ? 16 : (compact_h ? 20 : 44));
     if (sh.avatar) {
         ui.image_cover(sh.avatar, ax, ay, av, av);
     } else {
         ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
-        ui.icon(Icon::User, cx, ay + av / 2, compact_h ? 34 : 48, kText);
+        ui.icon(Icon::User, cx, ay + av / 2, tight_multi ? 30 : (compact_h ? 34 : 48), kText);
     }
     const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
     if (presence.show_dot) {
@@ -656,15 +666,15 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     }
 
     // Centered Gamertag
-    fit_optional(ui, sh.gamertag, "Player", cx, py + (compact_h ? 86 : 142),
+    fit_optional(ui, sh.gamertag, "Player", cx, py + (tight_multi ? 76 : (compact_h ? 86 : 142)),
                  compact_h ? kTypeTitle : kTypeSection, 18, pw - 56, kText, Weight::Bold, Align::Center);
 
     // Centered status pill (expands up to sheet inner width for long translations)
     const std::string status_text = T(presence.label);
     const int max_pill_w = pw - 56;
     const int pill_w = std::clamp(ui.measure_raw(status_text, kTypeCaption, Weight::Bold) + 40, 200, max_pill_w);
-    const int pill_h = compact_h ? 30 : 34;
-    const int pill_x = cx - pill_w / 2, pill_y = py + (compact_h ? 124 : 188);
+    const int pill_h = tight_multi ? 28 : (compact_h ? 30 : 34);
+    const int pill_x = cx - pill_w / 2, pill_y = py + (tight_multi ? 110 : (compact_h ? 124 : 188));
     ui.rounded(pill_x, pill_y, pill_w, pill_h, kRadiusPill, presence.pill_bg);
     ui.rounded_outline(pill_x, pill_y, pill_w, pill_h, kRadiusPill, 1, presence.pill_border);
     fit_text_raw(ui, status_text, cx, vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold),
@@ -683,24 +693,21 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         }
     }
 
-    const int div_y = py + (compact_h ? 168 : 270);
+    const int div_y = py + (tight_multi ? 148 : (compact_h ? 168 : 270));
     ui.fill(px + 28, div_y, pw - 56, 1, kHairline);
 
-    const auto rows = application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account);
-    const int other_n = static_cast<int>(sh.other_accounts.size());
-    const bool has_others = other_n > 0;
     const int rx = px + kProfileRowInset;
     const int rw = pw - 2 * kProfileRowInset;
-    const int row_gap = compact_h ? 6 : (has_others ? 8 : 10);
-    const int row_h = compact_h ? 48 : (has_others ? 56 : 64);
+    const int row_gap = tight_multi ? 4 : (compact_h ? 6 : (has_others ? 8 : 10));
+    const int row_h = tight_multi ? 44 : (compact_h ? 48 : (has_others ? 56 : 64));
     const int focus = rows.empty() ? 0 : std::clamp(sh.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
-    int ry = div_y + (compact_h ? 12 : 16);
+    int ry = div_y + (tight_multi ? 8 : (compact_h ? 12 : 16));
 
     // Household Account Switcher section (2-click switching from Home -> Profile -> account).
     if (has_others) {
         fit_text(ui, T("Switch account"), rx + 4, ry, kTypeCaption, 13, rw - 8, muted_color(ui),
                  Weight::Bold);
-        ry += 34;
+        ry += tight_multi ? 26 : 34;
         const auto win = application::profile_switch_account_window(
             focus, sh.profile_account_scroll, other_n, application::kProfileMaxVisibleSwitchAccounts);
         const bool show_scroll = other_n > application::kProfileMaxVisibleSwitchAccounts;
@@ -871,12 +878,15 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
             const std::string back_lbl = T("Back");
             const int tw = ui.measure_raw(back_lbl, kTypeBody, Weight::Bold);
             const int bw = std::clamp(tw + 74, 148, 220);
+            const bool f_back = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
             const bool hov_back = ui.hover(hit::kHeaderBack, left_x, hy, bw, hbtn);
-            ui.rounded(left_x, hy, bw, hbtn, kRadiusPill, hov_back ? kGlassButtonHover : kGlassButton);
+            ui.rounded(left_x, hy, bw, hbtn, kRadiusPill,
+                       f_back ? kGlassButtonFocus : (hov_back ? kGlassButtonHover : kGlassButton));
             ui.rounded_outline(left_x, hy, bw, hbtn, kRadiusPill, 1, kGlassBorderBright);
             ui.icon(Icon::ChevronLeft, left_x + 30, hy + hbtn / 2, 28, kText);
             fit_text_raw(ui, back_lbl, left_x + 52, vcenter(ui, hy, hbtn, kTypeBody, Weight::Bold),
                          kTypeBody, 18, bw - 68, kText, Weight::Bold);
+            if (f_back) ds::focus_ring(ui, left_x, hy, bw, hbtn, kRadiusPill, 1.0f, kFocusRing);
         } else {
             const int gw = show_badge ? 128 : hbtn;
             const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
@@ -961,7 +971,7 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     }
     if (show_badge) {
         brand_mark(ui, gx + 14, hy + (hbtn - kBrandMark) / 2, kBrandMark);
-        ui.icon(Icon::Bell, gx + 65 + 13, hy + hbtn / 2, 26, kText);
+        ui.icon(Icon::Bell, gx + 65 + 13, hy + (mode == LayoutMode::Tv ? (20 + 13) : (hbtn / 2)), 26, kText);
         ui.text_raw(std::to_string(badge_count), gx + 99,
                     vcenter(ui, hy, hbtn, kTypeMeta, Weight::Regular), kTypeMeta, kText, Weight::Regular);
     } else {

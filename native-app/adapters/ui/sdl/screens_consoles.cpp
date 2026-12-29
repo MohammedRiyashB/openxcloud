@@ -181,19 +181,27 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                      kAccentCtaInk, Weight::Bold, Align::Center);
         if (focused) ds::focus_ring(ui, rbx, rby, bw, bh, kRadiusPill, 1.0f, kFocusRing);
     } else if (responsive) {
-        const int cols = (mode == LayoutMode::PhonePortrait) ? 1 : 2;
+        const int cols = consoles_columns_for_mode(mode);
         const int card_w = (cw - (cols - 1) * kConsolesGap) / cols;
         const int card_h = (mode == LayoutMode::PhonePortrait) ? 156 : (mode == LayoutMode::PhoneLandscape ? 240 : 300);
-        const int focus_idx = c.focus >= 0 ? c.focus : -1;
-        const int bottom_lim = content_bottom_y(ui) - 20;
+        const int pitch = card_h + kConsolesGap;
+        const int bottom_lim = content_bottom_y(ui) - 12;
         const int total_items = n + 1;  // consoles + "Connect a console" card
-        int y_cur = top_y;
+        const int focus_item = (!sh.header_focused && c.focus == application::kConsolesFocusRefresh)
+                                   ? n
+                                   : std::clamp(c.focus >= 0 ? c.focus : c.saved_focus, 0, n);
+        const int vis_rows = std::max(1, (bottom_lim - top_y + kConsolesGap) / pitch);
+        const int scroll_row = responsive_scroll_row_for_focus(0, focus_item, total_items, cols, vis_rows);
+        const int scroll_y = scroll_row * pitch;
+        const int focus_idx = (!sh.header_focused && c.focus >= 0) ? c.focus : -1;
+
+        ScopedClipRect clip(ui, M - 16, top_y - 12, cw + 32, std::max(0, bottom_lim - (top_y - 12)));
         for (int idx = 0; idx < total_items; ++idx) {
             const int row = idx / cols;
             const int col = idx % cols;
             const int x = M + col * (card_w + kConsolesGap);
-            const int y = top_y + row * (card_h + kConsolesGap);
-            if (y + card_h > bottom_lim && y > top_y) break;
+            const int y = top_y + row * pitch - scroll_y;
+            if (y + card_h <= top_y - 12 || y >= bottom_lim) continue;
             if (idx < n) {
                 const bool focused = focus_idx == idx;
                 const bool hov = ui.hover(hit::kConsoleCardBase + idx, x, y, card_w, card_h);
@@ -237,9 +245,7 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                     connect_console_card(ui, x, y, card_w, card_h, focused_add, hov_add, kStage, motion, t);
                 }
             }
-            y_cur = y + card_h;
         }
-        (void)y_cur;
     } else {
         const int card_w = card_w_eff;
         const int card_h = kConsolesCardH;

@@ -117,9 +117,10 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     const int bar_y = compact_h ? (by1 - 16 - bar_h) : (y + 438);
     ui.rounded(ix, bar_y, inner_w, bar_h, kRadiusCard, kSurfaceRaised);
     ui.rounded_outline(ix, bar_y, inner_w, bar_h, kRadiusCard, 1, alpha(kWarning, 105));
-    ui.icon(Icon::Warning, ix + 34, bar_y + bar_h / 2, compact_h ? 26 : 32, kWarning);
-    fit_text(ui, T("Controller not detected"), ix + 64, vcenter(ui, bar_y, bar_h, kTypeTitle, Weight::Bold),
-             kTypeTitle, 18, inner_w - 80, kText, Weight::Bold);
+    ui.icon(Icon::Warning, ix + (compact_h ? 34 : 36), bar_y + bar_h / 2, compact_h ? 26 : 32, kWarning);
+    fit_text(ui, T("Controller not detected"), ix + (compact_h ? 64 : 68),
+             vcenter(ui, bar_y, bar_h, kTypeTitle, Weight::Bold),
+             kTypeTitle, 18, inner_w - (compact_h ? 80 : 84), kText, Weight::Bold);
 
     // Centered circular medallion scaled smoothly to available space between subtitle and status bar.
     const int med_top = sub_y + ui.line_height(kTypeTitle, Weight::Regular) + 12;

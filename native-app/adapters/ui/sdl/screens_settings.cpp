@@ -147,8 +147,16 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             const int text_w = std::max(180, cw - 48 - control_w - 16);
             item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, text_w, Weight::Bold);
             const int lh = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
-            const int help_reserve = row.help.empty() ? 0 : 48;
-            item.h = std::max(phone ? 94 : 92, lh + help_reserve + 32);
+            int help_reserve = 0;
+            if (!row.help.empty()) {
+                const WrappedLines hl = wrap_lines(ui, T(row.help.c_str()), 19, text_w, Weight::Regular);
+                const int hcount = hl ? std::min<int>(static_cast<int>(hl->size()), 2) : 0;
+                if (hcount > 0) {
+                    help_reserve = 6 + hcount * ui.line_height(19, Weight::Regular) +
+                                   std::max(0, hcount - 1) * 2;
+                }
+            }
+            item.h = std::max(phone ? 94 : 92, lh + help_reserve + 36);
             item.y = cur_y;
             if (i == v.focus) focus_pos_idx = static_cast<int>(layout.size());
             cur_y += item.h + row_gap;
@@ -163,9 +171,10 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             scroll_y = std::clamp(fi.y + fi.h / 2 - avail_h / 2, 0, cur_y - avail_h);
         }
 
+        ScopedClipRect clip(ui, M - 16, list_top - 8, cw + 32, std::max(0, bottom_lim - (list_top - 8)));
         for (const auto &item : layout) {
             const int ry = list_top + item.y - scroll_y;
-            if (ry + item.h < list_top || ry > bottom_lim) continue;
+            if (ry + item.h < list_top - 8 || ry > bottom_lim) continue;
             const SettingRow &row = rows[static_cast<size_t>(item.index)];
             const bool focused = !v.category_focus && v.focus == item.index;
             const bool editing_row = focused && v.editing && !row.action && !row.toggle;
@@ -307,9 +316,13 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         scroll_y = std::clamp(fi.y + fi.h / 2 - avail_h / 2, 0, rel_y - avail_h);
     }
 
+    std::optional<ScopedClipRect> clip;
+    if (is_phone_land) {
+        clip.emplace(ui, list_x - 16, list_top - 8, list_w + 32, std::max(0, bottom_lim - (list_top - 8)));
+    }
     for (const auto &item : layout) {
         const int ry = list_top + item.y - scroll_y;
-        if (is_phone_land && (ry + item.h < list_top || ry > bottom_lim)) continue;
+        if (is_phone_land && (ry + item.h < list_top - 8 || ry > bottom_lim)) continue;
         const SettingRow &row = rows[static_cast<size_t>(item.index)];
         const bool focused = !v.category_focus && v.focus == item.index;
         const bool editing_row = focused && v.editing && !row.action && !row.toggle;

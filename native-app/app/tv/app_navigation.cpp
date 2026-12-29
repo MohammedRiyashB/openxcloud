@@ -3,6 +3,16 @@
 namespace xs::tv::app_detail {
 
 void App::activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock) {
+    if (cursor == screens::shell_focus::kGuide &&
+        ui_.layout_mode() == ui::LayoutMode::PhonePortrait && shell_.show_back_button) {
+        shell_.header_focused = false;
+        if (screen_ == Screen::GameDetail) {
+            close_game_detail_locked();
+        } else if (screen_ == Screen::Library || screen_ == Screen::Consoles) {
+            open_home_locked();
+        }
+        return;
+    }
     switch (cursor) {
         case screens::shell_focus::kGuide:
             shell_.header_focused = false;
@@ -347,10 +357,12 @@ void App::home_key(UiAction k) {
     normalize_shell_focus_locked();
     if (shell_header_key_locked(k, lock)) return;
     auto &h = home_;
+    const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
     const int titles_n = static_cast<int>(h.titles.size());
-    const bool has_recent_tile = titles_n > 5;
-    const int jump_slots = has_recent_tile ? 6 : titles_n;
-    const int lower_n = static_cast<int>(h.consoles.size()) + static_cast<int>(h.featured.size());
+    const bool has_recent_tile = hl.has_recent_tile(titles_n);
+    const int jump_slots = hl.jump_slot_count(titles_n);
+    const int raw_lower_n = static_cast<int>(h.consoles.size()) + static_cast<int>(h.featured.size());
+    const int lower_n = hl.clamped_lower_count(raw_lower_n);
     const bool has_lower = lower_n > 0;
     if (shell_.header_focused && k == UiAction::Down) {
         shell_.header_focused = false;
@@ -366,39 +378,58 @@ void App::home_key(UiAction k) {
     }
     switch (k) {
         case UiAction::Left:
+        case UiAction::Right: {
+            const int dx = (k == UiAction::Right) ? 1 : -1;
             if (h.focus == -4) {
-                if (h.lower_focus > 0) h.lower_focus--;
-            } else if (h.focus >= 1 && h.focus > 1) {
-                h.focus--;
+                const int next = ui::home_step_lower_focus(hl, raw_lower_n, h.lower_focus, dx, 0);
+                if (next >= 0) h.lower_focus = next;
+            } else if (h.focus >= 1) {
+                h.focus = ui::home_step_jump_focus(hl, titles_n, h.focus, dx, 0);
                 h.saved_jump_focus = h.focus;
             }
             break;
-        case UiAction::Right:
-            if (h.focus == -4) {
-                if (h.lower_focus + 1 < lower_n) h.lower_focus++;
-            } else if (h.focus >= 1 && h.focus < jump_slots) {
-                h.focus++;
-                h.saved_jump_focus = h.focus;
-            }
-            break;
+        }
         case UiAction::Up:
             if (h.focus == -4) {
-                if (jump_slots > 0) {
+                const int next = ui::home_step_lower_focus(hl, raw_lower_n, h.lower_focus, 0, -1);
+                if (next >= 0) {
+                    h.lower_focus = next;
+                } else if (jump_slots > 0) {
                     h.focus = std::clamp(h.saved_jump_focus, 1, jump_slots);
                 } else {
                     shell_.header_focused = true;
                     shell_.header_cursor = application::header_cursor_for_home_lower(h.lower_focus);
                 }
             } else if (h.focus >= 1) {
-                shell_.header_focused = true;
-                shell_.header_cursor = application::header_cursor_for_home_jump(h.focus);
+                const int next = ui::home_step_jump_focus(hl, titles_n, h.focus, 0, -1);
+                if (next == 0) {
+                    shell_.header_focused = true;
+                    shell_.header_cursor = application::header_cursor_for_home_jump(h.focus);
+                } else {
+                    h.focus = next;
+                    h.saved_jump_focus = h.focus;
+                }
             }
             break;
         case UiAction::Down:
-            if (h.focus >= 1 && has_lower) h.focus = -4;
+            if (h.focus == -4) {
+                const int next = ui::home_step_lower_focus(hl, raw_lower_n, h.lower_focus, 0, 1);
+                if (next >= 0) h.lower_focus = next;
+            } else if (h.focus >= 1) {
+                const int next = ui::home_step_jump_focus(hl, titles_n, h.focus, 0, 1);
+                if (next == -4) {
+                    if (has_lower) {
+                        h.focus = -4;
+                        h.lower_focus = std::clamp(h.lower_focus, 0, lower_n - 1);
+                    }
+                } else if (next >= 1) {
+                    h.focus = next;
+                    h.saved_jump_focus = h.focus;
+                }
+            }
             break;
         case UiAction::Confirm:
-            if (has_recent_tile && h.focus == 6) {
+            if (has_recent_tile && h.focus == hl.max_jump_slots) {
                 library_.search_mode = false;
                 library_.filters = catalog_filter::kRecent;
                 library_.saved_focus = 1;
@@ -710,6 +741,42 @@ void App::consoles_key(UiAction k) {
         }
         return;
     }
+    const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
+    if (resp_cols <= 2) {
+        const int total_items = n + 1;  // consoles + "Connect a console" card
+        const int cur_item = (c.focus == application::kConsolesFocusRefresh)
+                                 ? n
+                                 : std::clamp(c.focus, 0, n - 1);
+        if (k == UiAction::Confirm) {
+            if (cur_item == n) {
+                lock.unlock();
+                request_refresh();
+            } else {
+                Console con = consoles_[static_cast<size_t>(cur_item)];
+                lock.unlock();
+                connect_console(con);
+            }
+            return;
+        }
+        int dx = 0, dy = 0;
+        if (k == UiAction::Left) dx = -1;
+        else if (k == UiAction::Right) dx = 1;
+        else if (k == UiAction::Up) dy = -1;
+        else if (k == UiAction::Down) dy = 1;
+        else return;
+        const int next = ui::consoles_step_grid_item(total_items, cur_item, resp_cols, dx, dy);
+        if (next < 0) {
+            shell_.header_focused = true;
+            shell_.header_cursor = screens::shell_focus::kConsoles;
+        } else if (next == n) {
+            c.focus = application::kConsolesFocusRefresh;
+            c.saved_focus = n - 1;
+        } else {
+            c.focus = next;
+            c.saved_focus = next;
+        }
+        return;
+    }
     const auto win =
         application::consoles_page_window(n, c.focus, c.saved_focus, screens::kConsolesPerPage);
     if (c.focus == application::kConsolesFocusRefresh) {
@@ -820,16 +887,20 @@ void App::detail_key(UiAction k) {
         detail_.focus = screens::detail_layout::initial_focus(detail_game_.cloud_playable);
         return;
     }
-    if (k == UiAction::Up) {
-        shell_.header_focused = true;
-        shell_.header_cursor = (detail_return_screen_ == Screen::Library)
-                                   ? (library_.search_mode ? screens::shell_focus::kSearch
-                                                           : screens::shell_focus::kLibrary)
-                                   : screens::shell_focus::kHome;
-    } else if (k == UiAction::Left) {
-        detail_.focus = screens::detail_layout::move_focus(detail_.focus, -1, detail_game_.cloud_playable);
-    } else if (k == UiAction::Right) {
-        detail_.focus = screens::detail_layout::move_focus(detail_.focus, 1, detail_game_.cloud_playable);
+    if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left || k == UiAction::Right) {
+        const int dx = (k == UiAction::Right) ? 1 : (k == UiAction::Left ? -1 : 0);
+        const int dy = (k == UiAction::Down) ? 1 : (k == UiAction::Up ? -1 : 0);
+        const int next = ui::detail_step_focus_for_mode(ui_.layout_mode(), detail_.focus,
+                                                        detail_game_.cloud_playable, dx, dy);
+        if (next < 0) {
+            shell_.header_focused = true;
+            shell_.header_cursor = (detail_return_screen_ == Screen::Library)
+                                       ? (library_.search_mode ? screens::shell_focus::kSearch
+                                                               : screens::shell_focus::kLibrary)
+                                       : screens::shell_focus::kHome;
+        } else {
+            detail_.focus = next;
+        }
     } else if (k == UiAction::Back || k == UiAction::Exit) {
         close_game_detail_locked();
     } else if (k == UiAction::Confirm) {
@@ -879,8 +950,9 @@ void App::quick_launch_focused() {
         std::lock_guard<std::mutex> lock(m_);
         if (preflight_state_.open || modal_owns_input_locked() || shell_.header_focused) return;
         if (screen_ == Screen::Home) {
+            const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
             const int titles_n = static_cast<int>(recent_titles_.size());
-            const int game_slots = titles_n > 5 ? 5 : titles_n;
+            const int game_slots = hl.jump_game_slots(titles_n);
             if (home_.focus >= 1 && home_.focus <= game_slots) {
                 g = recent_titles_[static_cast<size_t>(home_.focus - 1)];
                 have = true;

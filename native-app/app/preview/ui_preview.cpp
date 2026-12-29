@@ -649,6 +649,16 @@ int main(int argc, char *argv[]) {
             sh.show_back_button = portable;
             screens::library(ui, base_library, sh);
         }});
+        shots.push_back({"library-de", [&] {
+            i18n::set_language("de");
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            sh.show_back_button = portable;
+            auto l = base_library;
+            l.filters = catalog_filter::kGamePass | catalog_filter::kCloudPlayable | catalog_filter::kFavorites;
+            screens::library(ui, l, sh);
+            i18n::set_language("en");
+        }});
         shots.push_back({"library-filters", [&] {
             auto l = base_library;
             l.filters = catalog_filter::kGamePass | catalog_filter::kCloudPlayable;

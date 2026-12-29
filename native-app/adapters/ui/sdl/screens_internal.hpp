@@ -99,61 +99,30 @@ void console_card_backdrop(Ui &ui, const ConsoleTile &c, int x, int y, int w, in
                            int icon_size, Color icon_color);
 PowerInfo pretty_power(const Ui &ui, ConsoleStatus status);
 void status_dot(Ui &ui, Color c, int cx, int cy, int r = scaled(4));
-// Shared single-source chrome metrics across all screens so content, scroll, and nav bars agree.
-struct ShellChromeMetrics {
-    int margin_x = kMargin;
-    int top_bar_y = kHeaderY;
-    int top_btn_h = kHeaderBtnSize;
-    int header_bottom = kHeaderHeight;
-    int bottom_bar_h = 0;  // non-zero on PhonePortrait (includes touch bar only; add safe.bottom)
-};
+// Shared single-source chrome metrics delegated to viewport_policy.hpp.
 inline ShellChromeMetrics shell_chrome_metrics(const Ui &ui) {
-    const LayoutMode mode = ui.layout_mode();
-    const SafeInsets safe = ui.safe_insets();
-    ShellChromeMetrics m;
-    switch (mode) {
-        case LayoutMode::Tv:
-            m.margin_x = kMargin;
-            m.top_bar_y = kHeaderY;
-            m.top_btn_h = kHeaderBtnSize;
-            m.header_bottom = kHeaderHeight;
-            m.bottom_bar_h = 0;
-            break;
-        case LayoutMode::PhonePortrait:
-            m.margin_x = 24;
-            m.top_bar_y = 12 + safe.top;
-            m.top_btn_h = 76;
-            m.header_bottom = m.top_bar_y + m.top_btn_h + 12;
-            m.bottom_bar_h = 88;
-            break;
-        case LayoutMode::PhoneLandscape:
-            m.margin_x = 32;
-            m.top_bar_y = 10 + safe.top;
-            m.top_btn_h = 68;
-            m.header_bottom = m.top_bar_y + m.top_btn_h + 10;
-            m.bottom_bar_h = 0;
-            break;
-        case LayoutMode::TabletPortrait:
-            m.margin_x = 40;
-            m.top_bar_y = 20 + safe.top;
-            m.top_btn_h = 72;
-            m.header_bottom = m.top_bar_y + m.top_btn_h + 16;
-            m.bottom_bar_h = 0;
-            break;
-        case LayoutMode::TabletLandscape:
-            m.margin_x = ui.width() >= 1640 ? kMargin : 48;
-            m.top_bar_y = 24 + safe.top;
-            m.top_btn_h = kHeaderBtnSize;
-            m.header_bottom = m.top_bar_y + m.top_btn_h + 20;
-            m.bottom_bar_h = 0;
-            break;
-    }
-    return m;
+    return compute_shell_chrome_metrics(ui.layout_mode(), ui.width(), ui.safe_insets());
 }
 inline int content_bottom_y(const Ui &ui) {
     const ShellChromeMetrics m = shell_chrome_metrics(ui);
     return ui.height() - ui.safe_insets().bottom - m.bottom_bar_h;
 }
+struct ScopedClipRect {
+    SDL_Renderer *ren = nullptr;
+    bool had_clip = false;
+    SDL_Rect prev{};
+    ScopedClipRect(Ui &ui, int x, int y, int w, int h) : ren(ui.renderer()) {
+        if (!ren) return;
+        had_clip = SDL_RenderIsClipEnabled(ren) == SDL_TRUE;
+        if (had_clip) SDL_RenderGetClipRect(ren, &prev);
+        SDL_Rect r{x, y, std::max(0, w), std::max(0, h)};
+        SDL_RenderSetClipRect(ren, &r);
+    }
+    ~ScopedClipRect() {
+        if (!ren) return;
+        SDL_RenderSetClipRect(ren, had_clip ? &prev : nullptr);
+    }
+};
 void draw_header(Ui &ui, const Shell &sh, int active_nav);
 void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f);
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);

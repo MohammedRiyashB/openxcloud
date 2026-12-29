@@ -57,14 +57,60 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
 }
 
 void draw_detail_loading(Ui &ui, const Shell *shell, double t, bool fluid) {
-    const int W = ui.width();
+    const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+    const float shimmer = motion::shimmer_phase(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
+
+    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait) {
+        const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+        const bool phone_port = (mode == LayoutMode::PhonePortrait);
+        const int m_l = cm.margin_x + safe.left;
+        const int cw = std::max(300, W - m_l - cm.margin_x - safe.right);
+        const int hero_h = std::min(W * 9 / 16, phone_port ? 420 : 580);
+        const int bottom_lim = content_bottom_y(ui) - 16;
+        ui.shimmer_rect(0, 0, W, hero_h, 0, shimmer);
+        int cy = hero_h - 60;
+        ui.shimmer_rect(m_l, cy, cw * 78 / 100, phone_port ? 56 : 70, 12, shimmer - 0.06f);
+        cy += phone_port ? 72 : 88;
+        ui.shimmer_rect(m_l, cy, cw * 55 / 100, 28, 8, shimmer - 0.10f);
+        cy += 46;
+        ui.shimmer_rect(m_l, cy, cw, phone_port ? 86 : 84, kRadiusCard, shimmer - 0.14f);
+        cy += (phone_port ? 86 : 84) + 14;
+        ui.shimmer_rect(m_l, cy, cw, phone_port ? 76 : 74, kRadiusCard, shimmer - 0.18f);
+        cy += (phone_port ? 76 : 74) + 24;
+        if (cy + 112 <= bottom_lim) ui.shimmer_rect(m_l, cy, cw, 112, kRadiusCard, shimmer - 0.22f);
+        if (shell) draw_header(ui, *shell, 0);
+        return;
+    }
+    if (mode == LayoutMode::PhoneLandscape) {
+        const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+        const int m_l = cm.margin_x + safe.left;
+        const int right = W - cm.margin_x - safe.right;
+        const int cw = std::max(320, right - m_l);
+        const int card_w_r = std::min(380, cw * 28 / 100);
+        const int card_x = right - card_w_r;
+        const int bottom_lim = content_bottom_y(ui) - 16;
+        ui.radial_wash(0, 0, W, H, 0.65f, 0.25f, 0.50f, 0.65f, Color{72, 80, 92, 95});
+        int cy = cm.header_bottom + 24;
+        ui.shimmer_rect(m_l, cy, std::min(560, card_x - m_l - 32), 58, 10, shimmer);
+        ui.shimmer_rect(m_l, cy + 72, std::min(380, card_x - m_l - 32), 28, 8, shimmer - 0.08f);
+        ui.shimmer_rect(m_l, cy + 120, std::min(360, (card_x - m_l) / 2), 72, kRadiusCard, shimmer - 0.12f);
+        ui.shimmer_rect(card_x, cm.header_bottom + 72, card_w_r, 156, kRadiusPanel, shimmer - 0.16f);
+        const int lower_y = cy + 220;
+        if (lower_y + 120 <= bottom_lim) {
+            ui.shimmer_rect(m_l, lower_y, cw * 52 / 100, std::min(140, bottom_lim - lower_y), kRadiusCard,
+                            shimmer - 0.20f);
+        }
+        if (shell) draw_header(ui, *shell, 0);
+        return;
+    }
+
     const int m_l = kMargin + safe.left;
     const int right = W - kMargin - safe.right;
     const int cw = std::max(320, right - m_l);
     const int card_w_r = std::min(421, cw / 3);
     const int card_x = right - card_w_r;
-    const float shimmer = motion::shimmer_phase(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
     ui.radial_wash(0, 0, W, 920, 0.65f, 0.25f, 0.50f, 0.65f, Color{72, 80, 92, 95});
     ui.shimmer_rect(m_l, 300, std::min(680, card_x - m_l - 40), 76, 12, shimmer);
     ui.shimmer_rect(m_l, 392, std::min(420, card_x - m_l - 40), 48, 10, shimmer - 0.06f);
@@ -296,8 +342,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                     if (py + pill_h > bottom_lim) break;
                     ui.rounded(px, py, pw, pill_h, kRadiusPill, kGlassButton);
                     ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, kHairline);
-                    ui.text_raw(cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeMeta, Weight::Bold), kTypeMeta,
-                                kText, Weight::Bold, Align::Center);
+                    fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeMeta, Weight::Bold),
+                                 kTypeMeta, 13, pw - 20, kText, Weight::Bold, Align::Center);
                     px += pw + pill_gap;
                 }
             }
@@ -418,8 +464,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                     if (py + pill_h > bottom_lim) break;
                     ui.rounded(px, py, pw, pill_h, kRadiusPill, kGlassButton);
                     ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, kHairline);
-                    ui.text_raw(cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeCaption, Weight::Bold),
-                                kTypeCaption, kText, Weight::Bold, Align::Center);
+                    fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeCaption, Weight::Bold),
+                                 kTypeCaption, 12, pw - 16, kText, Weight::Bold, Align::Center);
                     px += pw + pill_gap;
                 }
             }

@@ -257,20 +257,19 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int featured_n = static_cast<int>(h.featured.size());
     const int lower_n = consoles_n + featured_n;
 
-    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait ||
-        mode == LayoutMode::PhoneLandscape) {
+    const HomeLayoutDescriptor hl = home_layout_for_mode(mode);
+    if (hl.responsive) {
         const ShellChromeMetrics cm = shell_chrome_metrics(ui);
         const int M = cm.margin_x + safe.left;
         const int cw = std::max(320, W - M - cm.margin_x - safe.right);
         const int bottom_lim = content_bottom_y(ui) - 16;
         const bool is_phone_port = (mode == LayoutMode::PhonePortrait);
         const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
-        const int jump_cols = is_phone_port ? 2 : (is_phone_land ? 4 : 3);
+        const int jump_cols = hl.jump_cols;
         const int gap = is_phone_port ? 16 : (is_phone_land ? 16 : 20);
         const int card_w = (cw - (jump_cols - 1) * gap) / jump_cols;
         const int card_h = is_phone_port ? (card_w * 3 / 4) : (is_phone_land ? 236 : (card_w * 7 / 8));
-        const int jump_rows = is_phone_port ? 3 : (is_phone_land ? 1 : 2);
-        const int max_jump_slots = jump_cols * jump_rows;
+        const int max_jump_slots = hl.max_jump_slots;
 
         ui.radial_wash(-32, 0, W + 64, H + 36,
                        kHomeAmbientCenterX, kHomeAmbientCenterY,
@@ -302,9 +301,9 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         }
 
         ui.text(T("Jump back in"), M, head_y, kTypeSection, kText, Weight::Bold);
-        const bool has_recent_tile = titles_n > (max_jump_slots - 1);
-        const int shown_games = std::min(titles_n, has_recent_tile ? (max_jump_slots - 1) : max_jump_slots);
-        const int jump_slots = has_recent_tile ? max_jump_slots : shown_games;
+        const bool has_recent_tile = hl.has_recent_tile(titles_n);
+        const int shown_games = hl.jump_game_slots(titles_n);
+        const int jump_slots = hl.jump_slot_count(titles_n);
         const int jump_focus_idx = (h.focus >= 1 && h.focus <= jump_slots) ? h.focus - 1 : -1;
         int jump_bottom = cards_y;
 
@@ -354,12 +353,12 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
             ui.text(T(consoles_n > 0 ? "Your consoles" : "Featured"), M, lower_head_y,
                     kTypeSection, kText, Weight::Bold);
             const int avail_lower_h = bottom_lim - lower_y;
-            const int lower_cols = is_phone_port ? 1 : (is_phone_land ? 3 : 2);
+            const int lower_cols = hl.lower_cols;
             const int lw = (cw - (lower_cols - 1) * gap) / lower_cols;
             const int lh = is_phone_port ? std::min(168, avail_lower_h)
                                          : (is_phone_land ? std::min(216, avail_lower_h)
                                                           : std::min(300, avail_lower_h));
-            const int shown_lower = std::min(lower_n, lower_cols * (is_phone_port ? 2 : 1));
+            const int shown_lower = hl.clamped_lower_count(lower_n);
             for (int i = 0; i < shown_lower; ++i) {
                 const int r = i / lower_cols, c = i % lower_cols;
                 const int lx = M + c * (lw + gap), ly = lower_y + r * (lh + gap);
@@ -588,18 +587,29 @@ uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
         hash_text(k, hero->product_id);
         hash_mix(k, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hero->hero_art)));
     }
-    const int end = std::min(titles_n, 9);
-    for (int i = 0; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
+    const HomeLayoutDescriptor hl = home_layout_for_mode(ui.layout_mode());
+    if (hl.responsive) {
+        const int end = std::min(titles_n, hl.jump_collage_limit(titles_n));
+        for (int i = 0; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
+        const int shown_lower = hl.clamped_lower_count(lower_n);
+        for (int i = 0; i < shown_lower; i++) {
+            if (i < consoles_n) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
+            else hash_title_tile(k, h.featured[static_cast<size_t>(i - consoles_n)]);
+        }
+    } else {
+        const int end = std::min(titles_n, 9);
+        for (int i = 0; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
 
-    const int pitch = kLowerCardW + kLowerGap;
-    const int scroll_x = tv::art::home_lower_shelf_scroll_x(
-        h.focus, h.lower_focus, lower_n, ui.width(), kHomeMargin, kLowerCardW, kLowerGap);
-    hash_mix(k, static_cast<uint64_t>(scroll_x));
-    for (int i = 0; i < lower_n; i++) {
-        const int x = kHomeMargin + i * pitch - scroll_x;
-        if (x + kLowerCardW <= 0 || x >= ui.width()) continue;
-        if (i < consoles_n) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
-        else hash_title_tile(k, h.featured[static_cast<size_t>(i - consoles_n)]);
+        const int pitch = kLowerCardW + kLowerGap;
+        const int scroll_x = tv::art::home_lower_shelf_scroll_x(
+            h.focus, h.lower_focus, lower_n, ui.width(), kHomeMargin, kLowerCardW, kLowerGap);
+        hash_mix(k, static_cast<uint64_t>(scroll_x));
+        for (int i = 0; i < lower_n; i++) {
+            const int x = kHomeMargin + i * pitch - scroll_x;
+            if (x + kLowerCardW <= 0 || x >= ui.width()) continue;
+            if (i < consoles_n) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
+            else hash_title_tile(k, h.featured[static_cast<size_t>(i - consoles_n)]);
+        }
     }
     return k;
 }

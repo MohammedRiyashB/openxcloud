@@ -103,17 +103,24 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
     if (shell_.overlay == screens::Overlay::Guide && shell_.has_last_played)
         add(shell_.last_played.product_id, false);
     if (want_home) add(home_hero_product_id_locked(), true);
+    const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
     if (want_home && !home_.titles.empty()) {
-        const int limit = art::home_jump_tile_count(static_cast<int>(home_.titles.size()));
+        const int limit = hl.jump_collage_limit(static_cast<int>(home_.titles.size()));
         for (int i = 0; i < limit; i++)
             add(home_.titles[static_cast<size_t>(i)].product_id, false);
     }
     art::HomeFeaturedRange lower_vis{};
     if (want_home && !home_.featured.empty()) {
-        lower_vis = art::home_visible_featured_range(
-            home_.focus, home_.lower_focus, static_cast<int>(home_.consoles.size()),
-            static_cast<int>(home_.featured.size()), ui_.width(), ui::tok::kHomeMargin,
-            ui::tok::kLowerCardW, ui::tok::kLowerGap);
+        const int cn = static_cast<int>(home_.consoles.size());
+        const int fn = static_cast<int>(home_.featured.size());
+        if (hl.responsive) {
+            const int vis_lower = hl.clamped_lower_count(cn + fn);
+            if (vis_lower > cn) lower_vis = {0, std::min(fn, vis_lower - cn)};
+        } else {
+            lower_vis = art::home_visible_featured_range(
+                home_.focus, home_.lower_focus, cn, fn, ui_.width(), ui::tok::kHomeMargin,
+                ui::tok::kLowerCardW, ui::tok::kLowerGap);
+        }
         for (int i = lower_vis.start; i < lower_vis.end; i++)
             add(home_.featured[static_cast<size_t>(i)].product_id, true);
         for (int i = lower_vis.start; i < lower_vis.end; i++)
@@ -176,7 +183,8 @@ void App::refresh_art_pointers_locked() {
         const int n = static_cast<int>(home_.titles.size());
         const int cn = static_cast<int>(home_.consoles.size());
         const int fn = static_cast<int>(home_.featured.size());
-        const int tile_limit = art::home_jump_tile_count(n);
+        const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
+        const int tile_limit = hl.jump_collage_limit(n);
         const auto hero = art::home_hero_target(home_.focus, home_.saved_jump_focus, n, cn, fn,
                                                 home_.lower_focus);
         for (int i = 0; i < n; i++) {
@@ -188,9 +196,15 @@ void App::refresh_art_pointers_locked() {
             auto &ht = home_.titles[static_cast<size_t>(hero.index)];
             ht.hero_art = art_texture(ht.product_id, true);
         }
-        const auto lower_vis = art::home_visible_featured_range(
-            home_.focus, home_.lower_focus, cn, fn, ui_.width(), ui::tok::kHomeMargin,
-            ui::tok::kLowerCardW, ui::tok::kLowerGap);
+        art::HomeFeaturedRange lower_vis{};
+        if (hl.responsive) {
+            const int vis_lower = hl.clamped_lower_count(cn + fn);
+            if (vis_lower > cn) lower_vis = {0, std::min(fn, vis_lower - cn)};
+        } else {
+            lower_vis = art::home_visible_featured_range(
+                home_.focus, home_.lower_focus, cn, fn, ui_.width(), ui::tok::kHomeMargin,
+                ui::tok::kLowerCardW, ui::tok::kLowerGap);
+        }
         for (int i = 0; i < fn; i++) {
             auto &tile = home_.featured[static_cast<size_t>(i)];
             const bool want_tile = (i >= lower_vis.start && i < lower_vis.end) ||

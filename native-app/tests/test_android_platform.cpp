@@ -1341,6 +1341,108 @@ static void test_viewport_policy_and_dynamic_canvas() {
         CHECK_EQ(cell.y, 340 + 216);
     }
 
+    // Single-source ShellChromeMetrics parity.
+    const auto cm_tv = ui::compute_shell_chrome_metrics(ui::LayoutMode::Tv, 1920, {});
+    CHECK_EQ(cm_tv.margin_x, 80);
+    CHECK_EQ(cm_tv.header_bottom, 129);
+    CHECK_EQ(cm_tv.bottom_bar_h, 0);
+    const auto cm_pp = ui::compute_shell_chrome_metrics(ui::LayoutMode::PhonePortrait, 720, {56, 0, 42, 0});
+    CHECK_EQ(cm_pp.margin_x, 24);
+    CHECK_EQ(cm_pp.header_bottom, 156);
+    CHECK_EQ(cm_pp.bottom_bar_h, 88);
+    const auto cm_pl = ui::compute_shell_chrome_metrics(ui::LayoutMode::PhoneLandscape, 1600, {0, 56, 28, 56});
+    CHECK_EQ(cm_pl.margin_x, 32);
+    CHECK_EQ(cm_pl.header_bottom, 88);
+    CHECK_EQ(cm_pl.bottom_bar_h, 0);
+
+    // HomeLayoutDescriptor + D-pad navigation parity across TV, PhoneLandscape, PhonePortrait, TabletPortrait.
+    const auto hl_tv = ui::home_layout_for_mode(ui::LayoutMode::Tv);
+    CHECK_EQ(hl_tv.jump_cols, 6);
+    CHECK_EQ(hl_tv.max_jump_slots, 6);
+    CHECK(!hl_tv.has_recent_tile(5));
+    CHECK(hl_tv.has_recent_tile(6));
+    CHECK_EQ(hl_tv.jump_game_slots(6), 5);
+    CHECK(!hl_tv.responsive);
+
+    const auto hl_pl = ui::home_layout_for_mode(ui::LayoutMode::PhoneLandscape);
+    CHECK_EQ(hl_pl.jump_cols, 4);
+    CHECK_EQ(hl_pl.max_jump_slots, 4);
+    CHECK(hl_pl.has_recent_tile(4));
+    CHECK_EQ(hl_pl.jump_game_slots(10), 3);
+    CHECK_EQ(hl_pl.jump_slot_count(10), 4);
+    CHECK_EQ(hl_pl.clamped_lower_count(6), 3);
+    CHECK_EQ(ui::home_step_jump_focus(hl_pl, 10, 4, 1, 0), 4);  // never escapes slot 4
+    CHECK_EQ(ui::home_step_jump_focus(hl_pl, 10, 1, 0, -1), 0); // row 0 Up -> header
+    CHECK_EQ(ui::home_step_jump_focus(hl_pl, 10, 2, 0, 1), -4); // row 0 Down -> lower shelf
+    CHECK_EQ(ui::home_step_lower_focus(hl_pl, 6, 2, 1, 0), 2);   // clamped to 3 visible items
+
+    const auto hl_pp = ui::home_layout_for_mode(ui::LayoutMode::PhonePortrait);
+    CHECK_EQ(hl_pp.jump_cols, 2);
+    CHECK_EQ(hl_pp.jump_rows, 3);
+    CHECK(hl_pp.lower_stacked);
+    CHECK_EQ(hl_pp.clamped_lower_count(5), 2);
+    CHECK_EQ(ui::home_step_jump_focus(hl_pp, 10, 1, 0, 1), 3);   // 2x3 row 0 -> row 1
+    CHECK_EQ(ui::home_step_jump_focus(hl_pp, 10, 3, 0, -1), 1);  // row 1 -> row 0
+    CHECK_EQ(ui::home_step_jump_focus(hl_pp, 10, 2, 1, 0), 2);   // right edge of row 0 stays put
+    CHECK_EQ(ui::home_step_jump_focus(hl_pp, 10, 5, 0, 1), -4);  // bottom row -> lower shelf
+    CHECK_EQ(ui::home_step_lower_focus(hl_pp, 5, 0, 0, 1), 1);   // stacked lower Down moves 0 -> 1
+    CHECK_EQ(ui::home_step_lower_focus(hl_pp, 5, 1, 0, -1), 0);  // stacked lower Up moves 1 -> 0
+    CHECK_EQ(ui::home_step_lower_focus(hl_pp, 5, 0, 0, -1), -1); // stacked lower Up from 0 -> jump/header
+    CHECK_EQ(ui::home_step_lower_focus(hl_pp, 5, 0, 1, 0), 0);   // horizontal ignored when stacked
+
+    const auto hl_tp = ui::home_layout_for_mode(ui::LayoutMode::TabletPortrait);
+    CHECK_EQ(hl_tp.jump_cols, 3);
+    CHECK_EQ(hl_tp.jump_rows, 2);
+    CHECK_EQ(ui::home_step_jump_focus(hl_tp, 10, 2, 0, 1), 5);   // 3x2 row 0 -> row 1
+    CHECK_EQ(ui::home_step_jump_focus(hl_tp, 10, 4, 0, -1), 1);
+    CHECK_EQ(ui::home_step_lower_focus(hl_tp, 5, 1, 1, 0), 1);   // clamped to 2 visible items
+
+    // Responsive Consoles grid navigation + vertical scroll math.
+    CHECK_EQ(ui::consoles_columns_for_mode(ui::LayoutMode::PhonePortrait), 1);
+    CHECK_EQ(ui::consoles_columns_for_mode(ui::LayoutMode::PhoneLandscape), 2);
+    CHECK_EQ(ui::consoles_columns_for_mode(ui::LayoutMode::TabletPortrait), 2);
+    CHECK_EQ(ui::consoles_columns_for_mode(ui::LayoutMode::Tv), 6);
+    CHECK_EQ(ui::consoles_step_grid_item(5, 0, 1, 0, 1), 1);   // 1-col Down
+    CHECK_EQ(ui::consoles_step_grid_item(5, 0, 1, 0, -1), -1); // 1-col Up -> header
+    CHECK_EQ(ui::consoles_step_grid_item(5, 0, 1, 1, 0), 0);   // 1-col ignores horizontal
+    CHECK_EQ(ui::consoles_step_grid_item(5, 1, 2, 0, 1), 3);   // 2-col Down
+    CHECK_EQ(ui::consoles_step_grid_item(5, 3, 2, 0, 1), 4);   // 2-col partial bottom row clamp
+    CHECK_EQ(ui::consoles_step_grid_item(5, 4, 2, 0, -1), 2);  // 2-col Up
+    CHECK_EQ(ui::consoles_step_grid_item(5, 0, 2, 0, -1), -1); // 2-col Up -> header
+    CHECK_EQ(ui::responsive_scroll_row_for_focus(0, 4, 5, 2, 2), 1); // row 2 visible inside 2-row viewport
+    CHECK_EQ(ui::responsive_scroll_row_for_focus(1, 0, 5, 2, 2), 0); // jumps back up cleanly
+
+    // GameDetail D-pad axis parity across stacked portrait vs horizontal TV/landscape.
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 0, true, 0, 1), 1);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 1, true, 0, -1), 0);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 0, true, 0, -1), -1);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 0, true, 1, 0), 0);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 1, false, 1, 0), 2);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 2, false, -1, 0), 1);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 2, false, 0, -1), 0);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 0, true, 1, 0), 1);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, false, 0, -1), -1);
+    CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhoneLandscape, 0, false, 1, 0), 1);
+
+    // Search scroll parity on PhoneLandscape (1600x720): LibraryGridLayout reports 1 fully fitting row.
+    {
+        application::LibraryGridMetrics sm;
+        sm.origin_x = 88;
+        sm.section_y = 176;
+        sm.header_h = 44;
+        sm.card_w = 344;
+        sm.card_h = 260;
+        sm.gap_x = 16;
+        sm.gap_y = 16;
+        sm.columns = 4;
+        sm.viewport_bottom = 676;
+        sm.grouped = false;
+        const std::vector<int64_t> se(12, 0);
+        const auto sl = application::build_library_grid_layout(se, 0, sm);
+        CHECK_EQ(sl.scroll_row_for_focus(0, 0), 0);
+        CHECK_EQ(sl.scroll_row_for_focus(0, 4), 1);  // row 1 (y=496..756) does not fit under y=676
+    }
+
     // physical_to_logical_insets: non-positive dims return zero insets safely.
     const auto zero_out = ui::physical_to_logical_insets({20, 30, 40, 50}, 0, 1080, 1920, 1080);
     CHECK_EQ(zero_out.top, 0);

@@ -38,16 +38,10 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
 
     const int eff_w = screen_w > 0 ? screen_w : 1920;
     const bool is_tv = (mode == LayoutMode::Tv);
-    const int margin_x = is_tv ? kMargin
-                               : (mode == LayoutMode::PhonePortrait ? 24
-                                  : (mode == LayoutMode::PhoneLandscape ? 32
-                                     : (mode == LayoutMode::TabletPortrait ? 40 : (eff_w >= 1640 ? kMargin : 48))));
-    const int header_bottom = is_tv ? kHeaderHeight
-                                    : (mode == LayoutMode::PhonePortrait ? (safe.top + 100)
-                                       : (mode == LayoutMode::PhoneLandscape ? (safe.top + 88)
-                                          : (mode == LayoutMode::TabletPortrait ? (safe.top + 108)
-                                             : (safe.top + 109))));
-    const int bottom_bar_h = (mode == LayoutMode::PhonePortrait) ? 88 : 0;
+    const ShellChromeMetrics cm = compute_shell_chrome_metrics(mode, eff_w, safe);
+    const int margin_x = cm.margin_x;
+    const int header_bottom = cm.header_bottom;
+    const int bottom_bar_h = cm.bottom_bar_h;
     const int m_l = margin_x + safe.left;
     const int m_r = margin_x + safe.right;
     const int avail_w = std::max(320, eff_w - m_l - m_r);
@@ -220,7 +214,7 @@ void draw_osk_panel(Ui &ui, int key_focus, int py_override = 214) {
     const int pad_x = (pw < 760) ? 12 : 24;
     const int pad_y = compact_h ? 14 : 20;
     const int key_gap = (pw < 760) ? 6 : 10;
-    const int key_h = compact_h ? 50 : ((mode == LayoutMode::PhonePortrait) ? 62 : 62);
+    const int key_h = compact_h ? 50 : 62;
     const int ph = pad_y * 2 + 4 * key_h + 3 * key_gap;
     const int px = safe.left + (W - safe.left - safe.right - pw) / 2;
     const int py = std::clamp(py_override, safe.top + 8, std::max(safe.top + 8, content_bottom_y(ui) - ph - 8));
@@ -368,12 +362,11 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                              Align::Left, 3);
             } else {
                 const int focus_idx = (l.focus >= 1 && l.focus <= n && !editing) ? (l.focus - 1) : -1;
+                const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
                 const int row_pitch = poster_h + grid_layout.metrics.gap_y;
-                const int vis_rows = editing ? 1 : (is_tv ? 2 : std::max(1, (content_bottom_y(ui) - grid_y) / row_pitch + 1));
                 const int scroll_row =
-                    editing ? 0
-                            : application::grid_scroll_row_for_focus(
-                                  l.scroll_row, focus_idx >= 0 ? focus_idx : 0, n, cols, vis_rows);
+                    editing ? 0 : grid_layout.scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved);
+                const int vis_rows = editing ? 1 : grid_layout.visible_row_span(scroll_row);
                 const int start = scroll_row * cols;
                 const int end = std::min(n, start + vis_rows * cols);
                 int focus_draw = -1;
@@ -597,43 +590,64 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     };
 
     if (is_phone_port) {
-        // 2-row wrapped touch filter bar on PhonePortrait for big readable pills (zero truncation).
+        // 2-row wrapped touch filter bar on PhonePortrait, proportionally clamped so DE/RU +
+        // Extra Large text scale NEVER overflow cw.
         const int pfs = 21;
         const int ppad = 18;
         const int pgap = 10;
-        int row1_x = M;
-        const int row1_y = fy;
-        const int row2_y = fy + fh + 10;
+        int row1_ws[3] = {0, 0, 0};
+        int row1_sum = 0;
         for (int idx = 0; idx < 3; ++idx) {
             const int facet = filter_facets[idx];
             const bool sel = catalog_filter_selected(l.filters, facet);
             const Weight wgt = sel ? Weight::Bold : Weight::Regular;
             const int extra = sel ? (icon_sz + icon_gap) : 0;
-            const int pw = std::min(cw / 2, ppad + extra + ui.measure_raw(library_filter_name(facet), pfs, wgt) + ppad);
-            draw_filter_pill(facet, row1_x, row1_y, pw, fh, pfs, ppad);
-            row1_x += pw + pgap;
+            row1_ws[idx] = ppad + extra + ui.measure_raw(library_filter_name(facet), pfs, wgt) + ppad;
+            row1_sum += row1_ws[idx];
+        }
+        const int row1_avail = std::max(180, cw - 2 * pgap);
+        if (row1_sum > row1_avail) {
+            int used = 0;
+            for (int idx = 0; idx < 3; ++idx) {
+                row1_ws[idx] = (idx < 2) ? std::max(64, row1_ws[idx] * row1_avail / row1_sum)
+                                         : std::max(64, row1_avail - used);
+                used += row1_ws[idx];
+            }
+        }
+        int row1_x = M;
+        const int row1_y = fy;
+        const int row2_y = fy + fh + 10;
+        for (int idx = 0; idx < 3; ++idx) {
+            draw_filter_pill(filter_facets[idx], row1_x, row1_y, row1_ws[idx], fh, pfs, ppad);
+            row1_x += row1_ws[idx] + pgap;
         }
         int row2_x = M;
-        const int fav_w = std::min(cw / 2, ppad + icon_sz + icon_gap +
-                                               ui.measure_raw(library_filter_name(6), pfs,
-                                                              catalog_filter_selected(l.filters, 6) ? Weight::Bold : Weight::Regular) +
-                                               ppad);
+        const int fav_raw = ppad + icon_sz + icon_gap +
+                            ui.measure_raw(library_filter_name(6), pfs,
+                                           catalog_filter_selected(l.filters, 6) ? Weight::Bold : Weight::Regular) +
+                            ppad;
+        const int sort_raw = ppad + icon_sz + icon_gap + ui.measure_raw(sort_lbl, pfs, sort_weight) + ppad;
+        const int badge_reserve = active_filter_count > 0 ? (badge_w + pgap) : 0;
+        const int row2_avail = std::max(180, cw - pgap - badge_reserve);
+        int fav_w = fav_raw;
+        int sort_w_p = sort_raw;
+        if (fav_w + sort_w_p > row2_avail) {
+            fav_w = std::max(80, fav_raw * row2_avail / (fav_raw + sort_raw));
+            sort_w_p = std::max(96, row2_avail - fav_w);
+        }
         draw_filter_pill(6, row2_x, row2_y, fav_w, fh, pfs, ppad);
         row2_x += fav_w + pgap;
-        const int sort_w_p = std::min(right - row2_x, ppad + icon_sz + icon_gap +
-                                                          ui.measure_raw(sort_lbl, pfs, sort_weight) + ppad);
-        draw_sort_pill(row2_x, row2_y, std::max(120, sort_w_p), fh, pfs, ppad);
-        // Active count badge neatly aligned on right of row 2 (or count label if none active).
+        draw_sort_pill(row2_x, row2_y, sort_w_p, fh, pfs, ppad);
         if (active_filter_count > 0) {
             const int bx = right - badge_w;
             const int by = row2_y + (fh - badge_h) / 2;
-            if (bx > row2_x + std::max(120, sort_w_p) + 8) {
+            if (bx > row2_x + sort_w_p + 4) {
                 ui.rounded(bx, by, badge_w, badge_h, badge_h / 2, active_fill_rest);
                 ui.rounded_outline(bx, by, badge_w, badge_h, badge_h / 2, active_border_w, active_border);
                 ui.text_raw(count_badge_lbl, bx + badge_w / 2, vcenter(ui, by, badge_h, badge_fs, Weight::Bold),
                             badge_fs, kBrandLime, Weight::Bold, Align::Center);
             }
-        } else {
+        } else if (right - (row2_x + sort_w_p) > ui.measure_raw(count_buf, kTypeCaption, Weight::Regular) + 12) {
             ui.text_raw(count_buf, right, vcenter(ui, row2_y, fh, kTypeCaption, Weight::Regular),
                         kTypeCaption, muted_color(ui), Weight::Regular, Align::Right);
         }

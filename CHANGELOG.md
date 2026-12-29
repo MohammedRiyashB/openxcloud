@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
 ### Fixed
 
 - Cross-platform WebRTC transport hardening (`libdatachannel` + `libjuice` shared vendor patches): defaulted outgoing DTLS/SCTP/SRTP/SRTCP DSCP markings to CS0 (`0`) to prevent Wi-Fi WMM `AC_BK` background-queue starvation of SCTP input/SACK packets and per-packet `IP_TOS`/`IPV6_TCLASS` socket toggling; exposed peer-to-peer ICE STUN connectivity/consent RTT via `juice_get_rtt_ms()` and `rtc::PeerConnection::iceRtt()` (zero 64-bit atomics) and preferred it over SCTP SRTT in HUD `PING` and `RtpRecovery` via `select_effective_rtt_ms()` to eliminate RFC 4960 Delayed SACK `2xx ms` ping inflation on same-LAN Remote Play while keeping the legacy SCTP fallback cap when ICE RTT is unavailable; bumped UDP `SO_RCVBUF`/`SO_SNDBUF` requests to 2 MiB with 1 MiB fallback; added Android API >= 24 runtime `dlsym("getifaddrs")` / `"freeifaddrs"` interface discovery with `IFF_UP`/`IFF_RUNNING` filtering and automatic `SIOCGIFCONF` fallback on API 21-23; and surfaced sanitized `LAN` / `WAN` / `Relay` ICE path type in Detailed HUD with zero IP exposure (pending physical Android, LG webOS, and Samsung Tizen device verification).
@@ -1170,7 +1172,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/batjeciftci/openxcloud/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/batjeciftci/openxcloud/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/batjeciftci/openxcloud/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/batjeciftci/openxcloud/compare/v1.5.0...v1.5.1

@@ -580,13 +580,6 @@ int main(int argc, char *argv[]) {
                         } else if (ev.kind == TouchEventKind::Up) {
                             touch_gamepad.finger_up(ev.finger_id, ev.x, ev.y);
                         }
-                        if (touch_gamepad.consume_guide_request()) {
-                            touch_gamepad.reset();
-                            menu_may_be_open = true;
-                            last_drawn_overlay = false;
-                            push_key_tap(SDL_SCANCODE_MENU, SDLK_MENU);
-                            push_wake_event();
-                        }
                     } else {
                         touch_gamepad.reset();
                         int lx = 0;

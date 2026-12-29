@@ -8,6 +8,19 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-29
+
+### Added
+
+- Automatic device form-factor detection (`Tv`, `Phone`, `Tablet`, `Desktop`) and portable Android UX: added one-tap **Sign in in browser** (pre-filled `?otc=` code URL + clipboard copy fallback, keeping device-code polling alive across browser return, translated across all 9 locales), automatic virtual touch joystick/D-pad activation on stream start for non-TV touch devices without a physical controller, and bypassing the TV "No controller connected" prompt on touch phones and tablets (pending physical phone, tablet, and TV verification) (PR #118).
+- Notify-only **Previous versions** rollback modal in Settings (showing current version, fixed GitHub Releases URL with scannable QR code, platform-specific rollback guidance, and async browser open where supported) plus polished **Restore defaults** confirmation and toast that keeps Xbox sign-in intact across all 9 locales (PR #119).
+
+### Fixed
+
+- Samsung Tizen 5.5 version detection, 1080p SDP priority, EMSS packet dimensions, and gamepad diagnostics: stopped `xcGetTizenVersion()` from calling `webapis.productinfo.getVersion()` (plugin version rather than Tizen OS version, which forced `modern_decoder=false`, `Auto (720p)`, `30 fps`, disabled rumble, and offered H.264 Baseline L3.1 first); preferred H.264 Level 4.2 ahead of L3.1 for 1080p streams even at 30 fps; stopped stamping unchanged dimensions on steady-state EMSS video packets while tracking keyframe SPS resolution changes; and added Tizen `gamepadconnected`/`gamepaddisconnected` listeners plus non-standard pad logging (pending physical Samsung QE65Q80T Tizen 5.5 confirmation) (Refs #90, PR #116).
+- Cross-platform quick-menu Xbox Home button, Game Library filter visibility, and Android audio backlog recovery: delivered synthetic `kGuide` from the in-stream menu even when a physical or virtual touch gamepad is attached; unified active filter/sort pill highlights, checkmarks, persistent L2 tab accent bars, active-filter count badge, and shared `catalog_filter_selected()` across UI and diagnostics; and updated Android `MediaCodecMediaSink` to pause and re-prefill on `ClearAndQueue`, escalate sustained 3-frame `DropIncoming` streaks cleanly, and reuse a pre-reserved fade buffer (pending physical Android/TV confirmation) (PR #115).
+- Startup boot chime reliability and speed across webOS 4, Android, and Tizen: optimized synthesis ~6.5x (`~75 ms` to `~12 ms` on host) with cooperative pad/sparkle cancellation, fixed transient background bounces inside the 0.40 s launch grace window stopping audio while video continues, added bounded `[200, 600]` ms hardware-drain grace in `BootChimePlayer::poll()`, and added startup audio driver/timing and Tizen Web Audio `AudioContext` diagnostics (pending physical webOS 4, Pixel, and Tizen verification) (PR #117, PR #119).
+
 ## [1.5.2] - 2026-12-29
 
 ### Fixed
@@ -1149,7 +1162,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/batjeciftci/openxcloud/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/batjeciftci/openxcloud/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/batjeciftci/openxcloud/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/batjeciftci/openxcloud/compare/v1.4.8...v1.5.0

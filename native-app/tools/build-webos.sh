@@ -117,8 +117,10 @@ if [[ ! -d $tp/libdatachannel || ! -d $tp/ss4s || ! -d $tp/opus || ! -d $tp/sdl2
 fi
 
 deps_flags="-O2 -DNDEBUG"
+common_patches_sha=$(cd "$here/patches" && (command -v sha256sum >/dev/null 2>&1 && sha256sum -- *.patch | LC_ALL=C sort | sha256sum || shasum -a 256 -- *.patch | LC_ALL=C sort | shasum -a 256) | cut -d' ' -f1)
 if [[ ! -f $tp/install-webos/lib/libdatachannel.a || ! -f $tp/install-webos/lib/libopus.a ||
-      "$(cat "$tp/install-webos/.xc-deps-flags" 2>/dev/null || true)" != "$deps_flags" ]]; then
+      "$(cat "$tp/install-webos/.xc-deps-flags" 2>/dev/null || true)" != "$deps_flags" ||
+      "$(cat "$tp/install-webos/.xc-common-patches-sha" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
     echo "== Building third-party dependencies for webOS"
     WEBOS_TOOLCHAIN="$tc" tools/build-deps.sh webos
 fi

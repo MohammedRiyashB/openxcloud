@@ -106,7 +106,7 @@ elseif (XC_TARGET_ANDROID)
     set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
         IMPORTED_LOCATION "${LDC_PREFIX}/lib/libdatachannel.a"
         INTERFACE_INCLUDE_DIRECTORIES "${TP}/libdatachannel/include;${TP}/libdatachannel/deps/json/include;${LDC_PREFIX}/include"
-        INTERFACE_LINK_LIBRARIES "${LDC_PREFIX}/lib/libjuice.a;${LDC_PREFIX}/lib/libsrtp2.a;${LDC_PREFIX}/lib/libusrsctp.a;OpenSSL::SSL;OpenSSL::Crypto")
+        INTERFACE_LINK_LIBRARIES "${LDC_PREFIX}/lib/libjuice.a;${LDC_PREFIX}/lib/libsrtp2.a;${LDC_PREFIX}/lib/libusrsctp.a;OpenSSL::SSL;OpenSSL::Crypto;dl")
     add_library(Opus::opus STATIC IMPORTED)
     set_target_properties(Opus::opus PROPERTIES
         IMPORTED_LOCATION "${LDC_PREFIX}/lib/libopus.a"

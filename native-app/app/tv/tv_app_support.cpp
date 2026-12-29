@@ -81,11 +81,13 @@ void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
          (unsigned long long) s.video_frames, (unsigned long long) s.keyframes, (unsigned long long) sink.fed(),
          (unsigned long long) sink.errors(), (unsigned long long) s.audio_packets);
     const char *rtt_prefix = s.rtt_valid ? "" : "n/a ";
-    LOGD("stats", "network: rtt %s%u ms, cap %u kbit/s (reason %d), gap max %u / p95 %u ms, jitter %u ms, "
-                  "loss %u permille, rxbuf %u KiB",
-         rtt_prefix, s.rtt_ms, s.effective_cap_kbps, static_cast<int>(s.cap_reason),
-         s.window.max_gap_ms, s.window.p95_gap_ms, s.window.jitter_ms, s.window.loss_permille,
-         s.receive_buffer_kib);
+    const char *rtt_src = !s.rtt_valid ? "none" : (s.rtt_from_ice ? "ice" : "sctp");
+    const char *path_str = stream_path_label(s.path_type);
+    LOGD("stats", "network: rtt %s%u ms (%s), path %s, cap %u kbit/s (reason %d), gap max %u / p95 %u ms, "
+                  "jitter %u ms, loss %u permille, rxbuf %u KiB",
+         rtt_prefix, s.rtt_ms, rtt_src, path_str[0] ? path_str : "n/a", s.effective_cap_kbps,
+         static_cast<int>(s.cap_reason), s.window.max_gap_ms, s.window.p95_gap_ms, s.window.jitter_ms,
+         s.window.loss_permille, s.receive_buffer_kib);
     LOGD("stats", "audio: %llu samples decoded, %llu concealed, %llu decode errors, %llu feed errors",
          (unsigned long long) sink.audio_decoded(), (unsigned long long) sink.audio_concealed(),
          (unsigned long long) sink.audio_decode_errors(), (unsigned long long) sink.audio_feed_errors());

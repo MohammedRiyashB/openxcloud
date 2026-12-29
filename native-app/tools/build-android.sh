@@ -120,11 +120,14 @@ if [[ ! -d $tp/libdatachannel || ! -d $tp/opus || ! -d $tp/stb || ! -d $tp/qrcod
     tools/fetch-deps.sh android
 fi
 
+common_patches_sha=$(cd "$here/patches" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
 missing_abis=()
 for abi in "${abis[@]}"; do
     p="$tp/install-android/$abi/lib"
+    common_stamp="$tp/install-android/$abi/.xc-common-patches-sha"
     if [[ ! -f $p/libssl.a || ! -f $p/libcrypto.a || ! -f $p/libcurl.a || \
-          ! -f $p/libSDL2.so || ! -f $p/libdatachannel.a || ! -f $p/libopus.a ]]; then
+          ! -f $p/libSDL2.so || ! -f $p/libdatachannel.a || ! -f $p/libopus.a || \
+          "$(cat "$common_stamp" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
         missing_abis+=("$abi")
     fi
 done

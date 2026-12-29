@@ -796,6 +796,14 @@ void test_audio_handoff_resets_rtcp_across_silent_pause() {
     CHECK_EQ(sent.count_pt(201), size_t(2));
 }
 
+void test_peer_connection_ice_rtt_accessor() {
+    rtc::Configuration cfg;
+    cfg.disableAutoNegotiation = true;
+    rtc::PeerConnection pc(cfg);
+    CHECK(!pc.iceRtt().has_value());
+    pc.close();
+}
+
 }  // namespace
 
 int main() {
@@ -808,6 +816,7 @@ int main() {
     test_real_chain_order_nack_rtcp_and_pause();
     test_rtcp_feedback_handler_video_and_audio();
     test_audio_handoff_resets_rtcp_across_silent_pause();
+    test_peer_connection_ice_rtt_accessor();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

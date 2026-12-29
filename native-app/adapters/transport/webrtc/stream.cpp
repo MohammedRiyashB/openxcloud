@@ -84,11 +84,13 @@ StreamStats Stream::stats() const {
         out.delivered_width = static_cast<uint32_t>(delivered >> 32);
         out.delivered_height = static_cast<uint32_t>(delivered & 0xffffffffu);
     }
-    const int rtt = rtt_ms_.load();
+    const int rtt = rtt_ms_.load(std::memory_order_acquire);
     if (rtt >= 0) {
         out.rtt_valid = true;
+        out.rtt_from_ice = rtt_from_ice_.load(std::memory_order_acquire);
         out.rtt_ms = static_cast<uint32_t>(rtt);
     }
+    out.path_type = path_type_.load(std::memory_order_acquire);
     if (auto recovery = recovery_shared()) {
         RecoverySnapshot rs = recovery->snapshot(steady_ms());
         out.recovery = rs.counters;
@@ -199,18 +201,27 @@ void Stream::arm_cap_send() {
 
 void Stream::sample_rtt() {
     if (!pc_) return;
-    int ms = -1;
+    int ice_ms = -1;
+    int sctp_ms = -1;
     try {
-        auto rtt = pc_->rtt();
-        if (rtt && rtt->count() >= 0) ms = static_cast<int>(rtt->count());
+        auto ice = pc_->iceRtt();
+        if (ice && ice->count() >= 0) ice_ms = static_cast<int>(ice->count());
     } catch (...) {
     }
-    rtt_ms_.store(ms);
+    if (ice_ms < 0) {
+        try {
+            auto sctp = pc_->rtt();
+            if (sctp && sctp->count() >= 0) sctp_ms = static_cast<int>(sctp->count());
+        } catch (...) {
+        }
+    }
+    const application::EffectiveRtt selected = application::select_effective_rtt_ms(
+        ice_ms, sctp_ms, is_direct_lan_.load(std::memory_order_acquire),
+        modern_input_selected_.load(std::memory_order_acquire));
+    rtt_from_ice_.store(selected.from_ice, std::memory_order_release);
+    rtt_ms_.store(selected.hud_ms, std::memory_order_release);
     if (auto recovery = recovery_shared()) {
-        const int recovery_ms = application::effective_recovery_rtt_ms(
-            ms, is_direct_lan_.load(std::memory_order_acquire),
-            modern_input_selected_.load(std::memory_order_acquire));
-        recovery->set_rtt_ms(recovery_ms);
+        recovery->set_rtt_ms(selected.recovery_ms);
     }
 }
 

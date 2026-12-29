@@ -21,14 +21,77 @@ ldc_flags=(-DBUILD_SHARED_LIBS=OFF -DNO_WEBSOCKET=ON -DNO_EXAMPLES=ON -DNO_TESTS
     -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"
     -DWEBOS_TOOLCHAIN="$tc_root")
 
+sha256_stream() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@"
+    else
+        shasum -a 256 "$@"
+    fi
+}
+
+hash_patch_files() {
+    sha256_stream -- "$@" | awk '{print $1}' | sha256_stream | cut -d' ' -f1
+}
+
+hash_patch_dir() {
+    local dir=$1
+    (cd "$dir" && sha256_stream -- *.patch | LC_ALL=C sort | sha256_stream | cut -d' ' -f1)
+}
+
+apply_dep_patch() {
+    local dir=$1 patch=$2
+    if git -C "$dir" apply --check --unidiff-zero "$patch" >/dev/null 2>&1; then
+        git -C "$dir" apply --unidiff-zero "$patch"
+        return 0
+    fi
+    echo "Compatibility patch $patch does not apply cleanly to $dir" >&2
+    exit 1
+}
+
+apply_dep_patches() {
+    local dir=$1
+    shift
+    local want_sha stamp
+    want_sha=$(hash_patch_files "$@")
+    stamp="$dir/.xc-applied-patches-sha"
+    if [[ -f $stamp && "$(cat "$stamp" 2>/dev/null || true)" == "$want_sha" ]] &&
+       ! git -C "$dir" diff --ignore-submodules=all --quiet -- 2>/dev/null; then
+        return 0
+    fi
+    git -C "$dir" checkout -- . >/dev/null 2>&1 || true
+    local patch
+    for patch in "$@"; do
+        apply_dep_patch "$dir" "$patch"
+    done
+    mkdir -p "$dir"
+    printf '%s\n' "$want_sha" > "$stamp"
+}
+
+common_patches="$repo/patches"
+common_patches_sha=$(hash_patch_dir "$common_patches")
+common_ldc_patch="$common_patches/libdatachannel-openxcloud-transport.patch"
+common_juice_patch="$common_patches/libjuice-openxcloud-stun-rtt-buffers.patch"
+
 only=${1:-all}
+
+if [[ $only != tizen ]]; then
+    apply_dep_patches libdatachannel "$common_ldc_patch"
+    apply_dep_patches libdatachannel/deps/libjuice "$common_juice_patch"
+fi
 
 if [[ $only != webos && $only != tizen && $only != android ]]; then
 echo "== libdatachannel (host)"
+host_common_stamp="$tp/install-host/.xc-common-patches-sha"
+if [[ ! -f "$tp/install-host/lib/libdatachannel.a" ||
+      "$(cat "$host_common_stamp" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
+    rm -rf libdatachannel/build-host
+fi
 cmake -S libdatachannel -B libdatachannel/build-host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     "${ldc_flags[@]}" -DCMAKE_INSTALL_PREFIX="$tp/install-host" >/dev/null
 cmake --build libdatachannel/build-host >/dev/null
 cmake --install libdatachannel/build-host >/dev/null
+mkdir -p "$tp/install-host"
+printf '%s\n' "$common_patches_sha" > "$host_common_stamp"
 fi
 
 if [[ $only != host && $only != tizen && $only != android ]]; then
@@ -38,6 +101,11 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 echo "== libdatachannel (webOS; shared OpenSSL so curl and WebRTC share one copy)"
+webos_common_stamp="$tp/install-webos/.xc-common-patches-sha"
+if [[ ! -f "$tp/install-webos/lib/libdatachannel.a" ||
+      "$(cat "$webos_common_stamp" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
+    rm -rf libdatachannel/build-webos
+fi
 cmake -S libdatachannel -B libdatachannel/build-webos -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
     -DCMAKE_BUILD_TYPE=Release "${ldc_flags[@]}" -DCMAKE_INSTALL_PREFIX="$tp/install-webos"
 cmake --build libdatachannel/build-webos >/dev/null
@@ -52,6 +120,7 @@ cmake --build opus/build-webos >/dev/null
 cmake --install opus/build-webos >/dev/null
 mkdir -p "$tp/install-webos"
 printf '%s\n' "-O2 -DNDEBUG" > "$tp/install-webos/.xc-deps-flags"
+printf '%s\n' "$common_patches_sha" > "$webos_common_stamp"
 fi
 
 if [[ $only == tizen ]]; then
@@ -67,29 +136,16 @@ if [[ -z $ssl_bc || -z $crypto_bc ]]; then
 fi
 port_root=$(dirname "$ssl_bc")
 
-apply_dep_patch() {
-    local dir=$1 patch=$2
-    if git -C "$dir" apply --reverse --check --unidiff-zero "$patch" >/dev/null 2>&1; then
-        return 0
-    fi
-    if git -C "$dir" apply --check --unidiff-zero "$patch" >/dev/null 2>&1; then
-        git -C "$dir" apply --unidiff-zero "$patch"
-        return 0
-    fi
-    # Patch changed since this cached tree was last built: reset and reapply.
-    git -C "$dir" checkout -- . >/dev/null 2>&1 || true
-    if git -C "$dir" apply --check --unidiff-zero "$patch" >/dev/null 2>&1; then
-        git -C "$dir" apply --unidiff-zero "$patch"
-        return 0
-    fi
-    echo "Tizen compatibility patch $patch does not apply cleanly to $dir" >&2
-    exit 1
-}
-
 patches="$repo/tizen/patches"
-apply_dep_patch libdatachannel "$patches/libdatachannel-emscripten-1.39.4.7.patch"
-apply_dep_patch libdatachannel/deps/libjuice "$patches/libjuice-emscripten-1.39.4.7.patch"
-apply_dep_patch libdatachannel/deps/usrsctp "$patches/usrsctp-emscripten-1.39.4.7.patch"
+apply_dep_patches libdatachannel "$common_ldc_patch" "$patches/libdatachannel-emscripten-1.39.4.7.patch"
+apply_dep_patches libdatachannel/deps/libjuice "$common_juice_patch" "$patches/libjuice-emscripten-1.39.4.7.patch"
+apply_dep_patches libdatachannel/deps/usrsctp "$patches/usrsctp-emscripten-1.39.4.7.patch"
+
+tizen_common_stamp="$tp/install-tizen/.xc-common-patches-sha"
+if [[ ! -f "$tp/install-tizen/lib/libdatachannel.a" ||
+      "$(cat "$tizen_common_stamp" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
+    rm -rf libdatachannel/build-tizen
+fi
 
 echo "== libdatachannel (tizen wasm)"
 emcmake cmake -S libdatachannel -B libdatachannel/build-tizen -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -114,8 +170,8 @@ cmake --build opus/build-tizen -j"$(nproc)"
 cmake --install opus/build-tizen
 
 mkdir -p "$tp/install-tizen"
-(cd "$patches" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1) \
-    > "$tp/install-tizen/.xc-patches-sha"
+hash_patch_dir "$patches" > "$tp/install-tizen/.xc-patches-sha"
+printf '%s\n' "$common_patches_sha" > "$tizen_common_stamp"
 fi
 
 if [[ $only == android ]]; then
@@ -257,7 +313,15 @@ for abi in "${android_abis[@]}"; do
         cmake --install "$tp/sdl2/build-android-$abi" >/dev/null
     fi
 
+    common_stamp="$prefix/.xc-common-patches-sha"
+    ldc_stale=0
     if [[ ! -f "$prefix/lib/libdatachannel.a" ]]; then
+        ldc_stale=1
+    elif [[ "$(cat "$common_stamp" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
+        ldc_stale=1
+    fi
+    if (( ldc_stale )); then
+        rm -f "$prefix/lib/libdatachannel.a" "$prefix/lib/libjuice.a"
         echo "== libdatachannel (android/$abi)"
         rm -rf "$tp/libdatachannel/build-android-$abi"
         cmake -S "$tp/libdatachannel" -B "$tp/libdatachannel/build-android-$abi" "${android_cmake_common[@]}" \
@@ -275,6 +339,7 @@ for abi in "${android_abis[@]}"; do
             -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH >/dev/null
         cmake --build "$tp/libdatachannel/build-android-$abi" -j"$jobs" >/dev/null
         cmake --install "$tp/libdatachannel/build-android-$abi" >/dev/null
+        printf '%s\n' "$common_patches_sha" > "$common_stamp"
     fi
 
     if [[ ! -f "$prefix/lib/libopus.a" ]]; then

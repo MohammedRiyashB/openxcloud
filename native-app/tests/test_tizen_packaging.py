@@ -320,6 +320,15 @@ def check_tizen_emscripten_fixes():
     assert "sctp_userspace_get_mtu_from_ifn" in sctp
     assert "__EMSCRIPTEN__" in sctp and "return 1280;" in sctp
 
+    common_patches = NATIVE_APP / "patches"
+    common_ldc = (common_patches / "libdatachannel-openxcloud-transport.patch").read_text(encoding="utf-8")
+    assert "\u2014" not in common_ldc
+    assert "iceRtt()" in common_ldc and "message->dscp = 0" in common_ldc
+    common_juice = (common_patches / "libjuice-openxcloud-stun-rtt-buffers.patch").read_text(encoding="utf-8")
+    assert "\u2014" not in common_juice
+    assert "juice_get_rtt_ms" in common_juice and "2 * 1024 * 1024" in common_juice
+    assert "dlsym(RTLD_DEFAULT, \"getifaddrs\")" in common_juice
+
 
 def check_tizen_no_i64_atomic_gate():
     script = (NATIVE_APP / "tools" / "build-tizen.sh").read_text(encoding="utf-8")

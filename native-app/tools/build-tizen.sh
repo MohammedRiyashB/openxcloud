@@ -54,11 +54,15 @@ fi
 
 patches_dir="$here/tizen/patches"
 patches_sha=$(cd "$patches_dir" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+common_patches_sha=$(cd "$here/patches" && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
 deps_stamp="$tp/install-tizen/.xc-patches-sha"
 deps_stamp_value=""
 [[ -f $deps_stamp ]] && deps_stamp_value=$(cat "$deps_stamp")
+common_stamp="$tp/install-tizen/.xc-common-patches-sha"
+common_stamp_value=""
+[[ -f $common_stamp ]] && common_stamp_value=$(cat "$common_stamp")
 if [[ ! -f $tp/install-tizen/lib/libdatachannel.a || ! -f $tp/install-tizen/lib/libopus.a ||
-      $deps_stamp_value != "$patches_sha" ]]; then
+      $deps_stamp_value != "$patches_sha" || $common_stamp_value != "$common_patches_sha" ]]; then
     echo "== Building Tizen third-party dependencies"
     tools/build-deps.sh tizen
 fi

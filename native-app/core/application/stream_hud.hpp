@@ -122,7 +122,7 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
                                                                       : HudSeverity::Critical));
     view.primary.push_back({"", std::move(res_fps), fps_sev});
 
-    // 2. PING (SCTP data-channel SRTT).
+    // 2. PING (ICE STUN RTT when available, SCTP SRTT fallback).
     if (stats.rtt_valid) {
         const HudSeverity sev = stats.rtt_ms <= 60 ? HudSeverity::Healthy
                                                    : (stats.rtt_ms <= 120 ? HudSeverity::Warning
@@ -164,7 +164,7 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
 
     if (view.mode < 2) return view;
 
-    // Detailed row 2: DT, JITTER, CODEC, REGION / BACKEND.
+    // Detailed row 2: DT, JITTER, CODEC, PATH (when known), REGION / BACKEND.
     if (stats.video_feed.last_us >= 0) {
         const uint64_t tenths_u64 = static_cast<uint64_t>((stats.video_feed.last_us + 50) / 100);
         const uint32_t tenths = static_cast<uint32_t>(std::min<uint64_t>(tenths_u64, 99999));
@@ -187,11 +187,19 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
     const std::string codec = hud_detail::sanitize_hud_label(stats.video_codec, 20, true);
     view.secondary.push_back({"CODEC", codec.empty() ? "--" : codec, HudSeverity::Neutral});
 
+    if (stats.path_type != StreamPathType::Unknown) {
+        const HudSeverity path_sev = stats.path_type == StreamPathType::Lan
+                                         ? HudSeverity::Healthy
+                                         : (stats.path_type == StreamPathType::Relay ? HudSeverity::Warning
+                                                                                     : HudSeverity::Neutral);
+        view.secondary.push_back({"PATH", stream_path_label(stats.path_type), path_sev});
+    }
+
     const std::string region = hud_detail::sanitize_hud_label(stats.region, 18, false);
     const std::string backend = hud_detail::sanitize_hud_label(stats.backend, 18, false);
     if (!region.empty()) view.secondary.push_back({"REGION", region, HudSeverity::Neutral});
     if (!backend.empty()) view.secondary.push_back({"BACKEND", backend, HudSeverity::Neutral});
-    if (region.empty() && backend.empty()) {
+    if (region.empty() && backend.empty() && stats.path_type == StreamPathType::Unknown) {
         view.secondary.push_back({"REGION", "--", HudSeverity::Neutral});
     }
 

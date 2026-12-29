@@ -15,7 +15,7 @@ index e43db6c..3a952fb 100644
 @@ -136,0 +137 @@ JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local,
 +JUICE_EXPORT int juice_get_rtt_ms(juice_agent_t *agent);
 diff --git a/src/agent.c b/src/agent.c
-index c5636df..5af7ae5 100644
+index c5636df..67118bc 100644
 --- a/src/agent.c
 +++ b/src/agent.c
 @@ -136,0 +137 @@ juice_agent_t *agent_create(const juice_config_t *config) {
@@ -53,10 +53,12 @@ index c5636df..5af7ae5 100644
 +					    *agent->remote.ice_ufrag != '\0' && *agent->remote.ice_pwd != '\0')
 +						entry->sent_timestamp = send_ts;
 +				}
-@@ -1147,0 +1173,2 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
-+			if (selected_pair->rtt_ms >= 0)
-+				agent->rtt_ms = selected_pair->rtt_ms;
-@@ -1598,0 +1626,13 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+@@ -1147,0 +1173 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
++			agent->rtt_ms = selected_pair->rtt_ms;
+@@ -1264,0 +1291,2 @@ void agent_change_state(juice_agent_t *agent, juice_state_t state) {
++		if (state == JUICE_STATE_FAILED)
++			agent->rtt_ms = -1;
+@@ -1598,0 +1627,13 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
 +			// Record ICE STUN RTT from matched connectivity or consent check
 +			timestamp_t now = current_timestamp();
 +			if (entry->sent_timestamp > 0 && now >= entry->sent_timestamp) {
@@ -70,11 +72,14 @@ index c5636df..5af7ae5 100644
 +			}
 +			entry->sent_timestamp = 0;
 +
-@@ -1600 +1640 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+@@ -1600 +1641 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
 -			pair->consent_expiry = current_timestamp() + CONSENT_TIMEOUT;
 +			pair->consent_expiry = now + CONSENT_TIMEOUT;
-@@ -2597,0 +2638 @@ void agent_arm_transmission(juice_agent_t *agent, agent_stun_entry_t *entry, tim
-+		entry->sent_timestamp = 0;
+@@ -2597,0 +2639,4 @@ void agent_arm_transmission(juice_agent_t *agent, agent_stun_entry_t *entry, tim
++		if (entry->transaction_id_expired)
++			entry->sent_timestamp = 0;
++		else if (entry->sent_timestamp > 0)
++			entry->sent_timestamp = -1; // Retransmitting same transaction_id; skip ambiguous RTT
 diff --git a/src/agent.h b/src/agent.h
 index 0a4fa11..fa98bf2 100644
 --- a/src/agent.h

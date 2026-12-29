@@ -267,7 +267,8 @@ static void test_stream_pause_control() {
 
 static void test_recovery_timing() {
     CHECK_EQ(recovery_max_wait_ms(-1), 65u);
-    CHECK_EQ(recovery_max_wait_ms(0), 65u);
+    CHECK_EQ(recovery_max_wait_ms(0), 45u);
+    CHECK_EQ(recovery_max_wait_ms(1), 45u);
     CHECK_EQ(recovery_max_wait_ms(10), 45u);
     CHECK_EQ(recovery_max_wait_ms(15), 45u);
     CHECK_EQ(recovery_max_wait_ms(20), 55u);

@@ -802,6 +802,7 @@ void test_peer_connection_ice_rtt_accessor() {
     rtc::PeerConnection pc(cfg);
     CHECK(!pc.iceRtt().has_value());
     pc.close();
+    CHECK(!pc.iceRtt().has_value());
 }
 
 }  // namespace

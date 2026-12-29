@@ -329,6 +329,20 @@ def check_tizen_emscripten_fixes():
     assert "juice_get_rtt_ms" in common_juice and "2 * 1024 * 1024" in common_juice
     assert "dlsym(RTLD_DEFAULT, \"getifaddrs\")" in common_juice
 
+    cmake = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
+    ldc_blocks = re.findall(
+        r"set_target_properties\(LibDataChannel::LibDataChannel PROPERTIES(.*?)\)",
+        cmake,
+        re.DOTALL,
+    )
+    tizen_blocks = [b for b in ldc_blocks if "install-tizen" in b]
+    assert len(tizen_blocks) == 1, f"expected 1 Tizen LibDataChannel block, got {len(tizen_blocks)}"
+    tizen_props = tizen_blocks[0]
+    assert "${TP}/install-tizen/include" in tizen_props, tizen_props
+    assert "${TP}/libdatachannel/include" not in tizen_props, (
+        "Tizen LibDataChannel must resolve rtc/ headers from install-tizen/include, not unpatched third_party/libdatachannel/include"
+    )
+
 
 def check_tizen_no_i64_atomic_gate():
     script = (NATIVE_APP / "tools" / "build-tizen.sh").read_text(encoding="utf-8")

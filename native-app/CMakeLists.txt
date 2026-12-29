@@ -79,7 +79,7 @@ if (XC_TARGET_TIZEN)
     add_library(LibDataChannel::LibDataChannel STATIC IMPORTED)
     set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
         IMPORTED_LOCATION "${TP}/install-tizen/lib/libdatachannel.a"
-        INTERFACE_INCLUDE_DIRECTORIES "${TP}/libdatachannel/include;${TP}/libdatachannel/deps/json/include;${TP}/install-tizen/include"
+        INTERFACE_INCLUDE_DIRECTORIES "${TP}/install-tizen/include;${TP}/libdatachannel/deps/json/include"
         INTERFACE_LINK_LIBRARIES "${TP}/install-tizen/lib/libjuice.a;${TP}/install-tizen/lib/libsrtp2.a;${TP}/install-tizen/lib/libusrsctp.a")
     add_library(Opus::opus STATIC IMPORTED)
     set_target_properties(Opus::opus PROPERTIES
@@ -105,7 +105,7 @@ elseif (XC_TARGET_ANDROID)
     add_library(LibDataChannel::LibDataChannel STATIC IMPORTED)
     set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
         IMPORTED_LOCATION "${LDC_PREFIX}/lib/libdatachannel.a"
-        INTERFACE_INCLUDE_DIRECTORIES "${TP}/libdatachannel/include;${TP}/libdatachannel/deps/json/include;${LDC_PREFIX}/include"
+        INTERFACE_INCLUDE_DIRECTORIES "${LDC_PREFIX}/include;${TP}/libdatachannel/deps/json/include"
         INTERFACE_LINK_LIBRARIES "${LDC_PREFIX}/lib/libjuice.a;${LDC_PREFIX}/lib/libsrtp2.a;${LDC_PREFIX}/lib/libusrsctp.a;OpenSSL::SSL;OpenSSL::Crypto;dl")
     add_library(Opus::opus STATIC IMPORTED)
     set_target_properties(Opus::opus PROPERTIES

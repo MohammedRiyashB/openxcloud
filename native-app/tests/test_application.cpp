@@ -2801,11 +2801,13 @@ static void test_effective_recovery_rtt() {
         CHECK_EQ(lan_ice.hud_ms, 3);
         CHECK_EQ(lan_ice.recovery_ms, 3);
 
-        // Sub-millisecond LAN ICE RTT (0 ms) is valid and must not fall back to SCTP SRTT.
+        // Sub-millisecond LAN ICE RTT (0 ms) is valid, must not fall back to SCTP SRTT,
+        // and maps monotonically to the 45 ms low-RTT recovery floor (not the 65 ms unknown default).
         const EffectiveRtt zero_ice = select_effective_rtt_ms(0, 224, true, false);
         CHECK(zero_ice.from_ice);
         CHECK_EQ(zero_ice.hud_ms, 0);
         CHECK_EQ(zero_ice.recovery_ms, 0);
+        CHECK_EQ(recovery_max_wait_ms(zero_ice.recovery_ms), 45u);
 
         // Real elevated ICE RTT on Wi-Fi LAN with legacy input passes through without 20 ms cap.
         const EffectiveRtt wifi_lan_ice = select_effective_rtt_ms(45, 224, true, false);
@@ -2836,11 +2838,12 @@ static void test_effective_recovery_rtt() {
         CHECK_EQ(fallback_modern.hud_ms, 224);
         CHECK_EQ(fallback_modern.recovery_ms, 224);
 
-        // Neither ICE nor SCTP RTT measured yet.
+        // Neither ICE nor SCTP RTT measured yet: unknown (-1) keeps the 65 ms default wait.
         const EffectiveRtt none = select_effective_rtt_ms(-1, -1, true, false);
         CHECK(!none.from_ice);
         CHECK_EQ(none.hud_ms, -1);
         CHECK_EQ(none.recovery_ms, -1);
+        CHECK_EQ(recovery_max_wait_ms(none.recovery_ms), 65u);
     }
 }
 

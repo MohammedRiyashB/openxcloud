@@ -16,9 +16,10 @@ struct RecoveryTiming {
 };
 
 // Keep retransmission waits fast on low-RTT links while allowing high-RTT links enough time
-// to recover a packet before expiry.
+// to recover a packet before expiry. Negative RTT means unknown (65 ms default); 0 ms is a
+// valid sub-millisecond LAN sample (clamped to the 45 ms floor).
 inline unsigned recovery_max_wait_ms(int rtt_ms, int observed_gap_ms = 0) {
-    long long base = rtt_ms > 0 ? static_cast<long long>(rtt_ms) * 2 + 15 : 65;
+    long long base = rtt_ms >= 0 ? static_cast<long long>(rtt_ms) * 2 + 15 : 65;
     if (base < 45) base = 45;
     if (base > 180) base = 180;
     if (observed_gap_ms > 0) {

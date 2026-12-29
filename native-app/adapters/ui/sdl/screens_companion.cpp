@@ -351,18 +351,17 @@ void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int 
     const int btn_y = y + (h - btn_h) / 2;
 
     const int text_w = std::max(80, btn_x - (x + pad + 34) - 12);
-    ui.icon(Icon::Cast, x + pad + 14, y + h / 2, 24,
-            tv.pairing_open ? kAccentHighlight : muted_color(ui));
+    ui.icon(Icon::Cast, x + pad + 14, y + h / 2, 24, kAccentHighlight);
     fit_text_raw(ui, tv.label.empty() ? std::string("OpenXCloud TV") : tv.label, x + pad + 34, y + 14,
                  kTypeBody, 14, text_w, kText, Weight::Bold);
     const std::string sub = format_endpoint(tv.host, tv.tcp_port) + "  " +
-                            std::string(T(tv.pairing_open ? "Ready to pair" : "Open pairing on TV"));
+                            std::string(T(tv.pairing_open ? "Ready to pair" : "Tap to connect"));
     fit_text_raw(ui, sub, x + pad + 34, y + h - 34, kTypeCaption, 11, text_w,
-                 tv.pairing_open ? kAccentHighlight : muted_color(ui), Weight::Regular);
+                 kAccentHighlight, Weight::Regular);
 
     ui.rounded(btn_x, btn_y, btn_w, btn_h, kRadiusTile,
                focused || hov ? kAccentCtaHover : kAccentCta);
-    fit_text_raw(ui, T("Pair"), btn_x + btn_w / 2,
+    fit_text_raw(ui, T("Connect"), btn_x + btn_w / 2,
                  vcenter(ui, btn_y, btn_h, phone_port ? kTypeMeta : kTypeCaption, Weight::Bold),
                  phone_port ? kTypeMeta : kTypeCaption, 12, btn_w - 16, kText, Weight::Bold,
                  Align::Center);
@@ -387,6 +386,88 @@ void companion_tv_pair_modal(Ui &ui, const TvCompanionPairState &s, double t) {
     draw_tv_pair_panel(ui, s, true);
 }
 
+void companion_tv_approval_modal(Ui &ui, const TvApprovalModalState &s, double t) {
+    (void)t;
+    if (!s.open) return;
+
+    const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const int avail_w = std::max(320, W - safe.left - safe.right - 64);
+    const int avail_h = std::max(320, H - safe.top - safe.bottom - 64);
+    const int w = std::min(780, avail_w);
+    const int h = std::min(420, avail_h);
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
+    const int pad = (w < 640) ? 28 : 40;
+    const int inner_x = x + pad;
+    const int inner_w = w - 2 * pad;
+
+    ds::sheet_scrim(ui, 1.0f, 210);
+    ui.hover(hit::kCastModalDismiss, 0, 0, W, H);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 246, kGlassBorderBright);
+    ui.hover(hit::kCastModalPanel, x, y, w, h);
+
+    // Header: Cast badge + title.
+    const int hdr_y = y + 32;
+    const int badge_s = 50;
+    ui.rounded(inner_x, hdr_y, badge_s, badge_s, kRadiusPill, Color{20, 56, 32, 230});
+    ui.rounded_outline(inner_x, hdr_y, badge_s, badge_s, kRadiusPill, 1, alpha(kBrandLime, 150));
+    ui.icon(Icon::Cast, inner_x + badge_s / 2, hdr_y + badge_s / 2, 26, kAccentHighlight);
+    fit_text_raw(ui, T("Allow phone to cast?"), inner_x + badge_s + 18,
+                 vcenter(ui, hdr_y, badge_s, kTypeSection, Weight::Bold), kTypeSection, 20,
+                 std::max(120, inner_w - badge_s - 18), kText, Weight::Bold);
+
+    const int div_y = hdr_y + badge_s + 18;
+    ui.fill(inner_x, div_y, inner_w, 1, kHairline);
+
+    // Horizontal CTA row at bottom: [ Allow ] (initial focus = 0)  [ Decline ] (focus = 1).
+    const int btn_h = 62;
+    const int btn_gap = 16;
+    const int btn_y = y + h - 32 - btn_h;
+    const int half_w = (inner_w - btn_gap) / 2;
+    draw_btn(ui, inner_x, btn_y, half_w, btn_h, hit::kCastApprovalAllow, T("Allow"), true,
+             s.focus == 0, false, Icon::Check, true, kTypeTitle);
+    draw_btn(ui, inner_x + half_w + btn_gap, btn_y, inner_w - half_w - btn_gap, btn_h,
+             hit::kCastApprovalDecline, T("Decline"), false, s.focus == 1, false, Icon::Close,
+             false, kTypeTitle);
+
+    // Body: "[Phone Name] wants to cast to this TV." + subtle 4-digit match code pill & countdown.
+    const std::string dev_name = s.device_name.empty() ? std::string("Phone") : s.device_name;
+    const std::string body_msg =
+        i18n::tr_replace("{device} wants to cast to this TV.", "{device}", dev_name);
+    const int body_y = div_y + 24;
+    const int after_body_y =
+        draw_wrapped(ui, body_msg, inner_x, body_y, kTypeTitle, inner_w, 6, kText, Weight::Regular,
+                     Align::Left, 3) +
+        18;
+
+    const int pill_h = 54;
+    const int pill_y = std::min(after_body_y, btn_y - 24 - pill_h);
+    const std::string code_str =
+        s.match_code.empty()
+            ? std::string()
+            : i18n::tr_replace("Code: {code}", "{code}", s.match_code);
+    const std::string cd_str = std::to_string(std::max(0, s.expires_in_s)) + "s";
+    const int cd_w = std::max(60, ui.measure_raw(cd_str, kTypeBody, Weight::Bold) + 28);
+    const int code_w = code_str.empty()
+                           ? 0
+                           : std::min(inner_w - cd_w - 28,
+                                      ui.measure_raw(code_str, kTypeTitle, Weight::Bold) + 56);
+    const int pill_w = std::clamp(code_w + cd_w + 18, 220, inner_w);
+    ui.rounded(inner_x, pill_y, pill_w, pill_h, kRadiusCard, kSurfaceRaised);
+    ui.rounded_outline(inner_x, pill_y, pill_w, pill_h, kRadiusCard, 1, alpha(kBrandLime, 145));
+    if (!code_str.empty()) {
+        fit_text_raw(ui, code_str, inner_x + 22, vcenter(ui, pill_y, pill_h, kTypeTitle, Weight::Bold),
+                     kTypeTitle, 16, std::max(80, pill_w - cd_w - 36), kAccentHighlight, Weight::Bold);
+    }
+    const int cd_x = inner_x + pill_w - cd_w - 10;
+    const int cd_y = pill_y + 9;
+    const int cd_h = pill_h - 18;
+    ui.rounded(cd_x, cd_y, cd_w, cd_h, kRadiusPill, kCard);
+    fit_text_raw(ui, cd_str, cd_x + cd_w / 2, vcenter(ui, cd_y, cd_h, kTypeBody, Weight::Bold),
+                 kTypeBody, 13, cd_w - 12, muted_color(ui), Weight::Bold, Align::Center);
+}
+
 void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
     if (!s.open) return;
     if (s.view == CastModalView::ReplaceConfirm) {
@@ -407,12 +488,17 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
     const int w = portrait ? std::min(phone_port ? 684 : 860, avail_w)
                            : std::min(compact_land ? 1380 : 1120, avail_w);
     const int portrait_max_h =
-        s.view == CastModalView::PinEntry
-            ? (phone_port ? 920 : 880)
-            : (s.view == CastModalView::ManualIp ? (phone_port ? 1040 : 980)
-                                                 : (phone_port ? 1340 : 1200));
+        s.view == CastModalView::WaitingApproval
+            ? (phone_port ? 760 : 720)
+            : (s.view == CastModalView::PinEntry
+                   ? (phone_port ? 920 : 880)
+                   : (s.view == CastModalView::ManualIp ? (phone_port ? 1040 : 980)
+                                                        : (phone_port ? 1340 : 1200)));
     const int h = portrait ? std::min(portrait_max_h, avail_h)
-                           : std::min(compact_land ? 672 : 760, avail_h);
+                           : std::min(s.view == CastModalView::WaitingApproval
+                                          ? (compact_land ? 560 : 600)
+                                          : (compact_land ? 672 : 760),
+                                      avail_h);
     const int x = safe.left + (W - safe.left - safe.right - w) / 2;
     const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
     const int pad = phone_port ? 22 : (compact_land ? 26 : 36);
@@ -470,6 +556,88 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                      vcenter(ui, cur_y, bh, kTypeCaption, Weight::Bold), kTypeCaption, 12,
                      inner_w - 60, kText, Weight::Bold);
         cur_y += bh + (compact_land ? 10 : 14);
+    }
+
+    // ---- View C: Waiting for 1-click TV Approval --------------------------------------------
+    if (s.view == CastModalView::WaitingApproval) {
+        const int btn_h = phone_port ? 70 : (compact_land ? 54 : 58);
+        const int btn_gap = 12;
+        const int actions_h = portrait ? (2 * btn_h + btn_gap) : btn_h;
+        const int actions_y = y + h - (compact_land ? 20 : 26) - actions_h;
+        const char *primary_lbl = s.busy ? "Cancel" : "Back";
+
+        if (portrait) {
+            draw_btn(ui, inner_x, actions_y, inner_w, btn_h, hit::kCastWaitingCancel,
+                     T(primary_lbl), false, s.approval_focus == 0, false, Icon::Close, false,
+                     kTypeTitle);
+            draw_btn(ui, inner_x, actions_y + btn_h + btn_gap, inner_w, btn_h,
+                     hit::kCastWaitingPinFallback, T("Enter PIN instead"), !s.busy,
+                     s.approval_focus == 1, false, Icon::Keyboard, false, kTypeBody);
+        } else {
+            const int half_w = (inner_w - btn_gap) / 2;
+            draw_btn(ui, inner_x, actions_y, half_w, btn_h, hit::kCastWaitingCancel, T(primary_lbl),
+                     false, s.approval_focus == 0, false, Icon::Close, false, kTypeBody);
+            draw_btn(ui, inner_x + half_w + btn_gap, actions_y, inner_w - half_w - btn_gap, btn_h,
+                     hit::kCastWaitingPinFallback, T("Enter PIN instead"), !s.busy,
+                     s.approval_focus == 1, false, Icon::Keyboard, false, kTypeBody);
+        }
+
+        const int body_top = cur_y + (compact_land ? 12 : 24);
+        const int body_bottom = actions_y - 18;
+        const int cx = inner_x + inner_w / 2;
+        int cy = body_top;
+
+        const int ring_s = phone_port ? 76 : 64;
+        ui.rounded(cx - ring_s / 2, cy, ring_s, ring_s, kRadiusPill,
+                   s.busy ? Color{20, 56, 32, 230} : kCard);
+        ui.rounded_outline(cx - ring_s / 2, cy, ring_s, ring_s, kRadiusPill, 1,
+                           s.busy ? alpha(kBrandLime, 150) : kHairline);
+        ui.icon(s.busy ? Icon::Cast : Icon::Warning, cx, cy + ring_s / 2, phone_port ? 34 : 28,
+                s.busy ? kAccentHighlight : kWarning);
+        cy += ring_s + (compact_land ? 14 : 20);
+
+        const std::string target_name =
+            s.target_label.empty() ? std::string("OpenXCloud TV") : s.target_label;
+        fit_text_raw(ui, T(s.busy ? "Check your TV" : "Pair with TV"), cx, cy,
+                     phone_port ? kTypeSection : kTypeTitle, 18, inner_w, kText, Weight::Bold,
+                     Align::Center);
+        cy += ui.line_height(phone_port ? kTypeSection : kTypeTitle, Weight::Bold) + 10;
+
+        if (s.busy) {
+            const std::string sub = i18n::tr_replace("Select Allow on {tv}", "{tv}", target_name);
+            cy = draw_wrapped(ui, sub, cx, cy, kTypeBody, inner_w - 24, 5, muted_color(ui),
+                              Weight::Regular, Align::Center, 2) +
+                 22;
+
+            if (!s.approval_code.empty() && cy + 54 <= body_bottom) {
+                const std::string code_str =
+                    i18n::tr_replace("Code: {code}", "{code}", s.approval_code);
+                const std::string cd_str =
+                    std::to_string(std::max(0, s.approval_expires_in_s)) + "s";
+                const int pill_h = phone_port ? 62 : 54;
+                const int cd_w = std::max(58, ui.measure_raw(cd_str, kTypeBody, Weight::Bold) + 24);
+                const int code_w =
+                    ui.measure_raw(code_str, kTypeTitle, Weight::Bold) + 44;
+                const int pill_w = std::clamp(code_w + cd_w + 20, 230, inner_w);
+                const int px = cx - pill_w / 2;
+                ui.rounded(px, cy, pill_w, pill_h, kRadiusCard, kSurfaceRaised);
+                ui.rounded_outline(px, cy, pill_w, pill_h, kRadiusCard, 1, alpha(kBrandLime, 150));
+                fit_text_raw(ui, code_str, px + 20, vcenter(ui, cy, pill_h, kTypeTitle, Weight::Bold),
+                             kTypeTitle, 16, std::max(80, pill_w - cd_w - 34), kAccentHighlight,
+                             Weight::Bold);
+                const int cd_x = px + pill_w - cd_w - 10;
+                const int cd_y = cy + 9;
+                const int cd_h = pill_h - 18;
+                ui.rounded(cd_x, cd_y, cd_w, cd_h, kRadiusPill, kCard);
+                fit_text_raw(ui, cd_str, cd_x + cd_w / 2,
+                             vcenter(ui, cd_y, cd_h, kTypeBody, Weight::Bold), kTypeBody, 12,
+                             cd_w - 10, muted_color(ui), Weight::Bold, Align::Center);
+            }
+        } else if (!s.target_label.empty()) {
+            fit_text_raw(ui, target_name, cx, cy, kTypeBody, 14, inner_w, muted_color(ui),
+                         Weight::Regular, Align::Center);
+        }
+        return;
     }
 
     // ---- View A: TV Picker ------------------------------------------------------------------

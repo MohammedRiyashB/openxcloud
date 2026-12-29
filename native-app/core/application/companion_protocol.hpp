@@ -45,7 +45,9 @@ bool hex_to_bytes(std::string_view hex, uint8_t *out, size_t expected_bytes);
 bool is_lower_hex(std::string_view text, size_t exact_len);
 bool is_valid_id(std::string_view id);
 bool is_valid_pin(std::string_view pin);
+bool is_valid_match_code(std::string_view code);
 bool is_valid_nonce(std::string_view nonce);
+bool is_valid_request_id(std::string_view request_id);
 bool is_valid_key_hex(std::string_view hex);
 bool is_valid_fingerprint(std::string_view fp);
 bool is_valid_ipv4(std::string_view host);
@@ -53,6 +55,7 @@ bool parse_manual_host_port(std::string_view input, std::string &host_out, uint1
 bool is_valid_target_id(std::string_view target_id);
 bool has_control_or_nul(std::string_view text);
 std::string sanitize_label(std::string_view raw, std::string_view fallback);
+std::string sanitize_approval_device_name(std::string_view raw, std::string_view fallback);
 void cleanse_string(const CryptoOps &crypto, std::string &text);
 
 // Random ID/nonce/PIN and public-key fingerprint helpers.
@@ -125,6 +128,40 @@ bool verify_pair_complete(const CryptoOps &crypto, const KeyPair &phone_kp,
                           const PairCompleteMessage &complete,
                           std::string &shared_secret_hex_out);
 
+// Pure sender-side 1-click TV approval pairing builders, key derivation and proof verification.
+bool build_approval_pair_request(const CryptoOps &crypto, const std::string &peer_id,
+                                 const std::string &device_name, KeyPair &ephemeral_out,
+                                 PairApprovalRequestMessage &req_out);
+bool compute_approval_client_session(const CryptoOps &crypto, const KeyPair &phone_kp,
+                                     const std::string &tv_id, const std::string &peer_id,
+                                     const std::string &request_id, const std::string &pk_t_hex,
+                                     std::string &match_code_out,
+                                     std::array<uint8_t, kKeyBytes> &pair_key_out);
+bool verify_approval_server_proof(const CryptoOps &crypto,
+                                  const std::array<uint8_t, kKeyBytes> &pair_key,
+                                  const std::string &tv_id, const std::string &peer_id,
+                                  const std::string &request_id, const std::string &pk_t_hex,
+                                  const std::string &pk_p_hex, const std::string &tv_proof_hex,
+                                  std::string &shared_secret_hex_out);
+
+struct ApprovalRequestResult {
+    StatusCode status = StatusCode::Ok;
+    PairStatusReplyMessage reply;
+    ApprovalPromptInfo prompt;
+    int retry_after_s = 0;
+};
+
+struct ApprovalStatusResult {
+    StatusCode status = StatusCode::Ok;
+    PairStatusReplyMessage reply;
+};
+
+struct ApprovalDecisionResult {
+    bool ok = false;
+    bool store_dirty = false;
+    std::string device_name;
+};
+
 struct PairChallengeResult {
     StatusCode status = StatusCode::Ok;
     PairChallengeMessage challenge;
@@ -155,7 +192,8 @@ public:
     const std::string &label() const { return label_; }
     uint32_t capabilities() const { return caps_; }
 
-    void tick(const CryptoOps &crypto, int64_t now_ms);
+    // Returns the expired approval request_id if an approval prompt expired during this tick.
+    std::string tick(const CryptoOps &crypto, int64_t now_ms);
     bool is_pairing_open(int64_t now_ms) const;
 
     PairingSessionInfo open_pairing(const CryptoOps &crypto, int64_t now_ms,
@@ -169,6 +207,28 @@ public:
                                             const PairRequestMessage &req);
     PairCompleteResult handle_pair_confirm(const CryptoOps &crypto, int64_t now_ms,
                                            int64_t now_unix_s, const PairConfirmMessage &confirm);
+
+    // Phone-initiated 1-click TV approval handshake (anti-spam + ephemeral X25519 + 4-digit code).
+    StatusCode precheck_approval_request(const CryptoOps &crypto, int64_t now_ms,
+                                         const PairApprovalRequestMessage &req,
+                                         std::string_view peer_ip, int &retry_after_s_out);
+    ApprovalRequestResult handle_approval_request(const CryptoOps &crypto, int64_t now_ms,
+                                                  const PairApprovalRequestMessage &req,
+                                                  std::string_view peer_ip,
+                                                  const ApprovalEligibility &elig);
+    ApprovalStatusResult handle_approval_status(const CryptoOps &crypto, int64_t now_ms,
+                                                const PairStatusMessage &req);
+    bool handle_approval_cancel(const CryptoOps &crypto, int64_t now_ms,
+                                const PairCancelMessage &req,
+                                std::string &cancelled_request_id_out);
+    ApprovalPromptInfo pending_approval_info(int64_t now_ms) const;
+    ApprovalDecisionResult approve_pending_approval(const CryptoOps &crypto,
+                                                    const std::string &request_id, int64_t now_ms,
+                                                    int64_t now_unix_s);
+    bool decline_pending_approval(const CryptoOps &crypto, const std::string &request_id,
+                                  int64_t now_ms);
+    std::string cancel_pending_approval(const CryptoOps &crypto, int64_t now_ms);
+
     VerifyCommandResult verify_command(const CryptoOps &crypto, int64_t now_unix_s,
                                        const AuthEnvelope &env);
 
@@ -184,7 +244,42 @@ private:
         size_t nonce_count = 0;
     };
 
+    struct PendingApproval {
+        bool active = false;
+        std::string request_id;
+        std::string peer_id;
+        std::string peer_ip;
+        std::string device_name;
+        std::string pk_p_hex;
+        std::string pk_t_hex;
+        std::string match_code;
+        std::array<uint8_t, kKeyBytes> dh{};
+        int64_t expires_ms = 0;
+    };
+
+    struct ApprovalTerminalRecord {
+        bool valid = false;
+        ApprovalStatus status = ApprovalStatus::Unknown;
+        std::string request_id;
+        std::string peer_id;
+        std::string tv_proof_hex;
+        uint32_t caps = caps::kCast;
+        int64_t grace_until_ms = 0;
+    };
+
+    struct CooldownEntry {
+        std::string key;  // "id:<peer_id>" or "ip:<peer_ip>"
+        int64_t until_ms = 0;
+    };
+
     void clear_active_pin(const CryptoOps &crypto);
+    void clear_pending_approval(const CryptoOps &crypto);
+    void clear_terminal_approval(const CryptoOps &crypto);
+    void prune_cooldowns(int64_t now_ms);
+    int cooldown_retry_seconds(std::string_view peer_id, std::string_view peer_ip,
+                               int64_t now_ms) const;
+    void arm_cooldown(std::string_view peer_id, std::string_view peer_ip, int64_t now_ms);
+    void upsert_peer(const CryptoOps &crypto, PairedPeer peer);
     bool rotate_ephemeral_session(const CryptoOps &crypto, int64_t now_ms);
     int lockout_retry_seconds(int64_t now_ms) const;
     PeerSlot *find_peer(const std::string &device_id);
@@ -210,6 +305,10 @@ private:
     std::string pending_nonce_p_;
     std::string pending_nonce_t_;
     int64_t pending_expires_ms_ = 0;
+
+    PendingApproval pending_approval_;
+    ApprovalTerminalRecord terminal_approval_;
+    std::vector<CooldownEntry> approval_cooldowns_;
 };
 
 }  // namespace xs::companion

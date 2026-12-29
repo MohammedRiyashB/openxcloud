@@ -325,6 +325,9 @@ private:
     bool companion_receiver_enabled() const {
         return companion_ != nullptr && platform_.capabilities().supports_companion_receiver;
     }
+    bool companion_receiver_active_setting() const {
+        return settings_.effective_companion_receiver(companion_receiver_enabled());
+    }
     void init_companion();
     void shutdown_companion(bool &detached);
     void sync_companion_receiver_state();
@@ -339,6 +342,11 @@ private:
     bool close_tv_companion_pair_modal_locked();
     bool tv_pair_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool tv_pair_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
+    void tick_tv_approval_modal_countdown();
+    bool close_tv_approval_modal_locked();
+    void cancel_tv_approval_prompt();
+    bool tv_approval_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    bool tv_approval_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
     void open_cast_modal(bool auto_scan = true);
     void open_cast_modal_for_game(const Game &g);
     void open_cast_modal_for_active_stream();
@@ -346,6 +354,8 @@ private:
     void sync_cast_modal_anim_atomic_locked();
     void start_cast_discover();
     void start_cast_pair(const std::string &host, uint16_t port, const std::string &pin);
+    void start_cast_approval_pair(const std::string &tv_id, const std::string &tv_label,
+                                  const std::string &host, uint16_t port);
     void start_cast_to_tv(const std::string &tv_id, bool replace_active);
     void start_cast_stop_tv(const std::string &tv_id);
     void start_cast_forget_tv(const std::string &tv_id);
@@ -580,6 +590,7 @@ private:
     std::vector<Console> consoles_;
     screens::PairState pair_state_;
     screens::TvCompanionPairState tv_pair_modal_;
+    screens::TvApprovalModalState tv_approval_modal_;
     screens::CastModalState cast_modal_;
     std::atomic<bool> cast_modal_open_atomic_{false};
     std::atomic<bool> cast_modal_animating_atomic_{false};
@@ -597,8 +608,17 @@ private:
     PendingCastTarget pending_cast_;
     std::string pending_replace_tv_id_;
     int tv_pair_last_shown_s_ = -1;
+    int tv_approval_last_shown_s_ = -1;
     std::vector<companion::DiscoveredTv> last_discovered_tvs_;
-    enum class CompanionRpcKind : uint8_t { Discover, Pair, CastPrepare, DirectLaunch, StopTv, ForgetTv };
+    enum class CompanionRpcKind : uint8_t {
+        Discover,
+        Pair,
+        ApprovalPair,
+        CastPrepare,
+        DirectLaunch,
+        StopTv,
+        ForgetTv
+    };
     enum class CompanionRpcDispatch : uint8_t { StartNow, QueuedAfterScan, Busy };
     CompanionRpcDispatch schedule_or_preempt_companion_rpc(CompanionRpcKind kind,
                                                            std::function<void()> launch);
@@ -625,6 +645,8 @@ private:
     std::atomic<uint32_t> companion_rpc_gen_{0};
     std::mutex companion_rpc_mutex_;
     std::optional<CompanionRpcResult> companion_rpc_result_;
+    std::optional<companion::ApprovalPendingInfo> companion_approval_pending_;
+    uint32_t companion_approval_pending_gen_ = 0;
     std::function<void()> pending_companion_rpc_;
     bool drawn_stream_cast_modal_ = false;
     Screen settings_return_screen_ = Screen::Home;

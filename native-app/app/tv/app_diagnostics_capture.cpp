@@ -32,6 +32,7 @@ diagnostics::DiagnosticImage App::capture_full_screenshot(std::string &error) {
                                       (screen_ == Screen::Error && err_show_log_) ||
                                       (screen_ == Screen::Streaming && settings_.logs != 0);
         refusal.companion_tv_pair_open = tv_pair_modal_.open;
+        refusal.companion_tv_approval_open = tv_approval_modal_.open;
         refusal.companion_cast_open = cast_modal_.open;
     }
     if (const char *reason = application::screenshot_refusal_reason(refusal, true)) {
@@ -87,6 +88,7 @@ void App::capture_pending_ui_screenshot(App::Screen screen) {
                                       (screen == Screen::Error && err_show_log_) ||
                                       (screen == Screen::Streaming && settings_.logs != 0);
         refusal.companion_tv_pair_open = tv_pair_modal_.open;
+        refusal.companion_tv_approval_open = tv_approval_modal_.open;
         refusal.companion_cast_open = cast_modal_.open;
     }
     if (const char *reason = application::screenshot_refusal_reason(refusal, false)) {

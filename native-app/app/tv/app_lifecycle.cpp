@@ -919,6 +919,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     if (housekeeping_due) {
         last_shell_housekeeping_ms_ = now_ms;
         tick_tv_pair_modal_countdown();
+        tick_tv_approval_modal_countdown();
         if (pip_active) service_stream_events();
         if ((screen == Screen::Home || screen == Screen::Consoles ||
              (screen == Screen::Settings && region_refresh_pending_)) &&
@@ -1771,6 +1772,10 @@ void App::on_key(UiAction k) {
     if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
     {
         std::unique_lock<std::mutex> lock(m_);
+        if (tv_approval_modal_.open) {
+            tv_approval_modal_key_locked(k, lock);
+            return;
+        }
         if (tv_pair_modal_.open) {
             tv_pair_modal_key_locked(k, lock);
             return;

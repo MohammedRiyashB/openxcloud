@@ -1123,6 +1123,292 @@ static void test_tv_cast_launch_prep_policy() {
     }
 }
 
+// 9. Zero-friction 1-click TV approval handshake: X25519 match code, delayed pair_key derivation,
+//    HMAC proof verification, 10s grace window, anti-spam cooldown/pair_busy/tv_busy, expiry, cancel.
+static void test_approval_handshake_crypto_and_antispam() {
+    const CryptoOps crypto = openssl_crypto_ops();
+    const std::string tv_id = "1122334455667788";
+    const std::string peer1_id = "a1b2c3d4e5f60718";
+    const std::string peer2_id = "f1e2d3c4b5a69788";
+    const int64_t t0 = 50000;
+    const int64_t unix_s = 1798573260;
+
+    // Sanitization: control chars stripped, UTF-8 safely clamped <= 48 bytes.
+    {
+        const std::string dirty = "Pixel\x07 9\n Pro " + std::string(60, 'x');
+        const std::string clean = sanitize_approval_device_name(dirty, "Phone");
+        CHECK(clean.size() <= kMaxApprovalDeviceNameBytes);
+        CHECK(!has_control_or_nul(clean));
+        CHECK(clean.find("Pixel 9 Pro") == 0);
+        CHECK_EQ(sanitize_approval_device_name("\x01\x02   ", "Phone"), std::string("Phone"));
+    }
+
+    // Wire round-trip & disambiguation between PIN pair_request and Approval pair_request.
+    {
+        KeyPair kp{};
+        PairApprovalRequestMessage req;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Pixel 9", kp, req));
+        CHECK(is_valid_request_id(req.request_id));
+        const std::string wire = encode_pair_approval_request(req);
+        CHECK(wire.find("\"type\":\"pair_request\"") != std::string::npos);
+        CHECK(wire.find("\"request_id\"") != std::string::npos);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(wire, dec));
+        CHECK(dec.type == MessageType::PairApprovalRequest);
+        CHECK_EQ(dec.pair_approval_request.peer_id, peer1_id);
+        CHECK_EQ(dec.pair_approval_request.device_name, std::string("Pixel 9"));
+        CHECK_EQ(dec.pair_approval_request.request_id, req.request_id);
+
+        // Mixing PIN nonce_p + request_id MUST be rejected.
+        const std::string mixed =
+            "{\"v\":1,\"type\":\"pair_request\",\"peer_id\":\"" + peer1_id +
+            "\",\"device_name\":\"Bad\",\"pk_p\":\"" + req.pk_p +
+            "\",\"request_id\":\"" + req.request_id +
+            "\",\"nonce_p\":\"0123456789abcdef0123456789abcdef\"}";
+        DecodedMessage bad;
+        CHECK(!decode_tcp_message(mixed, bad));
+
+        // PairStatus / PairCancel / PairStatusReply round-trips.
+        PairStatusMessage st_msg{kProtocolVersion, req.request_id, peer1_id};
+        CHECK(decode_tcp_message(encode_pair_status(st_msg), dec));
+        CHECK(dec.type == MessageType::PairStatus);
+        CHECK_EQ(dec.pair_status.request_id, req.request_id);
+
+        PairCancelMessage cancel_msg{kProtocolVersion, req.request_id, peer1_id};
+        CHECK(decode_tcp_message(encode_pair_cancel(cancel_msg), dec));
+        CHECK(dec.type == MessageType::PairCancel);
+        CHECK_EQ(dec.pair_cancel.peer_id, peer1_id);
+
+        PairStatusReplyMessage pend_reply;
+        pend_reply.status = ApprovalStatus::Pending;
+        pend_reply.tv_id = tv_id;
+        pend_reply.label = "Living Room TV";
+        pend_reply.pk_t = req.pk_p;
+        pend_reply.request_id = req.request_id;
+        pend_reply.expires_in_s = 28;
+        CHECK(decode_tcp_message(encode_pair_status_reply(pend_reply), dec));
+        CHECK(dec.type == MessageType::PairStatusReply);
+        CHECK(dec.pair_status_reply.status == ApprovalStatus::Pending);
+        CHECK_EQ(dec.pair_status_reply.expires_in_s, 28);
+    }
+
+    // Eligibility rejections: disabled, not signed in, tv_busy (streaming / PiP).
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        KeyPair kp{};
+        PairApprovalRequestMessage req;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Pixel 9", kp, req));
+
+        ApprovalEligibility disabled{false, true, false};
+        CHECK(rx.handle_approval_request(crypto, t0, req, "192.168.1.50", disabled).status ==
+              StatusCode::Disabled);
+
+        ApprovalEligibility signed_out{true, false, false};
+        CHECK(rx.handle_approval_request(crypto, t0, req, "192.168.1.50", signed_out).status ==
+              StatusCode::NotSignedIn);
+
+        ApprovalEligibility streaming{true, true, true};
+        CHECK(rx.handle_approval_request(crypto, t0, req, "192.168.1.50", streaming).status ==
+              StatusCode::TvBusy);
+        CHECK(!rx.pending_approval_info(t0).active);
+    }
+
+    // Happy path: identical 4-digit code + 32B pair_key, proof verification, wrong proof rejected,
+    //             10s approved grace window, wrong peer cannot read proof.
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+
+        KeyPair phone_kp{};
+        PairApprovalRequestMessage req;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Pixel 9", phone_kp, req));
+
+        auto init = rx.handle_approval_request(crypto, t0, req, "192.168.1.50", ready);
+        CHECK(init.status == StatusCode::Ok);
+        CHECK(init.reply.status == ApprovalStatus::Pending);
+        CHECK(init.prompt.active);
+        CHECK(is_valid_match_code(init.prompt.match_code));
+        CHECK(rx.paired_peers().empty());  // Must NOT persist before explicit Allow!
+
+        // Phone derives match code + pair_key independently.
+        std::string phone_code;
+        std::array<uint8_t, kKeyBytes> phone_pair_key{};
+        CHECK(compute_approval_client_session(crypto, phone_kp, init.reply.tv_id, peer1_id,
+                                              req.request_id, init.reply.pk_t, phone_code,
+                                              phone_pair_key));
+        CHECK_EQ(phone_code, init.prompt.match_code);
+
+        // Concurrent 2nd peer MUST be rejected with PairBusy.
+        KeyPair kp2{};
+        PairApprovalRequestMessage req2;
+        CHECK(build_approval_pair_request(crypto, peer2_id, "Galaxy S24", kp2, req2));
+        CHECK(rx.handle_approval_request(crypto, t0 + 500, req2, "192.168.1.51", ready).status ==
+              StatusCode::PairBusy);
+
+        // Status poll before Allow returns pending with updated remaining seconds.
+        auto st_pend = rx.handle_approval_status(crypto, t0 + 3000, {kProtocolVersion, req.request_id, peer1_id});
+        CHECK(st_pend.status == StatusCode::Ok);
+        CHECK(st_pend.reply.status == ApprovalStatus::Pending);
+        CHECK_EQ(st_pend.reply.expires_in_s, 27);
+
+        // Explicit TV Allow derives pair_key & proof and persists peer.
+        auto dec = rx.approve_pending_approval(crypto, req.request_id, t0 + 4000, unix_s);
+        CHECK(dec.ok);
+        CHECK(dec.store_dirty);
+        CHECK(!rx.pending_approval_info(t0 + 4000).active);
+        CHECK_EQ(rx.paired_peers().size(), size_t{1});
+
+        // Poll returns approved + valid HMAC proof tag; retried poll within 10s also succeeds!
+        auto st_app = rx.handle_approval_status(crypto, t0 + 4500, {kProtocolVersion, req.request_id, peer1_id});
+        CHECK(st_app.status == StatusCode::Ok);
+        CHECK(st_app.reply.status == ApprovalStatus::Approved);
+        CHECK(is_valid_key_hex(st_app.reply.tv_proof));
+
+        // Different peer_id MUST NOT receive the proof tag.
+        auto st_wrong_peer = rx.handle_approval_status(crypto, t0 + 4600, {kProtocolVersion, req.request_id, peer2_id});
+        CHECK(st_wrong_peer.reply.status == ApprovalStatus::Expired);
+        CHECK(st_wrong_peer.reply.tv_proof.empty());
+
+        // Tampered proof tag MUST fail verification.
+        std::string bad_proof = st_app.reply.tv_proof;
+        bad_proof[0] = (bad_proof[0] == '0') ? '1' : '0';
+        std::string bad_secret;
+        CHECK(!verify_approval_server_proof(crypto, phone_pair_key, tv_id, peer1_id, req.request_id,
+                                            init.reply.pk_t, req.pk_p, bad_proof, bad_secret));
+        CHECK(bad_secret.empty());
+
+        // Valid proof verifies and yields exact same 32B shared secret as TV stored.
+        std::string phone_secret_hex;
+        CHECK(verify_approval_server_proof(crypto, phone_pair_key, tv_id, peer1_id, req.request_id,
+                                           init.reply.pk_t, req.pk_p, st_app.reply.tv_proof,
+                                           phone_secret_hex));
+        CHECK_EQ(phone_secret_hex, rx.paired_peers()[0].shared_secret_hex);
+
+        // Retry within 10s grace succeeds; after 10s grace returns expired.
+        auto st_retry = rx.handle_approval_status(crypto, t0 + 9000, {kProtocolVersion, req.request_id, peer1_id});
+        CHECK(st_retry.reply.status == ApprovalStatus::Approved);
+        CHECK_EQ(st_retry.reply.tv_proof, st_app.reply.tv_proof);
+
+        auto st_late = rx.handle_approval_status(
+            crypto, t0 + 4000 + kApprovalGraceMs, {kProtocolVersion, req.request_id, peer1_id});
+        CHECK(st_late.reply.status == ApprovalStatus::Expired);
+
+        // Signed CastLaunch using derived pair_key verifies on TV!
+        AuthEnvelope launch;
+        launch.version = kProtocolVersion;
+        launch.type = MessageType::CastLaunch;
+        launch.device_id = peer1_id;
+        launch.ts = unix_s + 5;
+        launch.seq = 1;
+        launch.nonce = "0123456789abcdef0123456789abcdef";
+        launch.target_source = PlaySource::Cloud;
+        launch.target_id = "9NBLGGH4QGHW";
+        CHECK(sign_envelope(crypto, phone_secret_hex, launch));
+        CHECK(rx.verify_command(crypto, unix_s + 5, launch).status == StatusCode::Ok);
+    }
+
+    // Decline arms 30s cooldown on BOTH peer_id and peer_ip.
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+
+        KeyPair kp{};
+        PairApprovalRequestMessage req;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Spam Phone", kp, req));
+        CHECK(rx.handle_approval_request(crypto, t0, req, "192.168.1.99", ready).status ==
+              StatusCode::Ok);
+        CHECK(rx.decline_pending_approval(crypto, req.request_id, t0 + 1000));
+        CHECK(rx.paired_peers().empty());
+
+        auto st = rx.handle_approval_status(crypto, t0 + 1200, {kProtocolVersion, req.request_id, peer1_id});
+        CHECK(st.reply.status == ApprovalStatus::Declined);
+
+        // Same peer_id from new IP -> Cooldown!
+        PairApprovalRequestMessage req_same_id;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Spam Phone", kp, req_same_id));
+        auto cd1 = rx.handle_approval_request(crypto, t0 + 2000, req_same_id, "192.168.1.100", ready);
+        CHECK(cd1.status == StatusCode::Cooldown);
+        CHECK(cd1.retry_after_s >= 28);
+
+        // New peer_id from same IP -> Cooldown!
+        PairApprovalRequestMessage req_same_ip;
+        CHECK(build_approval_pair_request(crypto, peer2_id, "Rotated ID", kp, req_same_ip));
+        auto cd2 = rx.handle_approval_request(crypto, t0 + 2000, req_same_ip, "192.168.1.99", ready);
+        CHECK(cd2.status == StatusCode::Cooldown);
+
+        // After 30s cooldown expires, retry is accepted cleanly.
+        auto after_cd = rx.handle_approval_request(
+            crypto, t0 + 1000 + kApprovalCooldownMs, req_same_id, "192.168.1.99", ready);
+        CHECK(after_cd.status == StatusCode::Ok);
+    }
+
+    // 30s TTL expiry auto-declines and arms 30s cooldown.
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+
+        KeyPair kp{};
+        PairApprovalRequestMessage req;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Phone", kp, req));
+        CHECK(rx.handle_approval_request(crypto, t0, req, "192.168.1.77", ready).status ==
+              StatusCode::Ok);
+
+        const std::string expired_id = rx.tick(crypto, t0 + kApprovalPromptTtlMs);
+        CHECK_EQ(expired_id, req.request_id);
+        CHECK(!rx.pending_approval_info(t0 + kApprovalPromptTtlMs).active);
+
+        auto st = rx.handle_approval_status(
+            crypto, t0 + kApprovalPromptTtlMs + 500, {kProtocolVersion, req.request_id, peer1_id});
+        CHECK(st.reply.status == ApprovalStatus::Expired);
+
+        // Cooldown is active after timeout!
+        PairApprovalRequestMessage req2;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Phone", kp, req2));
+        CHECK(rx.handle_approval_request(
+                  crypto, t0 + kApprovalPromptTtlMs + 1000, req2, "192.168.1.77", ready)
+                  .status == StatusCode::Cooldown);
+    }
+
+    // Phone pair_cancel dismisses prompt cleanly (wrong peer ignored) & wipe_all cancels prompt.
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+
+        KeyPair kp{};
+        PairApprovalRequestMessage req;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Phone", kp, req));
+        CHECK(rx.handle_approval_request(crypto, t0, req, "192.168.1.88", ready).status ==
+              StatusCode::Ok);
+
+        std::string cancelled_id;
+        CHECK(!rx.handle_approval_cancel(crypto, t0 + 500,
+                                         {kProtocolVersion, req.request_id, peer2_id}, cancelled_id));
+        CHECK(rx.pending_approval_info(t0 + 500).active);
+
+        CHECK(rx.handle_approval_cancel(crypto, t0 + 600,
+                                        {kProtocolVersion, req.request_id, peer1_id}, cancelled_id));
+        CHECK_EQ(cancelled_id, req.request_id);
+        CHECK(!rx.pending_approval_info(t0 + 600).active);
+        CHECK(rx.handle_approval_status(crypto, t0 + 700,
+                                        {kProtocolVersion, req.request_id, peer1_id})
+                  .reply.status == ApprovalStatus::Cancelled);
+
+        // Sign-out wipe cancels active prompt and wipes peers.
+        PairApprovalRequestMessage req2;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Phone", kp, req2));
+        CHECK(rx.handle_approval_request(crypto, t0 + 800, req2, "192.168.1.88", ready).status ==
+              StatusCode::Ok);
+        CHECK(rx.pending_approval_info(t0 + 800).active);
+        rx.wipe_all(crypto, "fedcba9876543210");
+        CHECK(!rx.pending_approval_info(t0 + 800).active);
+    }
+}
+
 int main() {
     test_canonical_signing_and_tamper();
     test_pairing_pin_lifecycle();
@@ -1132,6 +1418,7 @@ int main() {
     test_uri_and_discovery();
     test_store_crypto_wire_and_redaction();
     test_tv_cast_launch_prep_policy();
+    test_approval_handshake_crypto_and_antispam();
     if (g_fail) {
         fprintf(stderr, "companion-protocol: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

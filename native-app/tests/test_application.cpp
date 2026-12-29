@@ -3599,18 +3599,65 @@ static void test_companion_cast_ui_policies_and_settings() {
         CHECK(application::screenshot_refusal_reason(tv_pair, false) != nullptr);
         CHECK(application::screenshot_refusal_reason(tv_pair, true) != nullptr);
 
+        ScreenshotRefusalInput tv_approval;
+        tv_approval.companion_tv_approval_open = true;
+        CHECK(application::screenshot_refusal_reason(tv_approval, false) != nullptr);
+        CHECK(application::screenshot_refusal_reason(tv_approval, true) != nullptr);
+
         ScreenshotRefusalInput phone_cast;
         phone_cast.companion_cast_open = true;
         CHECK(application::screenshot_refusal_reason(phone_cast, false) != nullptr);
         CHECK(application::screenshot_refusal_reason(phone_cast, true) != nullptr);
     }
 
-    // 5. Settings persistence for companion_receiver (default 0 / Off) + restore defaults reset.
+    // 4b. TV Approval modal horizontal D-pad navigation: Allow (0) <-> Decline (1), Back declines.
+    {
+        using application::TvApprovalModalOutcome;
+        int focus = 0;  // Initial focus = Allow (1-click OK on TV remote).
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Right) ==
+              TvApprovalModalOutcome::None);
+        CHECK_EQ(focus, 1);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Left) ==
+              TvApprovalModalOutcome::None);
+        CHECK_EQ(focus, 0);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm) ==
+              TvApprovalModalOutcome::Allow);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Right) ==
+              TvApprovalModalOutcome::None);
+        CHECK_EQ(focus, 1);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm) ==
+              TvApprovalModalOutcome::Decline);
+        // Back / Exit always declines safely regardless of current focus.
+        focus = 0;
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Back) ==
+              TvApprovalModalOutcome::Decline);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Exit) ==
+              TvApprovalModalOutcome::Decline);
+    }
+
+    // 5. Settings persistence for companion_receiver (unset -> auto-On on receiver-capable TVs,
+    //    preserving explicit saved false in settings.json) + restore defaults reset.
     {
         SettingsState s;
-        CHECK_EQ(s.companion_receiver, 0);
+        CHECK_EQ(s.companion_receiver, -1);
+        CHECK(s.effective_companion_receiver(true));
+        CHECK(!s.effective_companion_receiver(false));
         const std::string def_json = storage::save_settings_text(s);
-        CHECK(def_json.find("\"companion_receiver\": false") != std::string::npos);
+        CHECK(def_json.find("\"companion_receiver\"") == std::string::npos);
+
+        SettingsState loaded_unset;
+        storage::load_settings_text("{\"logs\": false}", loaded_unset);
+        CHECK_EQ(loaded_unset.companion_receiver, -1);
+        CHECK(loaded_unset.effective_companion_receiver(true));
+        CHECK(!loaded_unset.effective_companion_receiver(false));
+
+        s.companion_receiver = 0;
+        const std::string off_json = storage::save_settings_text(s);
+        CHECK(off_json.find("\"companion_receiver\": false") != std::string::npos);
+        SettingsState loaded_off;
+        storage::load_settings_text(off_json, loaded_off);
+        CHECK_EQ(loaded_off.companion_receiver, 0);
+        CHECK(!loaded_off.effective_companion_receiver(true));
 
         s.companion_receiver = 1;
         const std::string on_json = storage::save_settings_text(s);
@@ -3619,13 +3666,16 @@ static void test_companion_cast_ui_policies_and_settings() {
         SettingsState loaded;
         storage::load_settings_text(on_json, loaded);
         CHECK_EQ(loaded.companion_receiver, 1);
+        CHECK(loaded.effective_companion_receiver(true));
+        CHECK(!loaded.effective_companion_receiver(false));
 
         SettingsState loaded_int;
         storage::load_settings_text("{\"companion_receiver\": 1}", loaded_int);
         CHECK_EQ(loaded_int.companion_receiver, 1);
 
         loaded.defaults();
-        CHECK_EQ(loaded.companion_receiver, 0);
+        CHECK_EQ(loaded.companion_receiver, -1);
+        CHECK(loaded.effective_companion_receiver(true));
     }
 
     // 6. All Cast-to-TV visible strings localized across all 9 non-English locales, zero em dashes.
@@ -3658,6 +3708,22 @@ static void test_companion_cast_ui_policies_and_settings() {
         "Connect a controller on your TV to finish launching",
         "Play here",
         "Handing off your stream...",
+        "Allow phone to cast?",
+        "{device} wants to cast to this TV.",
+        "Code: {code}",
+        "Allow",
+        "Decline",
+        "Check your TV",
+        "Select Allow on {tv}",
+        "Enter PIN instead",
+        "TV is busy; finish current game or pair in TV Settings",
+        "Request declined on TV",
+        "Request expired on TV",
+        "Another pairing request is already open on this TV",
+        "Casting is disabled on this TV",
+        "Please wait {n} s before trying again",
+        "Tap to connect",
+        "Connect",
     };
     const std::string prev_lang = i18n::language();
     for (const char *lang : kLangs) {
@@ -3665,7 +3731,10 @@ static void test_companion_cast_ui_policies_and_settings() {
         for (const char *key : kCastKeys) {
             const char *val = i18n::tr(key);
             CHECK(val != nullptr && val[0] != '\0');
-            CHECK(std::strcmp(val, key) != 0);
+            const bool cognate_code =
+                std::strcmp(key, "Code: {code}") == 0 &&
+                (std::strcmp(lang, "nl") == 0 || std::strcmp(lang, "de") == 0);
+            if (!cognate_code) CHECK(std::strcmp(val, key) != 0);
             CHECK(std::string(val).find("\xE2\x80\x94") == std::string::npos);
         }
     }

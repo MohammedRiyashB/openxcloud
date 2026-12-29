@@ -1207,6 +1207,279 @@ static void test_e2e_outbound_rpc_cancellation() {
     }
 }
 
+// 13. Full loopback E2E: Phone pair_request -> TV pending (matching 4-digit code) -> TV Allow ->
+//     Phone pair_status approved + HMAC proof verified -> Phone immediately sends signed CastLaunch!
+static void test_e2e_approval_full_flow_and_auto_cast() {
+    TempDir rx_dir("appr-rx"), tx_dir("appr-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(100000, 1798573260);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx(tx_fs, clk);
+
+    std::atomic<int> launch_count{0};
+    std::mutex prompt_mu;
+    ApprovalPromptInfo tv_prompt;
+    std::atomic<bool> prompt_received{false};
+
+    auto h = default_ready_handler(&launch_count);
+    h.on_incoming_pair_request = [&](const ApprovalPromptInfo &info) {
+        std::lock_guard<std::mutex> lock(prompt_mu);
+        tv_prompt = info;
+        prompt_received.store(true, std::memory_order_release);
+    };
+    CHECK(rx.start_receiver(loopback_config("Living Room TV"), std::move(h)));
+    MainPump pump(rx);
+
+    std::mutex phone_mu;
+    ApprovalPendingInfo phone_pending;
+    std::atomic<bool> phone_saw_pending{false};
+
+    std::optional<Result<PairedTv>> pair_result;
+    std::thread phone_thread([&] {
+        pair_result = tx.request_pair_approval(
+            "127.0.0.1", rx.bound_tcp_port(), "Pixel 9",
+            [&](const ApprovalPendingInfo &info) {
+                std::lock_guard<std::mutex> lock(phone_mu);
+                phone_pending = info;
+                phone_saw_pending.store(true, std::memory_order_release);
+            },
+            10000);
+    });
+
+    // Wait for both sides to enter pending with matching 4-digit visual codes.
+    for (int i = 0; i < 200 && !(prompt_received.load(std::memory_order_acquire) &&
+                                 phone_saw_pending.load(std::memory_order_acquire));
+         ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(prompt_received.load(std::memory_order_acquire));
+    CHECK(phone_saw_pending.load(std::memory_order_acquire));
+
+    std::string req_id;
+    std::string tv_code;
+    {
+        std::lock_guard<std::mutex> lock(prompt_mu);
+        req_id = tv_prompt.request_id;
+        tv_code = tv_prompt.match_code;
+        CHECK_EQ(tv_prompt.device_name, std::string("Pixel 9"));
+        CHECK(is_valid_match_code(tv_code));
+    }
+    {
+        std::lock_guard<std::mutex> lock(phone_mu);
+        CHECK_EQ(phone_pending.match_code, tv_code);
+        CHECK_EQ(phone_pending.request_id, req_id);
+    }
+    CHECK(rx.paired_peers().empty());
+
+    // Explicit TV Allow completes pairing.
+    CHECK(rx.approve_pair_request(req_id));
+    phone_thread.join();
+
+    CHECK(pair_result.has_value());
+    CHECK(pair_result->ok());
+    CHECK_EQ(rx.paired_peers().size(), size_t{1});
+    CHECK_EQ(tx.paired_tvs().size(), size_t{1});
+
+    // Phone immediately sends signed CastPrepare + CastLaunch -> TV accepts!
+    CastRequest cast_req;
+    cast_req.source = PlaySource::Cloud;
+    cast_req.target_id = "9NBLGGH4QGHW";
+    auto prep = tx.send_cast_prepare((*pair_result)->tv_id, cast_req, 3000);
+    CHECK(prep.ok());
+    CHECK(prep->code == StatusCode::Ok);
+    auto launch = tx.send_cast_launch((*pair_result)->tv_id, cast_req, 3000);
+    CHECK(launch.ok());
+    CHECK(launch->code == StatusCode::Ok);
+    CHECK_EQ(launch_count.load(std::memory_order_acquire), 1);
+
+    rx.stop();
+}
+
+// 14. Security & anti-spam E2E: tv_busy while streaming, pair_busy on concurrent 2nd peer,
+//     Decline -> 30s cooldown, 30s TTL expiry auto-decline, Phone pair_cancel dismisses TV prompt,
+//     and sign-out wipe cancels active prompt & revokes peers.
+static void test_e2e_approval_security_antispam_and_cancel() {
+    TempDir rx_dir("appr-sec-rx"), tx1_dir("appr-sec-tx1"), tx2_dir("appr-sec-tx2");
+    storage::FileStorage rx_fs(rx_dir.path), tx1_fs(tx1_dir.path), tx2_fs(tx2_dir.path);
+    MockClock clk(200000, 1798573260);
+
+    PosixCompanionService rx(rx_fs, clk);
+    PosixCompanionService tx1(tx1_fs, clk);
+    PosixCompanionService tx2(tx2_fs, clk);
+
+    std::atomic<bool> tv_streaming{true};
+    std::atomic<int> incoming_count{0};
+    std::atomic<int> closed_count{0};
+    std::mutex prompt_mu;
+    std::string last_req_id;
+
+    auto h = default_ready_handler();
+    h.check_approval_eligible = [&]() {
+        ApprovalEligibility elig;
+        elig.receiver_enabled = true;
+        elig.signed_in = true;
+        elig.tv_busy = tv_streaming.load(std::memory_order_acquire);
+        return elig;
+    };
+    h.on_incoming_pair_request = [&](const ApprovalPromptInfo &info) {
+        {
+            std::lock_guard<std::mutex> lock(prompt_mu);
+            last_req_id = info.request_id;
+        }
+        incoming_count.fetch_add(1, std::memory_order_release);
+    };
+    h.on_pair_request_closed = [&](const std::string &) {
+        closed_count.fetch_add(1, std::memory_order_release);
+    };
+    CHECK(rx.start_receiver(loopback_config("Living Room TV"), std::move(h)));
+    MainPump pump(rx);
+
+    // (a) Actively streaming TV rejects with tv_busy and never pops up prompt.
+    {
+        auto res = tx1.request_pair_approval("127.0.0.1", rx.bound_tcp_port(), "Phone 1", {}, 3000);
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("tv_busy"));
+        CHECK_EQ(incoming_count.load(std::memory_order_acquire), 0);
+    }
+
+    tv_streaming.store(false, std::memory_order_release);
+
+    // (b) Concurrent 2nd peer gets pair_busy; Decline triggers 30s cooldown.
+    {
+        std::atomic<bool> p1_pending{false};
+        std::optional<Result<PairedTv>> p1_res;
+        std::thread t1([&] {
+            p1_res = tx1.request_pair_approval(
+                "127.0.0.1", rx.bound_tcp_port(), "Phone 1",
+                [&](const ApprovalPendingInfo &) {
+                    p1_pending.store(true, std::memory_order_release);
+                },
+                10000);
+        });
+        for (int i = 0; i < 200 && !p1_pending.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(p1_pending.load(std::memory_order_acquire));
+
+        auto p2_busy =
+            tx2.request_pair_approval("127.0.0.1", rx.bound_tcp_port(), "Phone 2", {}, 3000);
+        CHECK(!p2_busy.ok());
+        CHECK_EQ(p2_busy.error().code, std::string("pair_busy"));
+
+        std::string req_id;
+        {
+            std::lock_guard<std::mutex> lock(prompt_mu);
+            req_id = last_req_id;
+        }
+        CHECK(rx.decline_pair_request(req_id));
+        t1.join();
+        CHECK(p1_res.has_value());
+        CHECK(!p1_res->ok());
+        CHECK_EQ(p1_res->error().code, std::string("declined"));
+
+        // Immediate retry blocked by 30s cooldown (both peer_id and 127.0.0.1 IP!).
+        auto p1_cd =
+            tx1.request_pair_approval("127.0.0.1", rx.bound_tcp_port(), "Phone 1", {}, 3000);
+        CHECK(!p1_cd.ok());
+        CHECK_EQ(p1_cd.error().code, std::string("cooldown"));
+
+        clk.advance_ms(kApprovalCooldownMs + 500);
+    }
+
+    // (c) 30s TTL expiry auto-declines, fires on_pair_request_closed, and arms cooldown.
+    {
+        const int closed_before = closed_count.load(std::memory_order_acquire);
+        std::atomic<bool> p1_pending{false};
+        std::optional<Result<PairedTv>> p1_res;
+        std::thread t1([&] {
+            p1_res = tx1.request_pair_approval(
+                "127.0.0.1", rx.bound_tcp_port(), "Phone 1",
+                [&](const ApprovalPendingInfo &) {
+                    p1_pending.store(true, std::memory_order_release);
+                },
+                10000);
+        });
+        for (int i = 0; i < 200 && !p1_pending.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(p1_pending.load(std::memory_order_acquire));
+
+        clk.advance_ms(kApprovalPromptTtlMs + 100);
+        t1.join();
+        CHECK(p1_res.has_value());
+        CHECK(!p1_res->ok());
+        CHECK_EQ(p1_res->error().code, std::string("expired"));
+        for (int i = 0; i < 100 && closed_count.load(std::memory_order_acquire) == closed_before;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(closed_count.load(std::memory_order_acquire) > closed_before);
+        CHECK(!rx.pending_approval_info().active);
+
+        clk.advance_ms(kApprovalCooldownMs + 500);
+    }
+
+    // (d) Phone pair_cancel dismisses TV prompt immediately.
+    {
+        const int closed_before = closed_count.load(std::memory_order_acquire);
+        std::atomic<bool> p1_pending{false};
+        std::atomic<bool> cancel{false};
+        std::optional<Result<PairedTv>> p1_res;
+        std::thread t1([&] {
+            p1_res = tx1.request_pair_approval(
+                "127.0.0.1", rx.bound_tcp_port(), "Phone 1",
+                [&](const ApprovalPendingInfo &) {
+                    p1_pending.store(true, std::memory_order_release);
+                },
+                10000, [&cancel] { return cancel.load(std::memory_order_acquire); });
+        });
+        for (int i = 0; i < 200 && !p1_pending.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(p1_pending.load(std::memory_order_acquire));
+        CHECK(rx.pending_approval_info().active);
+
+        cancel.store(true, std::memory_order_release);
+        t1.join();
+        CHECK(p1_res.has_value());
+        CHECK(!p1_res->ok());
+        CHECK_EQ(p1_res->error().code, std::string("cancelled"));
+        for (int i = 0; i < 100 && closed_count.load(std::memory_order_acquire) == closed_before;
+             ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(closed_count.load(std::memory_order_acquire) > closed_before);
+        CHECK(!rx.pending_approval_info().active);
+    }
+
+    // (e) Sign-out wipe cancels an active approval prompt immediately.
+    {
+        std::atomic<bool> p1_pending{false};
+        std::optional<Result<PairedTv>> p1_res;
+        std::thread t1([&] {
+            p1_res = tx1.request_pair_approval(
+                "127.0.0.1", rx.bound_tcp_port(), "Phone 1",
+                [&](const ApprovalPendingInfo &) {
+                    p1_pending.store(true, std::memory_order_release);
+                },
+                10000);
+        });
+        for (int i = 0; i < 200 && !p1_pending.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(p1_pending.load(std::memory_order_acquire));
+        CHECK(rx.pending_approval_info().active);
+        rx.wipe_all();
+        CHECK(!rx.pending_approval_info().active);
+        t1.join();
+        CHECK(p1_res.has_value());
+        CHECK(!p1_res->ok());
+    }
+
+    rx.stop();
+}
+
 int main() {
     test_e2e_discovery();
     test_e2e_pairing_and_mitm_and_perms();
@@ -1220,6 +1493,8 @@ int main() {
     test_e2e_remote_retry_after_overflow_clamped();
     test_e2e_discovery_refreshes_paired_tv_endpoint();
     test_e2e_outbound_rpc_cancellation();
+    test_e2e_approval_full_flow_and_auto_cast();
+    test_e2e_approval_security_antispam_and_cancel();
     if (g_fail) {
         fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

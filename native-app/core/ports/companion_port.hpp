@@ -20,6 +20,9 @@ struct CompanionReceiverHandler {
     std::function<companion::CastReply(const std::string &device_id)> on_cast_stop;
     std::function<void(const std::string &device_id)> on_peer_unpaired;
     std::function<void()> on_state_changed;
+    std::function<companion::ApprovalEligibility()> check_approval_eligible;
+    std::function<void(const companion::ApprovalPromptInfo &)> on_incoming_pair_request;
+    std::function<void(const std::string &request_id)> on_pair_request_closed;
 };
 
 struct CompanionConfig {
@@ -54,6 +57,11 @@ public:
     virtual void close_pairing() = 0;
     virtual companion::PairingSessionInfo pairing_info() const = 0;
 
+    virtual companion::ApprovalPromptInfo pending_approval_info() const = 0;
+    virtual bool approve_pair_request(const std::string &request_id) = 0;
+    virtual bool decline_pair_request(const std::string &request_id) = 0;
+    virtual void cancel_pending_approval() = 0;
+
     virtual std::vector<companion::PairedPeer> paired_peers() const = 0;
     virtual std::vector<companion::PairedTv> paired_tvs() const = 0;
     virtual bool unpair_peer(const std::string &device_id) = 0;
@@ -63,6 +71,7 @@ public:
     // Sender RPCs: blocking LAN I/O; always invoke off the UI thread.
     // Optional cancellation predicate lets callers abort in-flight poll() waits promptly.
     using CancelCheck = std::function<bool()>;
+    using ApprovalPendingCallback = std::function<void(const companion::ApprovalPendingInfo &)>;
 
     virtual std::vector<companion::DiscoveredTv> discover_tvs(
         int timeout_ms = 1500, const std::string &target_host = {},
@@ -73,6 +82,10 @@ public:
                                                      const std::string &device_label = {},
                                                      int timeout_ms = 4000,
                                                      CancelCheck cancelled = {}) = 0;
+    virtual Result<companion::PairedTv> request_pair_approval(
+        const std::string &host, uint16_t tcp_port, const std::string &device_label = {},
+        ApprovalPendingCallback on_pending = {}, int timeout_ms = 35000,
+        CancelCheck cancelled = {}) = 0;
     virtual Result<companion::CastReply> send_cast_prepare(const std::string &tv_id,
                                                            const companion::CastRequest &req,
                                                            int timeout_ms = 3000,

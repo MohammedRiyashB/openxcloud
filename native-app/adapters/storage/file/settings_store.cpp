@@ -163,11 +163,18 @@ void load_settings_text(const std::string &text, SettingsState &state) {
         if (it->is_number_integer()) return std::clamp(it->get<int>(), 0, 1);
         return 0;
     };
+    auto read_companion_receiver = [&]() -> int {
+        auto it = j.find("companion_receiver");
+        if (it == j.end()) return -1;  // unset: auto-On on receiver-capable TVs, Off elsewhere
+        if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
+        if (it->is_number_integer()) return std::clamp(it->get<int>(), 0, 1);
+        return -1;
+    };
     state.high_contrast = read_toggle_or_int("high_contrast");
     state.text_scale = read_text_scale(j);
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
-    state.companion_receiver = read_toggle_or_int("companion_receiver");
+    state.companion_receiver = read_companion_receiver();
     state.library_sort = read_library_sort(j);
     state.region = j.value("cloud_region", "");
     std::string bypass = "off";
@@ -177,30 +184,32 @@ void load_settings_text(const std::string &text, SettingsState &state) {
 }
 
 std::string save_settings_text(const SettingsState &state) {
-    return json{{"max_kbps", SettingsState::kBitrates[std::clamp(state.bitrate, 0, SettingsState::kBitrateCount - 1)]},
-                {"audio_buffer_ms", SettingsState::kAudio[std::clamp(state.audio, 0, SettingsState::kAudioCount - 1)]},
-                {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, SettingsState::kResolutionCount - 1)]},
-                {"fps", state.fps_mode == 1 ? "60" : state.fps_mode == 2 ? "30" : "auto"},
-                {"locale", SettingsState::kLocaleCodes[std::clamp(state.locale, 0, SettingsState::kLocaleCount - 1)]},
-                {"ui_locale", SettingsState::kUiLocaleCodes[std::clamp(state.ui_locale, 0, SettingsState::kUiLocaleCount - 1)]},
-                {"hud", SettingsState::kHudModeCodes[std::clamp(state.hud, 0, SettingsState::kHudModeCount - 1)]},
-                {"controller_layout", state.layout},
-                {"controller_deadzone", state.deadzone},
-                {"controller_rumble", state.rumble != 0},
-                {"logs", state.logs != 0},
-                {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
-                {"aspect_ratio", SettingsState::kAspectRatioCodes[std::clamp(state.aspect_ratio, 0, SettingsState::kAspectRatioCount - 1)]},
-                {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
-                {"startup_sound", state.startup_sound != 0},
-                {"high_contrast", std::clamp(state.high_contrast, 0, 1)},
-                {"text_scale", std::clamp(state.text_scale, 0, SettingsState::kTextScaleCount - 1)},
-                {"prefer_ipv6", state.prefer_ipv6 != 0},
-                {"local_coop", state.local_coop != 0},
-                {"companion_receiver", state.companion_receiver != 0},
-                {"library_sort", SettingsState::kLibrarySortCodes[std::clamp(state.library_sort, 0, SettingsState::kLibrarySortCount - 1)]},
-                {"cloud_region", state.region},
-                {"region_bypass", normalize_region_bypass(state.region_bypass)}}
-        .dump(2);
+    json out{{"max_kbps", SettingsState::kBitrates[std::clamp(state.bitrate, 0, SettingsState::kBitrateCount - 1)]},
+             {"audio_buffer_ms", SettingsState::kAudio[std::clamp(state.audio, 0, SettingsState::kAudioCount - 1)]},
+             {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, SettingsState::kResolutionCount - 1)]},
+             {"fps", state.fps_mode == 1 ? "60" : state.fps_mode == 2 ? "30" : "auto"},
+             {"locale", SettingsState::kLocaleCodes[std::clamp(state.locale, 0, SettingsState::kLocaleCount - 1)]},
+             {"ui_locale", SettingsState::kUiLocaleCodes[std::clamp(state.ui_locale, 0, SettingsState::kUiLocaleCount - 1)]},
+             {"hud", SettingsState::kHudModeCodes[std::clamp(state.hud, 0, SettingsState::kHudModeCount - 1)]},
+             {"controller_layout", state.layout},
+             {"controller_deadzone", state.deadzone},
+             {"controller_rumble", state.rumble != 0},
+             {"logs", state.logs != 0},
+             {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
+             {"aspect_ratio", SettingsState::kAspectRatioCodes[std::clamp(state.aspect_ratio, 0, SettingsState::kAspectRatioCount - 1)]},
+             {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
+             {"startup_sound", state.startup_sound != 0},
+             {"high_contrast", std::clamp(state.high_contrast, 0, 1)},
+             {"text_scale", std::clamp(state.text_scale, 0, SettingsState::kTextScaleCount - 1)},
+             {"prefer_ipv6", state.prefer_ipv6 != 0},
+             {"local_coop", state.local_coop != 0},
+             {"library_sort", SettingsState::kLibrarySortCodes[std::clamp(state.library_sort, 0, SettingsState::kLibrarySortCount - 1)]},
+             {"cloud_region", state.region},
+             {"region_bypass", normalize_region_bypass(state.region_bypass)}};
+    if (state.companion_receiver >= 0) {
+        out["companion_receiver"] = (state.companion_receiver != 0);
+    }
+    return out.dump(2);
 }
 
 }  // namespace xs

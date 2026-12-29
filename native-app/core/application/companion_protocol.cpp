@@ -85,6 +85,91 @@ bool derive_shared_secret(const CryptoOps &crypto, const std::array<uint8_t, kKe
     return compute_hmac(crypto, pair_key.data(), pair_key.size(), msg, secret_out);
 }
 
+bool derive_approval_hmac(const CryptoOps &crypto, const uint8_t *key, size_t key_len,
+                          std::string_view domain_tag, std::string_view tv_id,
+                          std::string_view peer_id, std::string_view request_id,
+                          std::string_view pk_t_hex, std::string_view pk_p_hex,
+                          std::array<uint8_t, kKeyBytes> &out) {
+    std::string msg;
+    msg.reserve(domain_tag.size() + tv_id.size() + peer_id.size() + request_id.size() +
+                pk_t_hex.size() + pk_p_hex.size() + 8);
+    msg.append(domain_tag.data(), domain_tag.size());
+    msg.push_back('|');
+    msg.append(tv_id.data(), tv_id.size());
+    msg.push_back('|');
+    msg.append(peer_id.data(), peer_id.size());
+    msg.push_back('|');
+    msg.append(request_id.data(), request_id.size());
+    msg.push_back('|');
+    msg.append(pk_t_hex.data(), pk_t_hex.size());
+    msg.push_back('|');
+    msg.append(pk_p_hex.data(), pk_p_hex.size());
+    const bool ok = compute_hmac(crypto, key, key_len, msg, out);
+    cleanse_string(crypto, msg);
+    return ok;
+}
+
+bool derive_approval_match_code_internal(const CryptoOps &crypto,
+                                         const std::array<uint8_t, kKeyBytes> &dh,
+                                         std::string_view tv_id, std::string_view peer_id,
+                                         std::string_view request_id, std::string_view pk_t_hex,
+                                         std::string_view pk_p_hex, std::string &code_out) {
+    code_out.clear();
+    if (is_all_zero(dh)) return false;
+    std::array<uint8_t, kKeyBytes> mac{};
+    if (!derive_approval_hmac(crypto, dh.data(), dh.size(), "oxc-companion-v1:approval-code", tv_id,
+                              peer_id, request_id, pk_t_hex, pk_p_hex, mac)) {
+        cleanse_bytes(crypto, mac.data(), mac.size());
+        return false;
+    }
+    const uint32_t v = (static_cast<uint32_t>(mac[0]) << 24) |
+                       (static_cast<uint32_t>(mac[1]) << 16) |
+                       (static_cast<uint32_t>(mac[2]) << 8) | static_cast<uint32_t>(mac[3]);
+    cleanse_bytes(crypto, mac.data(), mac.size());
+    uint32_t code = v % 10000u;
+    code_out.assign(kMatchCodeLen, '0');
+    for (size_t i = kMatchCodeLen; i > 0; --i) {
+        code_out[i - 1] = static_cast<char>('0' + (code % 10u));
+        code /= 10u;
+    }
+    return true;
+}
+
+bool is_utf8_continuation(unsigned char c) { return (c & 0xC0u) == 0x80u; }
+
+size_t clamp_utf8_prefix(std::string_view s, size_t max_bytes) {
+    if (s.size() <= max_bytes) return s.size();
+    size_t n = max_bytes;
+    while (n > 0 && is_utf8_continuation(static_cast<unsigned char>(s[n]))) --n;
+    return n;
+}
+
+std::string sanitize_utf8_bounded(std::string_view raw, std::string_view fallback,
+                                  size_t max_bytes) {
+    std::string cleaned;
+    cleaned.reserve(std::min(raw.size(), max_bytes));
+    for (char ch : raw) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7F) continue;
+        cleaned.push_back(ch);
+    }
+    size_t begin = 0;
+    while (begin < cleaned.size() && cleaned[begin] == ' ') ++begin;
+    size_t end = cleaned.size();
+    while (end > begin && cleaned[end - 1] == ' ') --end;
+    std::string trimmed = cleaned.substr(begin, end - begin);
+    if (trimmed.size() > max_bytes) {
+        trimmed.resize(clamp_utf8_prefix(trimmed, max_bytes));
+        while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+    }
+    if (trimmed.empty()) {
+        std::string fb(fallback.data(), fallback.size());
+        if (fb.size() > max_bytes) fb.resize(clamp_utf8_prefix(fb, max_bytes));
+        return fb;
+    }
+    return trimmed;
+}
+
 bool parse_strict_port(std::string_view text, uint16_t &port_out) {
     if (text.empty() || text.size() > 5) return false;
     if (text[0] == '0') return false;
@@ -97,15 +182,6 @@ bool parse_strict_port(std::string_view text, uint16_t &port_out) {
     if (value == 0u) return false;
     port_out = static_cast<uint16_t>(value);
     return true;
-}
-
-bool is_utf8_continuation(unsigned char c) { return (c & 0xC0u) == 0x80u; }
-
-size_t clamp_utf8_prefix(std::string_view s, size_t max_bytes) {
-    if (s.size() <= max_bytes) return s.size();
-    size_t n = max_bytes;
-    while (n > 0 && is_utf8_continuation(static_cast<unsigned char>(s[n]))) --n;
-    return n;
 }
 
 }  // namespace
@@ -157,7 +233,19 @@ bool is_valid_pin(std::string_view pin) {
     return true;
 }
 
+bool is_valid_match_code(std::string_view code) {
+    if (code.size() != kMatchCodeLen) return false;
+    for (char c : code) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
 bool is_valid_nonce(std::string_view nonce) { return is_lower_hex(nonce, kNonceHexLen); }
+
+bool is_valid_request_id(std::string_view request_id) {
+    return is_lower_hex(request_id, kRequestIdHexLen);
+}
 
 bool is_valid_key_hex(std::string_view hex) { return is_lower_hex(hex, kKeyHexLen); }
 
@@ -223,28 +311,11 @@ bool has_control_or_nul(std::string_view text) {
 }
 
 std::string sanitize_label(std::string_view raw, std::string_view fallback) {
-    std::string cleaned;
-    cleaned.reserve(std::min(raw.size(), kMaxLabelBytes));
-    for (char ch : raw) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        if (c < 0x20 || c == 0x7F) continue;
-        cleaned.push_back(ch);
-    }
-    size_t begin = 0;
-    while (begin < cleaned.size() && cleaned[begin] == ' ') ++begin;
-    size_t end = cleaned.size();
-    while (end > begin && cleaned[end - 1] == ' ') --end;
-    std::string trimmed = cleaned.substr(begin, end - begin);
-    if (trimmed.size() > kMaxLabelBytes) {
-        trimmed.resize(clamp_utf8_prefix(trimmed, kMaxLabelBytes));
-        while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
-    }
-    if (trimmed.empty()) {
-        std::string fb(fallback.data(), fallback.size());
-        if (fb.size() > kMaxLabelBytes) fb.resize(clamp_utf8_prefix(fb, kMaxLabelBytes));
-        return fb;
-    }
-    return trimmed;
+    return sanitize_utf8_bounded(raw, fallback, kMaxLabelBytes);
+}
+
+std::string sanitize_approval_device_name(std::string_view raw, std::string_view fallback) {
+    return sanitize_utf8_bounded(raw, fallback, kMaxApprovalDeviceNameBytes);
 }
 
 void cleanse_string(const CryptoOps &crypto, std::string &text) {
@@ -669,6 +740,84 @@ bool verify_pair_complete(const CryptoOps &crypto, const KeyPair &phone_kp,
     return true;
 }
 
+bool build_approval_pair_request(const CryptoOps &crypto, const std::string &peer_id,
+                                 const std::string &device_name, KeyPair &ephemeral_out,
+                                 PairApprovalRequestMessage &req_out) {
+    if (!is_valid_id(peer_id) || !crypto.generate_x25519 || !crypto.random_bytes) return false;
+    if (!crypto.generate_x25519(ephemeral_out)) return false;
+    const std::string req_id = generate_random_hex(crypto, kRequestIdHexLen / 2);
+    if (!is_valid_request_id(req_id)) {
+        cleanse_bytes(crypto, ephemeral_out.priv.data(), ephemeral_out.priv.size());
+        return false;
+    }
+    req_out = {};
+    req_out.version = kProtocolVersion;
+    req_out.peer_id = peer_id;
+    req_out.device_name = sanitize_approval_device_name(device_name, "Phone");
+    req_out.pk_p = bytes_to_hex(ephemeral_out.pub.data(), ephemeral_out.pub.size());
+    req_out.request_id = req_id;
+    return true;
+}
+
+bool compute_approval_client_session(const CryptoOps &crypto, const KeyPair &phone_kp,
+                                     const std::string &tv_id, const std::string &peer_id,
+                                     const std::string &request_id, const std::string &pk_t_hex,
+                                     std::string &match_code_out,
+                                     std::array<uint8_t, kKeyBytes> &pair_key_out) {
+    match_code_out.clear();
+    pair_key_out.fill(0);
+    if (!is_valid_id(tv_id) || !is_valid_id(peer_id) || !is_valid_request_id(request_id) ||
+        !is_valid_key_hex(pk_t_hex) || !crypto.x25519_derive || !crypto.hmac_sha256) {
+        return false;
+    }
+    std::array<uint8_t, kKeyBytes> pk_t{};
+    if (!hex_to_bytes(pk_t_hex, pk_t.data(), pk_t.size())) return false;
+    std::array<uint8_t, kKeyBytes> dh{};
+    if (!crypto.x25519_derive(phone_kp.priv, pk_t, dh) || is_all_zero(dh)) {
+        cleanse_bytes(crypto, dh.data(), dh.size());
+        return false;
+    }
+    const std::string pk_p_hex = bytes_to_hex(phone_kp.pub.data(), phone_kp.pub.size());
+    const bool code_ok = derive_approval_match_code_internal(crypto, dh, tv_id, peer_id, request_id,
+                                                             pk_t_hex, pk_p_hex, match_code_out);
+    const bool key_ok =
+        code_ok && derive_approval_hmac(crypto, dh.data(), dh.size(), "oxc-companion-v1:approval-key",
+                                        tv_id, peer_id, request_id, pk_t_hex, pk_p_hex, pair_key_out);
+    cleanse_bytes(crypto, dh.data(), dh.size());
+    if (!key_ok) {
+        match_code_out.clear();
+        cleanse_bytes(crypto, pair_key_out.data(), pair_key_out.size());
+        return false;
+    }
+    return true;
+}
+
+bool verify_approval_server_proof(const CryptoOps &crypto,
+                                  const std::array<uint8_t, kKeyBytes> &pair_key,
+                                  const std::string &tv_id, const std::string &peer_id,
+                                  const std::string &request_id, const std::string &pk_t_hex,
+                                  const std::string &pk_p_hex, const std::string &tv_proof_hex,
+                                  std::string &shared_secret_hex_out) {
+    shared_secret_hex_out.clear();
+    if (!crypto.constant_time_eq || !crypto.hmac_sha256 || !is_valid_id(tv_id) ||
+        !is_valid_id(peer_id) || !is_valid_request_id(request_id) || !is_valid_key_hex(pk_t_hex) ||
+        !is_valid_key_hex(pk_p_hex) || !is_valid_key_hex(tv_proof_hex) || is_all_zero(pair_key)) {
+        return false;
+    }
+    std::array<uint8_t, kKeyBytes> received{};
+    if (!hex_to_bytes(tv_proof_hex, received.data(), received.size())) return false;
+    std::array<uint8_t, kKeyBytes> expected{};
+    const bool ok =
+        derive_approval_hmac(crypto, pair_key.data(), pair_key.size(),
+                             "oxc-companion-v1:approval-proof", tv_id, peer_id, request_id,
+                             pk_t_hex, pk_p_hex, expected) &&
+        crypto.constant_time_eq(received.data(), expected.data(), expected.size());
+    cleanse_bytes(crypto, expected.data(), expected.size());
+    if (!ok) return false;
+    shared_secret_hex_out = bytes_to_hex(pair_key.data(), pair_key.size());
+    return true;
+}
+
 void CompanionReceiverState::configure(std::string tv_id, std::string label, uint32_t caps) {
     if (is_valid_id(tv_id)) tv_id_ = std::move(tv_id);
     label_ = sanitize_label(label, "OpenXCloud TV");
@@ -712,6 +861,87 @@ void CompanionReceiverState::clear_active_pin(const CryptoOps &crypto) {
     pending_nonce_p_.clear();
     pending_nonce_t_.clear();
     pending_expires_ms_ = 0;
+}
+
+void CompanionReceiverState::clear_pending_approval(const CryptoOps &crypto) {
+    cleanse_bytes(crypto, pending_approval_.dh.data(), pending_approval_.dh.size());
+    cleanse_string(crypto, pending_approval_.match_code);
+    pending_approval_ = {};
+}
+
+void CompanionReceiverState::clear_terminal_approval(const CryptoOps &crypto) {
+    cleanse_string(crypto, terminal_approval_.tv_proof_hex);
+    terminal_approval_ = {};
+}
+
+void CompanionReceiverState::prune_cooldowns(int64_t now_ms) {
+    approval_cooldowns_.erase(
+        std::remove_if(approval_cooldowns_.begin(), approval_cooldowns_.end(),
+                       [now_ms](const CooldownEntry &e) { return now_ms >= e.until_ms; }),
+        approval_cooldowns_.end());
+}
+
+int CompanionReceiverState::cooldown_retry_seconds(std::string_view peer_id,
+                                                   std::string_view peer_ip, int64_t now_ms) const {
+    const std::string id_key = peer_id.empty() ? std::string() : ("id:" + std::string(peer_id));
+    const std::string ip_key = peer_ip.empty() ? std::string() : ("ip:" + std::string(peer_ip));
+    int64_t max_rem_ms = 0;
+    for (const auto &e : approval_cooldowns_) {
+        if (now_ms >= e.until_ms) continue;
+        if ((!id_key.empty() && e.key == id_key) || (!ip_key.empty() && e.key == ip_key)) {
+            max_rem_ms = std::max(max_rem_ms, e.until_ms - now_ms);
+        }
+    }
+    return max_rem_ms > 0 ? static_cast<int>((max_rem_ms + 999) / 1000) : 0;
+}
+
+void CompanionReceiverState::arm_cooldown(std::string_view peer_id, std::string_view peer_ip,
+                                          int64_t now_ms) {
+    prune_cooldowns(now_ms);
+    const int64_t until_ms = now_ms + kApprovalCooldownMs;
+    auto insert_key = [&](const std::string &key) {
+        if (key.empty()) return;
+        for (auto &e : approval_cooldowns_) {
+            if (e.key == key) {
+                e.until_ms = std::max(e.until_ms, until_ms);
+                return;
+            }
+        }
+        if (approval_cooldowns_.size() >= kMaxApprovalCooldownEntries) {
+            auto oldest = std::min_element(
+                approval_cooldowns_.begin(), approval_cooldowns_.end(),
+                [](const CooldownEntry &a, const CooldownEntry &b) {
+                    return a.until_ms < b.until_ms;
+                });
+            approval_cooldowns_.erase(oldest);
+        }
+        approval_cooldowns_.push_back({key, until_ms});
+    };
+    if (!peer_id.empty()) insert_key("id:" + std::string(peer_id));
+    if (!peer_ip.empty()) insert_key("ip:" + std::string(peer_ip));
+}
+
+void CompanionReceiverState::upsert_peer(const CryptoOps &crypto, PairedPeer peer) {
+    if (PeerSlot *existing = find_peer(peer.device_id)) {
+        cleanse_string(crypto, existing->peer.shared_secret_hex);
+        existing->peer = std::move(peer);
+        existing->seen_nonces.fill({});
+        existing->nonce_cursor = 0;
+        existing->nonce_count = 0;
+        return;
+    }
+    if (peers_.size() >= kMaxPairedDevices) {
+        auto oldest = std::min_element(
+            peers_.begin(), peers_.end(),
+            [](const PeerSlot &a, const PeerSlot &b) {
+                return a.peer.paired_at_s < b.peer.paired_at_s;
+            });
+        cleanse_string(crypto, oldest->peer.shared_secret_hex);
+        peers_.erase(oldest);
+    }
+    PeerSlot slot;
+    slot.peer = std::move(peer);
+    peers_.push_back(std::move(slot));
 }
 
 bool CompanionReceiverState::rotate_ephemeral_session(const CryptoOps &crypto, int64_t now_ms) {
@@ -769,7 +999,8 @@ CompanionReceiverState::PeerSlot *CompanionReceiverState::find_peer(const std::s
     return nullptr;
 }
 
-void CompanionReceiverState::tick(const CryptoOps &crypto, int64_t now_ms) {
+std::string CompanionReceiverState::tick(const CryptoOps &crypto, int64_t now_ms) {
+    std::string expired_approval_id;
     if (pending_valid_ && now_ms >= pending_expires_ms_) {
         pending_valid_ = false;
         pending_device_id_.clear();
@@ -783,6 +1014,22 @@ void CompanionReceiverState::tick(const CryptoOps &crypto, int64_t now_ms) {
         pairing_open_ = false;
         clear_active_pin(crypto);
     }
+    if (pending_approval_.active && now_ms >= pending_approval_.expires_ms) {
+        expired_approval_id = pending_approval_.request_id;
+        arm_cooldown(pending_approval_.peer_id, pending_approval_.peer_ip, now_ms);
+        clear_terminal_approval(crypto);
+        terminal_approval_.valid = true;
+        terminal_approval_.status = ApprovalStatus::Expired;
+        terminal_approval_.request_id = pending_approval_.request_id;
+        terminal_approval_.peer_id = pending_approval_.peer_id;
+        terminal_approval_.grace_until_ms = now_ms + kApprovalGraceMs;
+        clear_pending_approval(crypto);
+    }
+    if (terminal_approval_.valid && now_ms >= terminal_approval_.grace_until_ms) {
+        clear_terminal_approval(crypto);
+    }
+    prune_cooldowns(now_ms);
+    return expired_approval_id;
 }
 
 bool CompanionReceiverState::is_pairing_open(int64_t now_ms) const {
@@ -999,26 +1246,7 @@ PairCompleteResult CompanionReceiverState::handle_pair_confirm(const CryptoOps &
     peer.paired_at_s = std::max<int64_t>(0, now_unix_s);
     cleanse_bytes(crypto, shared_secret.data(), shared_secret.size());
 
-    if (PeerSlot *existing = find_peer(peer.device_id)) {
-        cleanse_string(crypto, existing->peer.shared_secret_hex);
-        existing->peer = std::move(peer);
-        existing->seen_nonces.fill({});
-        existing->nonce_cursor = 0;
-        existing->nonce_count = 0;
-    } else {
-        if (peers_.size() >= kMaxPairedDevices) {
-            auto oldest = std::min_element(
-                peers_.begin(), peers_.end(),
-                [](const PeerSlot &a, const PeerSlot &b) {
-                    return a.peer.paired_at_s < b.peer.paired_at_s;
-                });
-            cleanse_string(crypto, oldest->peer.shared_secret_hex);
-            peers_.erase(oldest);
-        }
-        PeerSlot slot;
-        slot.peer = std::move(peer);
-        peers_.push_back(std::move(slot));
-    }
+    upsert_peer(crypto, std::move(peer));
 
     res.status = StatusCode::Ok;
     res.complete.version = kProtocolVersion;
@@ -1032,6 +1260,283 @@ PairCompleteResult CompanionReceiverState::handle_pair_confirm(const CryptoOps &
     pairing_open_ = false;
     clear_active_pin(crypto);
     return res;
+}
+
+StatusCode CompanionReceiverState::precheck_approval_request(const CryptoOps &crypto,
+                                                             int64_t now_ms,
+                                                             const PairApprovalRequestMessage &req,
+                                                             std::string_view peer_ip,
+                                                             int &retry_after_s_out) {
+    retry_after_s_out = 0;
+    if (req.version != kProtocolVersion || !is_valid_id(req.peer_id) ||
+        !is_valid_key_hex(req.pk_p) || !is_valid_request_id(req.request_id)) {
+        return StatusCode::InvalidMessage;
+    }
+    tick(crypto, now_ms);
+    const int cd = cooldown_retry_seconds(req.peer_id, peer_ip, now_ms);
+    if (cd > 0) {
+        retry_after_s_out = cd;
+        return StatusCode::Cooldown;
+    }
+    if (pending_approval_.active) {
+        return StatusCode::PairBusy;
+    }
+    return StatusCode::Ok;
+}
+
+ApprovalRequestResult CompanionReceiverState::handle_approval_request(
+    const CryptoOps &crypto, int64_t now_ms, const PairApprovalRequestMessage &req,
+    std::string_view peer_ip, const ApprovalEligibility &elig) {
+    ApprovalRequestResult res;
+    if (req.version != kProtocolVersion || !is_valid_id(req.peer_id) ||
+        !is_valid_key_hex(req.pk_p) || !is_valid_request_id(req.request_id)) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    tick(crypto, now_ms);
+    if (!elig.receiver_enabled) {
+        res.status = StatusCode::Disabled;
+        return res;
+    }
+    if (!elig.signed_in) {
+        res.status = StatusCode::NotSignedIn;
+        return res;
+    }
+    if (elig.tv_busy) {
+        res.status = StatusCode::TvBusy;
+        return res;
+    }
+    const int cd = cooldown_retry_seconds(req.peer_id, peer_ip, now_ms);
+    if (cd > 0) {
+        res.status = StatusCode::Cooldown;
+        res.retry_after_s = cd;
+        return res;
+    }
+    if (pending_approval_.active) {
+        res.status = StatusCode::PairBusy;
+        return res;
+    }
+    if (!crypto.generate_x25519 || !crypto.x25519_derive || !crypto.hmac_sha256) {
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+
+    std::array<uint8_t, kKeyBytes> peer_pub{};
+    if (!hex_to_bytes(req.pk_p, peer_pub.data(), peer_pub.size())) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    KeyPair tv_kp{};
+    if (!crypto.generate_x25519(tv_kp)) {
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+    std::array<uint8_t, kKeyBytes> dh{};
+    const bool dh_ok = crypto.x25519_derive(tv_kp.priv, peer_pub, dh) && !is_all_zero(dh);
+    cleanse_bytes(crypto, tv_kp.priv.data(), tv_kp.priv.size());
+    if (!dh_ok) {
+        cleanse_bytes(crypto, dh.data(), dh.size());
+        res.status = StatusCode::AuthFailed;
+        return res;
+    }
+    const std::string pk_t_hex = bytes_to_hex(tv_kp.pub.data(), tv_kp.pub.size());
+    std::string match_code;
+    if (!derive_approval_match_code_internal(crypto, dh, tv_id_, req.peer_id, req.request_id,
+                                             pk_t_hex, req.pk_p, match_code)) {
+        cleanse_bytes(crypto, dh.data(), dh.size());
+        res.status = StatusCode::InternalError;
+        return res;
+    }
+
+    clear_pending_approval(crypto);
+    pending_approval_.active = true;
+    pending_approval_.request_id = req.request_id;
+    pending_approval_.peer_id = req.peer_id;
+    pending_approval_.peer_ip.assign(peer_ip.data(), peer_ip.size());
+    pending_approval_.device_name = sanitize_approval_device_name(req.device_name, "Phone");
+    pending_approval_.pk_p_hex = req.pk_p;
+    pending_approval_.pk_t_hex = pk_t_hex;
+    pending_approval_.match_code = match_code;
+    pending_approval_.dh = dh;
+    pending_approval_.expires_ms = now_ms + kApprovalPromptTtlMs;
+    cleanse_bytes(crypto, dh.data(), dh.size());
+
+    res.status = StatusCode::Ok;
+    res.reply.version = kProtocolVersion;
+    res.reply.status = ApprovalStatus::Pending;
+    res.reply.tv_id = tv_id_;
+    res.reply.label = label_;
+    res.reply.caps = caps_;
+    res.reply.pk_t = pk_t_hex;
+    res.reply.request_id = req.request_id;
+    res.reply.expires_in_s = static_cast<int>(kApprovalPromptTtlMs / 1000);
+
+    res.prompt = pending_approval_info(now_ms);
+    return res;
+}
+
+ApprovalStatusResult CompanionReceiverState::handle_approval_status(const CryptoOps &crypto,
+                                                                    int64_t now_ms,
+                                                                    const PairStatusMessage &req) {
+    ApprovalStatusResult res;
+    if (req.version != kProtocolVersion || !is_valid_request_id(req.request_id) ||
+        !is_valid_id(req.peer_id)) {
+        res.status = StatusCode::InvalidMessage;
+        return res;
+    }
+    tick(crypto, now_ms);
+
+    res.status = StatusCode::Ok;
+    res.reply.version = kProtocolVersion;
+    res.reply.request_id = req.request_id;
+
+    if (pending_approval_.active && pending_approval_.request_id == req.request_id &&
+        pending_approval_.peer_id == req.peer_id) {
+        const int64_t rem_ms = std::max<int64_t>(0, pending_approval_.expires_ms - now_ms);
+        res.reply.status = ApprovalStatus::Pending;
+        res.reply.tv_id = tv_id_;
+        res.reply.label = label_;
+        res.reply.caps = caps_;
+        res.reply.pk_t = pending_approval_.pk_t_hex;
+        res.reply.expires_in_s = static_cast<int>((rem_ms + 999) / 1000);
+        return res;
+    }
+    if (terminal_approval_.valid && terminal_approval_.request_id == req.request_id &&
+        terminal_approval_.peer_id == req.peer_id) {
+        res.reply.status = terminal_approval_.status;
+        if (terminal_approval_.status == ApprovalStatus::Approved) {
+            res.reply.tv_id = tv_id_;
+            res.reply.label = label_;
+            res.reply.caps = terminal_approval_.caps;
+            res.reply.tv_proof = terminal_approval_.tv_proof_hex;
+        }
+        return res;
+    }
+
+    res.reply.status = ApprovalStatus::Expired;
+    return res;
+}
+
+bool CompanionReceiverState::handle_approval_cancel(const CryptoOps &crypto, int64_t now_ms,
+                                                    const PairCancelMessage &req,
+                                                    std::string &cancelled_request_id_out) {
+    cancelled_request_id_out.clear();
+    if (req.version != kProtocolVersion || !is_valid_request_id(req.request_id) ||
+        !is_valid_id(req.peer_id)) {
+        return false;
+    }
+    tick(crypto, now_ms);
+    if (!pending_approval_.active || pending_approval_.request_id != req.request_id ||
+        pending_approval_.peer_id != req.peer_id) {
+        return false;
+    }
+    cancelled_request_id_out = pending_approval_.request_id;
+    clear_terminal_approval(crypto);
+    terminal_approval_.valid = true;
+    terminal_approval_.status = ApprovalStatus::Cancelled;
+    terminal_approval_.request_id = pending_approval_.request_id;
+    terminal_approval_.peer_id = pending_approval_.peer_id;
+    terminal_approval_.grace_until_ms = now_ms + kApprovalGraceMs;
+    clear_pending_approval(crypto);
+    return true;
+}
+
+ApprovalPromptInfo CompanionReceiverState::pending_approval_info(int64_t now_ms) const {
+    ApprovalPromptInfo info;
+    if (!pending_approval_.active || now_ms >= pending_approval_.expires_ms) return info;
+    info.active = true;
+    info.request_id = pending_approval_.request_id;
+    info.peer_id = pending_approval_.peer_id;
+    info.device_name = pending_approval_.device_name;
+    info.match_code = pending_approval_.match_code;
+    info.expires_in_ms = std::max<int64_t>(0, pending_approval_.expires_ms - now_ms);
+    return info;
+}
+
+ApprovalDecisionResult CompanionReceiverState::approve_pending_approval(
+    const CryptoOps &crypto, const std::string &request_id, int64_t now_ms, int64_t now_unix_s) {
+    ApprovalDecisionResult res;
+    tick(crypto, now_ms);
+    if (!pending_approval_.active || pending_approval_.request_id != request_id ||
+        now_ms >= pending_approval_.expires_ms || !crypto.hmac_sha256) {
+        return res;
+    }
+
+    // Derive per-pair 32B pair_key and HMAC proof tag ONLY upon explicit TV Allow.
+    std::array<uint8_t, kKeyBytes> pair_key{};
+    std::array<uint8_t, kKeyBytes> tv_proof{};
+    const bool derived =
+        derive_approval_hmac(crypto, pending_approval_.dh.data(), pending_approval_.dh.size(),
+                             "oxc-companion-v1:approval-key", tv_id_, pending_approval_.peer_id,
+                             pending_approval_.request_id, pending_approval_.pk_t_hex,
+                             pending_approval_.pk_p_hex, pair_key) &&
+        derive_approval_hmac(crypto, pair_key.data(), pair_key.size(),
+                             "oxc-companion-v1:approval-proof", tv_id_, pending_approval_.peer_id,
+                             pending_approval_.request_id, pending_approval_.pk_t_hex,
+                             pending_approval_.pk_p_hex, tv_proof);
+    if (!derived) {
+        cleanse_bytes(crypto, pair_key.data(), pair_key.size());
+        cleanse_bytes(crypto, tv_proof.data(), tv_proof.size());
+        clear_pending_approval(crypto);
+        return res;
+    }
+
+    PairedPeer peer;
+    peer.device_id = pending_approval_.peer_id;
+    peer.label = sanitize_label(pending_approval_.device_name, "Phone");
+    peer.shared_secret_hex = bytes_to_hex(pair_key.data(), pair_key.size());
+    peer.last_seq = 0;
+    peer.paired_at_s = std::max<int64_t>(0, now_unix_s);
+    cleanse_bytes(crypto, pair_key.data(), pair_key.size());
+
+    upsert_peer(crypto, std::move(peer));
+
+    res.ok = true;
+    res.store_dirty = true;
+    res.device_name = pending_approval_.device_name;
+
+    clear_terminal_approval(crypto);
+    terminal_approval_.valid = true;
+    terminal_approval_.status = ApprovalStatus::Approved;
+    terminal_approval_.request_id = pending_approval_.request_id;
+    terminal_approval_.peer_id = pending_approval_.peer_id;
+    terminal_approval_.tv_proof_hex = bytes_to_hex(tv_proof.data(), tv_proof.size());
+    terminal_approval_.caps = caps_;
+    terminal_approval_.grace_until_ms = now_ms + kApprovalGraceMs;
+    cleanse_bytes(crypto, tv_proof.data(), tv_proof.size());
+
+    clear_pending_approval(crypto);
+    return res;
+}
+
+bool CompanionReceiverState::decline_pending_approval(const CryptoOps &crypto,
+                                                      const std::string &request_id,
+                                                      int64_t now_ms) {
+    tick(crypto, now_ms);
+    if (!pending_approval_.active || pending_approval_.request_id != request_id) return false;
+    arm_cooldown(pending_approval_.peer_id, pending_approval_.peer_ip, now_ms);
+    clear_terminal_approval(crypto);
+    terminal_approval_.valid = true;
+    terminal_approval_.status = ApprovalStatus::Declined;
+    terminal_approval_.request_id = pending_approval_.request_id;
+    terminal_approval_.peer_id = pending_approval_.peer_id;
+    terminal_approval_.grace_until_ms = now_ms + kApprovalGraceMs;
+    clear_pending_approval(crypto);
+    return true;
+}
+
+std::string CompanionReceiverState::cancel_pending_approval(const CryptoOps &crypto,
+                                                            int64_t now_ms) {
+    if (!pending_approval_.active) return {};
+    const std::string cancelled_id = pending_approval_.request_id;
+    clear_terminal_approval(crypto);
+    terminal_approval_.valid = true;
+    terminal_approval_.status = ApprovalStatus::Cancelled;
+    terminal_approval_.request_id = pending_approval_.request_id;
+    terminal_approval_.peer_id = pending_approval_.peer_id;
+    terminal_approval_.grace_until_ms = now_ms + kApprovalGraceMs;
+    clear_pending_approval(crypto);
+    return cancelled_id;
 }
 
 VerifyCommandResult CompanionReceiverState::verify_command(const CryptoOps &crypto,
@@ -1157,6 +1662,9 @@ void CompanionReceiverState::wipe_all(const CryptoOps &crypto, std::string repla
     failed_pin_attempts_ = 0;
     lockout_until_ms_ = 0;
     clear_active_pin(crypto);
+    clear_pending_approval(crypto);
+    clear_terminal_approval(crypto);
+    approval_cooldowns_.clear();
     if (is_valid_id(replacement_tv_id)) tv_id_ = std::move(replacement_tv_id);
 }
 

@@ -242,6 +242,7 @@ enum class ProfileRowKind {
     AddAccount,
     Consoles,
     Controllers,
+    CastToTv,
     Settings,
     Search,
     SignOut
@@ -264,9 +265,10 @@ enum class ProfileNavOutcome {
 };
 
 inline std::vector<ProfileRowItem> build_profile_rows(size_t other_account_count,
-                                                      bool can_add_account = true) {
+                                                      bool can_add_account = true,
+                                                      bool supports_cast = false) {
     std::vector<ProfileRowItem> rows;
-    rows.reserve(other_account_count + 6);
+    rows.reserve(other_account_count + (supports_cast ? 7u : 6u));
     for (size_t i = 0; i < other_account_count; ++i) {
         rows.push_back({ProfileRowKind::SwitchAccount, static_cast<int>(i)});
     }
@@ -275,6 +277,9 @@ inline std::vector<ProfileRowItem> build_profile_rows(size_t other_account_count
     }
     rows.push_back({ProfileRowKind::Consoles, -1});
     rows.push_back({ProfileRowKind::Controllers, -1});
+    if (supports_cast) {
+        rows.push_back({ProfileRowKind::CastToTv, -1});
+    }
     rows.push_back({ProfileRowKind::Settings, -1});
     rows.push_back({ProfileRowKind::Search, -1});
     rows.push_back({ProfileRowKind::SignOut, -1});
@@ -301,11 +306,12 @@ inline ProfileSwitchWindow profile_switch_account_window(int focus, int scroll, 
 
 inline ProfileNavOutcome step_profile_navigation(int &focus, int &account_scroll, size_t other_account_count,
                                                  bool can_add_account, UiAction action,
-                                                 int max_visible = kProfileMaxVisibleSwitchAccounts) {
+                                                 int max_visible = kProfileMaxVisibleSwitchAccounts,
+                                                 bool supports_cast = false) {
     if (action == UiAction::Back || action == UiAction::Exit || action == UiAction::Left) {
         return ProfileNavOutcome::CloseProfile;
     }
-    const auto rows = build_profile_rows(other_account_count, can_add_account);
+    const auto rows = build_profile_rows(other_account_count, can_add_account, supports_cast);
     const int count = static_cast<int>(rows.size());
     if (count <= 0) return ProfileNavOutcome::None;
     focus = std::clamp(focus, 0, count - 1);

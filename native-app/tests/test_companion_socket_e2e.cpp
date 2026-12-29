@@ -1067,6 +1067,65 @@ static void test_e2e_wipe_immediate_rejection() {
     }
 }
 
+// 11. DHCP IP/port refresh on discovery: when a paired TV restarts on a new TCP port,
+//     discover_tvs() automatically refreshes saved PairedTv endpoint and persists it.
+static void test_e2e_discovery_refreshes_paired_tv_endpoint() {
+    TempDir rx_dir("dhcp-rx"), tx_dir("dhcp-tx");
+    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+    MockClock clk(120000, 1798573260);
+
+    PosixCompanionService tx(tx_fs, clk);
+    std::string tv_id;
+    uint16_t old_tcp_port = 0;
+    {
+        PosixCompanionService rx1(rx_fs, clk);
+        CHECK(rx1.start_receiver(loopback_config(), default_ready_handler()));
+        MainPump pump1(rx1);
+        const auto info = rx1.open_pairing();
+        tv_id = info.tv_id;
+        old_tcp_port = rx1.bound_tcp_port();
+        auto paired = tx.pair_with_tv("127.0.0.1", old_tcp_port, info.pin, info.fingerprint);
+        CHECK(paired.ok());
+        CHECK(tx.query_status(tv_id).ok());
+        rx1.stop();
+    }
+
+    // Hold old_tcp_port briefly so rx2 is guaranteed to bind a DIFFERENT ephemeral TCP port.
+    int hold_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(hold_fd >= 0);
+    sockaddr_in haddr{};
+    haddr.sin_family = AF_INET;
+    haddr.sin_port = htons(old_tcp_port);
+    ::inet_pton(AF_INET, "127.0.0.1", &haddr.sin_addr);
+    const bool held = ::bind(hold_fd, reinterpret_cast<sockaddr *>(&haddr), sizeof(haddr)) == 0;
+
+    PosixCompanionService rx2(rx_fs, clk);
+    CHECK(rx2.start_receiver(loopback_config(), default_ready_handler()));
+    MainPump pump2(rx2);
+    const uint16_t new_tcp_port = rx2.bound_tcp_port();
+    if (held) CHECK(new_tcp_port != old_tcp_port);
+    ::close(hold_fd);
+
+    // Discovery sees the same paired tv_id at the new port and refreshes tx's saved PairedTv!
+    const auto found = tx.discover_tvs(500, "127.0.0.1", rx2.bound_udp_port());
+    CHECK_EQ(found.size(), size_t{1});
+    const auto saved = tx.paired_tvs();
+    CHECK_EQ(saved.size(), size_t{1});
+    if (!saved.empty()) {
+        CHECK_EQ(saved[0].tv_id, tv_id);
+        CHECK_EQ(saved[0].last_host, std::string("127.0.0.1"));
+        CHECK_EQ(saved[0].tcp_port, new_tcp_port);
+    }
+
+    // Reloading from disk also sees the persisted refreshed port, and authenticated RPC succeeds.
+    PosixCompanionService tx_reloaded(tx_fs, clk);
+    const auto reloaded = tx_reloaded.paired_tvs();
+    CHECK_EQ(reloaded.size(), size_t{1});
+    if (!reloaded.empty()) CHECK_EQ(reloaded[0].tcp_port, new_tcp_port);
+    CHECK(tx_reloaded.query_status(tv_id).ok());
+    rx2.stop();
+}
+
 int main() {
     test_e2e_discovery();
     test_e2e_pairing_and_mitm_and_perms();
@@ -1078,6 +1137,7 @@ int main() {
     test_e2e_pause_resume_and_fd_hygiene();
     test_e2e_wipe_immediate_rejection();
     test_e2e_remote_retry_after_overflow_clamped();
+    test_e2e_discovery_refreshes_paired_tv_endpoint();
     if (g_fail) {
         fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

@@ -55,11 +55,13 @@
 #include "core/application/art_lookahead.hpp"
 #include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
+#include "core/application/companion_protocol.hpp"
 #include "core/application/connected_controllers.hpp"
 #include "core/application/diagnostic_card.hpp"
 #include "core/application/frame_policy.hpp"
 #include "core/application/guide_chord.hpp"
 #include "core/application/runtime_events.hpp"
+#include "core/application/screenshot_policy.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/spatial_navigation.hpp"
 #include "core/application/preview_identity.hpp"
@@ -80,6 +82,7 @@
 #include "core/ports/artwork_port.hpp"
 #include "core/ports/auth_port.hpp"
 #include "core/ports/clock_port.hpp"
+#include "core/ports/companion_port.hpp"
 #include "core/ports/console_control_port.hpp"
 #include "core/ports/diagnostics_port.hpp"
 #include "core/ports/http_port.hpp"
@@ -103,6 +106,7 @@ constexpr uint32_t kSession = application::shell_event_bit(ShellEvent::SessionEv
 constexpr uint32_t kOpenMenu = application::shell_event_bit(ShellEvent::ShellOpenRequest);
 constexpr uint32_t kCoop = application::shell_event_bit(ShellEvent::CoopEvent);
 constexpr uint32_t kStreamStarted = application::shell_event_bit(ShellEvent::StreamStarted);
+constexpr uint32_t kCompanion = application::shell_event_bit(ShellEvent::CompanionEvent);
 }  // namespace shell_event
 
 class App {
@@ -116,7 +120,8 @@ public:
         ports::WindowPort &window, ports::HttpPort &http,
         ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui,
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
-        std::string platform_release, std::string current_version, ports::SocialPort *social = nullptr);
+        std::string platform_release, std::string current_version, ports::SocialPort *social = nullptr,
+        ports::CompanionPort *companion = nullptr);
     ~App();
     enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, Error };
     static const char *screen_id(Screen s);
@@ -130,7 +135,10 @@ public:
     void request_stream_overlay_redraw();
     // Re-syncs renderer state and live PiP display rect after viewport size or safe-inset changes.
     void on_viewport_changed();
-    bool stream_menu_open() const { return menu_open_atomic_.load(std::memory_order_acquire); }
+    bool stream_menu_open() const {
+        return menu_open_atomic_.load(std::memory_order_acquire) ||
+               cast_modal_open_atomic_.load(std::memory_order_acquire);
+    }
     bool stream_post_menu_frame_presented() const {
         return stream_non_menu_present_seq_.load(std::memory_order_acquire) !=
                stream_menu_closed_at_seq_.load(std::memory_order_acquire);
@@ -308,7 +316,47 @@ private:
     void open_controllers();
     void open_settings();
     void restore_defaults();
-    void apply_cycle_settings_locked(int dir);
+    void apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &lock);
+    bool companion_sender_enabled() const {
+        return companion_ != nullptr && platform_.capabilities().supports_companion_sender;
+    }
+    bool companion_receiver_enabled() const {
+        return companion_ != nullptr && platform_.capabilities().supports_companion_receiver;
+    }
+    void init_companion();
+    void shutdown_companion(bool &detached);
+    void sync_companion_receiver_state();
+    void set_companion_background(bool background);
+    void wipe_companion_state(bool reset_receiver_setting);
+    void service_companion_events();
+    void poll_companion_rpc();
+    void refresh_tv_pair_modal_locked(bool open_pin = false, bool rotate = false);
+    void tick_tv_pair_modal_countdown();
+    void open_tv_companion_pair_modal();
+    void close_tv_companion_pair_modal_locked();
+    bool tv_pair_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    bool tv_pair_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
+    void open_cast_modal(bool auto_scan = true);
+    void open_cast_modal_for_game(const Game &g);
+    void open_cast_modal_for_active_stream();
+    void close_cast_modal_locked();
+    void start_cast_discover();
+    void start_cast_pair(const std::string &host, uint16_t port, const std::string &pin);
+    void start_cast_to_tv(const std::string &tv_id, bool replace_active);
+    void start_cast_stop_tv(const std::string &tv_id);
+    void start_cast_forget_tv(const std::string &tv_id);
+    void trigger_direct_cast_for_game(const Game &g);
+    void start_stream_handoff(std::string tv_id, std::string tv_label, companion::CastRequest req,
+                              Game fallback_game, Console fallback_console);
+    bool cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    bool cast_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
+    bool handle_cast_modal_text_key(const SDL_KeyboardEvent &k);
+    void sync_cast_modal_peers_locked();
+    companion::TvStatusSnapshot companion_build_status();
+    companion::CastReply companion_handle_cast(const companion::CastRequest &req, bool is_launch);
+    companion::CastReply companion_handle_stop(const std::string &device_id);
+    std::string companion_tv_label() const;
+    std::string companion_device_label() const;
     static const char *update_dialog_name(int kind);
     static const char *update_dialog_modal_name(int kind);
     bool toast_visible_locked() const;
@@ -426,6 +474,7 @@ private:
     ports::MediaSinkPort &sink_;
     ports::UpdatePort &update_port_;
     ports::SocialPort *social_ = nullptr;
+    ports::CompanionPort *companion_ = nullptr;
     ui::Ui &ui_;
     diagnostics::LocalDiagnostics *diagnostics_ = nullptr;
     VirtualInputSource *virtual_input_ = nullptr;
@@ -523,6 +572,45 @@ private:
     std::atomic<bool> clear_art_textures_pending_{false};
     std::vector<Console> consoles_;
     screens::PairState pair_state_;
+    screens::TvCompanionPairState tv_pair_modal_;
+    screens::CastModalState cast_modal_;
+    std::atomic<bool> cast_modal_open_atomic_{false};
+    struct PendingCastTarget {
+        bool active = false;
+        PlaySource source = PlaySource::Cloud;
+        std::string target_id;
+        std::string title;
+        bool is_handoff = false;
+        Game game;
+        Console console;
+    };
+    PendingCastTarget pending_cast_;
+    std::string pending_replace_tv_id_;
+    int tv_pair_last_shown_s_ = -1;
+    std::vector<companion::DiscoveredTv> last_discovered_tvs_;
+    enum class CompanionRpcKind : uint8_t { Discover, Pair, CastPrepare, DirectLaunch, StopTv, ForgetTv };
+    struct CompanionRpcResult {
+        CompanionRpcKind kind = CompanionRpcKind::Discover;
+        uint32_t gen = 0;
+        std::string tv_id;
+        std::string tv_label;
+        std::vector<companion::DiscoveredTv> discovered;
+        std::optional<companion::PairedTv> paired_tv;
+        companion::CastReply cast_reply;
+        bool transport_ok = true;
+        bool direct_from_detail = false;
+        std::string error_code;
+        companion::CastRequest req;
+        Game fallback_game;
+        Console fallback_console;
+    };
+    std::thread companion_rpc_thread_;
+    std::atomic<bool> companion_rpc_done_{true};
+    std::atomic<bool> companion_rpc_running_{false};
+    std::atomic<uint32_t> companion_rpc_gen_{0};
+    std::mutex companion_rpc_mutex_;
+    std::optional<CompanionRpcResult> companion_rpc_result_;
+    bool drawn_stream_cast_modal_ = false;
     Screen settings_return_screen_ = Screen::Home;
     Screen pair_return_screen_ = Screen::Home;
     int settings_category_ = 0;

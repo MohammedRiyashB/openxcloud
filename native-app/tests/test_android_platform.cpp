@@ -2006,6 +2006,40 @@ static void test_portable_regression_fixes() {
         b.finish_batch(false, true);
         CHECK(!b.blocked());
     }
+
+    // 8. GameDetail focus navigation with supports_cast = true/false (Portrait 2D stacked
+    //    Play -> [Cast | Favorite], Landscape horizontal [Play | Cast | Favorite], TV unchanged).
+    {
+        // PhonePortrait / TabletPortrait with supports_cast = true & cloud_playable = true:
+        // Row 0: Play (0), Row 1: Cast (3) | Favorite (1).
+        for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, -1, true), -1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, 1, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 3, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, -1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 3, true, 0, -1, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 0, -1, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 1, 0, true), 1);
+            // Non-cloud-playable hides Cast and preserves [Favorite (1) | Back (2)].
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, false, 0, 1, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, false, 1, 0, true), 2);
+        }
+        // PhoneLandscape / TabletLandscape with supports_cast = true & cloud_playable = true:
+        // Single horizontal row: [Play (0) | Cast (3) | Favorite (1)].
+        for (ui::LayoutMode land : {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, 1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, -1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, -1, 0, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, -1, 0, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, 0, -1, true), -1);
+        }
+        // TV (supports_cast = false): unchanged [Play (0) | Favorite (1)], never visits Cast (3).
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 0, true, 1, 0, false), 1);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, -1, 0, false), 0);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, 1, 0, false), 1);
+    }
 }
 
 int main() {

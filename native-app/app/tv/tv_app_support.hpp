@@ -84,7 +84,10 @@ struct Settings : SettingsState {
                                           const std::string &current_region = "",
                                           const std::vector<std::string> &regions = {},
                                           const std::string &current_version = {},
-                                          bool supports_fluid_motion = true) const {
+                                          bool supports_fluid_motion = true,
+                                          bool supports_companion_receiver = false,
+                                          bool supports_companion_sender = false,
+                                          int companion_paired_count = 0) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -123,21 +126,39 @@ struct Settings : SettingsState {
             {"UI animations", ui_animations_label(supports_fluid_motion),
              "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Startup sound", startup_sound ? "On" : "Off",
-             "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true},
-            {"Controllers", "Manage",
-             bluetooth_pairing
-                 ? "Scan and pair Bluetooth controllers directly from this app."
-                 : "View connected controllers; pair new ones in the TV's Bluetooth settings.",
-             true, ui::Icon::Controller, screens::kGroupInput, -1, 0},
-            {"Controller rumble", rumble ? "On" : "Off",
-             "Enable haptic vibration feedback on supported controllers while streaming.",
-             false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
-            {"Local co-op", local_coop ? "On" : "Off",
-             "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
-             false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
-            {"Controller layout", kLayouts[layout],
-             "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4},
-            {"Controller deadzone", kDeadzones[deadzone], "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};
+             "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true}};
+        if (supports_companion_receiver) {
+            const std::string paired_val = companion_paired_count > 0
+                                               ? i18n::tr_count("{n} paired", companion_paired_count)
+                                               : std::string("Open");
+            out.push_back({"Allow Cast from phones", companion_receiver ? "On" : "Off",
+                           "Allow paired phones and tablets on your local network to launch games on this TV.",
+                           false, ui::Icon::Cast, screens::kGroupStreaming, -1, 0, true});
+            out.push_back({"Pair phone or tablet", paired_val,
+                           "Show a pairing PIN and QR code to link a phone or tablet on your local network.",
+                           true, ui::Icon::Cast, screens::kGroupStreaming, -1, 0});
+        } else if (supports_companion_sender) {
+            const std::string paired_val = companion_paired_count > 0
+                                               ? i18n::tr_count("{n} paired", companion_paired_count)
+                                               : std::string("Open");
+            out.push_back({"Cast to TV", paired_val,
+                           "Find and pair a TV running OpenXCloud on your local network.",
+                           true, ui::Icon::Cast, screens::kGroupStreaming, -1, 0});
+        }
+        out.push_back({"Controllers", "Manage",
+                       bluetooth_pairing
+                           ? "Scan and pair Bluetooth controllers directly from this app."
+                           : "View connected controllers; pair new ones in the TV's Bluetooth settings.",
+                       true, ui::Icon::Controller, screens::kGroupInput, -1, 0});
+        out.push_back({"Controller rumble", rumble ? "On" : "Off",
+                       "Enable haptic vibration feedback on supported controllers while streaming.",
+                       false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true});
+        out.push_back({"Local co-op", local_coop ? "On" : "Off",
+                       "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
+                       false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true});
+        out.push_back({"Controller layout", kLayouts[layout],
+                       "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4});
+        out.push_back({"Controller deadzone", kDeadzones[deadzone], "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4});
         out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
                        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});

@@ -68,6 +68,7 @@ private:
 // Mirror of the Profile hit mapping from screens.hpp (without requiring SDL headers in this pure host test).
 constexpr int kProfileRowBase = 330;
 constexpr int kProfileAddAccount = 335;
+constexpr int kProfileCast = 336;
 constexpr int kProfileSwitchAccountBase = 460;
 
 int profile_hit_for_item_mirror(const application::ProfileRowItem &item) {
@@ -79,6 +80,7 @@ int profile_hit_for_item_mirror(const application::ProfileRowItem &item) {
         case application::ProfileRowKind::AddAccount: return kProfileAddAccount;
         case application::ProfileRowKind::Consoles: return kProfileRowBase + 0;
         case application::ProfileRowKind::Controllers: return kProfileRowBase + 1;
+        case application::ProfileRowKind::CastToTv: return kProfileCast;
         case application::ProfileRowKind::Settings: return kProfileRowBase + 2;
         case application::ProfileRowKind::Search: return kProfileRowBase + 3;
         case application::ProfileRowKind::SignOut: return kProfileRowBase + 4;
@@ -87,7 +89,8 @@ int profile_hit_for_item_mirror(const application::ProfileRowItem &item) {
 }
 
 std::optional<application::ProfileRowItem> profile_item_for_hit_mirror(int hit_id, size_t other_count,
-                                                                       bool can_add) {
+                                                                       bool can_add,
+                                                                       bool supports_cast = false) {
     if (hit_id >= kProfileSwitchAccountBase &&
         hit_id < kProfileSwitchAccountBase + static_cast<int>(other_count)) {
         return application::ProfileRowItem{application::ProfileRowKind::SwitchAccount,
@@ -95,6 +98,9 @@ std::optional<application::ProfileRowItem> profile_item_for_hit_mirror(int hit_i
     }
     if (hit_id == kProfileAddAccount && can_add) {
         return application::ProfileRowItem{application::ProfileRowKind::AddAccount, -1};
+    }
+    if (hit_id == kProfileCast && supports_cast) {
+        return application::ProfileRowItem{application::ProfileRowKind::CastToTv, -1};
     }
     if (hit_id == kProfileRowBase + 0)
         return application::ProfileRowItem{application::ProfileRowKind::Consoles, -1};

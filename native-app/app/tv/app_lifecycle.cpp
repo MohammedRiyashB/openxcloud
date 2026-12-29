@@ -39,14 +39,15 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
          ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink,
          ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics,
          VirtualInputSource *virtual_input, std::string platform_release, std::string current_version,
-         ports::SocialPort *social)
+         ports::SocialPort *social, ports::CompanionPort *companion)
         : platform_(platform), gamepads_(gamepads), auth_(auth), console_control_(console_control),
           sign_in_(sign_in), catalog_(catalog),
           session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), account_storage_(account_storage),
           clock_(clock), window_(window), http_(http),
-          sink_(sink), update_port_(update_port), social_(social), ui_(ui), diagnostics_(diagnostics),
-          virtual_input_(virtual_input), platform_release_(std::move(platform_release)),
+          sink_(sink), update_port_(update_port), social_(social), companion_(companion), ui_(ui),
+          diagnostics_(diagnostics), virtual_input_(virtual_input),
+          platform_release_(std::move(platform_release)),
           current_version_(std::move(current_version)),
           art_(artwork,
 #if defined(__EMSCRIPTEN__)
@@ -98,6 +99,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     sync_accessibility_locked();
     apply_language();
     refresh_settings_rows();
+    init_companion();
     stream_adapter_.set_stream_observer([this](Stream *stream) { on_stream_created(stream); });
     art_.start();
     art_decode_stop_ = false;
@@ -391,6 +393,7 @@ bool App::finish_boot_intro_locked() {
 
 bool App::shell_animating_locked(Screen s, double t) const {
     if (s == Screen::Streaming) return false;
+    if (cast_modal_.open && (cast_modal_.scanning || cast_modal_.busy)) return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
     if (motion_.active(t)) return true;
     switch (s) {
@@ -626,7 +629,7 @@ bool App::stream_shell_active() const {
     if (stream_live_.load(std::memory_order_acquire) == nullptr) return true;
     application::StreamShellOverlayState state;
     state.shell_events_pending = shell_events_.load(std::memory_order_acquire) != 0;
-    state.menu_open = menu_open_;
+    state.menu_open = menu_open_ || cast_modal_open_atomic_.load(std::memory_order_acquire);
     state.stream_confirm = stream_confirm_ != 0;
     state.hud = (settings_.hud > 0 && stream_live_.load(std::memory_order_acquire) != nullptr) ||
                 drawn_hud_mode_ > 0;
@@ -644,9 +647,14 @@ bool App::stream_shell_active() const {
 
 bool App::process_streaming_frame(double t) {
     const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
+    if (events & shell_event::kCompanion) {
+        service_companion_events();
+        if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
+    }
     if ((events & shell_event::kStreamStarted) && streaming_screen_.load(std::memory_order_acquire))
         ui_.release_cached_layer();
-    if ((events & shell_event::kOpenMenu) && !menu_open_ && stream_live_.load() &&
+    if ((events & shell_event::kOpenMenu) && !menu_open_ &&
+        !cast_modal_open_atomic_.load(std::memory_order_acquire) && stream_live_.load() &&
         gameplay_input_active_.load(std::memory_order_acquire)) {
         open_stream_menu();
     }
@@ -669,9 +677,15 @@ bool App::process_streaming_frame(double t) {
         events != 0 || stream_dirty_.load(std::memory_order_acquire) || toast_due;
     if (need_toast_sync) sync_stream_toasts(true);
     if (!stream_shell_active()) return true;
-    if (menu_open_) {
-        const bool dirty =
-            stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_;
+    const bool cast_open = cast_modal_open_atomic_.load(std::memory_order_acquire);
+    if (menu_open_ || cast_open) {
+        bool cast_anim = false;
+        if (cast_open) {
+            std::lock_guard<std::mutex> lock(m_);
+            cast_anim = cast_modal_.scanning || cast_modal_.busy;
+        }
+        const bool dirty = stream_dirty_.exchange(false, std::memory_order_acq_rel) || cast_anim ||
+                           (drawn_stream_cast_modal_ != cast_open) || pending_ui_screenshot_;
         if (dirty) {
             stream_shell_draws_++;
             draw(Screen::Streaming, t);
@@ -708,6 +722,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     refresh_background_gate();
     const int64_t now_ms = steady_now_ms();
     const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
+    if (events & shell_event::kCompanion) service_companion_events();
     if ((events & shell_event::kSession) && stream_live_.load()) service_stream_events();
     if ((events & (shell_event::kCoop | shell_event::kStreamStarted)) && stream_live_.load()) {
         service_coop_notice((events & shell_event::kStreamStarted) != 0);
@@ -844,6 +859,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     const bool bg_allowed = background_allowed_.load(std::memory_order_acquire);
     if (housekeeping_due) {
         last_shell_housekeeping_ms_ = now_ms;
+        tick_tv_pair_modal_countdown();
         if (pip_active) service_stream_events();
         if ((screen == Screen::Home || screen == Screen::Consoles ||
              (screen == Screen::Settings && region_refresh_pending_)) &&
@@ -886,8 +902,8 @@ bool App::process_shell_frame(double t, bool toast_due) {
 // Caller holds m_: gameplay owns live input; menus, overlays, PiP and background hand input to
 // the shell path and neutralize the game stream once. Closing resumes the current physical state.
 void App::refresh_input_live_locked() {
-    const bool live = !app_backgrounded_ && stream_ != nullptr && screen_ == Screen::Streaming && !menu_open_ &&
-                      !session_overlay_;
+    const bool live = !app_backgrounded_ && stream_ != nullptr && screen_ == Screen::Streaming &&
+                      !menu_open_ && !cast_modal_.open && !session_overlay_;
     gameplay_input_active_.store(live, std::memory_order_release);
     const bool captured = !live;
     std::lock_guard<std::mutex> mode_lock(input_mode_mutex_);
@@ -949,6 +965,7 @@ void App::set_app_background(bool background) {
             sink_.set_background(true);
             session_use_case_.set_background(true);
         }
+        set_companion_background(true);
         refresh_background_gate();
         mark_ui_dirty();
         LOGI("main", "App entered background");
@@ -976,6 +993,7 @@ void App::set_app_background(bool background) {
         sink_.set_background(false);
         session_use_case_.set_background(false);
     }
+    set_companion_background(false);
     refresh_background_gate();
     drew_transparent_ = false;
     drew_stream_menu_ = false;
@@ -1267,7 +1285,9 @@ void App::drain_pad_ui() {
     std::vector<UiAction> keys = shell_input_.take_ui_actions();
     if (!keys.empty()) clear_pointer_hover();
     for (UiAction k : keys) {
-        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) continue;
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !cast_modal_open_atomic_.load(std::memory_order_acquire))
+            continue;
         on_key(k);
     }
 }
@@ -1332,6 +1352,7 @@ void App::shutdown() {
         detached = true;
     }
     if (stop_art_decoder()) detached = true;
+    shutdown_companion(detached);
     if (detached) {
         // Keep App and referenced services alive while detached helper threads finish on Tizen.
         detached_teardown_ = true;
@@ -1458,7 +1479,8 @@ bool App::handle_sdl_event(const SDL_Event &e) {
             return true;
         }
     }
-    if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) {
+    if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+        !cast_modal_open_atomic_.load(std::memory_order_acquire)) {
         if (stream_pad_lost_overlay_.load(std::memory_order_acquire)) {
             if (e.type != SDL_KEYDOWN) return true;
             const UiAction act =
@@ -1480,6 +1502,9 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     clear_pointer_hover();
     if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;
+    if (cast_modal_open_atomic_.load(std::memory_order_acquire) && handle_cast_modal_text_key(e.key)) {
+        return true;
+    }
     const int sc = static_cast<int>(e.key.keysym.scancode);
     const int sym = static_cast<int>(e.key.keysym.sym);
     if (sc == SDL_SCANCODE_AUDIOPLAY || sym == SDLK_AUDIOPLAY || sym == 415 || sym == 10252) {
@@ -1670,6 +1695,17 @@ void App::poll_signin_browser_launch() {
 void App::on_key(UiAction k) {
     mark_ui_dirty();
     if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
+    {
+        std::unique_lock<std::mutex> lock(m_);
+        if (tv_pair_modal_.open) {
+            tv_pair_modal_key_locked(k, lock);
+            return;
+        }
+        if (cast_modal_.open) {
+            cast_modal_key_locked(k, lock);
+            return;
+        }
+    }
     switch (current()) {
         case Screen::BootIntro: {
             bool skipped = false;
@@ -1768,8 +1804,9 @@ void App::on_key(UiAction k) {
                 }
                 break;
             }
-            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
-            const auto *menu_rows = application::stream_menu_rows(stream_kind_cloud_);
+            const bool supports_cast = companion_sender_enabled();
+            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_, supports_cast);
+            const auto *menu_rows = application::stream_menu_rows(stream_kind_cloud_, supports_cast);
             const int dock_base = menu_count;
             const int dock_last = dock_base + application::kStreamMenuDockCount - 1;
             if (k == UiAction::PageUp || k == UiAction::PageDown) {
@@ -1893,6 +1930,9 @@ void App::on_key(UiAction k) {
                         }
                         case StreamMenuAction::RestartStream:
                             restart_stream();
+                            break;
+                        case StreamMenuAction::CastToTv:
+                            open_cast_modal_for_active_stream();
                             break;
                         case StreamMenuAction::EndSession:
                             stream_confirm_ = 1;

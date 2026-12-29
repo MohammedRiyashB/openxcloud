@@ -67,6 +67,7 @@ struct SettingsState {
     int text_scale = 0;     // 0 normal, 1 large (1.14x), 2 extra large (1.28x) UI text scale
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
+    int companion_receiver = 0;  // 0 off (default; zero open ports), 1 on (TV LAN Cast receiver)
     int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first
     std::string region;     // preferred xCloud region name, empty = Auto
     std::string region_bypass = "off";  // stable code into kRegionBypassCodes

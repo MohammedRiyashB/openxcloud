@@ -644,6 +644,7 @@ void App::sign_out() {
         },
         [this] { end_background_join(); });
     stop_stream();
+    wipe_companion_state(false);
     const std::string removed_id = account_storage_.account_id();
     sign_in_.sign_out();
     storage::AccountRosterStore::purge_account_files(storage_, removed_id);

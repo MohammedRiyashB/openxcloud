@@ -30,6 +30,8 @@
 #include "core/application/library_grid_layout.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/network_policy.hpp"
+#include "core/application/account_roster_policy.hpp"
+#include "core/application/screenshot_policy.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/spatial_navigation.hpp"
@@ -3522,7 +3524,150 @@ static void test_library_back_filter_shortcut() {
           LibraryBackAction::ExitToHome);
 }
 
+static void test_companion_cast_ui_policies_and_settings() {
+    using application::ProfileNavOutcome;
+    using application::ProfileRowKind;
+    using application::ScreenshotRefusalInput;
+    using application::ShellEvent;
+    using application::StreamMenuAction;
+
+    // 1. ShellEvent::CompanionEvent mailbox bit is distinct and merges/drains cleanly.
+    uint32_t pending = 0;
+    pending = application::merge_shell_events(pending, ShellEvent::CompanionEvent);
+    CHECK(application::has_shell_event(pending, ShellEvent::CompanionEvent));
+    CHECK(!application::has_shell_event(pending, ShellEvent::SessionEvent));
+    const uint32_t taken = application::take_shell_events(pending);
+    CHECK(application::has_shell_event(taken, ShellEvent::CompanionEvent));
+    CHECK_EQ(pending, uint32_t{0});
+
+    // 2. Stream Quick Menu rows: TV (supports_cast=false) keeps exact 7 Cloud / 8 Remote Play;
+    //    Portable (supports_cast=true) inserts CastToTv at index 2 right below RestartStream.
+    CHECK_EQ(application::stream_menu_row_count(true, false), 7);
+    CHECK_EQ(application::stream_menu_row_count(false, false), 8);
+    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::CastToTv, false), -1);
+    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::CastToTv, false), -1);
+
+    CHECK_EQ(application::stream_menu_row_count(true, true), 8);
+    CHECK_EQ(application::stream_menu_row_count(false, true), 9);
+    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::CastToTv, true), 2);
+    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::CastToTv, true), 2);
+    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::QuitApp, true), 7);
+    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::QuitApp, true), 8);
+    constexpr int kItemBase = 270;
+    constexpr int kDockBase = 444;
+    CHECK_EQ(application::stream_menu_focus_for_hit(kItemBase + 2, kItemBase, kDockBase, true, true), 2);
+    CHECK_EQ(application::stream_menu_focus_for_hit(kDockBase + 0, kItemBase, kDockBase, true, true), 8);
+    CHECK_EQ(application::stream_menu_focus_for_hit(kDockBase + 0, kItemBase, kDockBase, false, true), 9);
+
+    // 3. Profile overlay rows: CastToTv gated on supports_cast and placed directly above Settings.
+    {
+        const auto tv_rows = application::build_profile_rows(0, true, false);
+        CHECK_EQ(application::find_profile_row_index(tv_rows, ProfileRowKind::CastToTv), -1);
+        const auto portable_rows = application::build_profile_rows(1, true, true);
+        const int cast_idx = application::find_profile_row_index(portable_rows, ProfileRowKind::CastToTv);
+        const int settings_idx = application::find_profile_row_index(portable_rows, ProfileRowKind::Settings);
+        CHECK(cast_idx >= 0);
+        CHECK_EQ(cast_idx + 1, settings_idx);
+
+        int focus = 0;
+        int scroll = 0;
+        for (int i = 0; i < cast_idx; ++i) {
+            CHECK(application::step_profile_navigation(
+                      focus, scroll, 1, true, UiAction::Down,
+                      application::kProfileMaxVisibleSwitchAccounts, true) == ProfileNavOutcome::None);
+        }
+        CHECK_EQ(focus, cast_idx);
+        CHECK(application::step_profile_navigation(
+                  focus, scroll, 1, true, UiAction::Confirm,
+                  application::kProfileMaxVisibleSwitchAccounts, true) == ProfileNavOutcome::Activate);
+    }
+
+    // 4. Screenshot refusal on TV Companion Pairing modal & Phone Cast modal (full & UI readback).
+    {
+        ScreenshotRefusalInput clean;
+        CHECK(application::screenshot_refusal_reason(clean, false) == nullptr);
+        CHECK(application::screenshot_refusal_reason(clean, true) == nullptr);
+
+        ScreenshotRefusalInput tv_pair;
+        tv_pair.companion_tv_pair_open = true;
+        CHECK(application::screenshot_refusal_reason(tv_pair, false) != nullptr);
+        CHECK(application::screenshot_refusal_reason(tv_pair, true) != nullptr);
+
+        ScreenshotRefusalInput phone_cast;
+        phone_cast.companion_cast_open = true;
+        CHECK(application::screenshot_refusal_reason(phone_cast, false) != nullptr);
+        CHECK(application::screenshot_refusal_reason(phone_cast, true) != nullptr);
+    }
+
+    // 5. Settings persistence for companion_receiver (default 0 / Off) + restore defaults reset.
+    {
+        SettingsState s;
+        CHECK_EQ(s.companion_receiver, 0);
+        const std::string def_json = storage::save_settings_text(s);
+        CHECK(def_json.find("\"companion_receiver\": false") != std::string::npos);
+
+        s.companion_receiver = 1;
+        const std::string on_json = storage::save_settings_text(s);
+        CHECK(on_json.find("\"companion_receiver\": true") != std::string::npos);
+
+        SettingsState loaded;
+        storage::load_settings_text(on_json, loaded);
+        CHECK_EQ(loaded.companion_receiver, 1);
+
+        SettingsState loaded_int;
+        storage::load_settings_text("{\"companion_receiver\": 1}", loaded_int);
+        CHECK_EQ(loaded_int.companion_receiver, 1);
+
+        loaded.defaults();
+        CHECK_EQ(loaded.companion_receiver, 0);
+    }
+
+    // 6. All Cast-to-TV visible strings localized across all 9 non-English locales, zero em dashes.
+    const char *const kLangs[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+    const char *const kCastKeys[] = {
+        "Allow Cast from phones",
+        "Pair phone or tablet",
+        "Cast to TV",
+        "New PIN",
+        "Unpair all devices",
+        "Enter this PIN or IP in OpenXCloud on your phone",
+        "Paired TVs",
+        "Nearby TVs",
+        "Stop on TV",
+        "Forget",
+        "Scan again",
+        "Enter IP manually",
+        "No TVs found on your network",
+        "Pair with TV",
+        "Enter the 6-digit PIN shown on your TV",
+        "Incorrect PIN",
+        "Too many attempts. Try again in {n} s",
+        "TV unreachable",
+        "Sign in on your TV first",
+        "TV is busy",
+        "This game isn't available on the TV's signed-in account",
+        "Console not found on TV",
+        "TV is playing another game. Replace it?",
+        "Replace",
+        "Connect a controller on your TV to finish launching",
+        "Play here",
+        "Handing off your stream...",
+    };
+    const std::string prev_lang = i18n::language();
+    for (const char *lang : kLangs) {
+        i18n::set_language(lang);
+        for (const char *key : kCastKeys) {
+            const char *val = i18n::tr(key);
+            CHECK(val != nullptr && val[0] != '\0');
+            CHECK(std::strcmp(val, key) != 0);
+            CHECK(std::string(val).find("\xE2\x80\x94") == std::string::npos);
+        }
+    }
+    i18n::set_language(prev_lang);
+}
+
 int main() {
+    test_companion_cast_ui_policies_and_settings();
     test_library_back_filter_shortcut();
     test_boot_chime_bounce_rollback_and_defaults();
     test_form_factor_signin_and_preflight_policy();

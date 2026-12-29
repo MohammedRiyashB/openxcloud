@@ -28,6 +28,11 @@ bool AndroidPlatformPort::copy_to_clipboard(const std::string &text) {
     return jni::copy_to_clipboard(text);
 }
 
+void AndroidPlatformPort::set_companion_multicast_lock(bool active) {
+    if (!capabilities_.supports_companion_receiver) return;
+    jni::set_companion_multicast_lock(active);
+}
+
 UiAction AndroidPlatformPort::map_key(int scancode, int keycode) const {
     return android::map_key(scancode, keycode);
 }

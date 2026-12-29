@@ -68,6 +68,8 @@ public:
     }
     // Opens the platform's update install surface when supported.
     virtual bool open_update_store() { return false; }
+    // Acquires or releases foreground multicast/broadcast lock (Android TV Cast receiver).
+    virtual void set_companion_multicast_lock(bool active) { (void)active; }
     // Platform-native full-screen capture bytes; width/height may be filled or 0.
     virtual bool capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) {
         rgba.clear();

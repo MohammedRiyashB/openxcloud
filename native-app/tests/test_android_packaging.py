@@ -48,6 +48,7 @@ def check_manifest():
     for required in (
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE",
         "android.permission.VIBRATE",
         "android.permission.WAKE_LOCK",
     ):
@@ -157,6 +158,25 @@ def check_resources_and_activity():
     assert "getApplicationContext()" in java and "Context.WIFI_SERVICE" in java
     assert "setReferenceCounted(false)" in java, "WifiLock must be non-reference-counted"
     assert "protected void onPause()" in java, "onPause must release foreground WifiLock"
+    assert "setCompanionMulticastLock(" in java, "companion MulticastLock JNI bridge required"
+    assert "createMulticastLock(" in java, "WifiManager.createMulticastLock required"
+    assert "mMulticastLock.setReferenceCounted(false)" in java, "MulticastLock must be non-reference-counted"
+    assert "releaseCompanionMulticastLock()" in java, "MulticastLock release helper required"
+    assert re.search(
+        r"protected void onPause\(\).*?releaseCompanionMulticastLock\(\)",
+        java,
+        re.DOTALL,
+    ), "onPause must release MulticastLock"
+    assert re.search(
+        r"protected void onDestroy\(\).*?releaseCompanionMulticastLock\(\)",
+        java,
+        re.DOTALL,
+    ), "onDestroy must release MulticastLock"
+    assert re.search(
+        r"protected void onResume\(\).*?updateCompanionMulticastLock\(\)",
+        java,
+        re.DOTALL,
+    ), "onResume must re-acquire foreground MulticastLock when wanted"
 
 
 def check_sdl2_java_patch():

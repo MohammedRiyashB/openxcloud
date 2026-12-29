@@ -1381,7 +1381,28 @@ struct PosixCompanionService::Impl {
         }
 
         table.prune(clock_.monotonic_ms());
-        return table.entries();
+        const std::vector<DiscoveredTv> found = table.entries();
+        bool store_dirty = false;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            for (const auto &d : found) {
+                for (auto &tv : tvs_) {
+                    if (tv.tv_id != d.tv_id) continue;
+                    const std::string clean_label = sanitize_label(d.label, tv.label);
+                    if (tv.last_host != d.host || tv.tcp_port != d.tcp_port ||
+                        tv.label != clean_label || tv.caps != d.caps) {
+                        tv.last_host = d.host;
+                        tv.tcp_port = d.tcp_port;
+                        tv.label = clean_label;
+                        tv.caps = d.caps;
+                        store_dirty = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if (store_dirty) persist_current_state();
+        return found;
     }
 
     Result<PairedTv> pair_with_tv(const std::string &host, uint16_t tcp_port,

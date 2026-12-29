@@ -285,11 +285,28 @@ inline int responsive_scroll_row_for_focus(int current_scroll_row, int focus_ite
     return std::clamp(s, 0, max_scroll);
 }
 
-// GameDetail focus step matching stacked portrait buttons (Play over Favorite / [Favorite | Back])
-// vs horizontal TV/landscape row. Returns -1 when moving Up to the shell header.
+// GameDetail focus step matching stacked portrait buttons (Play over [Cast | Favorite] or
+// Favorite / [Favorite | Back]) vs horizontal TV/landscape row. Returns -1 when moving Up to header.
+// Focus IDs match detail_focus: 0 = Play, 1 = Favorite, 2 = Back, 3 = Cast.
 inline int detail_step_focus_for_mode(LayoutMode mode, int current, bool cloud_playable,
-                                      int dx, int dy) {
+                                      int dx, int dy, bool supports_cast = false) {
     const bool stacked = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    if (supports_cast && cloud_playable) {
+        const int cur = (current == 0 || current == 1 || current == 3) ? current : 0;
+        if (!stacked) {
+            // Single horizontal row: [Play (0) | Cast (3) | Favorite (1)].
+            if (dy < 0) return -1;
+            if (dx > 0) return cur == 0 ? 3 : 1;
+            if (dx < 0) return cur == 1 ? 3 : 0;
+            return cur;
+        }
+        // Stacked: Row 0 = Play (0), Row 1 = [Cast (3) | Favorite (1)].
+        if (dy < 0) return cur == 0 ? -1 : 0;
+        if (dy > 0) return cur == 0 ? 3 : cur;
+        if (dx < 0) return cur == 1 ? 3 : cur;
+        if (dx > 0) return cur == 3 ? 1 : cur;
+        return cur;
+    }
     const int max_focus = cloud_playable ? 1 : 2;
     const int cur = std::clamp(current, 0, max_focus);
     if (!stacked) {

@@ -1,0 +1,1549 @@
+// Cast-to-TV App shell wiring: TV receiver admission/pairing modal, portable sender
+// discovery/pairing/picker modal, and 4-stage conflict-free Phone->TV stream handoff.
+#include "app/tv/tv_app.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace xs::tv::app_detail {
+namespace {
+
+std::string localize_companion_error(companion::StatusCode code, int retry_after_s = 0) {
+    using companion::StatusCode;
+    switch (code) {
+        case StatusCode::NotSignedIn: return i18n::tr("Sign in on your TV first");
+        case StatusCode::Busy: return i18n::tr("TV is busy");
+        case StatusCode::TitleUnavailable:
+            return i18n::tr("This game isn't available on the TV's signed-in account");
+        case StatusCode::ConsoleUnavailable: return i18n::tr("Console not found on TV");
+        case StatusCode::AuthFailed: return i18n::tr("Incorrect PIN");
+        case StatusCode::LockedOut:
+            return i18n::tr_count("Too many attempts. Try again in {n} s",
+                                  std::max(1, retry_after_s > 0 ? retry_after_s : 30));
+        case StatusCode::PairingClosed: return i18n::tr("Pairing is closed on this TV");
+        case StatusCode::FingerprintMismatch: return i18n::tr("TV security verification failed");
+        case StatusCode::NetworkError:
+        case StatusCode::Timeout: return i18n::tr("TV unreachable");
+        default: return i18n::tr("Couldn't cast to TV");
+    }
+}
+
+std::string localize_error_code(const std::string &code, int retry_after_s = 0) {
+    return localize_companion_error(companion::parse_status_code(code), retry_after_s);
+}
+
+int clamp_tv_pair_focus(int focus, bool show_unpair) {
+    if (focus == 1 && !show_unpair) return 2;
+    if (focus < 0) return 0;
+    if (focus > 2) return 2;
+    return focus;
+}
+
+}  // namespace
+
+std::string App::companion_tv_label() const {
+    const std::string pid = platform_.platform_id() ? platform_.platform_id() : "";
+    if (pid == "webos") return "OpenXCloud TV (webOS)";
+    if (pid == "android") return "OpenXCloud TV (Android TV)";
+    if (pid == "tizen") return "OpenXCloud TV (Tizen)";
+    return "OpenXCloud TV";
+}
+
+std::string App::companion_device_label() const {
+    const auto caps = platform_.capabilities();
+    if (caps.form_factor == ports::FormFactor::Tablet) return "Android Tablet";
+    if (caps.form_factor == ports::FormFactor::Phone) return "Android Phone";
+    return "OpenXCloud";
+}
+
+void App::init_companion() {
+    if (!companion_) return;
+    companion_->set_wake_callback([this] { request_shell_event(shell_event::kCompanion); });
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        shell_.supports_cast = companion_sender_enabled();
+        shell_.has_paired_tv = companion_sender_enabled() && !companion_->paired_tvs().empty();
+    }
+    if (companion_receiver_enabled() && settings_.companion_receiver != 0) {
+        sync_companion_receiver_state();
+    }
+}
+
+void App::shutdown_companion(bool &detached) {
+    companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
+    if (join_or_detach_thread(companion_rpc_thread_, nonblocking_wait_,
+                              companion_rpc_done_.load(std::memory_order_acquire))) {
+        detached = true;
+    }
+    platform_.set_companion_multicast_lock(false);
+    if (companion_) {
+        companion_->set_wake_callback({});
+        companion_->stop();
+    }
+}
+
+void App::sync_companion_receiver_state() {
+    if (!companion_receiver_enabled()) return;
+    const bool want_running = settings_.companion_receiver != 0;
+    if (want_running && !companion_->running()) {
+        ports::CompanionConfig cfg;
+        cfg.udp_port = companion::kDefaultPort;
+        cfg.tcp_port = companion::kDefaultPort;
+        cfg.tv_label = companion_tv_label();
+        cfg.device_label = companion_device_label();
+        cfg.capabilities = companion::caps::kCast;
+
+        ports::CompanionReceiverHandler handler;
+        handler.get_status = [this] { return companion_build_status(); };
+        handler.on_cast_prepare = [this](const companion::CastRequest &req) {
+            return companion_handle_cast(req, false);
+        };
+        handler.on_cast_launch = [this](const companion::CastRequest &req) {
+            return companion_handle_cast(req, true);
+        };
+        handler.on_cast_stop = [this](const std::string &device_id) {
+            return companion_handle_stop(device_id);
+        };
+        handler.on_peer_unpaired = [this](const std::string &) {
+            std::lock_guard<std::mutex> lock(m_);
+            if (tv_pair_modal_.open) refresh_tv_pair_modal_locked(false, false);
+            refresh_settings_rows();
+            toasts_.push("companion_unpair", i18n::tr("Device unpaired"), clock_.monotonic_ms(), 3000);
+            mark_ui_dirty();
+        };
+        handler.on_state_changed = [this]() {
+            std::lock_guard<std::mutex> lock(m_);
+            if (tv_pair_modal_.open) refresh_tv_pair_modal_locked(false, false);
+            refresh_settings_rows();
+            mark_ui_dirty();
+        };
+
+        std::string err;
+        if (companion_->start_receiver(cfg, std::move(handler), &err)) {
+            if (app_backgrounded_) {
+                companion_->set_paused(true);
+                platform_.set_companion_multicast_lock(false);
+            } else {
+                platform_.set_companion_multicast_lock(true);
+            }
+            LOGI("companion", "Cast receiver listening (udp=%u, tcp=%u)",
+                 static_cast<unsigned>(companion_->bound_udp_port()),
+                 static_cast<unsigned>(companion_->bound_tcp_port()));
+        } else {
+            LOGW("companion", "Failed to start Cast receiver: %s", err.c_str());
+            std::lock_guard<std::mutex> lock(m_);
+            toasts_.push("companion_err", i18n::tr("Couldn't start Cast receiver"),
+                         clock_.monotonic_ms(), 4000);
+            mark_ui_dirty();
+        }
+    } else if (!want_running && companion_->running()) {
+        platform_.set_companion_multicast_lock(false);
+        companion_->stop();
+        LOGI("companion", "Cast receiver stopped");
+    }
+}
+
+void App::set_companion_background(bool background) {
+    if (!companion_) return;
+    if (background) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
+        }
+        companion_->set_paused(true);
+        platform_.set_companion_multicast_lock(false);
+        return;
+    }
+    if (companion_receiver_enabled() && settings_.companion_receiver != 0) {
+        if (!companion_->running()) {
+            sync_companion_receiver_state();
+        } else {
+            companion_->set_paused(false);
+            platform_.set_companion_multicast_lock(true);
+        }
+    }
+}
+
+void App::wipe_companion_state(bool reset_receiver_setting) {
+    companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
+        if (cast_modal_.open) close_cast_modal_locked();
+        last_discovered_tvs_.clear();
+        shell_.has_paired_tv = false;
+        if (reset_receiver_setting) settings_.companion_receiver = 0;
+    }
+    if (!companion_) return;
+    companion_->close_pairing();
+    companion_->wipe_all();
+    if (reset_receiver_setting) {
+        sync_companion_receiver_state();
+    }
+}
+
+void App::service_companion_events() {
+    if (companion_) companion_->poll_main();
+    poll_companion_rpc();
+}
+
+// ---- TV Receiver Status, Admission & Remote Launch -----------------------------------------
+
+companion::TvStatusSnapshot App::companion_build_status() {
+    companion::TvStatusSnapshot snap;
+    snap.label = companion_tv_label();
+    snap.caps = companion::caps::kCast;
+    std::lock_guard<std::mutex> lock(m_);
+    snap.signed_in = sign_in_.has_session() && screen_ != Screen::SignIn;
+    snap.busy = screen_ == Screen::BootIntro || screen_ == Screen::Busy ||
+                add_account_active_.load(std::memory_order_acquire);
+    const auto active = session_use_case_.active() ? session_use_case_.target() : std::nullopt;
+    snap.active_session = active.has_value() && stream_ != nullptr;
+    if (snap.active_session) {
+        snap.active_source = active->source;
+        snap.active_target_id = active->id;
+        snap.active_pip = session_overlay_;
+    }
+    return snap;
+}
+
+companion::CastReply App::companion_handle_cast(const companion::CastRequest &req, bool is_launch) {
+    companion::TvAdmissionContext ctx;
+    Game matched_game;
+    Console matched_console;
+    bool have_game = false;
+    bool have_console = false;
+    std::string target_title;
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        ctx.receiver_enabled = settings_.companion_receiver != 0;
+        ctx.signed_in = sign_in_.has_session() && screen_ != Screen::SignIn;
+        ctx.busy = screen_ == Screen::BootIntro || screen_ == Screen::Busy ||
+                   add_account_active_.load(std::memory_order_acquire);
+        const auto active = session_use_case_.active() ? session_use_case_.target() : std::nullopt;
+        ctx.active_session = active.has_value() && stream_ != nullptr;
+        ctx.active_pip = session_overlay_;
+        if (ctx.active_session) {
+            ctx.active_source = active->source;
+            ctx.active_target_id = active->id;
+        }
+        ctx.has_physical_controller =
+            physical_pads_mask_.load(std::memory_order_acquire) != 0 ||
+            ports::should_bypass_controller_preflight(platform_.capabilities());
+        if (req.source == PlaySource::Cloud) {
+            if (const Game *g = find_game_by_id_locked(req.target_id)) {
+                if (g->cloud_playable) {
+                    ctx.target_available = true;
+                    matched_game = *g;
+                    have_game = true;
+                    target_title = game_label(*g);
+                }
+            }
+        } else {
+            for (const auto &c : consoles_) {
+                if (c.id == req.target_id) {
+                    ctx.target_available = true;
+                    matched_console = c;
+                    have_console = true;
+                    target_title = console_label(c);
+                    break;
+                }
+            }
+        }
+    }
+
+    const companion::AdmissionDecision decision =
+        companion::evaluate_cast_admission(ctx, req, is_launch);
+    if (!is_launch) return decision.reply;
+
+    if (decision.action == companion::AdmissionAction::ResumeExisting) {
+        bool resume_pip = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
+            if (session_overlay_ && stream_) resume_pip = true;
+            if (menu_open_) {
+                set_menu_open(false);
+                refresh_input_live_locked();
+            }
+        }
+        if (resume_pip) resume_session();
+        return decision.reply;
+    }
+
+    if (decision.action == companion::AdmissionAction::Launch) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
+            if (cast_modal_.open) close_cast_modal_locked();
+            shell_.overlay = screens::Overlay::None;
+            shell_.confirm = screens::kConfirmNone;
+            settings_confirm_action_ = 0;
+            close_update_dialog_locked();
+            close_rollback_dialog_locked();
+            close_diagnostics_dialog_locked();
+            if (menu_open_) set_menu_open(false);
+            // Ensure preflight modal is visible if no controller is attached yet.
+            if (screen_ == Screen::Settings || screen_ == Screen::Pair) {
+                screen_ = Screen::Home;
+                normalize_shell_focus_locked();
+            }
+            const std::string toast_msg = i18n::tr_replace(
+                "Casting {title} from phone...", "{title}",
+                target_title.empty() ? std::string(i18n::tr("Cloud game")) : target_title);
+            toasts_.push("companion_cast", toast_msg, clock_.monotonic_ms(), 4000);
+            mark_ui_dirty();
+        }
+        if (req.source == PlaySource::Cloud && have_game) {
+            connect_cloud(matched_game, false);
+        } else if (req.source == PlaySource::Console && have_console) {
+            connect_console(matched_console, false);
+        }
+    }
+    return decision.reply;
+}
+
+companion::CastReply App::companion_handle_stop(const std::string &) {
+    companion::CastReply reply;
+    reply.code = companion::StatusCode::Ok;
+    bool had_stream = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        had_stream = stream_ != nullptr || session_use_case_.active();
+        if (menu_open_) set_menu_open(false);
+        stream_confirm_ = 0;
+    }
+    if (!had_stream) {
+        reply.detail = "idle";
+        return reply;
+    }
+    stop_stream();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        screen_ = Screen::Home;
+        streaming_screen_.store(false, std::memory_order_release);
+        normalize_shell_focus_locked();
+        toasts_.push("companion_stop", i18n::tr("Stopped by companion device"),
+                     clock_.monotonic_ms(), 4000);
+        mark_ui_dirty();
+    }
+    request_refresh();
+    reply.detail = "stopped";
+    return reply;
+}
+
+// ---- TV Pairing Modal Lifecycle ------------------------------------------------------------
+
+void App::refresh_tv_pair_modal_locked(bool open_pin, bool rotate) {
+    if (!companion_) return;
+    const companion::PairingSessionInfo info =
+        open_pin ? companion_->open_pairing(rotate) : companion_->pairing_info();
+    const int paired_count = static_cast<int>(companion_->paired_peers().size());
+    tv_pair_modal_.receiver_active = companion_->running();
+    tv_pair_modal_.locked_out = info.locked_out;
+    tv_pair_modal_.tv_label = info.label.empty() ? companion_tv_label() : info.label;
+    tv_pair_modal_.host = info.host;
+    tv_pair_modal_.tcp_port = info.tcp_port != 0 ? info.tcp_port : companion_->bound_tcp_port();
+    tv_pair_modal_.pin = info.pin;
+    tv_pair_modal_.qr_uri = info.qr_uri;
+    tv_pair_modal_.expires_in_s =
+        info.expires_in_ms > 0 ? static_cast<int>((info.expires_in_ms + 999) / 1000) : 0;
+    tv_pair_modal_.lockout_remaining_s =
+        info.lockout_remaining_ms > 0 ? static_cast<int>((info.lockout_remaining_ms + 999) / 1000) : 0;
+    tv_pair_modal_.paired_count = paired_count;
+    tv_pair_modal_.focus = clamp_tv_pair_focus(tv_pair_modal_.focus, paired_count > 0);
+    tv_pair_last_shown_s_ =
+        tv_pair_modal_.locked_out ? tv_pair_modal_.lockout_remaining_s : tv_pair_modal_.expires_in_s;
+    mark_ui_dirty();
+}
+
+void App::tick_tv_pair_modal_countdown() {
+    if (!companion_) return;
+    std::lock_guard<std::mutex> lock(m_);
+    if (!tv_pair_modal_.open) return;
+    const companion::PairingSessionInfo info = companion_->pairing_info();
+    const int shown_s = info.locked_out
+                            ? (info.lockout_remaining_ms > 0
+                                   ? static_cast<int>((info.lockout_remaining_ms + 999) / 1000)
+                                   : 0)
+                            : (info.expires_in_ms > 0
+                                   ? static_cast<int>((info.expires_in_ms + 999) / 1000)
+                                   : 0);
+    const int paired_count = static_cast<int>(companion_->paired_peers().size());
+    if (shown_s != tv_pair_last_shown_s_ || paired_count != tv_pair_modal_.paired_count ||
+        info.locked_out != tv_pair_modal_.locked_out || info.pin != tv_pair_modal_.pin) {
+        refresh_tv_pair_modal_locked(false, false);
+    }
+}
+
+void App::open_tv_companion_pair_modal() {
+    if (!companion_receiver_enabled()) return;
+    bool need_save = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (settings_.companion_receiver == 0) {
+            settings_.companion_receiver = 1;
+            need_save = true;
+        }
+    }
+    if (need_save) settings_.save(storage_);
+    sync_companion_receiver_state();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        tv_pair_modal_ = {};
+        tv_pair_modal_.open = true;
+        tv_pair_modal_.focus = 2;  // Safe default focus: Close.
+        tv_pair_modal_.status_error =
+            companion_->running() ? std::string() : std::string(i18n::tr("Couldn't start Cast receiver"));
+        refresh_tv_pair_modal_locked(true, false);
+        refresh_settings_rows();
+    }
+    mark_ui_dirty();
+    wake_ui();
+}
+
+void App::close_tv_companion_pair_modal_locked() {
+    if (!tv_pair_modal_.open) return;
+    tv_pair_modal_.open = false;
+    tv_pair_modal_.confirm_unpair_all = false;
+    tv_pair_modal_.confirm_focus = 1;
+    tv_pair_last_shown_s_ = -1;
+    if (companion_) companion_->close_pairing();
+    refresh_settings_rows();
+    mark_ui_dirty();
+}
+
+bool App::tv_pair_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+    (void)lock;
+    if (!tv_pair_modal_.open) return false;
+    if (tv_pair_modal_.confirm_unpair_all) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            tv_pair_modal_.confirm_unpair_all = false;
+            tv_pair_modal_.confirm_focus = 1;
+        } else if (k == UiAction::Confirm) {
+            const bool do_unpair = tv_pair_modal_.confirm_focus == 0;
+            tv_pair_modal_.confirm_unpair_all = false;
+            tv_pair_modal_.confirm_focus = 1;
+            if (do_unpair && companion_) {
+                companion_->wipe_all();
+                refresh_tv_pair_modal_locked(true, true);
+                refresh_settings_rows();
+                toasts_.push("companion_unpair", i18n::tr("Device unpaired"),
+                             clock_.monotonic_ms(), 3500);
+            }
+        } else {
+            tv_pair_modal_.confirm_focus =
+                application::step_two_button_dialog_focus(tv_pair_modal_.confirm_focus, k, true);
+        }
+        mark_ui_dirty();
+        return true;
+    }
+
+    const bool show_unpair = tv_pair_modal_.paired_count > 0;
+    if (k == UiAction::Back || k == UiAction::Exit) {
+        close_tv_companion_pair_modal_locked();
+    } else if (k == UiAction::Up) {
+        if (tv_pair_modal_.focus == 2) tv_pair_modal_.focus = show_unpair ? 1 : 0;
+        else if (tv_pair_modal_.focus == 1) tv_pair_modal_.focus = 0;
+    } else if (k == UiAction::Down) {
+        if (tv_pair_modal_.focus == 0) tv_pair_modal_.focus = show_unpair ? 1 : 2;
+        else if (tv_pair_modal_.focus == 1) tv_pair_modal_.focus = 2;
+    } else if (k == UiAction::Confirm) {
+        if (tv_pair_modal_.focus == 0) {
+            refresh_tv_pair_modal_locked(true, true);
+        } else if (tv_pair_modal_.focus == 1 && show_unpair) {
+            tv_pair_modal_.confirm_unpair_all = true;
+            tv_pair_modal_.confirm_focus = 1;
+        } else {
+            close_tv_companion_pair_modal_locked();
+        }
+    }
+    mark_ui_dirty();
+    return true;
+}
+
+bool App::tv_pair_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock) {
+    if (!tv_pair_modal_.open) return false;
+    using namespace screens::hit;
+    if (tv_pair_modal_.confirm_unpair_all) {
+        if (hit_id == kDialogConfirm) {
+            tv_pair_modal_.confirm_focus = 0;
+            tv_pair_modal_key_locked(UiAction::Confirm, lock);
+        } else if (hit_id == kDialogCancel) {
+            tv_pair_modal_key_locked(UiAction::Back, lock);
+        }
+        return true;
+    }
+    if (hit_id == kCastModalClose || hit_id == kCastModalDismiss) {
+        close_tv_companion_pair_modal_locked();
+    } else if (hit_id == kCastModalNewPin) {
+        tv_pair_modal_.focus = 0;
+        refresh_tv_pair_modal_locked(true, true);
+    } else if (hit_id == kCastModalUnpairAll && tv_pair_modal_.paired_count > 0) {
+        tv_pair_modal_.focus = 1;
+        tv_pair_modal_.confirm_unpair_all = true;
+        tv_pair_modal_.confirm_focus = 1;
+    }
+    mark_ui_dirty();
+    return true;
+}
+
+// ---- Phone / Tablet Sender Cast Modal & Off-UI-Thread RPCs ---------------------------------
+
+void App::sync_cast_modal_peers_locked() {
+    if (!companion_) return;
+    const auto saved = companion_->paired_tvs();
+    shell_.has_paired_tv = !saved.empty();
+
+    std::unordered_map<std::string, companion::DiscoveredTv> seen_by_id;
+    for (const auto &d : last_discovered_tvs_) seen_by_id[d.tv_id] = d;
+
+    cast_modal_.paired.clear();
+    for (const auto &tv : saved) {
+        screens::CastPeerRow row;
+        row.tv_id = tv.tv_id;
+        row.label = tv.label;
+        row.host = tv.last_host;
+        row.tcp_port = tv.tcp_port;
+        auto it = seen_by_id.find(tv.tv_id);
+        if (it != seen_by_id.end()) {
+            row.online = true;
+            row.host = it->second.host;
+            row.tcp_port = it->second.tcp_port;
+            row.pairing_open = it->second.pairing_open;
+        }
+        cast_modal_.paired.push_back(std::move(row));
+    }
+
+    cast_modal_.discovered.clear();
+    for (const auto &d : last_discovered_tvs_) {
+        const bool already_paired = std::any_of(
+            saved.begin(), saved.end(),
+            [&](const companion::PairedTv &tv) { return tv.tv_id == d.tv_id; });
+        if (already_paired) continue;
+        screens::CastPeerRow row;
+        row.tv_id = d.tv_id;
+        row.label = d.label;
+        row.host = d.host;
+        row.tcp_port = d.tcp_port;
+        row.online = true;
+        row.pairing_open = d.pairing_open;
+        cast_modal_.discovered.push_back(std::move(row));
+    }
+
+    const int max_focus = static_cast<int>(cast_modal_.paired.size() + cast_modal_.discovered.size()) + 2;
+    cast_modal_.focus = std::clamp(cast_modal_.focus, 0, max_focus);
+    cast_modal_.peer_subfocus = std::clamp(cast_modal_.peer_subfocus, 0, 2);
+}
+
+void App::open_cast_modal(bool auto_scan) {
+    if (!companion_sender_enabled()) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        pending_cast_ = {};
+        cast_modal_ = {};
+        cast_modal_.open = true;
+        cast_modal_.view = screens::CastModalView::Picker;
+        cast_modal_open_atomic_.store(true, std::memory_order_release);
+        sync_cast_modal_peers_locked();
+        refresh_input_live_locked();
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+    if (auto_scan) start_cast_discover();
+    wake_ui();
+}
+
+void App::open_cast_modal_for_game(const Game &g) {
+    if (!companion_sender_enabled() || g.id.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        pending_cast_ = {};
+        pending_cast_.active = true;
+        pending_cast_.source = PlaySource::Cloud;
+        pending_cast_.target_id = g.id;
+        pending_cast_.title = game_label(g);
+        pending_cast_.is_handoff = false;
+        pending_cast_.game = g;
+
+        cast_modal_ = {};
+        cast_modal_.open = true;
+        cast_modal_.view = screens::CastModalView::Picker;
+        cast_modal_.pending_target_title = pending_cast_.title;
+        cast_modal_.is_handoff = false;
+        cast_modal_open_atomic_.store(true, std::memory_order_release);
+        sync_cast_modal_peers_locked();
+        refresh_input_live_locked();
+        mark_ui_dirty();
+    }
+    start_cast_discover();
+    wake_ui();
+}
+
+void App::open_cast_modal_for_active_stream() {
+    if (!companion_sender_enabled()) return;
+    std::string single_tv_id;
+    bool direct_handoff = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        pending_cast_ = {};
+        pending_cast_.active = true;
+        pending_cast_.source = stream_kind_cloud_ ? PlaySource::Cloud : PlaySource::Console;
+        pending_cast_.target_id = stream_kind_cloud_ ? stream_game_.id : stream_console_.id;
+        if (pending_cast_.target_id.empty() && stream_kind_cloud_) {
+            pending_cast_.target_id = stream_game_id_;
+            if (const Game *found = find_game_by_id_locked(stream_game_id_)) {
+                pending_cast_.game = *found;
+            }
+        } else if (stream_kind_cloud_) {
+            pending_cast_.game = stream_game_;
+        } else {
+            pending_cast_.console = stream_console_;
+            if (pending_cast_.target_id.empty()) pending_cast_.target_id = stream_console_id_;
+        }
+        pending_cast_.title = stream_desc_;
+        pending_cast_.is_handoff = true;
+
+        cast_modal_ = {};
+        cast_modal_.open = true;
+        cast_modal_.view = screens::CastModalView::Picker;
+        cast_modal_.pending_target_title = pending_cast_.title;
+        cast_modal_.is_handoff = true;
+        cast_modal_open_atomic_.store(true, std::memory_order_release);
+        sync_cast_modal_peers_locked();
+        if (cast_modal_.paired.size() == 1 && !pending_cast_.target_id.empty()) {
+            single_tv_id = cast_modal_.paired[0].tv_id;
+            direct_handoff = true;
+        }
+        refresh_input_live_locked();
+        mark_stream_dirty();
+    }
+    if (direct_handoff) {
+        start_cast_to_tv(single_tv_id, false);
+    } else {
+        start_cast_discover();
+    }
+    wake_ui();
+}
+
+void App::close_cast_modal_locked() {
+    if (!cast_modal_.open) return;
+    cast_modal_.open = false;
+    cast_modal_.busy = false;
+    cast_modal_.scanning = false;
+    cast_modal_.error.clear();
+    cast_modal_.busy_message.clear();
+    cast_modal_open_atomic_.store(false, std::memory_order_release);
+    pending_cast_ = {};
+    pending_replace_tv_id_.clear();
+    refresh_input_live_locked();
+    mark_ui_dirty();
+    mark_stream_dirty();
+}
+
+void App::trigger_direct_cast_for_game(const Game &g) {
+    if (!companion_sender_enabled() || g.id.empty() || !g.cloud_playable) return;
+    const auto saved = companion_->paired_tvs();
+    if (saved.size() != 1) {
+        open_cast_modal_for_game(g);
+        return;
+    }
+    if (companion_rpc_running_.load(std::memory_order_acquire)) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    const companion::PairedTv tv = saved[0];
+    companion::CastRequest req;
+    req.source = PlaySource::Cloud;
+    req.target_id = g.id;
+    req.replace_active = false;
+    req.handoff = false;
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        pending_cast_ = {};
+        pending_cast_.active = true;
+        pending_cast_.source = PlaySource::Cloud;
+        pending_cast_.target_id = g.id;
+        pending_cast_.title = game_label(g);
+        pending_cast_.is_handoff = false;
+        pending_cast_.game = g;
+        toasts_.push("companion_launch",
+                     i18n::tr_replace("Launching on {tv}...", "{tv}", tv.label),
+                     clock_.monotonic_ms(), 3500);
+        mark_ui_dirty();
+    }
+
+    const uint32_t gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    companion_rpc_running_.store(true, std::memory_order_release);
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen, tv, req, g] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        CompanionRpcResult out;
+        out.kind = CompanionRpcKind::DirectLaunch;
+        out.gen = gen;
+        out.tv_id = tv.tv_id;
+        out.tv_label = tv.label;
+        out.direct_from_detail = true;
+        out.req = req;
+        out.fallback_game = g;
+
+        auto prep = companion_->send_cast_prepare(tv.tv_id, req, 3000);
+        if (!prep) {
+            out.transport_ok = false;
+            out.error_code = prep.error().code;
+        } else if (prep->code != companion::StatusCode::Ok) {
+            out.cast_reply = *prep;
+        } else {
+            auto launch = companion_->send_cast_launch(tv.tv_id, req, 3500);
+            if (!launch) {
+                out.transport_ok = false;
+                out.error_code = launch.error().code;
+            } else {
+                out.cast_reply = *launch;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+        }
+        companion_rpc_running_.store(false, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_cast_discover() {
+    if (!companion_sender_enabled()) return;
+    if (companion_rpc_running_.load(std::memory_order_acquire)) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cast_modal_.scanning = true;
+        cast_modal_.error.clear();
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+
+    const uint32_t gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    companion_rpc_running_.store(true, std::memory_order_release);
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        CompanionRpcResult out;
+        out.kind = CompanionRpcKind::Discover;
+        out.gen = gen;
+        out.discovered = companion_->discover_tvs(1500);
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+        }
+        companion_rpc_running_.store(false, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_cast_pair(const std::string &host, uint16_t port, const std::string &pin) {
+    if (!companion_sender_enabled()) return;
+    if (companion_rpc_running_.load(std::memory_order_acquire)) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    const std::string dev_label = companion_device_label();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cast_modal_.busy = true;
+        cast_modal_.busy_message = i18n::tr("Pairing...");
+        cast_modal_.error.clear();
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+
+    const uint32_t gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    companion_rpc_running_.store(true, std::memory_order_release);
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen, host, port, pin, dev_label] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        CompanionRpcResult out;
+        out.kind = CompanionRpcKind::Pair;
+        out.gen = gen;
+        auto res = companion_->pair_with_tv(host, port, pin, {}, dev_label, 4000);
+        if (res) {
+            out.paired_tv = *res;
+        } else {
+            out.transport_ok = false;
+            out.error_code = res.error().code;
+        }
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+        }
+        companion_rpc_running_.store(false, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_cast_to_tv(const std::string &tv_id, bool replace_active) {
+    if (!companion_sender_enabled() || tv_id.empty()) return;
+    if (companion_rpc_running_.load(std::memory_order_acquire)) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    PendingCastTarget target;
+    std::string tv_label = "OpenXCloud TV";
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        target = pending_cast_;
+        for (const auto &p : cast_modal_.paired) {
+            if (p.tv_id == tv_id) {
+                tv_label = p.label;
+                break;
+            }
+        }
+        if (!target.active || target.target_id.empty()) {
+            cast_modal_.error.clear();
+            cast_modal_.busy_message = i18n::tr_replace("Paired with {tv}", "{tv}", tv_label);
+            mark_ui_dirty();
+            return;
+        }
+        cast_modal_.busy = true;
+        cast_modal_.error.clear();
+        cast_modal_.busy_message = i18n::tr_replace("Launching on {tv}...", "{tv}", tv_label);
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+
+    companion::CastRequest req;
+    req.source = target.source;
+    req.target_id = target.target_id;
+    req.replace_active = replace_active;
+    req.handoff = target.is_handoff;
+
+    const uint32_t gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    companion_rpc_running_.store(true, std::memory_order_release);
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen, tv_id, tv_label, req, target] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        CompanionRpcResult out;
+        out.kind = target.is_handoff ? CompanionRpcKind::CastPrepare : CompanionRpcKind::DirectLaunch;
+        out.gen = gen;
+        out.tv_id = tv_id;
+        out.tv_label = tv_label;
+        out.req = req;
+        out.fallback_game = target.game;
+        out.fallback_console = target.console;
+
+        auto prep = companion_->send_cast_prepare(tv_id, req, 3000);
+        if (!prep) {
+            out.transport_ok = false;
+            out.error_code = prep.error().code;
+        } else if (prep->code != companion::StatusCode::Ok || target.is_handoff) {
+            out.cast_reply = *prep;
+        } else {
+            auto launch = companion_->send_cast_launch(tv_id, req, 3500);
+            if (!launch) {
+                out.transport_ok = false;
+                out.error_code = launch.error().code;
+            } else {
+                out.cast_reply = *launch;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+        }
+        companion_rpc_running_.store(false, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_cast_stop_tv(const std::string &tv_id) {
+    if (!companion_sender_enabled() || tv_id.empty()) return;
+    if (companion_rpc_running_.load(std::memory_order_acquire)) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cast_modal_.busy = true;
+        cast_modal_.error.clear();
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+    const uint32_t gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    companion_rpc_running_.store(true, std::memory_order_release);
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen, tv_id] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        CompanionRpcResult out;
+        out.kind = CompanionRpcKind::StopTv;
+        out.gen = gen;
+        out.tv_id = tv_id;
+        auto res = companion_->send_cast_stop(tv_id, 3000);
+        if (!res) {
+            out.transport_ok = false;
+            out.error_code = res.error().code;
+        } else {
+            out.cast_reply = *res;
+        }
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+        }
+        companion_rpc_running_.store(false, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_cast_forget_tv(const std::string &tv_id) {
+    if (!companion_sender_enabled() || tv_id.empty()) return;
+    if (companion_rpc_running_.load(std::memory_order_acquire)) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cast_modal_.busy = true;
+        cast_modal_.error.clear();
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+    const uint32_t gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    companion_rpc_running_.store(true, std::memory_order_release);
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen, tv_id] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        CompanionRpcResult out;
+        out.kind = CompanionRpcKind::ForgetTv;
+        out.gen = gen;
+        out.tv_id = tv_id;
+        (void)companion_->send_unpair(tv_id, 2000);
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+        }
+        companion_rpc_running_.store(false, std::memory_order_release);
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_stream_handoff(std::string tv_id, std::string tv_label, companion::CastRequest req,
+                               Game fallback_game, Console fallback_console) {
+    if (!companion_sender_enabled()) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        close_cast_modal_locked();
+        set_menu_open(false);
+        stream_confirm_ = 0;
+        stream_dialog_focus_ = 1;
+    }
+
+    auto launch_retry = [this, tv_id, tv_label, req, fallback_game, fallback_console]() {
+        set_failure_title("Couldn't cast to TV");
+        run([this, tv_id, tv_label, req, fallback_game, fallback_console] {
+                set_busy(i18n::tr("Casting to TV"),
+                         i18n::tr_replace("Launching on {tv}...", "{tv}", tv_label));
+                auto res = companion_->send_cast_launch(tv_id, req, 4000);
+                if (!res || res->code != companion::StatusCode::Ok) {
+                    const std::string msg =
+                        res ? localize_companion_error(res->code, res->retry_after_ms / 1000)
+                            : localize_error_code(res.error().code);
+                    throw std::runtime_error(msg);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(m_);
+                    const std::string toast_msg =
+                        res->awaiting_controller
+                            ? std::string(i18n::tr("Connect a controller on your TV to finish launching"))
+                            : i18n::tr_replace("Playing on {tv}", "{tv}", tv_label);
+                    toasts_.push("companion_cast", toast_msg, clock_.monotonic_ms(), 5000);
+                    screen_ = Screen::Home;
+                    normalize_shell_focus_locked();
+                    mark_ui_dirty();
+                }
+                request_refresh();
+            },
+            i18n::tr("Casting to TV"), false, false, nullptr, false);
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            err_alt_label_ = "Play here";
+            on_error_alt_ = [this, req, fallback_game, fallback_console] {
+                if (req.source == PlaySource::Cloud && !fallback_game.id.empty()) {
+                    connect_cloud(fallback_game, true);
+                } else if (req.source == PlaySource::Console && !fallback_console.id.empty()) {
+                    connect_console(fallback_console, true);
+                } else {
+                    set_screen(Screen::Home);
+                }
+            };
+            on_error_back_ = [this] { set_screen(Screen::Home); };
+        }
+    };
+
+    set_failure_title("Couldn't cast to TV");
+    run([this, tv_id, tv_label, req] {
+            set_busy(i18n::tr("Casting to TV"), i18n::tr("Handing off your stream..."));
+            // Stage 3: cleanly stop local phone stream and wait for Xbox HTTP DELETE completion
+            // strictly off the UI thread, plus cancellable 350 ms broker-settle grace.
+            stop_stream();
+            stream_adapter_.quiesce_teardown();
+            for (int i = 0; i < 14; ++i) {
+                if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            // Stage 4: send authenticated CastLaunch to the prepared TV.
+            set_busy(i18n::tr("Casting to TV"),
+                     i18n::tr_replace("Launching on {tv}...", "{tv}", tv_label));
+            auto res = companion_->send_cast_launch(tv_id, req, 4000);
+            if (!res || res->code != companion::StatusCode::Ok) {
+                const std::string msg =
+                    res ? localize_companion_error(res->code, res->retry_after_ms / 1000)
+                        : localize_error_code(res.error().code);
+                throw std::runtime_error(msg);
+            }
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                const std::string toast_msg =
+                    res->awaiting_controller
+                        ? std::string(i18n::tr("Connect a controller on your TV to finish launching"))
+                        : i18n::tr_replace("Playing on {tv}", "{tv}", tv_label);
+                toasts_.push("companion_cast", toast_msg, clock_.monotonic_ms(), 5000);
+                screen_ = Screen::Home;
+                normalize_shell_focus_locked();
+                mark_ui_dirty();
+            }
+            request_refresh();
+        },
+        i18n::tr("Casting to TV"), false, false, nullptr, false);
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        err_alt_label_ = "Play here";
+        on_error_ok_ = launch_retry;
+        on_error_alt_ = [this, req, fallback_game, fallback_console] {
+            if (req.source == PlaySource::Cloud && !fallback_game.id.empty()) {
+                connect_cloud(fallback_game, true);
+            } else if (req.source == PlaySource::Console && !fallback_console.id.empty()) {
+                connect_console(fallback_console, true);
+            } else {
+                set_screen(Screen::Home);
+            }
+        };
+        on_error_back_ = [this] { set_screen(Screen::Home); };
+    }
+}
+
+void App::poll_companion_rpc() {
+    if (companion_rpc_done_.load(std::memory_order_acquire) && companion_rpc_thread_.joinable()) {
+        companion_rpc_thread_.join();
+    }
+    std::optional<CompanionRpcResult> res;
+    {
+        std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+        if (!companion_rpc_result_.has_value()) return;
+        res = std::move(companion_rpc_result_);
+        companion_rpc_result_.reset();
+    }
+    if (res->gen != companion_rpc_gen_.load(std::memory_order_acquire)) return;
+
+    switch (res->kind) {
+        case CompanionRpcKind::Discover: {
+            std::lock_guard<std::mutex> lock(m_);
+            last_discovered_tvs_ = std::move(res->discovered);
+            cast_modal_.scanning = false;
+            sync_cast_modal_peers_locked();
+            refresh_settings_rows();
+            mark_ui_dirty();
+            mark_stream_dirty();
+            break;
+        }
+        case CompanionRpcKind::Pair: {
+            std::string auto_cast_tv_id;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                cast_modal_.busy = false;
+                cast_modal_.busy_message.clear();
+                if (res->paired_tv.has_value()) {
+                    const std::string lbl = res->paired_tv->label;
+                    cast_modal_.view = screens::CastModalView::Picker;
+                    cast_modal_.error.clear();
+                    cast_modal_.pin_input.clear();
+                    sync_cast_modal_peers_locked();
+                    refresh_settings_rows();
+                    toasts_.push("companion_pair", i18n::tr_replace("Paired with {tv}", "{tv}", lbl),
+                                 clock_.monotonic_ms(), 4000);
+                    if (pending_cast_.active && !pending_cast_.target_id.empty()) {
+                        auto_cast_tv_id = res->paired_tv->tv_id;
+                    }
+                } else {
+                    cast_modal_.error = localize_error_code(res->error_code);
+                }
+                mark_ui_dirty();
+                mark_stream_dirty();
+            }
+            if (!auto_cast_tv_id.empty()) {
+                start_cast_to_tv(auto_cast_tv_id, false);
+            }
+            break;
+        }
+        case CompanionRpcKind::CastPrepare: {
+            bool begin_handoff = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                cast_modal_.busy = false;
+                cast_modal_.busy_message.clear();
+                if (!res->transport_ok) {
+                    cast_modal_.error = localize_error_code(res->error_code);
+                } else if (res->cast_reply.code == companion::StatusCode::Ok) {
+                    begin_handoff = true;
+                } else if (res->cast_reply.code == companion::StatusCode::Busy &&
+                           res->cast_reply.active_session && !res->req.replace_active) {
+                    pending_replace_tv_id_ = res->tv_id;
+                    cast_modal_.view = screens::CastModalView::ReplaceConfirm;
+                    cast_modal_.replace_focus = 1;
+                } else {
+                    cast_modal_.error = localize_companion_error(
+                        res->cast_reply.code, res->cast_reply.retry_after_ms / 1000);
+                }
+                mark_ui_dirty();
+                mark_stream_dirty();
+            }
+            if (begin_handoff) {
+                start_stream_handoff(res->tv_id, res->tv_label, res->req, res->fallback_game,
+                                     res->fallback_console);
+            }
+            break;
+        }
+        case CompanionRpcKind::DirectLaunch: {
+            bool open_and_scan = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                cast_modal_.busy = false;
+                cast_modal_.busy_message.clear();
+                if (!res->transport_ok) {
+                    if (res->direct_from_detail && !cast_modal_.open) {
+                        cast_modal_ = {};
+                        cast_modal_.open = true;
+                        cast_modal_.view = screens::CastModalView::Picker;
+                        cast_modal_.pending_target_title = pending_cast_.title;
+                        cast_modal_.error = i18n::tr("TV unreachable. Scanning network...");
+                        cast_modal_open_atomic_.store(true, std::memory_order_release);
+                        sync_cast_modal_peers_locked();
+                        open_and_scan = true;
+                    } else {
+                        cast_modal_.error = localize_error_code(res->error_code);
+                    }
+                } else if (res->cast_reply.code == companion::StatusCode::Ok) {
+                    const std::string toast_msg =
+                        res->cast_reply.awaiting_controller
+                            ? std::string(i18n::tr("Connect a controller on your TV to finish launching"))
+                            : i18n::tr_replace("Playing on {tv}", "{tv}", res->tv_label);
+                    close_cast_modal_locked();
+                    toasts_.push("companion_cast", toast_msg, clock_.monotonic_ms(), 5000);
+                } else if (res->cast_reply.code == companion::StatusCode::Busy &&
+                           res->cast_reply.active_session && !res->req.replace_active) {
+                    pending_replace_tv_id_ = res->tv_id;
+                    if (!cast_modal_.open) {
+                        cast_modal_ = {};
+                        cast_modal_.open = true;
+                        cast_modal_.pending_target_title = pending_cast_.title;
+                        cast_modal_open_atomic_.store(true, std::memory_order_release);
+                        sync_cast_modal_peers_locked();
+                    }
+                    cast_modal_.view = screens::CastModalView::ReplaceConfirm;
+                    cast_modal_.replace_focus = 1;
+                } else {
+                    const std::string msg = localize_companion_error(
+                        res->cast_reply.code, res->cast_reply.retry_after_ms / 1000);
+                    if (cast_modal_.open) {
+                        cast_modal_.error = msg;
+                    } else {
+                        toasts_.push("companion_err", msg, clock_.monotonic_ms(), 4500);
+                    }
+                }
+                mark_ui_dirty();
+                mark_stream_dirty();
+            }
+            if (open_and_scan) start_cast_discover();
+            break;
+        }
+        case CompanionRpcKind::StopTv: {
+            std::lock_guard<std::mutex> lock(m_);
+            cast_modal_.busy = false;
+            cast_modal_.busy_message.clear();
+            if (!res->transport_ok) {
+                cast_modal_.error = localize_error_code(res->error_code);
+            } else if (res->cast_reply.code == companion::StatusCode::Ok) {
+                cast_modal_.error.clear();
+                toasts_.push("companion_stop", i18n::tr("Stopped on TV"), clock_.monotonic_ms(), 3500);
+            } else {
+                cast_modal_.error = localize_companion_error(res->cast_reply.code);
+            }
+            mark_ui_dirty();
+            mark_stream_dirty();
+            break;
+        }
+        case CompanionRpcKind::ForgetTv: {
+            std::lock_guard<std::mutex> lock(m_);
+            cast_modal_.busy = false;
+            cast_modal_.busy_message.clear();
+            sync_cast_modal_peers_locked();
+            refresh_settings_rows();
+            mark_ui_dirty();
+            mark_stream_dirty();
+            break;
+        }
+    }
+}
+
+// ---- Cast Modal Input & Pointer Routing ----------------------------------------------------
+
+namespace {
+
+void apply_keypad_press(screens::CastModalState &m, int idx, bool &do_back, bool &do_submit) {
+    do_back = false;
+    do_submit = false;
+    const bool manual = (m.view == screens::CastModalView::ManualIp);
+    const bool editing_host = manual && m.editing_host;
+    auto append_char = [&](char c) {
+        if (editing_host) {
+            if (m.host_input.size() < 21) m.host_input.push_back(c);
+        } else {
+            if (c >= '0' && c <= '9' && m.pin_input.size() < 6) {
+                m.pin_input.push_back(c);
+                if (m.pin_input.size() == 6) m.key_focus = 15;
+            }
+        }
+    };
+    if (idx >= 0 && idx <= 8) {
+        append_char(static_cast<char>('1' + idx));
+    } else if (idx == 9) {
+        if (manual) {
+            if (editing_host) append_char('.');
+        } else {
+            m.pin_input.clear();
+        }
+    } else if (idx == 10) {
+        append_char('0');
+    } else if (idx == 11) {
+        if (editing_host) {
+            if (!m.host_input.empty()) m.host_input.pop_back();
+        } else {
+            if (!m.pin_input.empty()) m.pin_input.pop_back();
+        }
+    } else if (idx == 12 && manual) {
+        if (editing_host) append_char(':');
+    } else if (idx == 13 && manual) {
+        if (editing_host) m.host_input.clear();
+        else m.pin_input.clear();
+    } else if (idx == 14) {
+        do_back = true;
+    } else if (idx == 15) {
+        do_submit = true;
+    }
+    m.error.clear();
+}
+
+}  // namespace
+
+bool App::handle_cast_modal_text_key(const SDL_KeyboardEvent &k) {
+    std::string host_submit;
+    uint16_t port_submit = companion::kDefaultPort;
+    std::string pin_submit;
+    bool submit = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (!cast_modal_.open) return false;
+        if (cast_modal_.view != screens::CastModalView::PinEntry &&
+            cast_modal_.view != screens::CastModalView::ManualIp) {
+            return false;
+        }
+        const SDL_Keycode sym = k.keysym.sym;
+        const bool shift = (k.keysym.mod & KMOD_SHIFT) != 0;
+        bool do_back = false;
+        bool do_submit = false;
+        if (sym >= SDLK_0 && sym <= SDLK_9) {
+            const int digit = static_cast<int>(sym - SDLK_0);
+            apply_keypad_press(cast_modal_, digit == 0 ? 10 : (digit - 1), do_back, do_submit);
+        } else if (sym >= SDLK_KP_1 && sym <= SDLK_KP_9) {
+            apply_keypad_press(cast_modal_, static_cast<int>(sym - SDLK_KP_1), do_back, do_submit);
+        } else if (sym == SDLK_KP_0) {
+            apply_keypad_press(cast_modal_, 10, do_back, do_submit);
+        } else if (sym == SDLK_PERIOD || sym == SDLK_KP_PERIOD) {
+            if (cast_modal_.view == screens::CastModalView::ManualIp && cast_modal_.editing_host) {
+                apply_keypad_press(cast_modal_, 9, do_back, do_submit);
+            }
+        } else if (sym == SDLK_COLON || (sym == SDLK_SEMICOLON && shift)) {
+            if (cast_modal_.view == screens::CastModalView::ManualIp && cast_modal_.editing_host) {
+                apply_keypad_press(cast_modal_, 12, do_back, do_submit);
+            }
+        } else if (sym == SDLK_BACKSPACE) {
+            apply_keypad_press(cast_modal_, 11, do_back, do_submit);
+        } else if (sym == SDLK_TAB && cast_modal_.view == screens::CastModalView::ManualIp) {
+            cast_modal_.editing_host = !cast_modal_.editing_host;
+        } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+            if (cast_modal_.view == screens::CastModalView::ManualIp && cast_modal_.editing_host) {
+                cast_modal_.editing_host = false;
+            } else {
+                submit = true;
+            }
+        } else {
+            return false;
+        }
+        if (submit) {
+            if (!companion::parse_manual_host_port(cast_modal_.host_input, host_submit, port_submit) ||
+                !companion::is_valid_pin(cast_modal_.pin_input)) {
+                cast_modal_.error = i18n::tr("Enter a valid IPv4 address and 6-digit PIN");
+                submit = false;
+            } else {
+                pin_submit = cast_modal_.pin_input;
+            }
+        }
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+    if (submit) start_cast_pair(host_submit, port_submit, pin_submit);
+    return true;
+}
+
+bool App::cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+    if (!cast_modal_.open) return false;
+    if (cast_modal_.view == screens::CastModalView::ReplaceConfirm) {
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            cast_modal_.view = screens::CastModalView::Picker;
+            pending_replace_tv_id_.clear();
+        } else if (k == UiAction::Confirm) {
+            const bool do_replace = cast_modal_.replace_focus == 0;
+            const std::string tv_id = pending_replace_tv_id_;
+            pending_replace_tv_id_.clear();
+            cast_modal_.view = screens::CastModalView::Picker;
+            if (do_replace && !tv_id.empty()) {
+                lock.unlock();
+                start_cast_to_tv(tv_id, true);
+                return true;
+            }
+        } else {
+            cast_modal_.replace_focus =
+                application::step_two_button_dialog_focus(cast_modal_.replace_focus, k, true);
+        }
+        mark_ui_dirty();
+        mark_stream_dirty();
+        return true;
+    }
+
+    if (cast_modal_.view == screens::CastModalView::Picker) {
+        const int paired_n = static_cast<int>(cast_modal_.paired.size());
+        const int disc_n = static_cast<int>(cast_modal_.discovered.size());
+        const int footer_base = paired_n + disc_n;
+        const int max_focus = footer_base + 2;
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            close_cast_modal_locked();
+            return true;
+        }
+        if (k == UiAction::Up) {
+            if (cast_modal_.focus > 0) cast_modal_.focus--;
+        } else if (k == UiAction::Down) {
+            if (cast_modal_.focus < max_focus) cast_modal_.focus++;
+        } else if (k == UiAction::Left) {
+            if (cast_modal_.focus < paired_n) {
+                cast_modal_.peer_subfocus = std::max(0, cast_modal_.peer_subfocus - 1);
+            } else if (cast_modal_.focus > footer_base) {
+                cast_modal_.focus--;
+            }
+        } else if (k == UiAction::Right) {
+            if (cast_modal_.focus < paired_n) {
+                cast_modal_.peer_subfocus = std::min(2, cast_modal_.peer_subfocus + 1);
+            } else if (cast_modal_.focus >= footer_base && cast_modal_.focus < max_focus) {
+                cast_modal_.focus++;
+            }
+        } else if (k == UiAction::Confirm) {
+            if (cast_modal_.focus < paired_n) {
+                const std::string tv_id = cast_modal_.paired[static_cast<size_t>(cast_modal_.focus)].tv_id;
+                const int sub = cast_modal_.peer_subfocus;
+                lock.unlock();
+                if (sub == 0) start_cast_to_tv(tv_id, false);
+                else if (sub == 1) start_cast_stop_tv(tv_id);
+                else start_cast_forget_tv(tv_id);
+                return true;
+            }
+            if (cast_modal_.focus < footer_base) {
+                const auto &d = cast_modal_.discovered[static_cast<size_t>(cast_modal_.focus - paired_n)];
+                cast_modal_.view = screens::CastModalView::PinEntry;
+                cast_modal_.target_tv_id = d.tv_id;
+                cast_modal_.target_label = d.label;
+                cast_modal_.host_input = d.host + ":" + std::to_string(d.tcp_port);
+                cast_modal_.pin_input.clear();
+                cast_modal_.editing_host = false;
+                cast_modal_.key_focus = 0;
+                cast_modal_.error.clear();
+            } else if (cast_modal_.focus == footer_base) {
+                lock.unlock();
+                start_cast_discover();
+                return true;
+            } else if (cast_modal_.focus == footer_base + 1) {
+                cast_modal_.view = screens::CastModalView::ManualIp;
+                cast_modal_.target_tv_id.clear();
+                cast_modal_.target_label.clear();
+                cast_modal_.host_input.clear();
+                cast_modal_.pin_input.clear();
+                cast_modal_.editing_host = true;
+                cast_modal_.key_focus = 0;
+                cast_modal_.error.clear();
+            } else {
+                close_cast_modal_locked();
+            }
+        }
+        mark_ui_dirty();
+        mark_stream_dirty();
+        return true;
+    }
+
+    // View B: PinEntry / ManualIp keypad navigation (3x4 grid + optional [:|Clear] + [Back|Pair]).
+    const bool manual = (cast_modal_.view == screens::CastModalView::ManualIp);
+    if (k == UiAction::Back || k == UiAction::Exit) {
+        cast_modal_.view = screens::CastModalView::Picker;
+        cast_modal_.error.clear();
+        mark_ui_dirty();
+        mark_stream_dirty();
+        return true;
+    }
+    int &kf = cast_modal_.key_focus;
+    if (k == UiAction::Left) {
+        if (kf >= 0 && kf < 12 && (kf % 3) > 0) kf--;
+        else if (kf == 13) kf = 12;
+        else if (kf == 15) kf = 14;
+    } else if (k == UiAction::Right) {
+        if (kf >= 0 && kf < 12 && (kf % 3) < 2) kf++;
+        else if (kf == 12) kf = 13;
+        else if (kf == 14) kf = 15;
+    } else if (k == UiAction::Up) {
+        if (kf >= 3 && kf < 12) kf -= 3;
+        else if (kf == 12) kf = 9;
+        else if (kf == 13) kf = 11;
+        else if (kf == 14) kf = manual ? 12 : 9;
+        else if (kf == 15) kf = manual ? 13 : 11;
+        else if (manual && kf >= 0 && kf < 3) cast_modal_.editing_host = !cast_modal_.editing_host;
+    } else if (k == UiAction::Down) {
+        if (kf >= 0 && kf < 9) kf += 3;
+        else if (kf >= 9 && kf < 12) {
+            if (manual) kf = (kf == 11) ? 13 : 12;
+            else kf = (kf == 11) ? 15 : 14;
+        } else if (kf == 12) {
+            kf = 14;
+        } else if (kf == 13) {
+            kf = 15;
+        }
+    } else if (k == UiAction::Confirm) {
+        bool do_back = false;
+        bool do_submit = false;
+        apply_keypad_press(cast_modal_, kf, do_back, do_submit);
+        if (do_back) {
+            cast_modal_.view = screens::CastModalView::Picker;
+            cast_modal_.error.clear();
+        } else if (do_submit) {
+            std::string host;
+            uint16_t port = companion::kDefaultPort;
+            if (!companion::parse_manual_host_port(cast_modal_.host_input, host, port) ||
+                !companion::is_valid_pin(cast_modal_.pin_input)) {
+                cast_modal_.error = i18n::tr("Enter a valid IPv4 address and 6-digit PIN");
+            } else {
+                const std::string pin = cast_modal_.pin_input;
+                lock.unlock();
+                start_cast_pair(host, port, pin);
+                return true;
+            }
+        }
+    }
+    mark_ui_dirty();
+    mark_stream_dirty();
+    return true;
+}
+
+bool App::cast_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock) {
+    if (!cast_modal_.open) return false;
+    using namespace screens::hit;
+    if (cast_modal_.view == screens::CastModalView::ReplaceConfirm) {
+        if (hit_id == kDialogConfirm) {
+            cast_modal_.replace_focus = 0;
+            cast_modal_key_locked(UiAction::Confirm, lock);
+        } else if (hit_id == kDialogCancel) {
+            cast_modal_key_locked(UiAction::Back, lock);
+        }
+        return true;
+    }
+    if (hit_id == kCastModalClose || hit_id == kCastModalDismiss) {
+        close_cast_modal_locked();
+        return true;
+    }
+    if (cast_modal_.view == screens::CastModalView::Picker) {
+        const int paired_n = static_cast<int>(cast_modal_.paired.size());
+        const int disc_n = static_cast<int>(cast_modal_.discovered.size());
+        if (hit_id == kCastModalScan) {
+            cast_modal_.focus = paired_n + disc_n;
+            lock.unlock();
+            start_cast_discover();
+            return true;
+        }
+        if (hit_id == kCastModalManual) {
+            cast_modal_.focus = paired_n + disc_n + 1;
+            cast_modal_key_locked(UiAction::Confirm, lock);
+            return true;
+        }
+        if (hit_id >= kCastModalPeerBase && hit_id < kCastModalPeerBase + paired_n) {
+            const int i = hit_id - kCastModalPeerBase;
+            cast_modal_.focus = i;
+            cast_modal_.peer_subfocus = 0;
+            const std::string tv_id = cast_modal_.paired[static_cast<size_t>(i)].tv_id;
+            lock.unlock();
+            start_cast_to_tv(tv_id, false);
+            return true;
+        }
+        if (hit_id >= kCastModalPeerStopBase && hit_id < kCastModalPeerStopBase + paired_n) {
+            const int i = hit_id - kCastModalPeerStopBase;
+            cast_modal_.focus = i;
+            cast_modal_.peer_subfocus = 1;
+            const std::string tv_id = cast_modal_.paired[static_cast<size_t>(i)].tv_id;
+            lock.unlock();
+            start_cast_stop_tv(tv_id);
+            return true;
+        }
+        if (hit_id >= kCastModalPeerForgetBase && hit_id < kCastModalPeerForgetBase + paired_n) {
+            const int i = hit_id - kCastModalPeerForgetBase;
+            cast_modal_.focus = i;
+            cast_modal_.peer_subfocus = 2;
+            const std::string tv_id = cast_modal_.paired[static_cast<size_t>(i)].tv_id;
+            lock.unlock();
+            start_cast_forget_tv(tv_id);
+            return true;
+        }
+        if (hit_id >= kCastModalDiscoveredBase && hit_id < kCastModalDiscoveredBase + disc_n) {
+            const int i = hit_id - kCastModalDiscoveredBase;
+            cast_modal_.focus = paired_n + i;
+            cast_modal_key_locked(UiAction::Confirm, lock);
+            return true;
+        }
+        return true;
+    }
+
+    // View B pointer hits.
+    if (hit_id == kCastModalFieldHost && cast_modal_.view == screens::CastModalView::ManualIp) {
+        cast_modal_.editing_host = true;
+        mark_ui_dirty();
+        mark_stream_dirty();
+        return true;
+    }
+    if (hit_id == kCastModalFieldPin && cast_modal_.view == screens::CastModalView::ManualIp) {
+        cast_modal_.editing_host = false;
+        mark_ui_dirty();
+        mark_stream_dirty();
+        return true;
+    }
+    if (hit_id >= kCastModalKeyBase && hit_id < kCastModalKeyBase + 16) {
+        cast_modal_.key_focus = hit_id - kCastModalKeyBase;
+        cast_modal_key_locked(UiAction::Confirm, lock);
+        return true;
+    }
+    return true;
+}
+
+}  // namespace xs::tv::app_detail

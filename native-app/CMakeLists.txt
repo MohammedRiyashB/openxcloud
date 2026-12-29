@@ -251,6 +251,7 @@ add_library(xc_ui_sdl STATIC
     adapters/ui/sdl/screens_settings.cpp
     adapters/ui/sdl/screens_pairing.cpp
     adapters/ui/sdl/screens_overlays.cpp
+    adapters/ui/sdl/screens_companion.cpp
     adapters/ui/sdl/screens_signin.cpp
     adapters/ui/sdl/ui.cpp
     ${TP}/qrcodegen/c/qrcodegen.c)
@@ -279,12 +280,14 @@ set_source_files_properties(
     adapters/ui/sdl/screens_settings.cpp
     adapters/ui/sdl/screens_pairing.cpp
     adapters/ui/sdl/screens_overlays.cpp
+    adapters/ui/sdl/screens_companion.cpp
     adapters/ui/sdl/screens_signin.cpp
     adapters/ui/sdl/artwork.cpp
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-ffunction-sections;-fdata-sections")
 
 add_library(xc_tv_shell STATIC
     app/tv/tv_app_support.cpp
+    app/tv/app_companion.cpp
     app/tv/app_lifecycle.cpp
     app/tv/app_pointer.cpp
     app/tv/app_diagnostics_state.cpp

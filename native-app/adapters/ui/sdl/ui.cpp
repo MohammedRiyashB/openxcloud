@@ -1830,6 +1830,18 @@ float icon_sdf(Icon ic, float u, float v) {
             float b3 = sdf_box(u, v, -0.28f, 0.38f, 0.30f, 0.08f, 0.04f);
             return std::min({b1, b2, b3});
         }
+        case Icon::Cast: {
+            // Platform-neutral TV outline with lower-left wireless arcs (compact SDF geometry).
+            float frame = std::abs(sdf_box(u, v, 0.0f, -0.02f, 0.68f, 0.50f, 0.11f)) - 0.075f;
+            float cut = sdf_box(u, v, -0.46f, 0.24f, 0.40f, 0.38f, 0.02f);
+            frame = std::max(frame, -cut);
+            const float ox = -0.68f, oy = 0.48f;
+            const float quad_clip = std::max(ox - u, v - oy);
+            float dot = sdf_circle(u, v, -0.60f, 0.40f, 0.11f);
+            float arc1 = std::max(std::abs(sdf_circle(u, v, ox, oy, 0.34f)) - 0.068f, quad_clip);
+            float arc2 = std::max(std::abs(sdf_circle(u, v, ox, oy, 0.56f)) - 0.068f, quad_clip);
+            return std::min({frame, dot, arc1, arc2});
+        }
         default:
             return 1.0f;
     }

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "adapters/audio/boot_chime_player.hpp"
+#include "adapters/companion/posix_companion_service.hpp"
 #include "adapters/diagnostics/local/diagnostics_local.hpp"
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/platform/posix/clock.hpp"
@@ -512,10 +513,12 @@ int main(int argc, char *argv[]) {
 
             SDL_SetEventFilter(android_touch_event_filter, &touch_bridge);
 
+            companion::PosixCompanionService companion_service(storage, clock);
             App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                     session_use_case, stream_adapter, storage, account_storage, clock, window, http_client,
                     artwork_client, sink, update_client, *ui, diagnostics.get(), virtual_input.get(),
-                    platform_port.release(), std::string(XC_APP_VERSION), &social_client);
+                    platform_port.release(), std::string(XC_APP_VERSION), &social_client,
+                    &companion_service);
             app_ptr = &app;
             app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
                                      [&boot_chime] { return boot_chime.try_play(); },
@@ -722,6 +725,7 @@ int main(int argc, char *argv[]) {
             boot_chime.stop();
             app.shutdown();
             jni::set_streaming_wifi_lock(false);
+            jni::set_companion_multicast_lock(false);
             app_ptr = nullptr;
 
             if (debug_bridge) {

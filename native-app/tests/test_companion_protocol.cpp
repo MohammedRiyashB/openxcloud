@@ -699,6 +699,22 @@ static void test_uri_and_discovery() {
     CHECK(out.fingerprint.empty());
     CHECK_EQ(out.port, uint16_t{12345});
 
+    // Manual IP[:port] parser.
+    std::string host;
+    uint16_t port = 0;
+    CHECK(parse_manual_host_port("192.168.1.42", host, port));
+    CHECK_EQ(host, std::string("192.168.1.42"));
+    CHECK_EQ(port, kDefaultPort);
+    CHECK(parse_manual_host_port(" 10.0.0.9:48123 ", host, port));
+    CHECK_EQ(host, std::string("10.0.0.9"));
+    CHECK_EQ(port, uint16_t{48123});
+    CHECK(!parse_manual_host_port("", host, port));
+    CHECK(!parse_manual_host_port("192.168.1.42:0", host, port));
+    CHECK(!parse_manual_host_port("192.168.1.42:65536", host, port));
+    CHECK(!parse_manual_host_port("192.168.1.42:47961:1", host, port));
+    CHECK(!parse_manual_host_port("example.com:47961", host, port));
+    CHECK(!parse_manual_host_port("192.168.1.999", host, port));
+
     // Reject bad scheme, non-IPv4, port 0, port > 65535, bad PIN, bad fp, control chars, oversize.
     const char *bad_uris[] = {
         "http://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&pin=482917",

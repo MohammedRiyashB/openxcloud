@@ -41,15 +41,18 @@ void App::draw(App::Screen screen, double t) {
         if (refresh_active_home) request_refresh();
     }
 
-    if (screen == Screen::Streaming && menu_open_) {
+    const bool cast_open = cast_modal_open_atomic_.load(std::memory_order_acquire);
+    if (screen == Screen::Streaming && (menu_open_ || cast_open)) {
         const bool coop = settings_.local_coop != 0;
         const bool coop_pending = stream_live_.load(std::memory_order_acquire) && (coop != stream_local_coop_);
         const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
+        const bool supports_cast = companion_sender_enabled();
         int menu_tab = 0;
         int remaining_s = 0;
         screens::SocialListView social_copy;
         AchievementSummary running_ach;
         bool has_running_ach = false;
+        screens::CastModalState cast_copy;
         {
             std::lock_guard<std::mutex> lock(m_);
             menu_tab = stream_menu_tab_;
@@ -59,8 +62,10 @@ void App::draw(App::Screen screen, double t) {
                 running_ach = *a;
                 has_running_ach = true;
             }
+            if (cast_modal_.open) cast_copy = cast_modal_;
         }
-        const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
+        const bool changed = cast_copy.open || drawn_stream_cast_modal_ != cast_copy.open ||
+                             !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
                              drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
                              drawn_menu_hud_mode_ != hud_mode ||
@@ -80,13 +85,19 @@ void App::draw(App::Screen screen, double t) {
                              drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
         if (changed) {
             ui_.begin_frame();
-            screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
-                                 stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
-                                 has_running_ach ? &running_ach : nullptr, hud_mode);
+            if (cast_copy.open) {
+                ui_.clear({0, 0, 0, 0});
+                screens::companion_cast_modal(ui_, cast_copy, t);
+            } else {
+                screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
+                                     stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
+                                     has_running_ach ? &running_ach : nullptr, hud_mode, supports_cast);
+            }
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
-            drew_stream_menu_ = true;
+            drew_stream_menu_ = !cast_copy.open;
+            drawn_stream_cast_modal_ = cast_copy.open;
             drawn_menu_focus_ = menu_focus_;
             drawn_menu_coop_ = coop;
             drawn_menu_coop_pending_ = coop_pending;
@@ -114,6 +125,7 @@ void App::draw(App::Screen screen, double t) {
         return;
     }
     drew_stream_menu_ = false;
+    drawn_stream_cast_modal_ = false;
     if (screen == Screen::Streaming) {
         // Transparent/shell overlay over the hardware video plane. Toast overlay state is
         // cached by the shell event path, so this path never locks m_ or copies vectors per tick.
@@ -226,10 +238,12 @@ void App::draw(App::Screen screen, double t) {
     bool pip_active = session_overlay_ && stream_ != nullptr;
     bool pip_live = pip_live_;
     bool pip_paused = pip_paused_;
+    const bool companion_modal = tv_pair_modal_.open || cast_modal_.open;
     const bool shell_modal = shell_.overlay != screens::Overlay::None ||
-                             shell_.confirm != screens::kConfirmNone;
+                             shell_.confirm != screens::kConfirmNone || companion_modal;
     bool pip_modal = pip_active &&
-                     ((screen == Screen::Settings &&
+                     (companion_modal ||
+                      (screen == Screen::Settings &&
                        (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
                         rollback_dialog_ || diagnostics_dialog_)) ||
                       (screen == Screen::Pair && pair_state_.confirm_unpair) ||
@@ -274,15 +288,17 @@ void App::draw(App::Screen screen, double t) {
     shell_.pad_present = pad_draw_snapshot.pad_present;
     shell_.pad_name = pad_draw_snapshot.pad_name;
     shell_.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
-    shell_.suppress_hints = preflight_state_.open;
-    if (preflight_state_.open &&
-        (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
-         screen == Screen::GameDetail)) {
+    shell_.suppress_hints = preflight_state_.open || companion_modal;
+    if (companion_modal ||
+        (preflight_state_.open &&
+         (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
+          screen == Screen::GameDetail))) {
         ui_.set_hover_enabled(false);
     }
     shell_.session_active = session_overlay_;
     ui_.set_form_factor(platform_.capabilities().form_factor);
     shell_.portable_shell = ports::is_portable_form_factor(platform_.capabilities().form_factor);
+    shell_.supports_cast = companion_sender_enabled();
     shell_.show_back_button = shell_.portable_shell &&
                               (screen == Screen::Library || screen == Screen::Consoles ||
                                screen == Screen::GameDetail);
@@ -408,7 +424,8 @@ void App::draw(App::Screen screen, double t) {
             detail_.pad_present = shell_.pad_present;
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;
-            detail_.suppress_hints = preflight_state_.open;
+            detail_.suppress_hints = preflight_state_.open || companion_modal;
+            detail_.supports_cast = shell_.supports_cast;
             screens::game_detail(ui_, detail_, &motion_, t, &shell_);
             motion_.had_active = motion_.active(t);
             break;
@@ -484,24 +501,36 @@ void App::draw(App::Screen screen, double t) {
     bool draw_preflight = false;
     int preflight_focus = 0;
     bool preflight_hint_pad = false;
+    screens::TvCompanionPairState tv_pair_copy;
+    screens::CastModalState cast_copy;
     if (lock.owns_lock()) {
         draw_preflight = preflight_state_.open;
         preflight_focus = preflight_state_.focus;
         preflight_hint_pad = shell_.hint_pad;
+        if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
+        if (cast_modal_.open) cast_copy = cast_modal_;
         lock.unlock();
     } else {
         std::lock_guard<std::mutex> relock(m_);
         draw_preflight = preflight_state_.open;
         preflight_focus = preflight_state_.focus;
         preflight_hint_pad = shell_.hint_pad;
+        if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
+        if (cast_modal_.open) cast_copy = cast_modal_;
     }
-    if (draw_preflight &&
-        (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
-         screen == Screen::GameDetail)) {
+    if (tv_pair_copy.open) {
+        ui_.set_hover_enabled(true);
+        screens::companion_tv_pair_modal(ui_, tv_pair_copy, t);
+    } else if (cast_copy.open) {
+        ui_.set_hover_enabled(true);
+        screens::companion_cast_modal(ui_, cast_copy, t);
+    } else if (draw_preflight &&
+               (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
+                screen == Screen::GameDetail)) {
         ui_.set_hover_enabled(true);
         screens::controller_preflight_modal(ui_, preflight_focus, preflight_hint_pad);
     }
-    if (pip_active && !pip_modal && !draw_preflight &&
+    if (pip_active && !pip_modal && !draw_preflight && !tv_pair_copy.open && !cast_copy.open &&
         (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
          screen == Screen::GameDetail || screen == Screen::Settings || screen == Screen::Pair))
         screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);

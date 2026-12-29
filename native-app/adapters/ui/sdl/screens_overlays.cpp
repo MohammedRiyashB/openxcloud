@@ -167,7 +167,7 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
 void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                  const std::string &title, bool cloud, int confirm_dialog, int confirm_focus,
                  int remaining_playtime_seconds, int active_tab, const SocialListView *social,
-                 const AchievementSummary *game_achievement, int hud_mode) {
+                 const AchievementSummary *game_achievement, int hud_mode, bool supports_cast) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
     ui.clear({0, 0, 0, 0});
@@ -236,6 +236,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
             switch (a) {
                 case StreamMenuAction::ResumeOrXboxHome: return cloud ? Icon::Play : Icon::Home;
                 case StreamMenuAction::RestartStream: return Icon::Reset;
+                case StreamMenuAction::CastToTv: return Icon::Cast;
                 case StreamMenuAction::EndSession: return Icon::Power;
                 case StreamMenuAction::BrowsePip: return Icon::PictureInPicture;
                 case StreamMenuAction::PerformanceOverlay: return Icon::Gauge;
@@ -251,16 +252,16 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
             if (a == StreamMenuAction::PerformanceOverlay) return RowControl::HudCycle;
             return RowControl::Action;
         };
-        const auto *rows = application::stream_menu_rows(cloud);
-        const int row_count = application::stream_menu_row_count(cloud);
+        const auto *rows = application::stream_menu_rows(cloud, supports_cast);
+        const int row_count = application::stream_menu_row_count(cloud, supports_cast);
         const int clamped_hud = std::clamp(hud_mode, 0, xs::SettingsState::kHudModeCount - 1);
 
         const int iy0 = py + (compact_h ? 156 : 214);
-        const int avail_rows_h = std::max(row_count * 44, footer_top - iy0 - 10);
+        const int avail_rows_h = std::max(row_count * 36, footer_top - iy0 - 10);
         int igap = compact_h ? 5 : 8;
         int ih = 66;
         if (row_count * ih + (row_count - 1) * igap > avail_rows_h) {
-            ih = std::max(40, (avail_rows_h - (row_count - 1) * igap) / std::max(1, row_count));
+            ih = std::max(36, (avail_rows_h - (row_count - 1) * igap) / std::max(1, row_count));
         }
         const int row_fs = ih < 52 ? kTypeMeta : kTypeBody;
         for (int i = 0; i < row_count; ++i) {
@@ -337,7 +338,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     ui.fill(px + 24, footer_top, pw - 48, 1, kHairline);
     const Icon footer_icons[application::kStreamMenuDockCount] = {Icon::Bell, Icon::Controller, Icon::Settings,
                                                                  Icon::Power};
-    const int dock_base_focus = application::stream_menu_row_count(cloud);
+    const int dock_base_focus = application::stream_menu_row_count(cloud, supports_cast);
     const int dock_gap = compact_h ? 12 : 16;
     const int fw = (card_w - 3 * dock_gap) / 4;
     const int fh = compact_h ? 50 : 64;

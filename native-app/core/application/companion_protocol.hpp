@@ -49,6 +49,7 @@ bool is_valid_nonce(std::string_view nonce);
 bool is_valid_key_hex(std::string_view hex);
 bool is_valid_fingerprint(std::string_view fp);
 bool is_valid_ipv4(std::string_view host);
+bool parse_manual_host_port(std::string_view input, std::string &host_out, uint16_t &port_out);
 bool is_valid_target_id(std::string_view target_id);
 bool has_control_or_nul(std::string_view text);
 std::string sanitize_label(std::string_view raw, std::string_view fallback);

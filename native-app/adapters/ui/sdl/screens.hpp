@@ -273,8 +273,10 @@ struct ConsolesState {
     std::vector<ConsoleTile> consoles;
     int focus = 0;       // -2 header, >=0 console index
     int saved_focus = 0;
+    int scroll_row = 0;  // first visible row in responsive portrait/phone-landscape grid
     bool loading = false;
 };
+int consoles_responsive_visible_rows(ui::Ui &ui);
 void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false,
               ui::MotionState *motion = nullptr, double t = 0.0);
 
@@ -451,6 +453,8 @@ constexpr int kStreamDockBase = 444;         // + In-Stream Guide bottom quick-a
 constexpr int kProfileSwitchAccountBase = 460;  // + other saved household account index (460..467)
 constexpr int kSignInCancel = 470;              // Sign-In screen Back/Cancel pill during Add account
 constexpr int kSignInOpenBrowser = 471;         // Sign-In screen one-tap browser button
+constexpr int kStreamMenuDismiss = 472;         // full-screen outside-click close target for stream menu
+constexpr int kStreamMenuPanel = 473;           // blank stream menu panel area: swallows clicks
 
 static_assert(kProfileAddAccount < kGuideProfile,
               "profile add account hit must not alias guide profile");
@@ -458,6 +462,10 @@ static_assert(kProfileSwitchAccountBase > kStreamDockBase + 4,
               "profile switch account range must stay above stream dock");
 static_assert(kProfileSwitchAccountBase + static_cast<int>(kMaxSavedAccounts) <= kSignInCancel,
               "profile switch account range must not alias sign-in cancel");
+static_assert(kStreamMenuDismiss > kSignInOpenBrowser && kStreamMenuPanel > kStreamMenuDismiss,
+              "stream menu scrim/panel hit ids must be distinct and ordered above sign-in targets");
+static_assert(kStreamMenuDismiss != kGuideClose && kStreamMenuPanel != kGuideClose,
+              "stream menu scrim/panel hit ids must not alias guide close");
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -476,7 +484,7 @@ static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose
                   kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
                   kGuideClose != kProfileClose,
               "overlay dismiss/close hit ids must be unique");
-static_assert(kTitleBase > kSignInOpenBrowser, "title hit range must stay above fixed controls");
+static_assert(kTitleBase > kStreamMenuPanel, "title hit range must stay above fixed controls");
 static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
               "console hit range must not alias title hit range");
 static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");

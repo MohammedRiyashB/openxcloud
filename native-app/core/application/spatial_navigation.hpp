@@ -555,6 +555,25 @@ inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiActio
     return out;
 }
 
+// ---- Library Back Shortcut -------------------------------------------------------------------
+
+enum class LibraryBackAction {
+    ExitToHome,
+    ClearQuery,
+    JumpToFilters
+};
+
+// Resolves UiAction::Back on the Library screen (with OSK closed):
+// - On search capsule with a non-empty query: clear query first.
+// - Mid-scroll in Library grid (not search_mode, focus >= 1, scroll_row > 0): jump to filters.
+// - Otherwise (already on filters or at scroll_row == 0): exit to Home.
+inline LibraryBackAction resolve_library_back_action(int focus, int scroll_row, bool search_mode,
+                                                     bool query_non_empty, int search_focus_id) {
+    if (focus == search_focus_id && query_non_empty) return LibraryBackAction::ClearQuery;
+    if (!search_mode && focus >= 1 && scroll_row > 0) return LibraryBackAction::JumpToFilters;
+    return LibraryBackAction::ExitToHome;
+}
+
 // ---- Two-Button Modal / Confirmation Dialog Navigation ---------------------------------------
 
 // Steps focus across a 2-button dialog (index 0 = primary/top/left, index 1 = secondary/bottom/right).

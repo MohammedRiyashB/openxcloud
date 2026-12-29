@@ -304,12 +304,21 @@ int main(int argc, char *argv[]) {
             {"Check for updates", screens::app_version(),
              "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
              true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
+            {"Previous versions", "Open",
+             "Browse older releases if a newer version has issues on your device. OpenXCloud never downloads or installs packages automatically.",
+             true, ui::Icon::Reset, screens::kGroupAccount, -1, 0},
+            {"Language", "Auto",
+             "Language used for the app interface. Auto follows your TV system language.",
+             false, ui::Icon::Globe, screens::kGroupAccount, 0, 10},
             {"High contrast", "Off",
              "Increases border, muted text and focus ring contrast.",
              false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true},
             {"Text size", "Normal",
              "Increases UI text size for easier reading from the couch.",
              false, ui::Icon::Display, screens::kGroupAccount, 0, 3},
+            {"Diagnostics", "Open",
+             "Show sanitized device, version and last error details for troubleshooting. No personal or account data is included.",
+             true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -943,15 +952,15 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-auto", [&] {
             auto rows = settings_rows;
-            rows[19].value = "On";
+            rows[21].value = "On";
             screens::SettingsState v;
-            v.focus = 19;
+            v.focus = 21;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-confirm", [&] {
             screens::SettingsState v;
-            v.focus = 21;
+            v.focus = 24;
             v.category = screens::kGroupAccount;
             v.confirm_action = 2;
             v.dialog_focus = 1;
@@ -1064,9 +1073,9 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-auto-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      auto rows = settings_rows;
-                                     rows[19].value = i18n::tr("On");
+                                     rows[21].value = i18n::tr("On");
                                      screens::SettingsState v;
-                                     v.focus = 19;
+                                     v.focus = 21;
                                      v.category = screens::kGroupAccount;
                                      screens::settings(ui, rows, v, &base_home, &base_shell);
                                      i18n::set_language("en");
@@ -1475,10 +1484,10 @@ int main(int argc, char *argv[]) {
             i18n::set_language("ru");
             ui.set_accessibility(false, 2);
             auto rows = settings_rows;
-            rows[20].value = "Extra large";
-            rows[20].value_index = 2;
+            rows[22].value = "Extra large";
+            rows[22].value_index = 2;
             screens::SettingsState v;
-            v.focus = 20;
+            v.focus = 22;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
             ui.set_accessibility(false, 0);

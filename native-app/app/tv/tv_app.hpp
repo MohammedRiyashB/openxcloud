@@ -124,6 +124,17 @@ public:
                               std::function<void()> stop);
     // Optional hook invoked on the UI thread after SDL_RENDER_DEVICE_RESET clears GPU textures.
     void set_render_reset_hook(std::function<void()> hook);
+    // Optional post-draw hook invoked inside App::draw(Screen::Streaming) right before
+    // SDL_RenderPresent when no modal/menu overlay owns the surface (e.g. Android touch overlay).
+    void set_stream_overlay_hook(std::function<void(SDL_Renderer *)> hook);
+    void request_stream_overlay_redraw();
+    // Re-syncs renderer state and live PiP display rect after viewport size or safe-inset changes.
+    void on_viewport_changed();
+    bool stream_menu_open() const { return menu_open_atomic_.load(std::memory_order_acquire); }
+    bool stream_post_menu_frame_presented() const {
+        return stream_non_menu_present_seq_.load(std::memory_order_acquire) !=
+               stream_menu_closed_at_seq_.load(std::memory_order_acquire);
+    }
     void load_home();
     void panic();
     void request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage, std::string)> done);
@@ -194,6 +205,10 @@ private:
     void service_coop_notice(bool reset = false);
     void service_stream_pad_watch();
     void sync_stream_toasts(bool advance);
+    bool stream_hint_suppressed() const {
+        return ports::should_bypass_controller_preflight(platform_.capabilities()) &&
+               physical_pads_mask_.load(std::memory_order_acquire) == 0;
+    }
     void refresh_stream_wait(application::FrameWaitInputs &in);
     void request_shell_event(uint32_t bits);
     void on_session_wake();
@@ -201,6 +216,7 @@ private:
     void reset_guide_detectors();
     void guide_timer_loop();
     bool stop_guide_timer();
+    void set_menu_open(bool open);
     void open_stream_menu();
     void start_social_worker_locked();
     bool stop_social_worker();
@@ -605,6 +621,11 @@ private:
     application::RemotePad remote_pad_;
     uint16_t pad_buttons_ = 0;
     bool menu_open_ = false;
+    std::atomic<bool> menu_open_atomic_{false};
+    // 32-bit atomics only: Tizen 5.5 V8 6.9 forbids WASM i64.atomic.* opcodes.
+    std::atomic<uint32_t> stream_non_menu_present_seq_{0};
+    std::atomic<uint32_t> stream_menu_closed_at_seq_{0};
+    std::atomic<bool> stream_overlay_dirty_{false};
     int menu_focus_ = 0;
     bool drew_stream_menu_ = false;
     int drawn_menu_focus_ = -1;
@@ -674,6 +695,7 @@ private:
     std::function<bool()> boot_chime_try_play_;
     std::function<void()> boot_chime_stop_;
     std::function<void()> render_reset_hook_;
+    std::function<void(SDL_Renderer *)> stream_overlay_hook_;
     ui::BootIntroGate boot_intro_;
     bool boot_chime_started_ = false;
     bool boot_chime_failed_ = false;

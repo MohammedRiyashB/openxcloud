@@ -8,6 +8,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Settings GLES2 rendering, scrolling, hit-testing, and layout polish: cleared the full physical framebuffer and released cached backdrop layers on Settings entry to eliminate Android GLES2 pillarbox/tile artifacts; enabled focus-driven vertical scrolling across all landscape modes when rows exceed viewport height while keeping non-scrolling TV views unclipped; clipped scrolled hit targets in Settings and Consoles so off-screen rows never steal taps from category tabs or Close X; persisted responsive Consoles scroll state; fixed narrow Portrait stepper-slider chevron/value collisions; and bounded Help Card wrapped lines inside card height.
+- Android in-stream Quick Menu, touch controls, and HUD compositing: stopped revealing hidden touch controls from immediately actuating buttons underneath; added a post-menu-close touch barrier across the visual close frame and swipe-dismiss gestures; exposed lock-free `stream_menu_open()` state; added full-screen outside-tap scrim dismissal on the stream menu; composited the Android touch overlay through a single-surface post-draw hook so Performance HUD, toasts, and touch controls never wipe each other out; and separated virtual Touch Controls from physical controller presence so touch-only sessions suppress the `"Hold View + Menu for Guide"` hint.
+- Portable rotation, pointer scaling, Library navigation, and startup orientation: resynced live PiP video surface geometry on viewport resize and safe-inset changes; anchored Portrait PiP cleanly above the 88 px bottom nav bar while keeping TV 1920x1080 coordinates pixel-exact; eliminated mouse and Samsung DeX pointer double-scaling when SDL logical size is active; added a Library mid-scroll Back shortcut jumping straight to the filter bar (second Back exits to Home); and set Android manifest `screenOrientation="unspecified"` to prevent portrait cold-start landscape flashes (pending physical phone, tablet, and TV verification).
+
 ## [1.6.0] - 2026-12-29
 
 ### Added

@@ -96,6 +96,20 @@ void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool
 
 }  // namespace
 
+int consoles_responsive_visible_rows(Ui &ui) {
+    const LayoutMode mode = ui.layout_mode();
+    const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+    const int title_y = cm.header_bottom + (mode == LayoutMode::PhoneLandscape ? 12 : 24);
+    const int title_fs = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape)
+                             ? 38
+                             : kTypePageTitle;
+    const int top_y = title_y + ui.line_height(title_fs, Weight::Bold) + 28;
+    const int card_h = (mode == LayoutMode::PhonePortrait) ? 156 : (mode == LayoutMode::PhoneLandscape ? 240 : 300);
+    const int pitch = card_h + kConsolesGap;
+    const int bottom_lim = content_bottom_y(ui) - 12;
+    return std::max(1, (bottom_lim - top_y + kConsolesGap) / pitch);
+}
+
 void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints,
                        MotionState *motion, double t) {
     (void)draw_hints;
@@ -190,21 +204,24 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int focus_item = (!sh.header_focused && c.focus == application::kConsolesFocusRefresh)
                                    ? n
                                    : std::clamp(c.focus >= 0 ? c.focus : c.saved_focus, 0, n);
-        const int vis_rows = std::max(1, (bottom_lim - top_y + kConsolesGap) / pitch);
-        const int scroll_row = responsive_scroll_row_for_focus(0, focus_item, total_items, cols, vis_rows);
+        const int vis_rows = consoles_responsive_visible_rows(ui);
+        const int scroll_row =
+            responsive_scroll_row_for_focus(c.scroll_row, focus_item, total_items, cols, vis_rows);
         const int scroll_y = scroll_row * pitch;
         const int focus_idx = (!sh.header_focused && c.focus >= 0) ? c.focus : -1;
 
-        ScopedClipRect clip(ui, M - 16, top_y - 12, cw + 32, std::max(0, bottom_lim - (top_y - 12)));
+        const int clip_top = top_y - 12;
+        ScopedClipRect clip(ui, M - 16, clip_top, cw + 32, std::max(0, bottom_lim - clip_top));
         for (int idx = 0; idx < total_items; ++idx) {
             const int row = idx / cols;
             const int col = idx % cols;
             const int x = M + col * (card_w + kConsolesGap);
             const int y = top_y + row * pitch - scroll_y;
-            if (y + card_h <= top_y - 12 || y >= bottom_lim) continue;
+            if (y + card_h <= clip_top || y >= bottom_lim) continue;
             if (idx < n) {
                 const bool focused = focus_idx == idx;
-                const bool hov = ui.hover(hit::kConsoleCardBase + idx, x, y, card_w, card_h);
+                const bool hov =
+                    hover_clipped(ui, hit::kConsoleCardBase + idx, x, y, card_w, card_h, clip_top, bottom_lim);
                 if (mode == LayoutMode::PhonePortrait) {
                     const auto &con = c.consoles[static_cast<size_t>(idx)];
                     ui.rounded(x, y, card_w, card_h, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
@@ -230,7 +247,8 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                 }
             } else {
                 const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
-                const bool hov_add = ui.hover(hit::kConsolesRefresh, x, y, card_w, card_h);
+                const bool hov_add =
+                    hover_clipped(ui, hit::kConsolesRefresh, x, y, card_w, card_h, clip_top, bottom_lim);
                 if (mode == LayoutMode::PhonePortrait) {
                     ui.rounded(x, y, card_w, card_h, kRadiusCard, focused_add || hov_add ? kSurfaceRaised : kCard);
                     ui.rounded_outline(x, y, card_w, card_h, kRadiusCard, 1, kHairline);
@@ -298,6 +316,7 @@ uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) 
     hash_mix(k, c.loading ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.saved_focus)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.scroll_row)));
     hash_mix(k, static_cast<uint64_t>(n));
     const int focus_idx = c.focus >= 0 ? c.focus : -1;
     const auto win = application::consoles_page_window(n, focus_idx, c.saved_focus, kConsolesPerPage);

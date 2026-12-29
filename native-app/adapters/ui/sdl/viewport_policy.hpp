@@ -327,4 +327,139 @@ inline SafeInsets physical_to_logical_insets(SafeInsets px, int out_w, int out_h
     };
 }
 
+// Clipped hit-region geometry for vertically scrolled lists so off-screen rows never steal taps.
+struct ClippedRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool empty() const { return w <= 0 || h <= 0; }
+};
+
+inline ClippedRect clip_hit_rect_vertical(int x, int y, int w, int h, int clip_top, int clip_bottom) {
+    if (w <= 0 || h <= 0 || clip_bottom <= clip_top) return {x, y, 0, 0};
+    const int y0 = std::max(y, clip_top);
+    const int y1 = std::min(y + h, clip_bottom);
+    if (y1 <= y0) return {x, y0, 0, 0};
+    return {x, y0, w, y1 - y0};
+}
+
+// Single-source stepper slider layout preserving exact TV/landscape metrics at w >= 260
+// while guaranteeing zero chevron/value overlap at narrow portrait widths (e.g. w = 220).
+struct StepperSliderLayout {
+    int left_chevron_cx = 0;
+    int right_chevron_cx = 0;
+    int chevron_size = 18;
+    int track_x = 0;
+    int track_w = 0;
+    int label_x_right = 0;
+    int label_max_w = 0;
+};
+
+inline StepperSliderLayout compute_stepper_slider_layout(int x, int w, bool editing) {
+    StepperSliderLayout out;
+    out.label_x_right = x + w;
+    const bool narrow = w < 260;
+    out.chevron_size = narrow ? 16 : 18;
+    const int arrow_pad = editing ? (narrow ? 20 : 24) : 0;
+    const int gap = narrow ? 10 : 14;
+    const int usable = std::max(0, w - gap - arrow_pad * 2);
+    int label_w = narrow ? std::clamp(usable * 54 / 100, 64, 124) : 124;
+    int track_w = usable - label_w;
+    if (track_w < 56 && usable > 56) {
+        track_w = 56;
+        label_w = std::max(0, usable - track_w);
+    } else if (track_w < 0) {
+        track_w = 0;
+        label_w = std::max(0, usable);
+    }
+    out.track_x = x + arrow_pad;
+    out.track_w = track_w;
+    out.label_max_w = label_w;
+    out.left_chevron_cx = x + (narrow ? 9 : 10);
+    out.right_chevron_cx = out.track_x + out.track_w + (narrow ? 11 : 14);
+    return out;
+}
+
+// Maximum number of wrapped text lines that fit strictly within `avail_h` pixels.
+inline int max_wrapped_lines_for_height(int avail_h, int line_h, int line_gap) {
+    if (avail_h <= 0 || line_h <= 0) return 1;
+    const int gap = std::max(0, line_gap);
+    return std::max(1, (avail_h + gap) / std::max(1, line_h + gap));
+}
+
+// Single-source floating PiP dock width and geometry shared across TV, Tablet, and Phone.
+constexpr int compute_pip_width(int screen_w) {
+    const int w = screen_w * 420 / 1920;
+    const int max_w = screen_w > 160 ? screen_w - 160 : screen_w;
+    const int min_w = 320 < max_w ? 320 : max_w;
+    return w < min_w ? min_w : (w > max_w ? max_w : w);
+}
+
+struct PipDockGeom {
+    int px = 0, py = 0, pw = 0, ph = 0;
+    int video_x = 0, video_y = 0, video_w = 0, video_h = 0;
+};
+
+inline PipDockGeom compute_pip_dock_geom(LayoutMode mode, int screen_w, int screen_h, SafeInsets safe = {}) {
+    const ShellChromeMetrics cm = compute_shell_chrome_metrics(mode, screen_w, safe);
+    const int content_bottom = screen_h - safe.bottom - cm.bottom_bar_h;
+    PipDockGeom d;
+    d.pw = compute_pip_width(screen_w);
+    const int pad = std::max(10, d.pw * 12 / 440);
+    const int vw = d.pw - 2 * pad;
+    const int vh = vw * 9 / 16;
+    const int strip = 42;
+    d.ph = strip + vh + strip;
+    const int right_margin = (mode == LayoutMode::Tv) ? 80 : cm.margin_x;
+    const int bottom_margin = (mode == LayoutMode::PhonePortrait)
+                                  ? 16
+                                  : (mode == LayoutMode::PhoneLandscape ? 24 : 78);
+    d.px = std::max(safe.left + 8, screen_w - right_margin - safe.right - d.pw);
+    d.py = std::max(safe.top + 8, content_bottom - bottom_margin - d.ph);
+    d.video_x = d.px + pad;
+    d.video_y = d.py + strip;
+    d.video_w = vw;
+    d.video_h = vh;
+    return d;
+}
+
+// Resolves SDL mouse event coordinates into UI logical canvas coordinates.
+// When SDL_RenderGetLogicalSize() is active (ren_lw > 0 && ren_lh > 0), SDL2's event watch has
+// already scaled window coords into logical coords, so we must NOT re-scale by lw / ww.
+struct PointerCoords {
+    int x = 0;
+    int y = 0;
+};
+
+inline PointerCoords resolve_pointer_from_window(int wx, int wy, int ren_lw, int ren_lh,
+                                                 int ww, int wh, int ui_lw, int ui_lh) {
+    const int max_x = std::max(0, ui_lw - 1);
+    const int max_y = std::max(0, ui_lh - 1);
+    if (ren_lw > 0 && ren_lh > 0) {
+        const int lx = (ren_lw == ui_lw) ? wx : (wx * ui_lw / ren_lw);
+        const int ly = (ren_lh == ui_lh) ? wy : (wy * ui_lh / ren_lh);
+        return {std::clamp(lx, 0, max_x), std::clamp(ly, 0, max_y)};
+    }
+    const int lx = ww > 0 ? (wx * ui_lw / ww) : wx;
+    const int ly = wh > 0 ? (wy * ui_lh / wh) : wy;
+    return {std::clamp(lx, 0, max_x), std::clamp(ly, 0, max_y)};
+}
+
+// Selects which native video display rect to resync when the logical viewport or safe insets
+// change (e.g. rotating between Portrait PiP and Landscape fullscreen).
+enum class ViewportVideoResyncMode : uint8_t {
+    None,
+    PipRect,
+    Fullscreen,
+};
+
+inline ViewportVideoResyncMode resolve_viewport_video_resync(bool stream_active, bool session_overlay,
+                                                             bool pip_live, bool pip_paused) {
+    if (!stream_active) return ViewportVideoResyncMode::None;
+    if (!session_overlay) return ViewportVideoResyncMode::Fullscreen;
+    if (pip_live && !pip_paused) return ViewportVideoResyncMode::PipRect;
+    return ViewportVideoResyncMode::None;
+}
+
 }  // namespace xs::ui

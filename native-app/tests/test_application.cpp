@@ -3377,7 +3377,40 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
     i18n::set_language(prev_lang);
 }
 
+static void test_library_back_filter_shortcut() {
+    using application::LibraryBackAction;
+    using application::resolve_library_back_action;
+    constexpr int kFocusFilters = -3;
+    constexpr int kFocusSearch = -4;
+
+    // Mid-scroll inside Library grid (focus >= 1, scroll_row > 0, not search_mode):
+    // Back jumps straight to filter bar instead of exiting to Home.
+    CHECK(resolve_library_back_action(15, 2, false, false, kFocusSearch) ==
+          LibraryBackAction::JumpToFilters);
+    CHECK(resolve_library_back_action(7, 1, false, true, kFocusSearch) ==
+          LibraryBackAction::JumpToFilters);
+
+    // Second Back from filters (or Back when already at scroll_row == 0) exits to Home.
+    CHECK(resolve_library_back_action(kFocusFilters, 0, false, false, kFocusSearch) ==
+          LibraryBackAction::ExitToHome);
+    CHECK(resolve_library_back_action(kFocusFilters, 3, false, false, kFocusSearch) ==
+          LibraryBackAction::ExitToHome);
+    CHECK(resolve_library_back_action(3, 0, false, false, kFocusSearch) ==
+          LibraryBackAction::ExitToHome);
+
+    // Dedicated Search mode still exits directly to Home from grid (filters bar not shown).
+    CHECK(resolve_library_back_action(15, 2, true, true, kFocusSearch) ==
+          LibraryBackAction::ExitToHome);
+
+    // On search capsule with non-empty query: clears query first; empty query exits to Home.
+    CHECK(resolve_library_back_action(kFocusSearch, 0, true, true, kFocusSearch) ==
+          LibraryBackAction::ClearQuery);
+    CHECK(resolve_library_back_action(kFocusSearch, 0, true, false, kFocusSearch) ==
+          LibraryBackAction::ExitToHome);
+}
+
 int main() {
+    test_library_back_filter_shortcut();
     test_boot_chime_bounce_rollback_and_defaults();
     test_form_factor_signin_and_preflight_policy();
     test_diagnostic_card();

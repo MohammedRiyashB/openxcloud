@@ -828,6 +828,41 @@ static void test_detail_and_launch_guards() {
         CHECK(d4.clearing);
         CHECK(!d4.next_drew_pad_lost);
         CHECK(!d4.next_drew_stream_hint);
+
+        // Regression: stream_menu or idle_warning painting over controller_disconnected_overlay
+        // resets drew_pad_lost so closing the occluding overlay repaints controller_disconnected
+        // (and presents a post-close frame, preventing StreamMenuTouchBarrier deadlock).
+        bool drew_transparent = true;
+        bool drew_stream_hint = false;
+        bool drew_pad_lost = d1.next_drew_pad_lost;
+        int drew_idle = 0;
+        int drawn_hud_mode = 1;
+        int64_t last_hud_draw_ms = 12345;
+        CHECK(drew_pad_lost);
+
+        note_stream_overlay_occluded(drew_transparent, drew_stream_hint, drew_pad_lost, drew_idle,
+                                     drawn_hud_mode, last_hud_draw_ms, 0);
+        CHECK(!drew_pad_lost);
+        CHECK(!drew_transparent);
+        CHECK(!drew_stream_hint);
+        CHECK_EQ(drew_idle, 0);
+        CHECK_EQ(drawn_hud_mode, 0);
+        CHECK_EQ(last_hud_draw_ms, int64_t(0));
+        const auto after_menu =
+            evaluate_pad_lost_draw(true, drew_pad_lost, drew_stream_hint, false, false, false);
+        CHECK(after_menu.draw_overlay);
+        CHECK(after_menu.next_drew_pad_lost);
+
+        // Same invariant when idle_warning occludes controller_disconnected_overlay.
+        drew_pad_lost = after_menu.next_drew_pad_lost;
+        note_stream_overlay_occluded(drew_transparent, drew_stream_hint, drew_pad_lost, drew_idle,
+                                     drawn_hud_mode, last_hud_draw_ms, 30);
+        CHECK(!drew_pad_lost);
+        CHECK_EQ(drew_idle, 30);
+        const auto after_idle =
+            evaluate_pad_lost_draw(true, drew_pad_lost, drew_stream_hint, false, false, false);
+        CHECK(after_idle.draw_overlay);
+        CHECK(after_idle.next_drew_pad_lost);
     }
 
     // Wave 1 review regression: clear_hero_fade() resets both, while preserving last_hero_key

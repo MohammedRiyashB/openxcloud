@@ -39,7 +39,7 @@ void App::enter_pip_browse() {
     std::unique_lock<std::mutex> lock(m_);
     if (!stream_ || !stream_->running()) return;
     release_pad_locked();
-    menu_open_ = false;
+    set_menu_open(false);
     stream_confirm_ = 0;
     session_overlay_ = true;
     pip_live_ = true;
@@ -77,7 +77,7 @@ void App::resume_session() {
             home_.prev_hero_art = nullptr;
             home_.hero_blend = 1.0f;
             motion_.reset_for_streaming();
-            menu_open_ = false;
+            set_menu_open(false);
             stream_confirm_ = 0;
             session_overlay_ = false;
             pip_live_ = false;
@@ -235,7 +235,7 @@ void App::restart_stream() {
                 }
             }
         }
-        menu_open_ = false;
+        set_menu_open(false);
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
     }
@@ -255,7 +255,7 @@ void App::restart_stream() {
 }
 
 void App::restart_console(ConsoleId console_id) {
-    menu_open_ = false;
+    set_menu_open(false);
     stream_confirm_ = 0;
     stream_dialog_focus_ = 1;
     stop_stream();
@@ -2020,7 +2020,7 @@ void App::stop_stream() {
     remote_pad_.clear();
     pad_buttons_ = 0;
     game_input_.set_remote_buttons(0);
-    menu_open_ = false;
+    set_menu_open(false);
     stream_confirm_ = 0;
     stream_dialog_focus_ = 1;
     stream_kind_cloud_ = true;

@@ -392,6 +392,7 @@ void AndroidTouchGamepad::finger_down(TouchFingerId id, float nx, float ny) {
     if (visibility_ == TouchVisibility::Hidden) {
         visibility_ = TouchVisibility::Visible;
         bump_revision();
+        return;
     } else if (visibility_ == TouchVisibility::Collapsed) {
         if (hit_control(show_handle_, x, y, 1.25f)) {
             visibility_ = TouchVisibility::Visible;
@@ -538,6 +539,73 @@ void ShellTouchGesture::reset() {
     anchor_x_ = 0;
     anchor_y_ = 0;
     swiped_ = false;
+}
+
+void StreamMenuTouchBarrier::reset() {
+    prev_menu_open_ = false;
+    barrier_active_ = false;
+    slot_used_.fill(false);
+    slot_id_.fill(0);
+}
+
+void StreamMenuTouchBarrier::begin_batch(bool menu_open) {
+    if (menu_open) {
+        prev_menu_open_ = true;
+        barrier_active_ = false;
+        return;
+    }
+    if (prev_menu_open_) {
+        prev_menu_open_ = false;
+        barrier_active_ = true;
+    }
+}
+
+void StreamMenuTouchBarrier::finish_batch(bool menu_open, bool post_close_frame_presented) {
+    begin_batch(menu_open);
+    if (barrier_active_ && post_close_frame_presented && active_finger_count() == 0) {
+        barrier_active_ = false;
+    }
+}
+
+void StreamMenuTouchBarrier::sync(bool menu_open, bool post_close_frame_presented) {
+    finish_batch(menu_open, post_close_frame_presented);
+}
+
+bool StreamMenuTouchBarrier::consume_if_blocked(TouchEventKind kind, TouchFingerId id) {
+    const bool was_blocked = barrier_active_;
+    note_touch(kind, id);
+    return was_blocked;
+}
+
+void StreamMenuTouchBarrier::note_touch(TouchEventKind kind, TouchFingerId id) {
+    if (kind == TouchEventKind::Down) {
+        for (size_t i = 0; i < kMaxFingers; ++i) {
+            if (slot_used_[i] && slot_id_[i] == id) return;
+        }
+        for (size_t i = 0; i < kMaxFingers; ++i) {
+            if (!slot_used_[i]) {
+                slot_used_[i] = true;
+                slot_id_[i] = id;
+                return;
+            }
+        }
+    } else if (kind == TouchEventKind::Up) {
+        for (size_t i = 0; i < kMaxFingers; ++i) {
+            if (slot_used_[i] && slot_id_[i] == id) {
+                slot_used_[i] = false;
+                slot_id_[i] = 0;
+                return;
+            }
+        }
+    }
+}
+
+int StreamMenuTouchBarrier::active_finger_count() const {
+    int count = 0;
+    for (bool used : slot_used_) {
+        if (used) ++count;
+    }
+    return count;
 }
 
 }  // namespace xs::android

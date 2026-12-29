@@ -174,8 +174,9 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const bool modal = confirm_dialog != 0;
     ui.set_hover_enabled(!modal);
 
-    // Subtle dim scrim behind floating 520x1048 r=32 Guide drawer.
+    // Subtle dim scrim behind floating 520x1048 r=32 Guide drawer; tapping outside dismisses.
     ui.fill(0, 0, W, H, Color{0, 0, 0, 175});
+    ui.hover(hit::kStreamMenuDismiss, 0, 0, W, H);
 
     const int px = safe.left + kGuideX;
     const int py = safe.top + kGuideY;
@@ -186,6 +187,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const int card_w = pw - 2 * pad;
     const bool compact_h = ph < 780;
     ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kOverlay, 200, kGlassBorderBright);
+    ui.hover(hit::kStreamMenuPanel, px, py, pw, ph);
 
     // Top Guide tabs: white Arched Cloud X tab 0, Fluent Trophy tab 1, Fluent People tab 2, Close X.
     const bool tab_bar_focused = social && social->tab_bar_focused;
@@ -481,18 +483,13 @@ struct DockGeom {
 };
 
 DockGeom dock_geom(const Ui &ui) {
-    const int W = ui.width(), H = ui.height();
-    const SafeInsets safe = ui.safe_insets();
+    const PipDockGeom g = compute_pip_dock_geom(ui.layout_mode(), ui.width(), ui.height(), ui.safe_insets());
     DockGeom d;
-    d.pw = pip_width(W);
-    const int pad = std::max(scaled(10), d.pw * 12 / 440);
-    const int vw = d.pw - 2 * pad;
-    const int vh = vw * 9 / 16;
-    const int strip = scaled(42);
-    d.ph = strip + vh + strip;
-    d.px = pip_left(W) - safe.right;
-    d.py = H - safe.bottom - scaled(78) - d.ph;
-    d.video = {d.px + pad, d.py + strip, vw, vh};
+    d.px = g.px;
+    d.py = g.py;
+    d.pw = g.pw;
+    d.ph = g.ph;
+    d.video = {g.video_x, g.video_y, g.video_w, g.video_h};
     return d;
 }
 
@@ -541,7 +538,7 @@ int toast_available_right(const Ui &ui, bool pip) {
     const SafeInsets safe = ui.safe_insets();
     int right = ui.width() - kMargin - safe.right;
     if (pip) {
-        const int left_of_pip = pip_left(ui.width()) - safe.right - kToastPipGap;
+        const int left_of_pip = dock_geom(ui).px - kToastPipGap;
         if (left_of_pip > kMargin + safe.left + kToastMinW) right = std::min(right, left_of_pip);
     }
     return right;

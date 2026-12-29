@@ -31,12 +31,13 @@ void App::set_pointer_logical(int lx, int ly) {
 }
 
 void App::set_pointer_from_window(int wx, int wy, Uint32 window_id) {
+    int ren_lw = 0, ren_lh = 0;
+    if (ui_.renderer()) SDL_RenderGetLogicalSize(ui_.renderer(), &ren_lw, &ren_lh);
     int ww = 0, wh = 0;
     if (SDL_Window *win = SDL_GetWindowFromID(window_id)) SDL_GetWindowSize(win, &ww, &wh);
-    int lw = ui_.width(), lh = ui_.height();
-    int lx = ww > 0 ? std::clamp(wx * lw / ww, 0, lw - 1) : wx;
-    int ly = wh > 0 ? std::clamp(wy * lh / wh, 0, lh - 1) : wy;
-    set_pointer_logical(lx, ly);
+    const ui::PointerCoords pt =
+        ui::resolve_pointer_from_window(wx, wy, ren_lw, ren_lh, ww, wh, ui_.width(), ui_.height());
+    set_pointer_logical(pt.x, pt.y);
 }
 
 // Magic Remote / mouse click path shared by real pointer events and virtual pointer automation.
@@ -409,6 +410,13 @@ void App::dispatch_pointer(int hit_id) {
             if (hit_id == kConsolesRefresh) {
                 consoles_view_.focus = application::kConsolesFocusRefresh;
                 shell_.header_focused = false;
+                const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
+                if (resp_cols <= 2) {
+                    const int n = static_cast<int>(consoles_.size());
+                    consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
+                        consoles_view_.scroll_row, n, n + 1, resp_cols,
+                        screens::consoles_responsive_visible_rows(ui_));
+                }
                 lock.unlock();
                 request_refresh();
                 return;
@@ -419,6 +427,13 @@ void App::dispatch_pointer(int hit_id) {
                 if (i >= 0 && i < static_cast<int>(consoles_.size())) {
                     consoles_view_.focus = i;
                     consoles_view_.saved_focus = i;
+                    const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
+                    if (resp_cols <= 2) {
+                        const int n = static_cast<int>(consoles_.size());
+                        consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
+                            consoles_view_.scroll_row, i, n + 1, resp_cols,
+                            screens::consoles_responsive_visible_rows(ui_));
+                    }
                     Console c = consoles_[static_cast<size_t>(i)];
                     lock.unlock();
                     connect_console(c);
@@ -583,7 +598,7 @@ void App::dispatch_pointer(int hit_id) {
                 }
                 return;
             }
-            if (hit_id == kGuideClose) {
+            if (hit_id == kGuideClose || hit_id == kStreamMenuDismiss) {
                 lock.unlock();
                 on_key(UiAction::Back);
                 return;

@@ -863,7 +863,8 @@ static void test_touch_gamepad() {
     }
     pad.set_aspect(16.0f / 9.0f);
 
-    // 3. First touchscreen FingerDown auto-shows overlay and presses targeted control.
+    // 3. First touchscreen FingerDown while Hidden reveals controls WITHOUT pressing any hidden
+    //    button or stick underneath (prevents accidental tap-through from Stream Quick Menu).
     const auto &btn_a = find_ctrl(pad, TouchControlId::A);
     const auto &btn_rt = find_ctrl(pad, TouchControlId::RT);
     const auto &btn_lb = find_ctrl(pad, TouchControlId::LB);
@@ -875,11 +876,18 @@ static void test_touch_gamepad() {
     const auto &ls = find_ctrl(pad, TouchControlId::LeftStick);
     const auto &rs = find_ctrl(pad, TouchControlId::RightStick);
 
-    // Simultaneous multi-touch: LeftStick + RightStick + A + RT tracked independently by finger_id.
-    pad.finger_down(1, ls.cx, ls.cy);
+    // Reveal tap directly over A button while Hidden must NOT press A.
+    pad.finger_down(99, btn_a.cx, btn_a.cy);
     CHECK(pad.visibility() == TouchVisibility::Visible);
     CHECK(pad.is_visible());
     CHECK(pad.has_overlay());
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+    CHECK(!pad.is_control_pressed(TouchControlId::A));
+    pad.finger_up(99, btn_a.cx, btn_a.cy);
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+
+    // Simultaneous multi-touch once Visible: LeftStick + RightStick + A + RT tracked independently.
+    pad.finger_down(1, ls.cx, ls.cy);
     CHECK_EQ(pad.current_state().lx, int16_t{0});
     CHECK_EQ(pad.current_state().ly, int16_t{0});
 
@@ -1005,9 +1013,15 @@ static void test_touch_gamepad() {
     CHECK(!pad.snapshot().visible);
     CHECK_EQ(pad.current_state().buttons, uint16_t{0});
 
-    // Re-appears immediately on next screen touch.
+    // Re-appears on next screen touch WITHOUT firing the underlying button on the reveal tap.
     pad.finger_down(15, btn_a.cx, btn_a.cy);
     CHECK(pad.is_visible());
+    CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+    CHECK(!pad.is_control_pressed(TouchControlId::A));
+    pad.finger_up(15, btn_a.cx, btn_a.cy);
+
+    // Once Visible, tapping A presses it normally.
+    pad.finger_down(16, btn_a.cx, btn_a.cy);
     CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
 
     // reset() releases all held buttons/axes (pause/exit safety) without hiding touch mode.
@@ -1539,6 +1553,313 @@ static void test_viewport_policy_and_dynamic_canvas() {
     CHECK_EQ(ly, 1079);
 }
 
+static void test_portable_regression_fixes() {
+    // 1. StreamMenuTouchBarrier: blocks tap-through during 1-frame close lag & swipe-dismiss.
+    {
+        StreamMenuTouchBarrier b;
+        CHECK(!b.blocked());
+        CHECK_EQ(b.active_finger_count(), 0);
+
+        // Tap closes menu before post-close frame presents -> barrier stays active until frame presents.
+        b.sync(true, false);
+        b.note_touch(TouchEventKind::Down, 1);
+        CHECK_EQ(b.active_finger_count(), 1);
+        b.note_touch(TouchEventKind::Up, 1);
+        CHECK_EQ(b.active_finger_count(), 0);
+        b.sync(false, false);
+        CHECK(b.blocked());
+
+        // Stray second finger lands while menu is still visually painted -> tracked and stays blocked
+        // even after the post-close frame presents, until that finger lifts.
+        b.note_touch(TouchEventKind::Down, 2);
+        b.sync(false, true);
+        CHECK(b.blocked());
+        b.note_touch(TouchEventKind::Up, 2);
+        b.sync(false, true);
+        CHECK(!b.blocked());
+
+        // Swipe-dismiss while finger is still held on glass: stays blocked until finger lifts.
+        b.sync(true, false);
+        b.note_touch(TouchEventKind::Down, 3);
+        b.sync(false, true);
+        CHECK(b.blocked());
+        CHECK_EQ(b.active_finger_count(), 1);
+        b.note_touch(TouchEventKind::Motion, 3);
+        b.sync(false, true);
+        CHECK(b.blocked());
+        b.note_touch(TouchEventKind::Up, 3);
+        b.sync(false, true);
+        CHECK(!b.blocked());
+
+        // Physical controller closes menu with 0 fingers down and frame already presented -> clears immediately.
+        b.sync(true, false);
+        b.sync(false, true);
+        CHECK(!b.blocked());
+
+        // Re-opening menu or reset() clears any active barrier cleanly.
+        b.sync(true, false);
+        b.note_touch(TouchEventKind::Down, 4);
+        b.sync(false, false);
+        CHECK(b.blocked());
+        b.sync(true, false);
+        CHECK(!b.blocked());
+        b.sync(false, false);
+        CHECK(b.blocked());
+        b.reset();
+        CHECK(!b.blocked());
+        CHECK_EQ(b.active_finger_count(), 0);
+    }
+
+    // 2. Clipped hit-rect intersection: scrolled-out rows never overlap header/tabs or Close X.
+    {
+        // Fully above clip band [180, 1400] -> empty.
+        CHECK(ui::clip_hit_rect_vertical(24, 80, 672, 90, 180, 1400).empty());
+        CHECK(ui::clip_hit_rect_vertical(24, 90, 672, 90, 180, 1400).empty());  // tangent at top
+
+        // Partially overlapping top clip edge (e.g. scrolled-up row under Portrait category strip).
+        const auto top_clip = ui::clip_hit_rect_vertical(24, 120, 672, 110, 180, 1400);
+        CHECK(!top_clip.empty());
+        CHECK_EQ(top_clip.x, 24);
+        CHECK_EQ(top_clip.y, 180);
+        CHECK_EQ(top_clip.w, 672);
+        CHECK_EQ(top_clip.h, 50);
+
+        // Partially overlapping bottom clip edge.
+        const auto bot_clip = ui::clip_hit_rect_vertical(24, 1360, 672, 100, 180, 1400);
+        CHECK(!bot_clip.empty());
+        CHECK_EQ(bot_clip.y, 1360);
+        CHECK_EQ(bot_clip.h, 40);
+
+        // Fully below clip band -> empty.
+        CHECK(ui::clip_hit_rect_vertical(24, 1400, 672, 100, 180, 1400).empty());
+        CHECK(ui::clip_hit_rect_vertical(24, 1450, 672, 100, 180, 1400).empty());
+
+        // Fully inside clip band -> unchanged.
+        const auto inside = ui::clip_hit_rect_vertical(24, 300, 672, 94, 180, 1400);
+        CHECK(!inside.empty());
+        CHECK_EQ(inside.y, 300);
+        CHECK_EQ(inside.h, 94);
+
+        // Invalid clip range -> empty.
+        CHECK(ui::clip_hit_rect_vertical(24, 300, 672, 94, 500, 500).empty());
+        CHECK(ui::clip_hit_rect_vertical(24, 300, 672, 94, 600, 500).empty());
+    }
+
+    // 3. Stepper slider layout: zero chevron/value collision at narrow Portrait w=220, exact TV at w=300.
+    {
+        const auto tv_rest = ui::compute_stepper_slider_layout(1000, 300, false);
+        CHECK_EQ(tv_rest.track_x, 1000);
+        CHECK_EQ(tv_rest.track_w, 162);
+        CHECK_EQ(tv_rest.label_max_w, 124);
+        CHECK_EQ(tv_rest.label_x_right, 1300);
+
+        const auto tv_edit = ui::compute_stepper_slider_layout(1000, 300, true);
+        CHECK_EQ(tv_edit.track_x, 1024);
+        CHECK_EQ(tv_edit.track_w, 114);
+        CHECK_EQ(tv_edit.label_max_w, 124);
+        CHECK(tv_edit.right_chevron_cx + tv_edit.chevron_size / 2 < tv_edit.label_x_right - tv_edit.label_max_w);
+
+        for (int w : {180, 200, 220, 240, 259, 260, 300}) {
+            const auto edit = ui::compute_stepper_slider_layout(400, w, true);
+            const int left_chev_right = edit.left_chevron_cx + edit.chevron_size / 2;
+            const int right_chev_left = edit.right_chevron_cx - edit.chevron_size / 2;
+            const int right_chev_right = edit.right_chevron_cx + edit.chevron_size / 2;
+            const int label_left = edit.label_x_right - edit.label_max_w;
+            CHECK(left_chev_right <= edit.track_x);
+            CHECK(edit.track_x + edit.track_w <= right_chev_left);
+            CHECK(right_chev_right < label_left);
+        }
+
+        // Help Card max wrapped lines strictly fits inside hh=384 (avail_h = 384 - 82 - 24 = 278).
+        const int lines_normal = ui::max_wrapped_lines_for_height(278, 34, 8);
+        CHECK(lines_normal * 34 + (lines_normal - 1) * 8 <= 278);
+        CHECK((lines_normal + 1) * 34 + lines_normal * 8 > 278);
+        const int lines_xlarge = ui::max_wrapped_lines_for_height(278, 44, 8);
+        CHECK(lines_xlarge * 44 + (lines_xlarge - 1) * 8 <= 278);
+        CHECK((lines_xlarge + 1) * 44 + lines_xlarge * 8 > 278);
+    }
+
+    // 4. Floating PiP dock geometry: exact TV 1920x1080 parity + PhonePortrait bottom-bar clearance.
+    {
+        const auto tv = ui::compute_pip_dock_geom(ui::LayoutMode::Tv, 1920, 1080, {});
+        CHECK_EQ(tv.px, 1420);
+        CHECK_EQ(tv.py, 695);
+        CHECK_EQ(tv.pw, 420);
+        CHECK_EQ(tv.ph, 307);
+        CHECK_EQ(tv.video_x, 1431);
+        CHECK_EQ(tv.video_y, 737);
+        CHECK_EQ(tv.video_w, 398);
+        CHECK_EQ(tv.video_h, 223);
+
+        const ui::SafeInsets pp_safe{56, 0, 42, 0};
+        const auto pp_cm = ui::compute_shell_chrome_metrics(ui::LayoutMode::PhonePortrait, 720, pp_safe);
+        const int pp_content_bottom = 1600 - pp_safe.bottom - pp_cm.bottom_bar_h;
+        const auto pp = ui::compute_pip_dock_geom(ui::LayoutMode::PhonePortrait, 720, 1600, pp_safe);
+        CHECK(pp.px >= 0 && pp.px + pp.pw <= 720);
+        CHECK(pp.py >= pp_safe.top);
+        CHECK(pp.py + pp.ph <= pp_content_bottom);  // clears 88px bottom nav bar + safe.bottom
+        CHECK(pp_content_bottom - (pp.py + pp.ph) >= 12);
+
+        const ui::SafeInsets pl_safe{0, 56, 28, 56};
+        const auto pl = ui::compute_pip_dock_geom(ui::LayoutMode::PhoneLandscape, 1600, 720, pl_safe);
+        CHECK(pl.px >= pl_safe.left && pl.px + pl.pw <= 1600 - pl_safe.right);
+        CHECK(pl.py >= 0 && pl.py + pl.ph <= 720 - pl_safe.bottom);
+    }
+
+    // 5. Mouse / Samsung DeX pointer scaling: never double-scales when SDL logical size is active.
+    {
+        // Android 2400x1080 physical window with 1600x720 SDL logical canvas:
+        // SDL_RendererEventWatch already delivered logical (800, 360) for center click.
+        const auto dex_mid = ui::resolve_pointer_from_window(800, 360, 1600, 720, 2400, 1080, 1600, 720);
+        CHECK_EQ(dex_mid.x, 800);
+        CHECK_EQ(dex_mid.y, 360);
+        const auto dex_edge = ui::resolve_pointer_from_window(1599, 719, 1600, 720, 2400, 1080, 1600, 720);
+        CHECK_EQ(dex_edge.x, 1599);
+        CHECK_EQ(dex_edge.y, 719);
+
+        // 4K TV (3840x2160 physical) with 1920x1080 logical canvas: no double-scaling.
+        const auto tv_4k = ui::resolve_pointer_from_window(1440, 810, 1920, 1080, 3840, 2160, 1920, 1080);
+        CHECK_EQ(tv_4k.x, 1440);
+        CHECK_EQ(tv_4k.y, 810);
+
+        // Fallback when SDL logical size is NOT active (ren_lw == 0, ren_lh == 0): scales window -> UI.
+        const auto fallback = ui::resolve_pointer_from_window(1200, 540, 0, 0, 2400, 1080, 1600, 720);
+        CHECK_EQ(fallback.x, 800);
+        CHECK_EQ(fallback.y, 360);
+
+        // Out-of-bounds coords clamp safely into [0, ui_lw - 1] x [0, ui_lh - 1].
+        const auto clamped_neg = ui::resolve_pointer_from_window(-40, -10, 1600, 720, 2400, 1080, 1600, 720);
+        CHECK_EQ(clamped_neg.x, 0);
+        CHECK_EQ(clamped_neg.y, 0);
+        const auto clamped_hi = ui::resolve_pointer_from_window(9999, 9999, 1600, 720, 2400, 1080, 1600, 720);
+        CHECK_EQ(clamped_hi.x, 1599);
+        CHECK_EQ(clamped_hi.y, 719);
+    }
+
+    // 6. Viewport-change native video display-rect resync mode selection (P0 Portrait PiP ->
+    //    Landscape fullscreen resume regression).
+    {
+        using ui::ViewportVideoResyncMode;
+        using ui::resolve_viewport_video_resync;
+
+        // Live PiP resyncs PiP rect.
+        CHECK(resolve_viewport_video_resync(true, true, true, false) == ViewportVideoResyncMode::PipRect);
+        // Active fullscreen stream (including Portrait PiP -> Resume Fullscreen rotating to Landscape)
+        // MUST resync fullscreen rect so mVideoLogical updates from 720x1600 to 1600x720.
+        CHECK(resolve_viewport_video_resync(true, false, false, false) ==
+              ViewportVideoResyncMode::Fullscreen);
+        CHECK(resolve_viewport_video_resync(true, false, true, false) ==
+              ViewportVideoResyncMode::Fullscreen);
+        // Paused PiP and non-live overlay keep video untouched.
+        CHECK(resolve_viewport_video_resync(true, true, true, true) == ViewportVideoResyncMode::None);
+        CHECK(resolve_viewport_video_resync(true, true, false, false) == ViewportVideoResyncMode::None);
+        // No active stream -> no-op.
+        CHECK(resolve_viewport_video_resync(false, false, false, false) == ViewportVideoResyncMode::None);
+        CHECK(resolve_viewport_video_resync(false, true, true, false) == ViewportVideoResyncMode::None);
+
+        // Verify Android applyVideoSurfaceLayout parity: stale 720x1600 logical rect on a 1600x720
+        // landscape canvas squashes to 1080x1080 (non-fullscreen), whereas resyncing to 1600x720
+        // restores fullscreen fit inside 2400x1080.
+        const auto stale = clamp_display_rect(0, 0, 720, 1600, 2400, 1080, VideoAspectMode::Fit, 1600, 720);
+        CHECK(!stale.fullscreen);
+        const auto resynced =
+            clamp_display_rect(0, 0, 1600, 720, 2400, 1080, VideoAspectMode::Fit, 1600, 720);
+        CHECK(resynced.fullscreen);
+        CHECK_EQ(resynced.w, 1920);
+        CHECK_EQ(resynced.h, 1080);
+    }
+
+    // 7. StreamMenuTouchBarrier swap-wait drain hardening (P2): stray Down queued during post-close
+    //    SDL_RenderPresent wait stays suppressed until lifted, while empty drain clears immediately.
+    {
+        StreamMenuTouchBarrier b;
+        TouchEventQueue q;
+        AndroidTouchGamepad pad(16.0f / 9.0f);
+        pad.set_visibility(TouchVisibility::Visible);
+        const auto &btn_a = find_ctrl(pad, TouchControlId::A);
+
+        // Tick N: menu open, finger 1 taps Close X -> menu closes before post-close frame presents.
+        b.begin_batch(true);
+        b.note_touch(TouchEventKind::Down, 1);
+        b.note_touch(TouchEventKind::Up, 1);
+        b.begin_batch(false);
+        b.finish_batch(false, false);
+        CHECK(b.blocked());
+
+        // During Tick N+1's SDL_RenderPresent swap wait, a stray tap Down(7) lands on Button A;
+        // then SDL_RenderPresent completes (post_close_presented == true).
+        q.push(TouchEventKind::Down, 7, btn_a.cx, btn_a.cy);
+        auto batch = q.drain();
+        b.begin_batch(false);
+        CHECK(b.blocked());
+        for (const auto &ev : batch) {
+            if (!b.consume_if_blocked(ev.kind, ev.finger_id)) {
+                pad.finger_down(ev.finger_id, ev.x, ev.y);
+            }
+        }
+        b.finish_batch(false, true);
+        CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+        CHECK(b.blocked());
+        CHECK_EQ(b.active_finger_count(), 1);
+
+        // Tick N+2: finger 7 moves while still held -> remains suppressed.
+        q.push(TouchEventKind::Motion, 7, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            CHECK(b.consume_if_blocked(ev.kind, ev.finger_id));
+        }
+        b.finish_batch(false, true);
+        CHECK(b.blocked());
+
+        // Tick N+3: finger 7 lifts -> swallowed, then barrier clears after batch.
+        q.push(TouchEventKind::Up, 7, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            CHECK(b.consume_if_blocked(ev.kind, ev.finger_id));
+        }
+        b.finish_batch(false, true);
+        CHECK(!b.blocked());
+        CHECK_EQ(b.active_finger_count(), 0);
+
+        // Tick N+4: fresh legitimate tap on Button A passes through cleanly, then lifts.
+        q.push(TouchEventKind::Down, 8, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            if (!b.consume_if_blocked(ev.kind, ev.finger_id)) {
+                pad.finger_down(ev.finger_id, ev.x, ev.y);
+            }
+        }
+        b.finish_batch(false, true);
+        CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+        q.push(TouchEventKind::Up, 8, btn_a.cx, btn_a.cy);
+        batch = q.drain();
+        b.begin_batch(false);
+        for (const auto &ev : batch) {
+            if (!b.consume_if_blocked(ev.kind, ev.finger_id)) {
+                pad.finger_up(ev.finger_id, ev.x, ev.y);
+            }
+        }
+        b.finish_batch(false, true);
+        CHECK_EQ(b.active_finger_count(), 0);
+
+        // Empty-drain immediate clear: when no stray touch arrives during swap wait, Tick N+1
+        // clears the barrier immediately so Tick N+2 accepts input with zero extra lag.
+        b.begin_batch(true);
+        b.finish_batch(true, false);
+        b.begin_batch(false);
+        b.finish_batch(false, false);
+        CHECK(b.blocked());
+        batch = q.drain();
+        CHECK(batch.empty());
+        b.begin_batch(false);
+        b.finish_batch(false, true);
+        CHECK(!b.blocked());
+    }
+}
+
 int main() {
     test_platform_info();
     test_egl_attempts_and_startup_hints();
@@ -1548,6 +1869,7 @@ int main() {
     test_touch_gamepad();
     test_touch_event_queue();
     test_viewport_policy_and_dynamic_canvas();
+    test_portable_regression_fixes();
     printf("android-platform: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

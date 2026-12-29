@@ -559,9 +559,19 @@ void App::library_key(UiAction k) {
         return;
     }
     if (k == UiAction::Back || k == UiAction::Exit) {
-        if (l.focus == screens::kLibraryFocusSearch && !l.query.empty() && k == UiAction::Back) {
-            clear_library_query_locked();
-            return;
+        if (k == UiAction::Back) {
+            const auto back_act = application::resolve_library_back_action(
+                l.focus, l.scroll_row, l.search_mode, !l.query.empty(), screens::kLibraryFocusSearch);
+            if (back_act == application::LibraryBackAction::ClearQuery) {
+                clear_library_query_locked();
+                return;
+            }
+            if (back_act == application::LibraryBackAction::JumpToFilters) {
+                shell_.header_focused = false;
+                l.focus = screens::kLibraryFocusFilters;
+                l.scroll_row = 0;
+                return;
+            }
         }
         shell_.header_focused = false;
         if (k == UiAction::Exit) {
@@ -771,9 +781,13 @@ void App::consoles_key(UiAction k) {
         } else if (next == n) {
             c.focus = application::kConsolesFocusRefresh;
             c.saved_focus = n - 1;
+            c.scroll_row = ui::responsive_scroll_row_for_focus(
+                c.scroll_row, n, total_items, resp_cols, screens::consoles_responsive_visible_rows(ui_));
         } else {
             c.focus = next;
             c.saved_focus = next;
+            c.scroll_row = ui::responsive_scroll_row_for_focus(
+                c.scroll_row, next, total_items, resp_cols, screens::consoles_responsive_visible_rows(ui_));
         }
         return;
     }

@@ -192,9 +192,9 @@ void AndroidTouchGamepad::rebuild_layout() {
         pill(TouchControlId::RT, right_x, 0.088f, 0.120f, 0.076f, 0, "RT"),
         pill(TouchControlId::RB, right_x, 0.184f, 0.120f, 0.068f, GamepadButton::kRB, "RB"),
 
-        // Top-center mini bar: View, Guide (opens In-Stream Guide), Menu, Hide toggle
+        // Top-center mini bar: View, Guide (tap = Xbox Guide, hold = In-Stream menu), Menu, Hide toggle
         pill(TouchControlId::View, 0.390f, 0.072f, 0.072f, 0.062f, GamepadButton::kView, "View"),
-        pill(TouchControlId::Guide, 0.500f, 0.072f, 0.094f, 0.070f, 0, "Guide"),
+        pill(TouchControlId::Guide, 0.500f, 0.072f, 0.094f, 0.070f, GamepadButton::kGuide, "Guide"),
         pill(TouchControlId::Menu, 0.610f, 0.072f, 0.072f, 0.062f, GamepadButton::kMenu, "Menu"),
         pill(TouchControlId::HideToggle, 0.708f, 0.072f, 0.062f, 0.056f, 0, "Hide"),
 
@@ -433,8 +433,6 @@ void AndroidTouchGamepad::finger_down(TouchFingerId id, float nx, float ny) {
     slot->y = y;
 
     recompute_state();
-    // Guide/Hide/non-axis taps bump revision so highlight feedback renders immediately.
-    if (hit == TouchControlId::Guide) bump_revision();
 }
 
 void AndroidTouchGamepad::finger_motion(TouchFingerId id, float nx, float ny) {
@@ -452,13 +450,8 @@ void AndroidTouchGamepad::finger_up(TouchFingerId id, float nx, float ny) {
     (void)ny;
     ActiveFinger *slot = find_finger(id);
     if (!slot) return;
-    const TouchControlId released = slot->control;
     *slot = ActiveFinger{};
     recompute_state();
-    if (released == TouchControlId::Guide) {
-        guide_pending_ = true;
-        bump_revision();
-    }
 }
 
 bool AndroidTouchGamepad::on_physical_gamepad_input(const GamepadState &raw) {
@@ -477,7 +470,6 @@ bool AndroidTouchGamepad::on_physical_gamepad_input() {
 }
 
 void AndroidTouchGamepad::reset() {
-    guide_pending_ = false;
     bool had_active = false;
     for (auto &f : fingers_) {
         if (f.active) had_active = true;
@@ -495,12 +487,6 @@ void AndroidTouchGamepad::set_visibility(TouchVisibility v) {
     if (v != TouchVisibility::Visible) reset();
     visibility_ = v;
     bump_revision();
-}
-
-bool AndroidTouchGamepad::consume_guide_request() {
-    if (!guide_pending_) return false;
-    guide_pending_ = false;
-    return true;
 }
 
 bool AndroidTouchGamepad::is_control_pressed(TouchControlId id) const {

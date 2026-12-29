@@ -150,7 +150,6 @@ public:
     GamepadState current_state() const { return state_; }
     TouchSnapshot snapshot() const { return {state_, has_overlay()}; }
 
-    bool consume_guide_request();
     bool is_control_pressed(TouchControlId id) const;
 
     const std::array<TouchControlSpec, kControlCount> &controls() const { return controls_; }
@@ -194,7 +193,6 @@ private:
     std::array<ActiveFinger, kMaxFingers> fingers_{};
     GamepadState state_{};
     std::array<TouchStickVisual, 2> stick_visuals_{};
-    bool guide_pending_ = false;
     uint64_t revision_ = 0;
 };
 

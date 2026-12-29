@@ -838,7 +838,6 @@ static void test_touch_gamepad() {
     CHECK_EQ(pad.current_state().buttons, uint16_t{0});
     CHECK_EQ(pad.current_state().lt, uint16_t{0});
     CHECK_EQ(pad.current_state().rt, uint16_t{0});
-    CHECK(!pad.consume_guide_request());
 
     // Physical noise while already hidden must not trigger state change or show overlay.
     GamepadState noise{};
@@ -943,19 +942,21 @@ static void test_touch_gamepad() {
     CHECK_EQ(pad.current_state().lt, uint16_t{0});
     CHECK_EQ(pad.current_state().rt, uint16_t{0});
 
-    // 4. Touch Guide button request fires cleanly on release and consumes once.
+    // 4. Touch Guide button emits GamepadButton::kGuide while held and clears on release
+    //    so App's GuideHoldDetector handles tap (Xbox Guide) vs hold (In-Stream menu).
     pad.finger_down(10, btn_guide.cx, btn_guide.cy);
     CHECK(pad.is_control_pressed(TouchControlId::Guide));
-    CHECK(!pad.consume_guide_request());
+    CHECK((pad.current_state().buttons & GamepadButton::kGuide) != 0);
     pad.finger_up(10, btn_guide.cx, btn_guide.cy);
-    CHECK(pad.consume_guide_request());
-    CHECK(!pad.consume_guide_request());
+    CHECK(!pad.is_control_pressed(TouchControlId::Guide));
+    CHECK((pad.current_state().buttons & GamepadButton::kGuide) == 0);
 
-    // reset() clears a queued Guide request so stale menu opens cannot fire after pause/exit.
+    // reset() releases a held Guide button cleanly so it cannot stick across pause/exit/menu open.
     pad.finger_down(10, btn_guide.cx, btn_guide.cy);
-    pad.finger_up(10, btn_guide.cx, btn_guide.cy);
+    CHECK((pad.current_state().buttons & GamepadButton::kGuide) != 0);
     pad.reset();
-    CHECK(!pad.consume_guide_request());
+    CHECK(!pad.is_control_pressed(TouchControlId::Guide));
+    CHECK((pad.current_state().buttons & GamepadButton::kGuide) == 0);
 
     // 5. Collapse (Hide) toggle -> Collapsed subtle handle -> Show handle restores Visible.
     // Virtual slot 0 stays attached (snapshot().visible == true) in both Visible and Collapsed

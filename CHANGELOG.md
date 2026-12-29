@@ -8,6 +8,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- WebRTC RTCP/RTT and LG webOS 4 streaming hardening: moved audio RTCP Receiver Report processing and SRTCP sends out of `AudioRtpHandoff::incoming()` (`DtlsTransport::doRecv()` under `mRecvMutex` + `mTracksMutex`) onto `audio_media_thread_` while preserving zero-packet silent pause-resume resets; propagated per-packet receive-thread microsecond timestamps across `RtpReceivePipeline` and `RtpRecovery` into `RtcpFeedbackHandler` to eliminate multi-frame batch jitter spikes and post-queue `DLSR` skew; ignored incoming RTCP Sender Reports whose `sender_ssrc` does not match `media_ssrc_` once RTP has arrived so RTX SRs never pollute `lsr_`; throttled `Stream::sample_rtt()` in `background_loop()` to at most 1 Hz (250 ms initial acquisition retry) to prevent high-frequency `libjuice` lock contention during NACK recovery; and skipped redundant mid-stream fullscreen video area resyncs on `FormFactor::Tv` viewport resize events while preserving live PiP and portable rotation resyncs (pending physical LG webOS 4 hardware confirmation).
+
 ## [1.7.0] - 2026-12-29
 
 ### Fixed

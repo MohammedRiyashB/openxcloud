@@ -514,9 +514,10 @@ void Stream::setup_peer() {
     audio_rtcp_config.clock_rate_hz = 48000;
     audio_rtcp_config.enable_video_feedback = false;
     auto audio_rtcp = std::make_shared<RtcpFeedbackHandler>(std::move(audio_rtcp_config));
-    audio_->setMediaHandler(std::make_shared<AudioRtpHandoff>(
+    audio_handoff_ = std::make_shared<AudioRtpHandoff>(
         pause_control_, std::move(audio_rtcp),
-        [this](rtc::message_ptr message) { enqueue_audio_rtp(std::move(message)); }));
+        [this](AudioIncomingPacket packet) { enqueue_audio_rtp(std::move(packet)); });
+    audio_->setMediaHandler(audio_handoff_);
 
     std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
     rtc::Description::Video video("1", rtc::Description::Direction::RecvOnly);

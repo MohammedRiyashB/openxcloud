@@ -1861,26 +1861,49 @@ static void test_portable_regression_fixes() {
         CHECK_EQ(clamped_hi.y, 719);
     }
 
-    // 6. Viewport-change native video display-rect resync mode selection (P0 Portrait PiP ->
-    //    Landscape fullscreen resume regression).
+    // 6. Viewport-change native video display-rect resync mode selection (TV fullscreen no-op +
+    //    P0 Portrait PiP -> Landscape fullscreen resume on portable devices).
     {
+        using ports::FormFactor;
         using ui::ViewportVideoResyncMode;
         using ui::resolve_viewport_video_resync;
 
-        // Live PiP resyncs PiP rect.
-        CHECK(resolve_viewport_video_resync(true, true, true, false) == ViewportVideoResyncMode::PipRect);
-        // Active fullscreen stream (including Portrait PiP -> Resume Fullscreen rotating to Landscape)
-        // MUST resync fullscreen rect so mVideoLogical updates from 720x1600 to 1600x720.
-        CHECK(resolve_viewport_video_resync(true, false, false, false) ==
-              ViewportVideoResyncMode::Fullscreen);
-        CHECK(resolve_viewport_video_resync(true, false, true, false) ==
-              ViewportVideoResyncMode::Fullscreen);
-        // Paused PiP and non-live overlay keep video untouched.
-        CHECK(resolve_viewport_video_resync(true, true, true, true) == ViewportVideoResyncMode::None);
-        CHECK(resolve_viewport_video_resync(true, true, false, false) == ViewportVideoResyncMode::None);
-        // No active stream -> no-op.
-        CHECK(resolve_viewport_video_resync(false, false, false, false) == ViewportVideoResyncMode::None);
-        CHECK(resolve_viewport_video_resync(false, true, true, false) == ViewportVideoResyncMode::None);
+        // TV fullscreen stream stays permanently 1920x1080 -> NoOp (prevents redundant mid-stream
+        // NDL_DirectVideoSetArea calls on LG webOS 4 SDL resize events).
+        CHECK(resolve_viewport_video_resync(FormFactor::Tv, true, false, false, false) ==
+              ViewportVideoResyncMode::None);
+        CHECK(resolve_viewport_video_resync(FormFactor::Tv, true, false, true, false) ==
+              ViewportVideoResyncMode::None);
+        // TV live PiP still resyncs PiP rect; paused PiP stays untouched.
+        CHECK(resolve_viewport_video_resync(FormFactor::Tv, true, true, true, false) ==
+              ViewportVideoResyncMode::PipRect);
+        CHECK(resolve_viewport_video_resync(FormFactor::Tv, true, true, true, true) ==
+              ViewportVideoResyncMode::None);
+
+        // Phone, Tablet, and Desktop live PiP resyncs PiP rect; fullscreen stream (including
+        // Portrait PiP -> Resume Fullscreen rotating to Landscape) MUST resync fullscreen rect
+        // so mVideoLogical updates from 720x1600 to 1600x720.
+        for (const FormFactor ff : {FormFactor::Phone, FormFactor::Tablet, FormFactor::Desktop}) {
+            CHECK(resolve_viewport_video_resync(ff, true, true, true, false) ==
+                  ViewportVideoResyncMode::PipRect);
+            CHECK(resolve_viewport_video_resync(ff, true, false, false, false) ==
+                  ViewportVideoResyncMode::Fullscreen);
+            CHECK(resolve_viewport_video_resync(ff, true, false, true, false) ==
+                  ViewportVideoResyncMode::Fullscreen);
+            CHECK(resolve_viewport_video_resync(ff, true, true, true, true) ==
+                  ViewportVideoResyncMode::None);
+            CHECK(resolve_viewport_video_resync(ff, true, true, false, false) ==
+                  ViewportVideoResyncMode::None);
+            CHECK(resolve_viewport_video_resync(ff, false, false, false, false) ==
+                  ViewportVideoResyncMode::None);
+            CHECK(resolve_viewport_video_resync(ff, false, true, true, false) ==
+                  ViewportVideoResyncMode::None);
+        }
+        // Inactive stream on TV -> NoOp.
+        CHECK(resolve_viewport_video_resync(FormFactor::Tv, false, false, false, false) ==
+              ViewportVideoResyncMode::None);
+        CHECK(resolve_viewport_video_resync(FormFactor::Tv, false, true, true, false) ==
+              ViewportVideoResyncMode::None);
 
         // Verify Android applyVideoSurfaceLayout parity: stale 720x1600 logical rect on a 1600x720
         // landscape canvas squashes to 1080x1080 (non-fullscreen), whereas resyncing to 1600x720

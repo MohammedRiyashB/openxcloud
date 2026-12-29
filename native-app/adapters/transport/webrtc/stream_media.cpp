@@ -89,14 +89,13 @@ application::MediaEnqueueResult Stream::enqueue_video_frame(rtc::binary data, ui
     return result;
 }
 
-void Stream::enqueue_audio_rtp(rtc::message_ptr message) {
-    if (!message) return;
+void Stream::enqueue_audio_rtp(AudioIncomingPacket packet) {
+    if (!packet.message) return;
     application::MediaEnqueueResult result;
     {
         std::lock_guard<std::mutex> lock(media_mutex_);
         if (media_stopping_.load(std::memory_order_acquire)) return;
-        result = audio_queue_.push(application::MediaKind::Audio, RawAudioRtp{std::move(message)},
-                                   0);
+        result = audio_queue_.push(application::MediaKind::Audio, std::move(packet), 0);
         if (application::media_result_is_audio_drop(result))
             media_audio_drops_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -297,14 +296,26 @@ void Stream::process_video_frame(const VideoJob &job) {
 }
 
 void Stream::process_audio_job(AudioJob job) {
+    if (media_disposition(application::MediaKind::Audio, job.epoch) !=
+        application::MediaJobDisposition::Process)
+        return;
+    if (!application::media_pipeline_allowed(pause_control_.paused())) return;
+    if (!job.payload.message) return;
+    rtc::message_ptr rtp_message;
+    if (audio_handoff_) {
+        rtp_message = audio_handoff_->process_packet(job.payload);
+    } else if (job.payload.message->type == rtc::Message::Binary) {
+        rtp_message = std::move(job.payload.message);
+    }
+    if (!rtp_message) return;
     timed_debug_call(audio_onframe_timing_, [&] {
         if (media_disposition(application::MediaKind::Audio, job.epoch) !=
             application::MediaJobDisposition::Process)
             return;
         if (!application::media_pipeline_allowed(pause_control_.paused())) return;
-        if (!audio_depacketizer_ || !job.payload.message) return;
+        if (!audio_depacketizer_) return;
         rtc::message_vector messages;
-        messages.push_back(std::move(job.payload.message));
+        messages.push_back(std::move(rtp_message));
         try {
             audio_depacketizer_->incoming(messages, rtc::message_callback{});
         } catch (const std::exception &e) {

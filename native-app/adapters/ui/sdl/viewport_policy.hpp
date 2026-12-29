@@ -454,10 +454,17 @@ enum class ViewportVideoResyncMode : uint8_t {
     Fullscreen,
 };
 
-inline ViewportVideoResyncMode resolve_viewport_video_resync(bool stream_active, bool session_overlay,
+inline ViewportVideoResyncMode resolve_viewport_video_resync(ports::FormFactor form_factor,
+                                                             bool stream_active,
+                                                             bool session_overlay,
                                                              bool pip_live, bool pip_paused) {
     if (!stream_active) return ViewportVideoResyncMode::None;
-    if (!session_overlay) return ViewportVideoResyncMode::Fullscreen;
+    if (!session_overlay) {
+        // TV stays permanently 1920x1080 fullscreen; skip redundant mid-playback fullscreen
+        // area resyncs (e.g. webOS 4 NDL_DirectVideoSetArea on spurious SDL resize events).
+        return form_factor == ports::FormFactor::Tv ? ViewportVideoResyncMode::None
+                                                    : ViewportVideoResyncMode::Fullscreen;
+    }
     if (pip_live && !pip_paused) return ViewportVideoResyncMode::PipRect;
     return ViewportVideoResyncMode::None;
 }

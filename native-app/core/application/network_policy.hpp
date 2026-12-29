@@ -77,6 +77,22 @@ inline EffectiveRtt select_effective_rtt_ms(int ice_rtt_ms, int sctp_rtt_ms, boo
     return out;
 }
 
+// Rate-limits RTT polling during rapid recovery wakeups while keeping initial acquisition
+// responsive. Always permits the first poll; once an RTT sample is available, limits polling
+// to at most once per interval_ms (default 1000 ms). Before a valid sample is acquired, caps
+// retries at kRttInitialRetryIntervalMs so repeated wakeups never spin on the transport lock.
+inline constexpr int64_t kRttSampleIntervalMs = 1000;
+inline constexpr int64_t kRttInitialRetryIntervalMs = 250;
+
+inline bool should_sample_rtt(int64_t now_ms, int64_t last_sample_ms, bool has_sampled,
+                              bool has_valid_rtt, int64_t interval_ms = kRttSampleIntervalMs) {
+    if (!has_sampled) return true;
+    if (now_ms < last_sample_ms) return true;
+    const int64_t min_interval =
+        has_valid_rtt ? interval_ms : std::min<int64_t>(interval_ms, kRttInitialRetryIntervalMs);
+    return (now_ms - last_sample_ms) >= min_interval;
+}
+
 // Retries are bounded closer to WebRTC (official allows up to 100); the max_wait window still
 // bounds recovery latency and the default cap stays at 10 NACKs.
 inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_nacks = 10) {

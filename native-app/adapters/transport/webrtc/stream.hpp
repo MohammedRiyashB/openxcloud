@@ -26,6 +26,7 @@
 #include "adapters/platform/atomic64.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/audio_rtp_handoff.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/session_teardown.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
@@ -169,12 +170,8 @@ private:
     void background_loop();
     void keepalive_loop();
     void input_loop();
-    struct RawAudioRtp {
-        rtc::message_ptr message;
-        size_t size() const { return message ? message->size() : 0; }
-    };
     using VideoQueue = application::BoundedMediaQueue<rtc::binary>;
-    using AudioQueue = application::BoundedMediaQueue<RawAudioRtp>;
+    using AudioQueue = application::BoundedMediaQueue<AudioIncomingPacket>;
     using VideoJob = VideoQueue::Item;
     using AudioJob = AudioQueue::Item;
     void start_media_worker();
@@ -182,7 +179,7 @@ private:
     void video_media_loop();
     void audio_media_loop();
     application::MediaEnqueueResult enqueue_video_frame(rtc::binary data, uint32_t rtp_ts);
-    void enqueue_audio_rtp(rtc::message_ptr message);
+    void enqueue_audio_rtp(AudioIncomingPacket packet);
     void process_video_job(VideoJob job);
     void process_audio_job(AudioJob job);
     void process_video_frame(const VideoJob &job);
@@ -297,6 +294,7 @@ private:
     mutable std::mutex recovery_mutex_;
     std::shared_ptr<RtpRecovery> recovery_;
     std::shared_ptr<RtpReceivePipeline> video_pipeline_;
+    std::shared_ptr<AudioRtpHandoff> audio_handoff_;
     std::shared_ptr<rtc::OpusRtpDepacketizer> audio_depacketizer_;
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<int> keepalive_s_{20};

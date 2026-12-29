@@ -183,7 +183,17 @@ void RtcpReceiverTracker::on_rtp_packet(uint32_t ssrc, uint16_t seq, uint32_t rt
         last_transit_ = arrival_to_rtp_ticks(arrival_us) - rtp_ts;
         have_transit_ = true;
         jitter_ = 0.0;
-        if (has_sr_ && sr_ssrc_ == media_ssrc_) sr_matched_media_ = true;
+        if (has_sr_) {
+            if (sr_ssrc_ == media_ssrc_) {
+                sr_matched_media_ = true;
+            } else {
+                has_sr_ = false;
+                sr_matched_media_ = false;
+                sr_ssrc_ = 0;
+                lsr_ = 0;
+                last_sr_rx_us_ = 0;
+            }
+        }
         return;
     }
 
@@ -220,11 +230,11 @@ void RtcpReceiverTracker::on_rtp_packet(uint32_t ssrc, uint16_t seq, uint32_t rt
 }
 
 bool RtcpReceiverTracker::on_rtcp_sr(const ParsedRtcpSr &sr, int64_t arrival_us) {
-    const bool matches_media = has_rtp_ && sr.sender_ssrc == media_ssrc_;
-    if (matches_media) {
+    if (has_rtp_) {
+        if (sr.sender_ssrc != media_ssrc_) return false;
         sr_matched_media_ = true;
     } else if (has_sr_) {
-        if (sr_matched_media_ || sr.sender_ssrc != sr_ssrc_) return false;
+        if (sr.sender_ssrc != sr_ssrc_) return false;
     }
     has_sr_ = true;
     sr_ssrc_ = sr.sender_ssrc;

@@ -415,6 +415,8 @@ void Stream::background_loop() {
     auto last_stats_at = std::chrono::steady_clock::now();
     uint64_t last_stats_frames = 0, last_stats_bytes = 0;
     bool stats_baseline_valid = false;
+    bool rtt_sampled = false;
+    int64_t last_rtt_sample_ms = 0;
     if (ports::log_debug_enabled()) {
         const StreamStats initial = stats();
         last_stats_frames = initial.video_frames;
@@ -448,7 +450,13 @@ void Stream::background_loop() {
             cap_wake_.store(false, std::memory_order_release);
             const bool resync_wake = resync_keyframe_wake_.exchange(false, std::memory_order_acq_rel);
             if (!running_ || ended_) break;
-            sample_rtt();
+            const int64_t rtt_now_ms = steady_ms();
+            if (application::should_sample_rtt(rtt_now_ms, last_rtt_sample_ms, rtt_sampled,
+                                               rtt_ms_.load(std::memory_order_acquire) >= 0)) {
+                sample_rtt();
+                rtt_sampled = true;
+                last_rtt_sample_ms = rtt_now_ms;
+            }
             auto now = std::chrono::steady_clock::now();
             // Serialize the paused clear with set_background transitions: the resume transition
             // arms the keyframe state after clearing pause_control_, and a background tick that
@@ -731,6 +739,7 @@ void Stream::stop() {
     stop_media_worker();
     stop_video_pipeline();
     if (audio_) audio_->setMediaHandler(nullptr);
+    audio_handoff_.reset();
     if (video_) video_->setMediaHandler(nullptr);
     if (background_.joinable()) background_.join();
     if (input_thread_.joinable()) input_thread_.join();

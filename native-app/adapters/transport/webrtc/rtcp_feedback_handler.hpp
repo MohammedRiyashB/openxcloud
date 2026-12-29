@@ -5,9 +5,11 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -32,15 +34,20 @@ public:
 
     void media(const rtc::Description::Media &desc) override;
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override;
+    // Same as incoming() with per-message receive-thread steady-clock timestamps (microseconds)
+    // to prevent batch-drain jitter inflation and post-queue DLSR skew.
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                  const int64_t *arrival_us, size_t arrival_count,
+                  std::optional<int64_t> send_time_us = std::nullopt);
     bool requestKeyframe(const std::vector<rtc::SSRC> &targetSSRCs, bool retransmit,
                          const rtc::message_callback &send) override;
     bool requestBitrate(unsigned int bitrate, const rtc::message_callback &send) override;
 
     // Resets sequence/jitter/SR baselines (e.g., on pause/background) so resume starts cleanly.
     void reset();
+    int64_t now_us() const;
 
 private:
-    int64_t now_us() const;
     static rtc::message_ptr make_rr_message(const std::array<uint8_t, kRtcpRrPacketBytes> &bytes);
     static rtc::message_ptr make_remb_message(uint32_t sender_ssrc, uint32_t media_ssrc,
                                               uint32_t bitrate);

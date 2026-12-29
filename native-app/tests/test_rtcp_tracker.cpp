@@ -248,6 +248,20 @@ void test_interarrival_jitter_video_and_audio() {
     // Packet 12 arrives 10 ms late (+480 ticks): J = 0 + 480/16 = 30.
     audio.on_rtp_packet(0x200u, 12, 1920, 50000);
     CHECK_EQ(audio.jitter(), 30u);
+
+    // Multi-frame 30 fps batch with accurate per-packet arrival times keeps jitter near 0,
+    // whereas stamping all frames with one batch timestamp inflates jitter above 300 ticks.
+    RtcpReceiverTracker accurate(90000, 1u);
+    RtcpReceiverTracker batched(90000, 1u);
+    for (int i = 0; i < 6; ++i) {
+        const uint16_t seq = static_cast<uint16_t>(100 + i);
+        const uint32_t ts = static_cast<uint32_t>(i) * 3000u;
+        const int64_t exact_us = (static_cast<int64_t>(i) * 1000000) / 30;
+        accurate.on_rtp_packet(0x300u, seq, ts, exact_us);
+        batched.on_rtp_packet(0x300u, seq, ts, 200000);
+    }
+    CHECK(accurate.jitter() <= 1u);
+    CHECK(batched.jitter() > 300u);
 }
 
 void test_sr_parsing_lsr_dlsr_and_compound_packets() {
@@ -313,13 +327,36 @@ void test_sr_parsing_lsr_dlsr_and_compound_packets() {
     CHECK_EQ(read_be32(rr1500.data() + 24), kExpectedLsr1);
     CHECK_EQ(read_be32(rr1500.data() + 28), 98304u);
 
-    // First SR with non-matching SSRC is accepted until a matching media SR arrives.
-    RtcpReceiverTracker fallback_tracker(48000, 1u);
-    fallback_tracker.on_rtp_packet(0x1234u, 50, 48000, 0);
-    CHECK(fallback_tracker.on_rtcp_sr(fallback, 10000));
-    CHECK_EQ(fallback_tracker.last_sr_lsr(), kExpectedLsr2);
-    CHECK(fallback_tracker.on_rtcp_sr(parsed, 20000));
-    CHECK_EQ(fallback_tracker.last_sr_lsr(), kExpectedLsr1);
+    // Unmatched RTX/other SSRC SR after RTP has arrived must be ignored and never pollute LSR.
+    RtcpReceiverTracker strict_tracker(48000, 1u);
+    strict_tracker.on_rtp_packet(0x1234u, 50, 48000, 0);
+    CHECK(!strict_tracker.on_rtcp_sr(fallback, 10000));
+    CHECK(!strict_tracker.has_sr());
+    CHECK_EQ(strict_tracker.last_sr_lsr(), 0u);
+    const RtcpReportBlockData before_match = strict_tracker.build_report_block(20000);
+    CHECK_EQ(before_match.lsr, 0u);
+    CHECK_EQ(before_match.dlsr, 0u);
+    CHECK(strict_tracker.on_rtcp_sr(parsed, 20000));
+    CHECK(strict_tracker.has_sr());
+    CHECK_EQ(strict_tracker.last_sr_lsr(), kExpectedLsr1);
+    // Subsequent RTX SR must not overwrite matched LSR or SR arrival timestamp.
+    CHECK(!strict_tracker.on_rtcp_sr(fallback, 50000));
+    CHECK_EQ(strict_tracker.last_sr_lsr(), kExpectedLsr1);
+    const RtcpReportBlockData after_rtx = strict_tracker.build_report_block(270000);
+    CHECK_EQ(after_rtx.lsr, kExpectedLsr1);
+    CHECK_EQ(after_rtx.dlsr, 16384u);  // 250 ms from matched SR at 20000 us, not 50000 us
+
+    // Pre-RTP RTX SR is discarded once primary RTP establishes a different media SSRC.
+    RtcpReceiverTracker pre_rtp_tracker(90000, 1u);
+    CHECK(pre_rtp_tracker.on_rtcp_sr(fallback, 5000));
+    CHECK(pre_rtp_tracker.has_sr());
+    CHECK_EQ(pre_rtp_tracker.last_sr_lsr(), kExpectedLsr2);
+    pre_rtp_tracker.on_rtp_packet(0x1234u, 100, 90000, 10000);
+    CHECK(!pre_rtp_tracker.has_sr());
+    CHECK_EQ(pre_rtp_tracker.last_sr_lsr(), 0u);
+    const RtcpReportBlockData clean_block = pre_rtp_tracker.build_report_block(20000);
+    CHECK_EQ(clean_block.lsr, 0u);
+    CHECK_EQ(clean_block.dlsr, 0u);
 }
 
 void test_periodic_and_sr_rate_limiting_and_rtp_parser() {

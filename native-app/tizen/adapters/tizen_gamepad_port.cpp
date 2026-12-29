@@ -10,9 +10,24 @@
 #include <emscripten.h>
 #include <emscripten/html5.h>
 
+#include "core/ports/log_port.hpp"
 #include "tizen/adapters/tizen_input_map.hpp"
 
 namespace xs::tizen {
+
+namespace {
+EM_BOOL on_gamepad_event(int event_type, const EmscriptenGamepadEvent *ev, void *user_data) {
+    (void)user_data;
+    if (!ev) return EM_FALSE;
+    const bool connected = event_type == EMSCRIPTEN_EVENT_GAMEPADCONNECTED;
+    LOGI("input", "Gamepad %s slot=%ld id=%s mapping=%s buttons=%d axes=%d",
+         connected ? "connected" : "disconnected", ev->index, ev->id, ev->mapping,
+         ev->numButtons, ev->numAxes);
+    return EM_FALSE;
+}
+}  // namespace
+
+TizenGamepadPort::~TizenGamepadPort() { stop(); }
 
 bool TizenGamepadPort::same_slot(const Slot &a, const Slot &b) {
     if (a.present != b.present) return false;
@@ -21,16 +36,34 @@ bool TizenGamepadPort::same_slot(const Slot &a, const Slot &b) {
 }
 
 void TizenGamepadPort::start(EventCallback cb) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback_ = std::move(cb);
-    for (auto &slot : last_) slot = Slot{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback_ = std::move(cb);
+        for (auto &slot : last_) slot = Slot{};
+        for (auto &id : nonstandard_logged_id_) id.clear();
+    }
+    const EMSCRIPTEN_RESULT conn_rc =
+        emscripten_set_gamepadconnected_callback(this, EM_FALSE, on_gamepad_event);
+    if (conn_rc != EMSCRIPTEN_RESULT_SUCCESS) {
+        LOGW("input", "Failed to register gamepadconnected callback (rc=%d)", static_cast<int>(conn_rc));
+    }
+    const EMSCRIPTEN_RESULT disc_rc =
+        emscripten_set_gamepaddisconnected_callback(this, EM_FALSE, on_gamepad_event);
+    if (disc_rc != EMSCRIPTEN_RESULT_SUCCESS) {
+        LOGW("input", "Failed to register gamepaddisconnected callback (rc=%d)", static_cast<int>(disc_rc));
+    }
     emscripten_sample_gamepad_data();
 }
 
 void TizenGamepadPort::stop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback_ = nullptr;
-    pending_rumble_ = {};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback_ = nullptr;
+        pending_rumble_ = {};
+        for (auto &id : nonstandard_logged_id_) id.clear();
+    }
+    emscripten_set_gamepadconnected_callback(nullptr, EM_FALSE, nullptr);
+    emscripten_set_gamepaddisconnected_callback(nullptr, EM_FALSE, nullptr);
 }
 
 void TizenGamepadPort::set_deadzone(int percent) { deadzone_.store(std::clamp(percent, 0, 100)); }
@@ -131,11 +164,19 @@ void TizenGamepadPort::poll() {
             }
         }
         if (i >= count) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                nonstandard_logged_id_[static_cast<size_t>(i)].clear();
+            }
             current[static_cast<size_t>(i)] = std::move(slot);
             continue;
         }
         EmscriptenGamepadEvent ev{};
         if (emscripten_get_gamepad_status(i, &ev) != EMSCRIPTEN_RESULT_SUCCESS || !ev.connected) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                nonstandard_logged_id_[static_cast<size_t>(i)].clear();
+            }
             current[static_cast<size_t>(i)] = std::move(slot);
             continue;
         }
@@ -153,8 +194,25 @@ void TizenGamepadPort::poll() {
             pad.buttons[b] = static_cast<float>(std::clamp(value, 0.0, 1.0));
         }
         if (!pad.standard_mapping) {
+            bool log_once = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                std::string &logged = nonstandard_logged_id_[static_cast<size_t>(i)];
+                if (logged != ev.id) {
+                    logged = ev.id;
+                    log_once = true;
+                }
+            }
+            if (log_once) {
+                LOGW("input", "Ignoring non-standard gamepad slot=%d id=%s mapping=%s buttons=%d axes=%d",
+                     i, ev.id, ev.mapping, ev.numButtons, ev.numAxes);
+            }
             current[static_cast<size_t>(i)] = std::move(slot);
             continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            nonstandard_logged_id_[static_cast<size_t>(i)].clear();
         }
         slot.present = true;
         slot.playstation = pad.playstation_hint;

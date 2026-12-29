@@ -425,14 +425,15 @@ std::string parse_h264_info(const std::string &sdp) {
     return "H.264";
 }
 
-std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_profile, int max_fps) {
+std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_profile, int max_fps,
+                                              int width, int height) {
     static constexpr H264OfferSpec kBaseline420{
         99, 100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"};
     static constexpr H264OfferSpec kBaseline42e{
         101, 102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"};
-    // Main and High profile L4.2 cover 1080p60 and 720p60 (the Baseline L3.1 offers cannot
-    // signal 60 fps). High profile stays gated to modern capable decoders so legacy webOS 4
-    // decoders only ever receive Baseline/Main offers.
+    // Main and High profile L4.2 cover 1080p30, 1080p60 and 720p60 (Baseline L3.1 maxes out at
+    // 3600 macroblocks / 720p30). High profile stays gated to modern 1080p60-capable decoders so
+    // legacy webOS 4 decoders only ever receive Baseline/Main offers.
     static constexpr H264OfferSpec kMain42{
         103, 104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a"};
     static constexpr H264OfferSpec kHigh42{
@@ -445,7 +446,9 @@ std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_pro
         offers.push_back(kBaseline42e);
         return offers;
     }
-    const bool prefer_higher = (h264_profile == 2) || (h264_profile == 0 && max_fps >= 60);
+    const bool needs_level_42 = width >= 1920 || height >= 1080;
+    const bool prefer_higher =
+        (h264_profile == 2) || (h264_profile == 0 && (max_fps >= 60 || needs_level_42));
     if (capable_1080p60 && prefer_higher) {
         offers.push_back(kHigh42);
         offers.push_back(kMain42);

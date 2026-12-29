@@ -535,8 +535,8 @@ void Stream::setup_peer() {
 
     std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
     rtc::Description::Video video("1", rtc::Description::Direction::RecvOnly);
-    const std::vector<H264OfferSpec> offers =
-        select_h264_offers(capable_1080p60_, options_.h264_profile, options_.max_fps);
+    const std::vector<H264OfferSpec> offers = select_h264_offers(
+        capable_1080p60_, options_.h264_profile, options_.max_fps, options_.width, options_.height);
     for (const auto &o : offers) {
         video.addH264Codec(o.pt, std::string(o.fmtp) + fps_hint);
     }

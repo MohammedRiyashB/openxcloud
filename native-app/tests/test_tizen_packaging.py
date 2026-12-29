@@ -2,7 +2,9 @@
 """Tizen WGT packaging checks: manifest schema, version sync, brand neutrality and web app shell."""
 import hashlib
 import re
+import shutil
 import struct
+import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -184,6 +186,58 @@ def check_platform_js():
         "mandatory Tizen keys must not appear in registerKeyBatch"
     )
 
+    version_fn = re.search(r"window\.xcGetTizenVersion\s*=\s*function\s*\(\)\s*\{.*?\n    \};", js, re.S)
+    assert version_fn, "xcGetTizenVersion definition not found in platform.js"
+    version_body = re.sub(r"^\s*//.*$", "", version_fn.group(0), flags=re.M)
+    assert "http://tizen.org/feature/platform.version" in version_body, (
+        "xcGetTizenVersion must read Tizen OS version from tizen.systeminfo.getCapability"
+    )
+    assert "productinfo.getVersion" not in version_body, (
+        "xcGetTizenVersion must not call webapis.productinfo.getVersion() (plugin version, not OS version)"
+    )
+
+
+def check_xc_get_tizen_version_runtime():
+    node = shutil.which("node")
+    if not node:
+        return
+    platform_js = str(TIZEN_APP / "platform.js")
+    script = (
+        "const fs = require('fs');\n"
+        "const vm = require('vm');\n"
+        "const assert = require('assert');\n"
+        "const code = fs.readFileSync(process.argv[1], 'utf8');\n"
+        "function runCase(opts) {\n"
+        "  let getVersionCalls = 0;\n"
+        "  const sandbox = {\n"
+        "    console,\n"
+        "    location: { search: '' },\n"
+        "    navigator: { userAgent: '' },\n"
+        "    document: { getElementById: () => null, addEventListener: () => {}, hidden: true, visibilityState: 'hidden' },\n"
+        "    addEventListener: () => {},\n"
+        "    setTimeout,\n"
+        "    clearTimeout,\n"
+        "    webapis: { productinfo: { getVersion: () => { getVersionCalls++; return '3.0'; }, getDuid: () => '' } },\n"
+        "    tizen: opts.hasSystemInfo ? { systeminfo: { getCapability: (k) => k === 'http://tizen.org/feature/platform.version' ? opts.cap : '' } } : undefined,\n"
+        "    XC_TIZEN_VERSION: opts.override\n"
+        "  };\n"
+        "  sandbox.window = sandbox;\n"
+        "  vm.runInNewContext(code, sandbox, { filename: 'platform.js' });\n"
+        "  return { version: sandbox.xcGetTizenVersion(), getVersionCalls };\n"
+        "}\n"
+        "const real55 = runCase({ hasSystemInfo: true, cap: '5.5.0', override: '' });\n"
+        "assert.strictEqual(real55.version, '5.5.0');\n"
+        "assert.strictEqual(real55.getVersionCalls, 0);\n"
+        "const fallback = runCase({ hasSystemInfo: false, cap: '', override: '' });\n"
+        "assert.strictEqual(fallback.version, '5.5');\n"
+        "assert.strictEqual(fallback.getVersionCalls, 0);\n"
+        "const overridden = runCase({ hasSystemInfo: true, cap: '5.5.0', override: '6.5' });\n"
+        "assert.strictEqual(overridden.version, '6.5');\n"
+        "assert.strictEqual(overridden.getVersionCalls, 0);\n"
+    )
+    res = subprocess.run([node, "-e", script, platform_js], capture_output=True, text=True, timeout=15)
+    assert res.returncode == 0, f"xcGetTizenVersion runtime check failed:\n{res.stdout}\n{res.stderr}"
+
 
 def check_tizen_startup_budget():
     cmake = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
@@ -287,6 +341,7 @@ def main():
     check_config()
     check_index_html()
     check_platform_js()
+    check_xc_get_tizen_version_runtime()
     check_tizen_startup_budget()
     check_tizen_emscripten_fixes()
     check_tizen_no_i64_atomic_gate()

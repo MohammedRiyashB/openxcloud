@@ -1,5 +1,7 @@
 # Android & Android TV (minSdk 21) target adapters and composition root, grouped under native-app/android/.
 add_library(xc_platform_android STATIC
+    adapters/android_aaudio_sink.cpp
+    adapters/android_audio_ring.cpp
     adapters/android_debug_bridge.cpp
     adapters/android_gamepad_port.cpp
     adapters/android_input_map.cpp

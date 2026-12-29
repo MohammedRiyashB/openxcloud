@@ -1,4 +1,5 @@
-// Android NDK AMediaCodec hardware H.264 decoder (API 21+) and SDL2 AAudio/OpenSL ES PCM sink.
+// Android NDK AMediaCodec hardware H.264 decoder (API 21+), runtime-loaded AAudio (API 27+),
+// and SDL2 AudioTrack/OpenSL ES PCM fallback.
 #pragma once
 
 #if defined(__ANDROID__)
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "adapters/media/timing/feed_timing.hpp"
+#include "android/adapters/android_aaudio_sink.hpp"
 #include "android/adapters/mediacodec_media_sink_policy.hpp"
 #include "core/ports/media_ports.hpp"
 
@@ -69,6 +71,7 @@ private:
     void handle_decoder_error_locked(const char *where);
     bool ensure_audio_open_locked();
     void close_audio_locked();
+    void record_audio_buffer_bytes(uint32_t bytes);
     void notify_wake();
 
     ports::AudioDecoderPort &audio_;
@@ -90,6 +93,7 @@ private:
     int video_fps_ = 60;
 
     std::mutex audio_mutex_;
+    AndroidAAudioSink aaudio_;
     SDL_AudioDeviceID audio_dev_ = 0;
     // Device stays paused until the prefill threshold is queued; fade next block after any gap.
     bool audio_paused_ = true;
@@ -109,6 +113,10 @@ private:
 
     std::mutex wake_mutex_;
     std::function<void()> wake_;
+
+    mutable std::mutex buffer_range_mutex_;
+    unsigned buffer_min_bytes_ = ~0u;
+    unsigned buffer_max_bytes_ = 0u;
 
     FeedTimingCounter video_feed_timing_;
     FeedTimingCounter audio_feed_timing_;

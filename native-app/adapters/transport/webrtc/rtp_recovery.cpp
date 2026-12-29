@@ -22,7 +22,7 @@ int64_t steady_ms(clock_type::time_point tp) {
 }  // namespace
 
 RtpRecovery::RtpRecovery(Config config) : config_(std::move(config)), metrics_enabled_(config_.metrics_enabled) {
-    config_.max_queue_packets = std::min(config_.max_queue_packets, RingTable<rtc::message_ptr>::kCapacity);
+    config_.max_queue_packets = std::min(config_.max_queue_packets, RingTable<BufferedPacket>::kCapacity);
     config_.max_missing_packets = std::min(config_.max_missing_packets, RingTable<Missing>::kCapacity);
     // Test hook: XS_TEST_DROP=<percent> drops that share of incoming (non-RTX) media packets.
     if (const char *d = getenv("XS_TEST_DROP")) {
@@ -309,12 +309,13 @@ void RtpRecovery::retry_nacks_locked(clock_type::time_point now, const applicati
 // Releases in-order packets; skips a missing one once it has waited too long or the reorder
 // memory bound is reached (bounded reorder buffer and missing map).
 bool RtpRecovery::release_in_order_locked(clock_type::time_point now, const application::RecoveryTiming &wait,
-                                          rtc::message_vector &out) {
+                                          rtc::message_vector &out, std::vector<int64_t> *out_arrival_us) {
     const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
     bool gave_up = false;
     while (!buffer_.empty()) {
         if (auto *packet = buffer_.find(next_)) {
-            out.push_back(*packet);
+            out.push_back(std::move(packet->message));
+            if (out_arrival_us) out_arrival_us->push_back(packet->arrival_us);
             buffer_.erase(next_);
             next_++;
             continue;
@@ -378,27 +379,37 @@ void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send)
 }
 
 void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {
-    incoming_impl(messages, send, nullptr);
+    incoming_impl(messages, send, nullptr, nullptr);
 }
 
 void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send,
                            const std::vector<int64_t> &arrival_ms) {
-    incoming_impl(messages, send, &arrival_ms);
+    incoming_impl(messages, send, &arrival_ms, nullptr);
+}
+
+void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                           const std::vector<int64_t> &arrival_ms, std::vector<int64_t> &arrival_us) {
+    incoming_impl(messages, send, &arrival_ms, &arrival_us);
 }
 
 void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
-                                const std::vector<int64_t> *arrival_ms) {
+                                const std::vector<int64_t> *arrival_ms,
+                                std::vector<int64_t> *arrival_us) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (paused_) {
         messages.clear();  // no depacketizer/sink work, NACK or PLI while paused/backgrounded
+        if (arrival_us) arrival_us->clear();
         return;
     }
     const bool have_arrivals = arrival_ms && arrival_ms->size() >= messages.size();
+    const bool have_arrivals_us = arrival_us && arrival_us->size() >= messages.size();
     auto now = config_.now_fn ? config_.now_fn() : clock_type::now();
     if (have_arrivals && !messages.empty())
         now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[0]));
     application::RecoveryTiming wait = timing();
     rtc::message_vector out;
+    std::vector<int64_t> out_arrivals_us;
+    if (have_arrivals_us) out_arrivals_us.reserve(messages.size());
     std::vector<int64_t> to_nack;
     bool gave_up = false;
     bool added_missing = false;
@@ -407,8 +418,11 @@ void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::messag
     for (size_t i = 0; i < messages.size(); ++i) {
         auto &msg = messages[i];
         if (have_arrivals) now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[i]));
+        const int64_t pkt_arrival_us =
+            have_arrivals_us ? (*arrival_us)[i] : (steady_ms(now) * 1000);
         if (msg->type == rtc::Message::Control || msg->size() < sizeof(rtc::RtpHeader)) {
             out.push_back(std::move(msg));
+            if (have_arrivals_us) out_arrivals_us.push_back(pkt_arrival_us);
             continue;
         }
         auto *h = reinterpret_cast<const rtc::RtpHeader *>(msg->data());
@@ -442,7 +456,10 @@ void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::messag
             LOGW("rtp", "Sequence jump %lld -> %lld, resetting", (long long) next_, (long long) seq);
             while (!buffer_.empty()) {
                 const int64_t seq = buffer_.first_key();
-                if (auto *packet = buffer_.find(seq)) out.push_back(*packet);
+                if (auto *packet = buffer_.find(seq)) {
+                    out.push_back(std::move(packet->message));
+                    if (have_arrivals_us) out_arrivals_us.push_back(packet->arrival_us);
+                }
                 buffer_.erase(seq);
             }
             missing_.clear();
@@ -471,11 +488,12 @@ void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::messag
         if (buffer_.empty() && missing_.empty() && seq == next_) {
             if (seq > highest_) highest_ = seq;
             out.push_back(std::move(msg));
+            if (have_arrivals_us) out_arrivals_us.push_back(pkt_arrival_us);
             next_++;
             continue;
         }
 
-        if (!buffer_.insert(seq, msg)) {
+        if (!buffer_.insert(seq, BufferedPacket{msg, pkt_arrival_us})) {
             stats_.lost++;
             gave_up = true;
             continue;
@@ -505,13 +523,15 @@ void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::messag
         std::sort(to_nack.begin(), to_nack.end());
         send_nack(to_nack, send);
     }
-    if (release_in_order_locked(now, wait, out)) gave_up = true;
+    if (release_in_order_locked(now, wait, out, have_arrivals_us ? &out_arrivals_us : nullptr))
+        gave_up = true;
 
     if (gave_up) {
         send_pli(send, now);
         if (on_loss_) on_loss_();
     }
     messages.swap(out);
+    if (arrival_us) arrival_us->swap(out_arrivals_us);
     if (added_missing && watchdog_wake_) watchdog_wake_();
 }
 

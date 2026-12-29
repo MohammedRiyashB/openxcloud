@@ -289,8 +289,8 @@ void App::on_viewport_changed() {
     ui::ViewportVideoResyncMode resync_mode = ui::ViewportVideoResyncMode::None;
     {
         std::lock_guard<std::mutex> lock(m_);
-        resync_mode = ui::resolve_viewport_video_resync(stream_ != nullptr, session_overlay_, pip_live_,
-                                                        pip_paused_);
+        resync_mode = ui::resolve_viewport_video_resync(ui_.form_factor(), stream_ != nullptr,
+                                                        session_overlay_, pip_live_, pip_paused_);
     }
     if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
         const screens::PipRect r = screens::pip_rect(ui_);

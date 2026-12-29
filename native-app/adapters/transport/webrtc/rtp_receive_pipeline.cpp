@@ -10,19 +10,16 @@
 #include <sys/resource.h>
 #endif
 
+#include "adapters/transport/webrtc/stream_clock.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
 
-namespace {
-
-int64_t steady_now_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
+int64_t RtpReceivePipeline::now_us() const {
+    if (config_.now_us_fn) return config_.now_us_fn();
+    if (config_.now_ms_fn) return config_.now_ms_fn() * 1000;
+    return stream_detail::steady_us();
 }
-
-}  // namespace
 
 RtpReceivePipeline::RtpReceivePipeline(Config config)
     : config_(std::move(config)), depacketizer_(config_.depacketizer) {
@@ -48,8 +45,7 @@ void RtpReceivePipeline::incoming(rtc::message_vector &messages, const rtc::mess
             messages.clear();
         } else {
             for (auto &message : messages) {
-                const int64_t arrival_ms =
-                    config_.now_ms_fn ? config_.now_ms_fn() : steady_now_ms();
+                const int64_t arrival_us = now_us();
                 if (!message) continue;
                 const size_t bytes = message->size();
                 const bool over_count = config_.max_queued_packets > 0 &&
@@ -62,7 +58,7 @@ void RtpReceivePipeline::incoming(rtc::message_vector &messages, const rtc::mess
                     dropped_bytes_count += bytes;
                     continue;
                 }
-                pending_.push_back(QueuedPacket{std::move(message), arrival_ms});
+                pending_.push_back(QueuedPacket{std::move(message), arrival_us});
                 pending_bytes_ += bytes;
                 added = true;
             }
@@ -158,10 +154,13 @@ void RtpReceivePipeline::reset_depacketizer_locked() {
 void RtpReceivePipeline::process_messages_locked(rtc::message_vector &messages,
                                                  const rtc::message_callback &send,
                                                  const std::vector<int64_t> &arrival_ms,
+                                                 std::vector<int64_t> &arrival_us,
                                                  std::vector<OutFrame> &frames) {
     try {
-        if (config_.recovery) config_.recovery->incoming(messages, send, arrival_ms);
-        if (config_.rtcp && !messages.empty()) config_.rtcp->incoming(messages, send);
+        if (config_.recovery)
+            config_.recovery->incoming(messages, send, arrival_ms, arrival_us);
+        if (config_.rtcp && !messages.empty())
+            config_.rtcp->incoming(messages, send, arrival_us.data(), arrival_us.size(), now_us());
         if (depacketizer_ && !messages.empty()) depacketizer_->incoming(messages, send);
     } catch (const std::exception &e) {
         LOGW("rtp", "Incoming media chain failed: %s", e.what());
@@ -183,7 +182,8 @@ void RtpReceivePipeline::worker_loop() {
 #endif
     for (;;) {
         rtc::message_vector batch;
-        std::vector<int64_t> batch_arrivals;
+        std::vector<int64_t> batch_arrivals_ms;
+        std::vector<int64_t> batch_arrivals_us;
         rtc::message_callback send;
         uint64_t batch_epoch = 0;
         size_t batch_bytes = 0;
@@ -202,7 +202,8 @@ void RtpReceivePipeline::worker_loop() {
             reset_pending_ = false;
             const size_t want = std::min(pending_.size(), config_.max_batch_packets);
             batch.reserve(want);
-            batch_arrivals.reserve(want);
+            batch_arrivals_ms.reserve(want);
+            batch_arrivals_us.reserve(want);
             while (batch.size() < want) {
                 QueuedPacket packet = std::move(pending_.front());
                 pending_.pop_front();
@@ -210,7 +211,8 @@ void RtpReceivePipeline::worker_loop() {
                 pending_bytes_ = bytes > pending_bytes_ ? 0 : pending_bytes_ - bytes;
                 batch_bytes += bytes;
                 batch.push_back(std::move(packet.message));
-                batch_arrivals.push_back(packet.arrival_ms);
+                batch_arrivals_ms.push_back(packet.arrival_us / 1000);
+                batch_arrivals_us.push_back(packet.arrival_us);
             }
         }
 
@@ -229,7 +231,7 @@ void RtpReceivePipeline::worker_loop() {
                 continue;
             }
             processed_packets_.fetch_add(batch.size(), std::memory_order_relaxed);
-            process_messages_locked(batch, send, batch_arrivals, frames);
+            process_messages_locked(batch, send, batch_arrivals_ms, batch_arrivals_us, frames);
         }
 
         if (frames.empty()) continue;

@@ -37,8 +37,9 @@ public:
         size_t max_queued_bytes = 2u * 1024u * 1024u;
         size_t max_batch_packets = 64;
         bool start_paused = false;
-        // Receive-thread timestamp hook (steady-clock milliseconds) for deterministic tests.
+        // Receive-thread timestamp hooks (steady-clock ms or us) for deterministic tests.
         std::function<int64_t()> now_ms_fn;
+        std::function<int64_t()> now_us_fn;
     };
 
     explicit RtpReceivePipeline(Config config);
@@ -72,12 +73,14 @@ private:
     };
     struct QueuedPacket {
         rtc::message_ptr message;
-        int64_t arrival_ms = 0;
+        int64_t arrival_us = 0;
     };
 
+    int64_t now_us() const;
     void worker_loop();
     void process_messages_locked(rtc::message_vector &messages, const rtc::message_callback &send,
                                  const std::vector<int64_t> &arrival_ms,
+                                 std::vector<int64_t> &arrival_us,
                                  std::vector<OutFrame> &frames);
     void reset_depacketizer_locked();
 

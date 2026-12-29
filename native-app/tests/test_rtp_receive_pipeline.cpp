@@ -524,8 +524,11 @@ void test_real_chain_order_nack_rtcp_and_pause() {
     const auto sent_threads = sent.thread_snapshot();
     CHECK(!sent_threads.empty() && sent_threads[0] != main_thread);
 
-    // RTCP SR on the receive chain produces a 32-byte RFC 3550 RR with real extended seq & LSR.
-    feed({make_rtcp_sr(0x55667788, 0x1122334455667788ull)});
+    // Unmatched RTX SR (sender_ssrc != media_ssrc) must be ignored and emit no RR.
+    feed({make_rtcp_sr(0x55667788, 0x9988776655443322ull)});
+    // Matching media RTCP SR on the receive chain produces a 32-byte RFC 3550 RR with real
+    // extended seq and LSR (not polluted by the preceding unmatched SR).
+    feed({make_rtcp_sr(0x1234u, 0x1122334455667788ull)});
     CHECK(sent.wait_pt(201, 1));
     const auto rr_threads = sent.thread_snapshot();
     CHECK(!rr_threads.empty() && rr_threads.back() != main_thread);
@@ -721,20 +724,38 @@ void test_rtcp_feedback_handler_video_and_audio() {
 
 void test_audio_handoff_resets_rtcp_across_silent_pause() {
     StreamPauseControl pause_control;
-    int64_t fake_us = 1000000;
+    AtomicI64 fake_us{1000000};
     RtcpFeedbackHandler::Config acfg;
     acfg.clock_rate_hz = 48000;
     acfg.local_ssrc = 0x30303030u;
     acfg.enable_video_feedback = false;
-    acfg.now_us_fn = [&] { return fake_us; };
+    acfg.now_us_fn = [&] { return fake_us.load(std::memory_order_acquire); };
     auto audio_rtcp = std::make_shared<RtcpFeedbackHandler>(std::move(acfg));
 
-    size_t forwarded = 0;
-    AudioRtpHandoff handoff(pause_control, audio_rtcp,
-                            [&](rtc::message_ptr) { ++forwarded; });
+    std::vector<AudioIncomingPacket> queued;
+    AudioRtpHandoff handoff(pause_control, audio_rtcp, [&](AudioIncomingPacket pkt) {
+        queued.push_back(std::move(pkt));
+    });
     SentCapture sent;
+    const auto recv_thread = std::this_thread::get_id();
 
-    // Pre-pause audio RTP + SR establishes sequence baseline and LSR.
+    auto drain_on_worker = [&]() -> size_t {
+        size_t forwarded_rtp = 0;
+        std::vector<AudioIncomingPacket> batch = std::move(queued);
+        queued.clear();
+        std::thread worker([&] {
+            for (auto &pkt : batch) {
+                if (auto rtp = handoff.process_packet(pkt)) {
+                    CHECK(rtp->type == rtc::Message::Binary);
+                    ++forwarded_rtp;
+                }
+            }
+        });
+        worker.join();
+        return forwarded_rtp;
+    };
+
+    // Pre-pause audio RTP + SR: incoming() on receive thread MUST NOT emit RTCP synchronously.
     {
         rtc::message_vector msgs = {
             make_rtp(100, 111, 48000, 0x4444u, false, {0xF8, 0x01}),
@@ -745,28 +766,62 @@ void test_audio_handoff_resets_rtcp_across_silent_pause() {
         handoff.incoming(msgs, sent.callback());
         CHECK(msgs.empty());
     }
-    CHECK_EQ(forwarded, size_t(3));
+    CHECK_EQ(queued.size(), size_t(4));
+    CHECK_EQ(sent.count_pt(201), size_t(0));  // zero inline SRTCP sends on doRecv()
+
+    // Worker processes queued audio packets 25 ms later: emits RR off receive thread with DLSR.
+    fake_us.store(1025000, std::memory_order_release);
+    CHECK_EQ(drain_on_worker(), size_t(3));
     CHECK_EQ(sent.count_pt(201), size_t(1));
+    const auto first_threads = sent.thread_snapshot();
+    CHECK(!first_threads.empty() && first_threads[0] != recv_thread);
+    {
+        const auto rrs = sent.messages_with_pt(201);
+        CHECK_EQ(rrs.size(), size_t(1));
+        if (rrs.size() == 1) {
+            const auto *b = reinterpret_cast<const uint8_t *>(rrs[0]->data());
+            uint32_t lsr = 0, dlsr = 0;
+            memcpy(&lsr, b + 24, 4);
+            memcpy(&dlsr, b + 28, 4);
+            CHECK_EQ(ntohl(lsr), 0xCCDDEEFFu);
+            // 25 ms queue delay -> 0.025 * 65536 = 1638
+            CHECK_EQ(ntohl(dlsr), 1638u);
+        }
+    }
+
+    // Enqueue a pre-pause packet that will still be in the queue across pause/resume.
+    fake_us.store(1045000, std::memory_order_release);
+    {
+        rtc::message_vector msgs = {make_rtp(103, 111, 50880, 0x4444u, false, {0xF8, 0x07})};
+        handoff.incoming(msgs, sent.callback());
+    }
+    CHECK_EQ(queued.size(), size_t(1));
 
     // Pause and resume with ZERO packets arriving while paused.
     CHECK(pause_control.set_background(true) == StreamPauseControl::Transition::Paused);
     CHECK(pause_control.set_background(false) == StreamPauseControl::Transition::Resumed);
 
+    // Stale pre-pause packet must be dropped by worker without forwarding or polluting RTCP.
+    fake_us.store(1500000, std::memory_order_release);
+    CHECK_EQ(drain_on_worker(), size_t(0));
+    CHECK_EQ(sent.count_pt(201), size_t(1));
+
     // Post-resume RTP jumps across a 397-packet gap; RTCP must have reset cleanly (0 loss, LSR/DLSR=0).
-    fake_us = 2000000;
+    fake_us.store(2000000, std::memory_order_release);
     {
         rtc::message_vector msgs = {make_rtp(500, 111, 240000, 0x4444u, false, {0xF8, 0x04})};
         handoff.incoming(msgs, sent.callback());
     }
-    CHECK_EQ(forwarded, size_t(4));
+    CHECK_EQ(drain_on_worker(), size_t(1));
     CHECK_EQ(sent.count_pt(201), size_t(1));
 
-    fake_us = 3000000;  // +1000 ms -> triggers periodic audio RR #2
+    fake_us.store(3000000, std::memory_order_release);  // +1000 ms -> triggers periodic audio RR #2
     {
         rtc::message_vector msgs = {make_rtp(501, 111, 240960, 0x4444u, false, {0xF8, 0x05})};
         handoff.incoming(msgs, sent.callback());
     }
-    CHECK_EQ(forwarded, size_t(5));
+    CHECK_EQ(sent.count_pt(201), size_t(1));  // still zero inline sends on receive thread
+    CHECK_EQ(drain_on_worker(), size_t(1));
     const auto rrs = sent.messages_with_pt(201);
     CHECK_EQ(rrs.size(), size_t(2));
     if (rrs.size() == 2) {
@@ -785,15 +840,89 @@ void test_audio_handoff_resets_rtcp_across_silent_pause() {
         CHECK_EQ(ntohl(dlsr), 0u);
     }
 
-    // Packets arriving while paused are dropped without forwarding or emitting RRs.
+    // Packets arriving while paused are dropped on incoming() without queueing or emitting RRs.
     CHECK(pause_control.set_background(true) == StreamPauseControl::Transition::Paused);
-    fake_us = 5000000;
+    fake_us.store(5000000, std::memory_order_release);
     {
         rtc::message_vector msgs = {make_rtp(600, 111, 300000, 0x4444u, false, {0xF8, 0x06})};
         handoff.incoming(msgs, sent.callback());
     }
-    CHECK_EQ(forwarded, size_t(5));
+    CHECK(queued.empty());
     CHECK_EQ(sent.count_pt(201), size_t(2));
+}
+
+void test_rtcp_batch_timestamps_prevent_jitter_inflation_and_dlsr_skew() {
+    RtpRecovery::Config rc;
+    rc.rtx_to_media = {{100, 99}};
+    rc.max_wait = 200ms;
+    rc.nack_retry = 50ms;
+    rc.max_nacks = 3;
+    rc.max_queue_packets = 64;
+    rc.max_missing_packets = 64;
+    auto recovery = std::make_shared<RtpRecovery>(rc);
+
+    RtcpFeedbackHandler::Config rtcp_cfg;
+    rtcp_cfg.clock_rate_hz = 90000;
+    rtcp_cfg.local_ssrc = 0x50505050u;
+    rtcp_cfg.enable_video_feedback = true;
+    auto rtcp = std::make_shared<RtcpFeedbackHandler>(std::move(rtcp_cfg));
+
+    auto gate = std::make_shared<Gate>();
+    AtomicI64 fake_us{1000000};
+    RtpReceivePipeline::Config config;
+    config.recovery = recovery;
+    config.rtcp = rtcp;
+    config.depacketizer = std::make_shared<BlockingPassHandler>(gate);
+    config.max_batch_packets = 64;
+    config.now_us_fn = [&] { return fake_us.load(std::memory_order_acquire); };
+    RtpReceivePipeline pipeline(std::move(config));
+    SentCapture sent;
+
+    auto feed_one = [&](rtc::message_ptr msg, int64_t arrival_us) {
+        fake_us.store(arrival_us, std::memory_order_release);
+        rtc::message_vector batch;
+        batch.push_back(std::move(msg));
+        pipeline.incoming(batch, sent.callback());
+    };
+
+    // Frame 0 enters depacketizer and blocks worker while a multi-frame batch queues up.
+    feed_one(make_rtp(10, 99, 90000, 0x1234u, true, {0x65, 0x0A}), 1000000);
+    CHECK(gate->wait_entered());
+
+    // Queue 6 steady 30 fps frames (3000 RTP ticks = 33333 us apart) plus an unmatched RTX SR
+    // and a matching media SR, all drained in a single worker batch after a 25 ms queue delay.
+    for (int i = 1; i <= 6; ++i) {
+        const uint16_t seq = static_cast<uint16_t>(10 + i);
+        const uint32_t rtp_ts = 90000u + static_cast<uint32_t>(i) * 3000u;
+        const int64_t arrival_us = 1000000 + (static_cast<int64_t>(i) * 1000000) / 30;
+        feed_one(make_rtp(seq, 99, rtp_ts, 0x1234u, true, {0x41, static_cast<uint8_t>(seq)}),
+                 arrival_us);
+    }
+    feed_one(make_rtcp_sr(0x9999u, 0xDEADBEEFCAFEBABEull), 1200000);
+    feed_one(make_rtcp_sr(0x1234u, 0x1122334455667788ull), 1200000);
+
+    // Advance worker clock by 25 ms before releasing batch to verify DLSR captures queue delay.
+    fake_us.store(1225000, std::memory_order_release);
+    gate->release();
+
+    CHECK(sent.wait_pt(201, 1));
+    CHECK(wait_until([&] { return recovery->stats().packets.load() == uint64_t(7); }));
+    const auto rrs = sent.messages_with_pt(201);
+    CHECK_EQ(rrs.size(), size_t(1));
+    if (rrs.size() == 1) {
+        const auto *b = reinterpret_cast<const uint8_t *>(rrs[0]->data());
+        uint32_t jitter = 0, lsr = 0, dlsr = 0;
+        memcpy(&jitter, b + 20, 4);
+        memcpy(&lsr, b + 24, 4);
+        memcpy(&dlsr, b + 28, 4);
+        // Accurate per-packet arrival timestamps keep jitter near 0 instead of 33+ ms spikes.
+        CHECK(ntohl(jitter) <= 2u);
+        // Unmatched RTX SR must not overwrite matched media SR LSR.
+        CHECK_EQ(ntohl(lsr), 0x33445566u);
+        // 25 ms queue delay between SR receive (1200000) and RR send (1225000) -> 1638 ticks.
+        CHECK_EQ(ntohl(dlsr), 1638u);
+    }
+    pipeline.stop();
 }
 
 void test_peer_connection_ice_rtt_accessor() {
@@ -817,6 +946,7 @@ int main() {
     test_real_chain_order_nack_rtcp_and_pause();
     test_rtcp_feedback_handler_video_and_audio();
     test_audio_handoff_resets_rtcp_across_silent_pause();
+    test_rtcp_batch_timestamps_prevent_jitter_inflation_and_dlsr_skew();
     test_peer_connection_ice_rtt_accessor();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

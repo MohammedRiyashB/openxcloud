@@ -1,5 +1,6 @@
 #include "adapters/transport/webrtc/rtcp_feedback_handler.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <exception>
 #include <utility>
@@ -84,33 +85,52 @@ bool RtcpFeedbackHandler::try_send(const rtc::message_callback &send, rtc::messa
 }
 
 void RtcpFeedbackHandler::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {
+    incoming(messages, send, nullptr, 0, std::nullopt);
+}
+
+void RtcpFeedbackHandler::incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                                   const int64_t *arrival_us, size_t arrival_count,
+                                   std::optional<int64_t> send_time_us) {
     if (messages.empty()) return;
 
     rtc::message_vector forward;
     forward.reserve(messages.size());
     std::vector<rtc::message_ptr> outgoing_ctrl;
 
-    const int64_t ts_us = now_us();
+    const bool have_arrivals = arrival_us != nullptr && arrival_count >= messages.size();
+    int64_t base_tx_us = 0;
+    if (send_time_us.has_value()) {
+        base_tx_us = *send_time_us;
+    } else if (have_arrivals && !config_.now_us_fn) {
+        base_tx_us = arrival_us[messages.size() - 1];
+    } else {
+        base_tx_us = now_us();
+    }
+    int64_t max_pkt_us = base_tx_us;
     bool emitted_rr = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto &message : messages) {
+        for (size_t i = 0; i < messages.size(); ++i) {
+            auto &message = messages[i];
             if (!message) continue;
+            const int64_t pkt_us = have_arrivals ? arrival_us[i] : base_tx_us;
+            if (pkt_us > max_pkt_us) max_pkt_us = pkt_us;
             if (message->type == rtc::Message::Binary) {
                 ParsedRtpHeader rtp{};
                 if (!parse_rtp_header(reinterpret_cast<const uint8_t *>(message->data()), message->size(),
                                       rtp)) {
                     continue;
                 }
-                tracker_.on_rtp_packet(rtp.ssrc, rtp.seq, rtp.timestamp, ts_us);
+                tracker_.on_rtp_packet(rtp.ssrc, rtp.seq, rtp.timestamp, pkt_us);
                 forward.push_back(std::move(message));
             } else if (message->type == rtc::Message::Control) {
                 ParsedRtcpSr sr{};
                 const uint32_t preferred_ssrc = tracker_.has_rtp() ? tracker_.media_ssrc() : 0u;
                 if (parse_rtcp_sr(reinterpret_cast<const uint8_t *>(message->data()), message->size(), sr,
                                   preferred_ssrc)) {
-                    if (tracker_.on_rtcp_sr(sr, ts_us) && tracker_.should_send_sr_rr(ts_us)) {
-                        outgoing_ctrl.push_back(make_rr_message(tracker_.build_rr_packet(ts_us)));
+                    const int64_t rr_tx_us = std::max(base_tx_us, pkt_us);
+                    if (tracker_.on_rtcp_sr(sr, pkt_us) && tracker_.should_send_sr_rr(rr_tx_us)) {
+                        outgoing_ctrl.push_back(make_rr_message(tracker_.build_rr_packet(rr_tx_us)));
                         emitted_rr = true;
                         if (config_.enable_video_feedback) {
                             const uint32_t bitrate = requested_bitrate_.load(std::memory_order_acquire);
@@ -123,8 +143,9 @@ void RtcpFeedbackHandler::incoming(rtc::message_vector &messages, const rtc::mes
                 }
             }
         }
-        if (!emitted_rr && tracker_.should_send_periodic_rr(ts_us)) {
-            outgoing_ctrl.push_back(make_rr_message(tracker_.build_rr_packet(ts_us)));
+        const int64_t periodic_tx_us = std::max(base_tx_us, max_pkt_us);
+        if (!emitted_rr && tracker_.should_send_periodic_rr(periodic_tx_us)) {
+            outgoing_ctrl.push_back(make_rr_message(tracker_.build_rr_packet(periodic_tx_us)));
         }
     }
 

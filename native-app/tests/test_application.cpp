@@ -2845,6 +2845,26 @@ static void test_effective_recovery_rtt() {
         CHECK_EQ(none.recovery_ms, -1);
         CHECK_EQ(recovery_max_wait_ms(none.recovery_ms), 65u);
     }
+
+    // should_sample_rtt: 1 Hz throttle after RTT acquisition; bounded initial retry before RTT.
+    {
+        CHECK(should_sample_rtt(0, 0, false, false));
+        CHECK(should_sample_rtt(500, 0, false, true));
+
+        // Once valid RTT is acquired, 20 ms NACK wakeups must stay throttled for 1000 ms.
+        CHECK(!should_sample_rtt(1020, 1000, true, true));
+        CHECK(!should_sample_rtt(1500, 1000, true, true));
+        CHECK(!should_sample_rtt(1999, 1000, true, true));
+        CHECK(should_sample_rtt(2000, 1000, true, true));
+
+        // Before valid RTT is acquired, retries are bounded to 250 ms instead of spinning at 20 ms.
+        CHECK(!should_sample_rtt(1020, 1000, true, false));
+        CHECK(!should_sample_rtt(1249, 1000, true, false));
+        CHECK(should_sample_rtt(1250, 1000, true, false));
+
+        // Backward clock jump recovers cleanly.
+        CHECK(should_sample_rtt(900, 1000, true, true));
+    }
 }
 
 static void test_tizen_ui_worker_deferral() {

@@ -59,6 +59,10 @@ public:
     // size as messages) captured by the receive callback, not worker processing time.
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send,
                   const std::vector<int64_t> &arrival_ms);
+    // Preserves per-message steady-clock arrival microseconds in lockstep with released output
+    // messages (across reordering, buffering, RTX unwrapping, and RTCP pass-through).
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                  const std::vector<int64_t> &arrival_ms, std::vector<int64_t> &arrival_us);
     // Timer/watchdog path for media silence: retries NACKs, expires missing gaps and requests
     // a keyframe without new incoming packets. now_ms is steady-clock milliseconds.
     void tick(int64_t now_ms, const rtc::message_callback &send);
@@ -91,6 +95,10 @@ private:
     struct Missing {
         std::chrono::steady_clock::time_point first, last_nack;
         int nacks = 0;
+    };
+    struct BufferedPacket {
+        rtc::message_ptr message;
+        int64_t arrival_us = 0;
     };
 
     using Clock = std::chrono::steady_clock;
@@ -177,7 +185,7 @@ private:
     };
 
     void incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
-                       const std::vector<int64_t> *arrival_ms);
+                       const std::vector<int64_t> *arrival_ms, std::vector<int64_t> *arrival_us);
     int64_t unwrap(uint16_t seq);
     rtc::message_ptr unwrap_rtx(const rtc::message_ptr &msg, uint8_t media_pt);
     void send_nack(const std::vector<int64_t> &seqs, const rtc::message_callback &send);
@@ -186,7 +194,7 @@ private:
     void retry_nacks_locked(Clock::time_point now, const application::RecoveryTiming &wait,
                             std::vector<int64_t> &to_nack);
     bool release_in_order_locked(Clock::time_point now, const application::RecoveryTiming &wait,
-                                 rtc::message_vector &out);
+                                 rtc::message_vector &out, std::vector<int64_t> *out_arrival_us);
     void tick_locked(int64_t now_ms, const rtc::message_callback &send);
     enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted, MemoryBound, Overdue };
     void start_hold_locked(int64_t seq, Clock::time_point first);
@@ -202,7 +210,7 @@ private:
     bool started_ = false;
     int64_t next_ = 0, highest_ = -1;
     uint32_t media_ssrc_ = 0;
-    RingTable<rtc::message_ptr> buffer_;
+    RingTable<BufferedPacket> buffer_;
     RingTable<Missing> missing_;
     Clock::time_point last_pli_{};
     RecoveryStats stats_;

@@ -484,6 +484,17 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.focus.id = "dialog:confirm";
             st.focus.label = close_label;
             st.focus.path = st.screen + "/dialog/dialog:confirm";
+        } else if (rollback_dialog_) {
+            st.modal = "rollback";
+            const bool two = platform_.capabilities().supports_browser_open;
+            const int focus = two ? (rollback_dialog_focus_ == 1 ? 1 : 0) : 0;
+            const std::string primary_label = i18n::tr(two ? "Open Releases" : "Close");
+            add_action("dialog:confirm", primary_label, "dialog", focus == 0, focus == 0);
+            if (two) add_action("dialog:cancel", i18n::tr("Close"), "dialog", focus == 1, focus == 1);
+            st.focus.kind = "dialog";
+            st.focus.id = focus == 0 ? "dialog:confirm" : "dialog:cancel";
+            st.focus.label = focus == 0 ? primary_label : std::string(i18n::tr("Close"));
+            st.focus.path = st.screen + "/dialog/" + st.focus.id;
         } else if (update_dialog_ != screens::update_dialog::kNone) {
             st.modal = update_dialog_modal_name(update_dialog_);
             const bool two = screens::update_dialog::two_buttons(update_dialog_);

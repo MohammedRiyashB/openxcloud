@@ -60,8 +60,12 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
                               Weight::Regular, Align::Left, 4);
         }
         if (!spec.qr_note.empty()) {
-            draw_wrapped(ui, spec.qr_note, x + 48, std::max(cy + 16, y + 240), kTypeMeta, left_w, 4,
-                         kAccentHighlight, Weight::Bold, Align::Left, 3);
+            const int note_y = std::max(cy + 18, y + 190);
+            const int step = std::max(1, ui.line_height(kTypeMeta, Weight::Bold) + 4);
+            const int avail_h = std::max(step, (y + h - 182) - note_y);
+            const int note_lines = std::clamp(avail_h / step, 1, 7);
+            draw_wrapped(ui, spec.qr_note, x + 48, note_y, kTypeMeta, left_w, 4,
+                         kAccentHighlight, Weight::Bold, Align::Left, note_lines);
         }
         if (!ui.qr(spec.qr_url, qr_x, qr_y, qr_sz)) {
             ui.rounded(qr_x, qr_y, qr_sz, qr_sz, kRadiusTile, kBase);

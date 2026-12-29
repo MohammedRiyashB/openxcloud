@@ -409,6 +409,7 @@ void App::open_settings_locked() {
                                                                                            : Screen::Home;
     }
     close_update_dialog_locked();
+    close_rollback_dialog_locked();
     close_diagnostics_dialog_locked();
     refresh_settings_rows();
     screen_ = Screen::Settings;
@@ -433,6 +434,7 @@ void App::close_settings_locked() {
     settings_dialog_focus_ = 1;
     settings_editing_ = false;
     close_update_dialog_locked();
+    close_rollback_dialog_locked();
     close_diagnostics_dialog_locked();
     shell_.confirm = screens::kConfirmNone;
     shell_.overlay = screens::Overlay::None;

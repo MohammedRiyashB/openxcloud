@@ -445,6 +445,15 @@ void App::dispatch_pointer(int hit_id) {
                 }
                 return;
             }
+            if (rollback_dialog_) {
+                if (hit_id == kDialogConfirm) {
+                    rollback_dialog_focus_ = platform_.capabilities().supports_browser_open ? 0 : 1;
+                    settings_key_locked(UiAction::Confirm, lock);
+                } else if (hit_id == kDialogCancel) {
+                    close_rollback_dialog_locked();
+                }
+                return;
+            }
             if (update_dialog_ != screens::update_dialog::kNone) {
                 if (hit_id == kDialogConfirm) {
                     update_dialog_focus_ = 0;

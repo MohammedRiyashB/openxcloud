@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "adapters/ui/sdl/detail_layout.hpp"
@@ -298,11 +299,19 @@ struct SettingsState {
     std::string update_latest_version;
     std::string update_dialog_url;
     bool supports_store_update = false;
+    bool supports_browser_open = false;
+    bool rollback_dialog = false;
+    int rollback_dialog_focus = 1;  // 0 Open Releases, 1 Close
+    std::string rollback_version;
+    std::string rollback_platform;
+    bool rollback_browser_error = false;
     bool diagnostics_dialog = false;
     std::string diagnostics_text;
     int toast_height = 0;  // stacked toast height reserved above the footer hints
 };
 
+// English source string for platform-specific rollback instructions (pass through xs::i18n::tr).
+const char *rollback_instruction_key(std::string_view platform_id);
 const char *setting_group_label(int group);
 void settings(ui::Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v,
               const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr, double t = 0.0,

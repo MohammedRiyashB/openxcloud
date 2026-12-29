@@ -17,6 +17,7 @@ public:
     explicit WebosPlatformPort(std::string release = {});
 
     const std::string &release() const { return release_; }
+    const char *platform_id() const override { return "webos"; }
     ports::PlatformCapabilities capabilities() const override;
     bool is_wifi() const override;
     bool open_url(const std::string &url) override;

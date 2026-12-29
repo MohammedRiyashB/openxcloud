@@ -53,6 +53,7 @@ struct BluetoothDevice {
 class PlatformPort {
 public:
     virtual ~PlatformPort() = default;
+    virtual const char *platform_id() const { return "generic"; }
     virtual PlatformCapabilities capabilities() const = 0;
     virtual bool is_wifi() const { return false; }
     virtual bool open_url(const std::string &url) {

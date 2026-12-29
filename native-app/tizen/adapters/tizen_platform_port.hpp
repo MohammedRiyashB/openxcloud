@@ -15,6 +15,7 @@ public:
     TizenPlatformPort();
 
     const std::string &release() const { return release_; }
+    const char *platform_id() const override { return "tizen"; }
     ports::PlatformCapabilities capabilities() const override { return caps_; }
     bool is_wifi() const override { return link_hint() == LinkHint::Wifi; }
     bool open_url(const std::string &url) override;

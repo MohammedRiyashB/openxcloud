@@ -293,7 +293,10 @@ bool copy_to_clipboard(const std::string &text) {
         return false;
     }
     jstring jtext = env->NewStringUTF(text.c_str());
-    if (!jtext) return false;
+    if (!jtext) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return false;
+    }
     const jboolean ok = env->CallStaticBooleanMethod(cls, mid, jtext);
     env->DeleteLocalRef(jtext);
     if (env->ExceptionCheck()) {

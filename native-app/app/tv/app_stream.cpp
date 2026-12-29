@@ -697,6 +697,7 @@ void App::clear_account_state_locked() {
     guide_dock_focus_ = 0;
     settings_confirm_action_ = 0;
     close_update_dialog_locked();
+    close_rollback_dialog_locked();
     close_diagnostics_dialog_locked();
     last_diag_stage_ = "idle";
     last_diag_error_.clear();

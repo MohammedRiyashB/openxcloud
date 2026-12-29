@@ -123,6 +123,11 @@ struct ScopedClipRect {
         SDL_RenderSetClipRect(ren, had_clip ? &prev : nullptr);
     }
 };
+inline bool hover_clipped(Ui &ui, int id, int x, int y, int w, int h, int clip_top, int clip_bottom) {
+    const ClippedRect r = clip_hit_rect_vertical(x, y, w, h, clip_top, clip_bottom);
+    if (r.empty()) return false;
+    return ui.hover(id, r.x, r.y, r.w, r.h);
+}
 void draw_header(Ui &ui, const Shell &sh, int active_nav);
 void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f);
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);

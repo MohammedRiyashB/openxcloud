@@ -233,11 +233,21 @@ bool App::stop_guide_timer() {
                                  guide_thread_done_.load(std::memory_order_acquire));
 }
 
+void App::set_menu_open(bool open) {
+    if (menu_open_ && !open) {
+        stream_menu_closed_at_seq_.store(
+            stream_non_menu_present_seq_.load(std::memory_order_acquire),
+            std::memory_order_release);
+    }
+    menu_open_ = open;
+    menu_open_atomic_.store(open, std::memory_order_release);
+}
+
 void App::open_stream_menu() {
     {
         std::lock_guard<std::mutex> lock(m_);
         release_pad_locked();
-        menu_open_ = true;
+        set_menu_open(true);
         drew_stream_menu_ = false;
         menu_focus_ = 0;
         stream_menu_tab_ = screens::guide_tab::kPrimary;
@@ -263,6 +273,33 @@ void App::set_boot_chime_hooks(std::function<void()> prepare, std::function<bool
 }
 
 void App::set_render_reset_hook(std::function<void()> hook) { render_reset_hook_ = std::move(hook); }
+
+void App::set_stream_overlay_hook(std::function<void(SDL_Renderer *)> hook) {
+    stream_overlay_hook_ = std::move(hook);
+}
+
+void App::request_stream_overlay_redraw() {
+    stream_overlay_dirty_.store(true, std::memory_order_release);
+    mark_stream_dirty();
+    wake_ui();
+}
+
+void App::on_viewport_changed() {
+    ui_.refresh_render_state();
+    bool resync_pip = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        resync_pip = stream_ != nullptr && session_overlay_ && pip_live_ && !pip_paused_;
+    }
+    if (resync_pip) {
+        const screens::PipRect r = screens::pip_rect(ui_);
+        set_ndl_display_rect(r);
+    }
+    drew_transparent_ = false;
+    drew_stream_menu_ = false;
+    mark_ui_dirty();
+    mark_stream_dirty();
+}
 
 void App::handle_render_device_reset() {
     ui_.clear_caches();
@@ -543,6 +580,7 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
         menu_open_ || pad_lost, stream_idle_kick_ > 0, drew_transparent_);
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
+                                   stream_overlay_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
                                    shell_events_.load(std::memory_order_acquire) != 0 ||
                                    rejected_.load() || (after_cancel_.load() && worker_.finished()) ||
@@ -553,7 +591,7 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
         if (!pad_lost) {
             const auto now = std::chrono::steady_clock::now();
             int64_t hint_remaining = -1;
-            const bool active_hint =
+            const bool active_hint = !stream_hint_suppressed() &&
                 stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
             if (active_hint) {
                 hint_remaining = remaining_ms(stream_started_ + kStreamStartHint, now);
@@ -593,6 +631,7 @@ bool App::stream_shell_active() const {
     state.toasts = !stream_toast_lines_.empty() || !drawn_toast_lines_.empty();
     state.pending_screenshot = pending_ui_screenshot_ != nullptr;
     state.dirty = stream_dirty_.load(std::memory_order_acquire) ||
+                  stream_overlay_dirty_.load(std::memory_order_acquire) ||
                   (stream_pad_lost_overlay_.load(std::memory_order_acquire) != drawn_pad_lost_);
     state.drew_transparent = drew_transparent_;
     return application::stream_shell_active(state);
@@ -644,11 +683,12 @@ bool App::process_streaming_frame(double t) {
     const bool hud_due =
         (target_hud != drawn_hud_mode_) ||
         (target_hud > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0);
-    bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
+    bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) ||
+               stream_overlay_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
                stream_idle_kick_ != drew_idle_ || (pad_lost != drawn_pad_lost_) || hud_due;
     if (!due && !pad_lost) {
-        const bool active_hint =
+        const bool active_hint = !stream_hint_suppressed() &&
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
     }
@@ -1153,12 +1193,14 @@ void App::start_gamepads() {
     gamepads_.start([this](int index, const GamepadState &raw, bool present, const std::string &name,
                            bool playstation) {
         if (index < 0 || index >= 4) return;
-        const bool ps = present && playstation;
+        const bool is_virtual = gamepads_.is_virtual_pad(index);
+        const bool phys_present = present && !is_virtual;
+        const bool ps = phys_present && playstation;
         const auto update = update_pad_input(index, raw, present, name, ps);
         const uint8_t bit = static_cast<uint8_t>(1u << index);
         const uint8_t old_pads = physical_pads_mask_.load(std::memory_order_acquire);
-        const uint8_t new_pads = present ? static_cast<uint8_t>(old_pads | bit)
-                                         : static_cast<uint8_t>(old_pads & ~bit);
+        const uint8_t new_pads = phys_present ? static_cast<uint8_t>(old_pads | bit)
+                                              : static_cast<uint8_t>(old_pads & ~bit);
         physical_pads_mask_.store(new_pads, std::memory_order_release);
         const uint8_t old_guide = physical_guide_mask_.load(std::memory_order_acquire);
         const bool guide = present && (raw.buttons & GamepadButton::kGuide) != 0;
@@ -1174,8 +1216,10 @@ void App::start_gamepads() {
             physical_chord_mask_.store(new_chord, std::memory_order_release);
             note_guide_hold_input();
         }
-        if (update.presence_changed) {
-            LOGI("input", "Gamepad %d %s (%s)", index, present ? "connected" : "disconnected", name.c_str());
+        if (update.presence_changed || new_pads != old_pads) {
+            if (update.presence_changed) {
+                LOGI("input", "Gamepad %d %s (%s)", index, present ? "connected" : "disconnected", name.c_str());
+            }
             if (stream_live_.load(std::memory_order_acquire) != nullptr) {
                 request_shell_event(shell_event::kCoop);
             }
@@ -1188,15 +1232,17 @@ void App::start_gamepads() {
         }
         if (!update.ui_actions.empty()) wake_ui_controller();
         bool hint_changed = false;
-        const bool any_input = present && (raw.buttons || raw.lx || raw.ly || raw.rx || raw.ry || raw.lt || raw.rt);
+        const bool any_input =
+            phys_present && (raw.buttons || raw.lx || raw.ly || raw.rx || raw.ry || raw.lt || raw.rt);
         if (any_input) {
             const bool was_pad = last_input_pad_.exchange(true);
             const bool was_ps = last_input_ps_.exchange(ps);
             if (!was_pad || was_ps != ps) hint_changed = true;
         }
-        const uint16_t prev_btns = last_pad_buttons_.exchange(present ? raw.buttons : 0, std::memory_order_acq_rel);
-        const uint16_t newly_pressed = present ? static_cast<uint16_t>(raw.buttons & ~prev_btns) : 0;
-        if (present && (update.presence_changed || any_input) &&
+        const uint16_t prev_btns =
+            last_pad_buttons_.exchange(phys_present ? raw.buttons : 0, std::memory_order_acq_rel);
+        const uint16_t newly_pressed = phys_present ? static_cast<uint16_t>(raw.buttons & ~prev_btns) : 0;
+        if (phys_present && (update.presence_changed || any_input) &&
             preflight_open_.load(std::memory_order_acquire)) {
             preflight_auto_resume_.store(true, std::memory_order_release);
             wake_ui();
@@ -1339,8 +1385,11 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
-                                      e.window.event == SDL_WINDOWEVENT_RESIZED ||
-                                      e.window.event == SDL_WINDOWEVENT_EXPOSED)) {
+                                      e.window.event == SDL_WINDOWEVENT_RESIZED)) {
+        on_viewport_changed();
+        return true;
+    }
+    if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_EXPOSED) {
         ui_.refresh_render_state();
         drew_transparent_ = false;
         drew_stream_menu_ = false;
@@ -1697,13 +1746,13 @@ void App::on_key(UiAction k) {
                     stream_confirm_ = 0;
                     stream_dialog_focus_ = 1;
                     if (do_it && action == 1) {
-                        menu_open_ = false;
+                        set_menu_open(false);
                         stop_stream();
                         set_screen(Screen::Home);
                         request_refresh();
                         last_stats_ = std::chrono::steady_clock::now();
                     } else if (do_it && action == 2) {
-                        menu_open_ = false;
+                        set_menu_open(false);
                         quit_ = true;
                     } else if (do_it && action == 3) {
                         restart_console(stream_console_id_);
@@ -1728,7 +1777,7 @@ void App::on_key(UiAction k) {
             }
             if (k == UiAction::Back || k == UiAction::Exit) {
                 std::lock_guard<std::mutex> lock(m_);
-                menu_open_ = false;
+                set_menu_open(false);
                 refresh_input_live_locked();
                 break;
             }
@@ -1763,7 +1812,7 @@ void App::on_key(UiAction k) {
                     stream_social_view_.scroll =
                         application::clamp_social_scroll(stream_social_view_.scroll + 1, total, visible);
                 } else if (k == UiAction::Right) {
-                    menu_open_ = false;
+                    set_menu_open(false);
                     refresh_input_live_locked();
                 }
                 mark_stream_dirty();
@@ -1792,7 +1841,7 @@ void App::on_key(UiAction k) {
                     if (menu_focus_ < dock_last) menu_focus_++;
                 } else {
                     std::lock_guard<std::mutex> lock(m_);
-                    menu_open_ = false;
+                    set_menu_open(false);
                     refresh_input_live_locked();
                 }
             } else if (k == UiAction::Confirm) {
@@ -1807,7 +1856,7 @@ void App::on_key(UiAction k) {
                             } else {
                                 toasts_.clear();
                             }
-                            menu_open_ = false;
+                            set_menu_open(false);
                             refresh_input_live_locked();
                         }
                         sync_stream_toasts(false);
@@ -1829,7 +1878,7 @@ void App::on_key(UiAction k) {
                             const bool send_xbox_home = !stream_kind_cloud_;
                             {
                                 std::lock_guard<std::mutex> lock(m_);
-                                menu_open_ = false;
+                                set_menu_open(false);
                                 refresh_input_live_locked();
                             }
                             if (send_xbox_home) {

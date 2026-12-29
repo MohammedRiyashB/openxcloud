@@ -303,6 +303,7 @@ void App::set_consoles(const std::vector<Console> &consoles) {
     if (n == 0) {
         consoles_view_.focus = 0;
         consoles_view_.saved_focus = 0;
+        consoles_view_.scroll_row = 0;
     } else if (consoles_view_.focus == application::kConsolesFocusRefresh &&
                application::consoles_page_window(n, application::kConsolesFocusRefresh, n - 1,
                                                  screens::kConsolesPerPage)
@@ -311,6 +312,17 @@ void App::set_consoles(const std::vector<Console> &consoles) {
     } else {
         consoles_view_.focus = std::clamp(consoles_view_.focus, 0, n - 1);
         consoles_view_.saved_focus = std::clamp(consoles_view_.saved_focus, 0, n - 1);
+    }
+    const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
+    if (n > 0 && resp_cols <= 2) {
+        const int focus_item = (consoles_view_.focus == application::kConsolesFocusRefresh)
+                                   ? n
+                                   : std::clamp(consoles_view_.focus, 0, n - 1);
+        consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
+            consoles_view_.scroll_row, focus_item, n + 1, resp_cols,
+            screens::consoles_responsive_visible_rows(ui_));
+    } else {
+        consoles_view_.scroll_row = 0;
     }
     const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
     const int lower_n = hl.clamped_lower_count(n + static_cast<int>(home_.featured.size()));
@@ -407,6 +419,14 @@ void App::open_consoles_locked() {
     shell_.header_cursor = screens::shell_focus::kConsoles;
     const int n = static_cast<int>(consoles_.size());
     consoles_view_.focus = n > 0 ? std::clamp(consoles_view_.saved_focus, 0, n - 1) : 0;
+    const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
+    if (n > 0 && resp_cols <= 2) {
+        consoles_view_.scroll_row = ui::responsive_scroll_row_for_focus(
+            consoles_view_.scroll_row, consoles_view_.focus, n + 1, resp_cols,
+            screens::consoles_responsive_visible_rows(ui_));
+    } else {
+        consoles_view_.scroll_row = 0;
+    }
     normalize_shell_focus_locked();
 }
 

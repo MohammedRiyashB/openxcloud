@@ -113,6 +113,7 @@ void App::draw(App::Screen screen, double t) {
             last_hud_draw_ms_ = 0;
             drawn_toast_lines_.clear();
         }
+        stream_overlay_dirty_.store(false, std::memory_order_release);
         return;
     }
     drew_stream_menu_ = false;
@@ -131,12 +132,14 @@ void App::draw(App::Screen screen, double t) {
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
                 SDL_RenderPresent(ui_.renderer());
+                stream_non_menu_present_seq_.fetch_add(1, std::memory_order_acq_rel);
                 drew_idle_ = idle;
                 drew_transparent_ = false;
                 drawn_hud_mode_ = 0;
                 last_hud_draw_ms_ = 0;
                 drawn_toast_lines_ = toast_messages;
             }
+            stream_overlay_dirty_.store(false, std::memory_order_release);
             return;
         }
         drew_idle_ = 0;
@@ -153,6 +156,7 @@ void App::draw(App::Screen screen, double t) {
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
                 SDL_RenderPresent(ui_.renderer());
+                stream_non_menu_present_seq_.fetch_add(1, std::memory_order_acq_rel);
                 drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
                 drawn_pad_lost_pointer_revision_ = pointer_revision_;
                 drew_transparent_ = pad_draw.next_drew_transparent;
@@ -161,6 +165,7 @@ void App::draw(App::Screen screen, double t) {
                 last_hud_draw_ms_ = 0;
                 drawn_toast_lines_ = toast_messages;
             }
+            stream_overlay_dirty_.store(false, std::memory_order_release);
             return;
         }
         const bool clearing_pad_lost = pad_draw.clearing;
@@ -171,18 +176,16 @@ void App::draw(App::Screen screen, double t) {
         const auto now = std::chrono::steady_clock::now();
         const int64_t now_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-        const bool touch_only_no_pad =
-            ports::should_bypass_controller_preflight(platform_.capabilities()) &&
-            physical_pads_mask_.load(std::memory_order_acquire) == 0;
-        const bool active_hint = !have_toasts && !touch_only_no_pad &&
+        const bool active_hint = !have_toasts && !stream_hint_suppressed() &&
                                  stream_started_.time_since_epoch().count() != 0 &&
                                  now - stream_started_ < std::chrono::seconds(6);
         const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
         const bool hud_refresh_due =
             hud_mode > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0;
+        const bool overlay_dirty = stream_overlay_dirty_.exchange(false, std::memory_order_acq_rel);
         const bool need_draw = !drew_transparent_ || clearing_pad_lost || toast_changed ||
                                (active_hint != drew_stream_hint_) || (hud_mode != drawn_hud_mode_) ||
-                               hud_refresh_due || pending_ui_screenshot_;
+                               hud_refresh_due || overlay_dirty || pending_ui_screenshot_;
         if (need_draw) {
             ui_.begin_frame();
             ui_.clear({0, 0, 0, 0});
@@ -209,8 +212,10 @@ void App::draw(App::Screen screen, double t) {
             }
             if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
             screens::preview_watermark(ui_);
+            if (stream_overlay_hook_) stream_overlay_hook_(ui_.renderer());
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
+            stream_non_menu_present_seq_.fetch_add(1, std::memory_order_acq_rel);
             drew_transparent_ = true;
             drew_stream_hint_ = active_hint;
             drawn_hud_mode_ = hud_mode;

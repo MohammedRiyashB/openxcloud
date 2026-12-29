@@ -75,7 +75,7 @@ def check_manifest():
     assert act is not None
     assert act.attrib.get(f"{ANDROID_NS}name") == ".OpenXCloudActivity"
     assert act.attrib.get(f"{ANDROID_NS}exported") == "true"
-    assert act.attrib.get(f"{ANDROID_NS}screenOrientation") == "sensorLandscape"
+    assert act.attrib.get(f"{ANDROID_NS}screenOrientation") == "unspecified"
     config_changes = set((act.attrib.get(f"{ANDROID_NS}configChanges") or "").split("|"))
     for change in (
         "density",

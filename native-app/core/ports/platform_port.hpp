@@ -146,6 +146,12 @@ public:
         (void)rumble;
     }
     virtual void poll() {}  // for event-loop driven gamepad backends
+    // True when `index` is currently backed only by virtual on-screen controls rather than a
+    // physical hardware controller.
+    virtual bool is_virtual_pad(int index) const {
+        (void)index;
+        return false;
+    }
 };
 
 }  // namespace xs::ports

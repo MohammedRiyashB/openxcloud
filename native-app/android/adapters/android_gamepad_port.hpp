@@ -33,6 +33,7 @@ public:
     void set_deadzone(int percent) override;
     void set_rumble(int index, const RumbleState &rumble) override;
     void poll() override;
+    bool is_virtual_pad(int index) const override;
 
     // Optional virtual touch gamepad source merged cleanly into slot 0 while active.
     void set_touch_state_provider(TouchStateProvider provider);
@@ -68,6 +69,7 @@ private:
     PhysicalInputCallback physical_input_cb_;
     GamepadState last_merged_slot0_{};
     bool slot0_virtual_present_ = false;
+    std::atomic<uint8_t> virtual_pads_mask_{0};
     std::atomic<int> deadzone_{0};
     bool started_ = false;
     bool subsystem_init_ = false;

@@ -231,4 +231,24 @@ private:
     bool swiped_ = false;
 };
 
+// Suppresses forwarding touches to AndroidTouchGamepad across a Stream Quick Menu close
+// (menu_open: true -> false) until all active fingers have lifted AND at least one post-close
+// frame has presented. Prevents 1-frame close lag and swipe-dismiss leakage into game controls.
+class StreamMenuTouchBarrier {
+public:
+    static constexpr size_t kMaxFingers = AndroidTouchGamepad::kMaxFingers;
+
+    void reset();
+    void sync(bool menu_open, bool post_close_frame_presented);
+    void note_touch(TouchEventKind kind, TouchFingerId id);
+    bool blocked() const { return barrier_active_; }
+    int active_finger_count() const;
+
+private:
+    bool prev_menu_open_ = false;
+    bool barrier_active_ = false;
+    std::array<bool, kMaxFingers> slot_used_{};
+    std::array<TouchFingerId, kMaxFingers> slot_id_{};
+};
+
 }  // namespace xs::android

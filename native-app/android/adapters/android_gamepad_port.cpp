@@ -83,6 +83,7 @@ void AndroidGamepadPort::stop() {
         slot.last_state = {};
     }
     slot0_virtual_present_ = false;
+    virtual_pads_mask_.store(0, std::memory_order_release);
     last_merged_slot0_ = {};
     callback_ = nullptr;
     touch_provider_ = nullptr;
@@ -105,6 +106,12 @@ void AndroidGamepadPort::set_physical_input_callback(PhysicalInputCallback cb) {
 
 void AndroidGamepadPort::set_deadzone(int percent) {
     deadzone_.store(std::clamp(percent, 0, 30), std::memory_order_release);
+}
+
+bool AndroidGamepadPort::is_virtual_pad(int index) const {
+    if (index < 0 || index >= kMaxPads) return false;
+    const uint8_t bit = static_cast<uint8_t>(1u << index);
+    return (virtual_pads_mask_.load(std::memory_order_acquire) & bit) != 0;
 }
 
 void AndroidGamepadPort::set_rumble(int index, const RumbleState &rumble) {
@@ -180,6 +187,7 @@ void AndroidGamepadPort::poll() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!started_) return;
         if (slot0_phys_present) {
+            virtual_pads_mask_.store(0, std::memory_order_release);
             const GamepadState merged = merge_gamepad_state(slot0_phys_state, touch.state);
             if (slot0_virtual_present_ || !gamepad_equal(merged, last_merged_slot0_)) {
                 updates.push_back({0, merged, true, slot0_phys_name, slot0_phys_ps});
@@ -187,15 +195,19 @@ void AndroidGamepadPort::poll() {
                 slot0_virtual_present_ = false;
             }
         } else if (touch.visible) {
+            virtual_pads_mask_.store(1u, std::memory_order_release);
             if (!slot0_virtual_present_ || !gamepad_equal(touch.state, last_merged_slot0_)) {
                 updates.push_back({0, touch.state, true, "Touch Controls", false});
                 last_merged_slot0_ = touch.state;
                 slot0_virtual_present_ = true;
             }
         } else if (slot0_virtual_present_) {
+            virtual_pads_mask_.store(0, std::memory_order_release);
             updates.push_back({0, GamepadState{}, false, "Touch Controls", false});
             last_merged_slot0_ = {};
             slot0_virtual_present_ = false;
+        } else {
+            virtual_pads_mask_.store(0, std::memory_order_release);
         }
     }
 
@@ -264,6 +276,7 @@ void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events) 
         if (free_slot == 0) {
             last_merged_slot0_ = slot.last_state;
             slot0_virtual_present_ = false;
+            virtual_pads_mask_.store(0, std::memory_order_release);
         }
         LOGI("input", "Android gamepad %d connected: %s (ps=%s)", free_slot, slot.name.c_str(),
              slot.playstation ? "yes" : "no");

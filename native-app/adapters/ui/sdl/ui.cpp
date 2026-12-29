@@ -285,6 +285,7 @@ uint64_t Ui::render_state_key() const {
     mix(static_cast<uint64_t>(safe_insets_.right));
     mix(static_cast<uint64_t>(safe_insets_.bottom));
     mix(static_cast<uint64_t>(safe_insets_.left));
+    mix(static_cast<uint64_t>(form_factor_));
     return h;
 }
 

@@ -132,20 +132,26 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     (void)pip;
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
-    const int M = kMargin + safe.left, right = W - kMargin - safe.right, cw = std::max(320, right - M);
+    const LayoutMode mode = ui.layout_mode();
+    const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+    const bool is_portrait = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
+    const int margin = (mode == LayoutMode::Tv) ? kMargin : cm.margin_x;
+    const int M = margin + safe.left, right = W - margin - safe.right, cw = std::max(320, right - M);
     stage_bg(ui);
     ui.radial_wash(0, 0, W, H, 0.50f, 0.08f, 0.65f, 0.55f, Color{0, 135, 70, 68});
     const bool modal = s.confirm_unpair;
     ui.set_hover_enabled(!modal);
 
     int title_x = M;
-    const int title_y = 84 + safe.top;
+    const int title_y = is_phone_land ? (24 + safe.top) : (is_portrait ? (24 + safe.top) : (84 + safe.top));
+    const int title_fs = (mode == LayoutMode::PhonePortrait || is_phone_land) ? 38 : kTypePageTitle;
     if (s.show_back_button) {
         const std::string back_lbl = T("Back");
-        const int bh = 56;
+        const int bh = (mode == LayoutMode::PhonePortrait) ? 72 : 56;
         const int tw = ui.measure_raw(back_lbl, kTypeMeta, Weight::Bold);
-        const int bw = std::clamp(tw + 64, 124, 200);
-        const int by = title_y + (ui.line_height(kTypePageTitle, Weight::Bold) - bh) / 2;
+        const int bw = std::clamp(tw + 68, 128, 200);
+        const int by = title_y + (ui.line_height(title_fs, Weight::Bold) - bh) / 2;
         const bool hov_back = !modal && ui.hover(hit::kHeaderBack, M, by, bw, bh);
         ui.rounded(M, by, bw, bh, kRadiusPill, hov_back ? kGlassButtonHover : kGlassButton);
         ui.rounded_outline(M, by, bw, bh, kRadiusPill, 1, kGlassBorderBright);
@@ -154,41 +160,47 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
                      14, bw - 58, kText, Weight::Bold);
         title_x += bw + 20;
     }
-    ui.text(T("Controllers"), title_x, title_y, kTypePageTitle, kText, Weight::Bold);
+    fit_text(ui, T("Controllers"), title_x, title_y, title_fs, 26, std::max(140, right - title_x - 160),
+             kText, Weight::Bold);
     {
         char meta[64];
         snprintf(meta, sizeof meta, "%d %s", static_cast<int>(s.connected.size()), T("Connected"));
         ui.text(s.scanning ? T("Scanning") : meta, right,
-                vcenter(ui, title_y, ui.line_height(kTypePageTitle, Weight::Bold), kTypeSmall, Weight::Regular),
+                vcenter(ui, title_y, ui.line_height(title_fs, Weight::Bold), kTypeSmall, Weight::Regular),
                 kTypeSmall, s.scanning ? kAccentHighlight : muted_color(ui), Weight::Regular, Align::Right);
     }
 
-    const int card_y = scaled(162) + safe.top;
-    const int card_h = scaled(118);
+    const int card_y = is_phone_land ? (title_y + 68) : (is_portrait ? (title_y + 78) : (scaled(162) + safe.top));
+    const int card_h = is_phone_land ? 98 : scaled(118);
     draw_controller_status_card(ui, s, M, card_y, cw, card_h);
 
-    const int body_y = card_y + card_h + scaled(24);
+    const int body_y = card_y + card_h + (is_phone_land ? 16 : scaled(24));
     const int gap = kGridGap;
+    const int avail_h = std::max(240, H - safe.bottom - 20 - body_y);
 
     if (!s.can_pair) {
-        const int panel_h = s.status.empty() ? scaled(392) : scaled(456);
+        const int target_h = s.status.empty() ? scaled(392) : scaled(456);
+        const int panel_h = is_phone_land ? std::min(target_h, avail_h) : target_h;
         if (s.connected.empty()) {
             draw_onboarding_steps(ui, M, body_y, cw, panel_h, s.status);
             return;
         }
-        const int left_w = (cw - gap) * 56 / 100;
-        const int right_x = M + left_w + gap;
-        const int right_w = right - right_x;
+        const int left_w = is_portrait ? cw : (cw - gap) * 56 / 100;
+        const int right_x = is_portrait ? M : (M + left_w + gap);
+        const int right_w = is_portrait ? cw : (right - right_x);
+        const int right_y = is_portrait ? (body_y + panel_h + 20) : body_y;
+        const int right_h = is_portrait ? std::min(300, std::max(180, H - safe.bottom - 24 - right_y)) : panel_h;
         draw_onboarding_steps(ui, M, body_y, left_w, panel_h, s.status);
-        ds::sheet_panel(ui, right_x, body_y, right_w, panel_h, kRadiusDialog, kOverlay, 120, kHairline);
+        ds::sheet_panel(ui, right_x, right_y, right_w, right_h, kRadiusDialog, kOverlay, 120, kHairline);
         const int pad = scaled(24);
-        ui.text(T("Active controllers"), right_x + pad, body_y + scaled(24), kTypeCard, kTextSoft,
+        ui.text(T("Active controllers"), right_x + pad, right_y + scaled(22), kTypeCard, kTextSoft,
                 Weight::Bold);
-        const int row_h = scaled(68), row_gap = scaled(10);
-        const int ry0 = body_y + scaled(74);
+        const int row_h = scaled(64), row_gap = scaled(10);
+        const int ry0 = right_y + scaled(68);
         const int shown = std::min(4, static_cast<int>(s.connected.size()));
         for (int i = 0; i < shown; i++) {
             const int ry = ry0 + i * (row_h + row_gap);
+            if (ry + row_h > right_y + right_h - 12) break;
             const int rx = right_x + pad, rw = right_w - 2 * pad;
             ui.rounded(rx, ry, rw, row_h, kRadiusCard, kCard);
             ui.icon(Icon::Controller, rx + scaled(30), ry + row_h / 2, scaled(24), kText);

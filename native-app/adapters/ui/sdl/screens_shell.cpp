@@ -23,47 +23,66 @@ using namespace ui::tok;
 void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
-    const int avail_w = std::max(320, W - safe.left - safe.right - 48);
-    const int avail_h = std::max(320, H - safe.top - safe.bottom - 48);
+    const int avail_w = std::max(320, W - safe.left - safe.right - 32);
+    const int avail_h = std::max(300, H - safe.top - safe.bottom - 32);
     const bool has_qr = !spec.qr_url.empty();
     const bool has_lines = !spec.body_lines.empty();
     const int w = std::min(has_lines ? 920 : kDialogW, avail_w);
     const int h = std::min(has_lines ? 660 : (has_qr ? 640 : 480), avail_h);
     const int x = safe.left + (W - safe.left - safe.right - w) / 2;
     const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
+    const int pad = (w < 640) ? 28 : 48;
+    const bool compact_h = h < 500;
 
     ui.fill(0, 0, W, H, kScrim);
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 180, kGlassBorderBright);
 
     // Top-right close X (always interactive on every modal that renders an X).
     const int close_s = 48;
-    const int close_x = x + w - 72;
-    const int close_y = y + 32;
+    const int close_x = x + w - (pad < 40 ? 20 : 24) - close_s;
+    const int close_y = y + (compact_h ? 22 : 32);
     const bool hov_close = ui.hover(hit::kDialogCancel, close_x, close_y, close_s, close_s);
     if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButton);
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
 
-    // Header icon + title (exact xbox-tv-ui-port [s.x+48, s.y+42] & [s.x+102, s.y+40])
+    // Header icon + title.
+    const int hdr_cy = close_y + close_s / 2;
     if (spec.spinner) {
-        ui.spinner(x + 67, y + 61, 19, t, spec.icon_color);
+        ui.spinner(x + pad + 19, hdr_cy, 19, t, spec.icon_color);
     } else {
-        ui.icon(spec.icon, x + 67, y + 61, 38, spec.icon_color);
+        ui.icon(spec.icon, x + pad + 19, hdr_cy, 36, spec.icon_color);
     }
-    fit_text_raw(ui, spec.title, x + 102, y + 40, kTypeSection, 22, w - 180, kText, Weight::Bold);
+    fit_text_raw(ui, spec.title, x + pad + 52, vcenter(ui, close_y, close_s, kTypeSection, Weight::Bold),
+                 kTypeSection, 20, std::max(120, close_x - (x + pad + 52) - 12), kText, Weight::Bold);
 
-    // Body + optional real scannable qrcodegen QR matrix on right
+    // Stacked bottom-docked CTAs.
+    const int bw = std::max(200, w - 2 * pad);
+    const int bh = (ui.layout_mode() == LayoutMode::PhonePortrait) ? 72 : kDialogButtonH;
+    const int bx = x + pad;
+    const bool two = !spec.secondary.empty();
+    const int btn_bottom_pad = compact_h ? 24 : 24;
+    const int btn_gap = compact_h ? 10 : 16;
+    const int by2 = y + h - btn_bottom_pad - bh;
+    const int by1 = two ? (by2 - btn_gap - bh) : by2;
+    const int content_top = close_y + close_s + (compact_h ? 16 : 26);
+    const int content_bottom = by1 - (compact_h ? 16 : 22);
+
+    // Body + optional real scannable qrcodegen QR matrix on right (or centered smaller when narrow).
     if (has_qr) {
-        const int qr_sz = 232;
-        const int qr_x = x + w - 284;
-        const int qr_y = y + 120;
-        const int left_w = qr_x - (x + 48) - 24;
-        const int content_bottom = y + h - 182;
-        int cy = y + 114;
+        const bool stack_qr = w < 600;
+        const int qr_sz = stack_qr ? std::min(168, std::max(120, (content_bottom - content_top) / 2 - 20))
+                                   : std::min(232, std::max(148, std::min(w / 3, content_bottom - content_top - 32)));
+        const int qr_x = stack_qr ? (x + (w - qr_sz) / 2) : (x + w - pad - qr_sz);
+        const int qr_y = stack_qr ? (content_bottom - qr_sz - 28) : (content_top + 6);
+        const int left_x = x + pad;
+        const int left_w = stack_qr ? (w - 2 * pad) : std::max(160, qr_x - left_x - 24);
+        const int text_bottom = stack_qr ? (qr_y - 12) : content_bottom;
+        int cy = content_top;
         if (!spec.body.empty()) {
-            cy = draw_wrapped(ui, spec.body, x + 48, cy, kTypeTitle, left_w, 6, muted_color(ui),
-                              Weight::Regular, Align::Left, 4);
+            cy = draw_wrapped(ui, spec.body, left_x, cy, kTypeTitle, left_w, 6, muted_color(ui),
+                              Weight::Regular, Align::Left, stack_qr ? 3 : 4);
         }
-        if (!spec.details.empty()) {
+        if (!spec.details.empty() && cy + 20 < text_bottom) {
             const int note_max_lines = 3;
             int note_h = 0;
             if (!spec.qr_note.empty()) {
@@ -74,32 +93,32 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
                 const int note_lh = ui.line_height(kTypeMeta, Weight::Bold);
                 note_h = note_count > 0 ? note_count * note_lh + (note_count - 1) * 4 : 0;
             }
-            const int note_reserve = note_h > 0 ? note_h + 16 : 0;
-            int details_y = cy + 16;
-            const int details_bottom = content_bottom - note_reserve;
+            const int note_reserve = note_h > 0 ? note_h + 12 : 0;
+            int details_y = cy + 12;
+            const int details_bottom = text_bottom - note_reserve;
             const int title_lh = ui.line_height(kTypeCaption, Weight::Bold);
             const int detail_step = std::max(1, ui.line_height(kTypeCaption, Weight::Regular) + 4);
             if (!spec.details_title.empty() && details_y + title_lh + 6 + detail_step <= details_bottom) {
-                fit_text_raw(ui, spec.details_title, x + 48, details_y, kTypeCaption, 13, left_w,
+                fit_text_raw(ui, spec.details_title, left_x, details_y, kTypeCaption, 13, left_w,
                              kTextSoft, Weight::Bold);
                 details_y += title_lh + 6;
             }
             const int detail_avail = details_bottom - details_y;
             if (detail_avail >= detail_step) {
                 const int detail_lines = std::clamp(detail_avail / detail_step, 1, 6);
-                draw_wrapped(ui, spec.details, x + 48, details_y, kTypeCaption, left_w, 4,
+                draw_wrapped(ui, spec.details, left_x, details_y, kTypeCaption, left_w, 4,
                              muted_color(ui), Weight::Regular, Align::Left, detail_lines);
             }
             if (!spec.qr_note.empty() && note_h > 0) {
-                draw_wrapped(ui, spec.qr_note, x + 48, content_bottom - note_h, kTypeMeta, left_w, 4,
+                draw_wrapped(ui, spec.qr_note, left_x, text_bottom - note_h, kTypeMeta, left_w, 4,
                              kAccentHighlight, Weight::Bold, Align::Left, note_max_lines);
             }
-        } else if (!spec.qr_note.empty()) {
-            const int note_y = std::max(cy + 18, y + 190);
+        } else if (!spec.qr_note.empty() && cy + 20 < text_bottom) {
+            const int note_y = std::min(text_bottom - 24, std::max(cy + 12, content_top + 64));
             const int step = std::max(1, ui.line_height(kTypeMeta, Weight::Bold) + 4);
-            const int avail_h = std::max(step, content_bottom - note_y);
-            const int note_lines = std::clamp(avail_h / step, 1, 7);
-            draw_wrapped(ui, spec.qr_note, x + 48, note_y, kTypeMeta, left_w, 4,
+            const int avail_h = std::max(step, text_bottom - note_y);
+            const int note_lines = std::clamp(avail_h / step, 1, 6);
+            draw_wrapped(ui, spec.qr_note, left_x, note_y, kTypeMeta, left_w, 4,
                          kAccentHighlight, Weight::Bold, Align::Left, note_lines);
         }
         if (!ui.qr(spec.qr_url, qr_x, qr_y, qr_sz)) {
@@ -110,19 +129,19 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
         std::string short_url = spec.qr_url;
         for (const char *pfx : {"https://", "http://"})
             if (short_url.rfind(pfx, 0) == 0) short_url.erase(0, std::strlen(pfx));
-        fit_text_raw(ui, short_url, qr_x + qr_sz / 2, qr_y + qr_sz + 12, kTypeCaption, 12, qr_sz + 32,
+        fit_text_raw(ui, short_url, qr_x + qr_sz / 2, qr_y + qr_sz + 8, kTypeCaption, 12, qr_sz + 32,
                      muted_color(ui), Weight::Regular, Align::Center);
     } else if (has_lines) {
-        const int box_x = x + 48;
-        const int box_y = y + 108;
-        const int box_w = w - 96;
+        const int box_x = x + pad;
+        const int box_y = content_top;
+        const int box_w = w - 2 * pad;
         const int line_count = static_cast<int>(std::min<size_t>(spec.body_lines.size(), 12));
-        const int note_space = spec.footer_note.empty() ? 0 : 38;
-        const int box_h = h - 108 - 114 - note_space;
+        const int note_space = spec.footer_note.empty() ? 0 : 34;
+        const int box_h = std::max(80, content_bottom - box_y - note_space);
         ui.rounded(box_x, box_y, box_w, box_h, kRadiusCard, Color{10, 12, 16, 235});
         ui.rounded_outline(box_x, box_y, box_w, box_h, kRadiusCard, 1, kHairline);
         const int pad_x = 24;
-        const int pad_y = 20;
+        const int pad_y = 16;
         const int usable_h = std::max(1, box_h - 2 * pad_y);
         const int row_step = std::min(40, usable_h / std::max(1, line_count));
         const int start_y = box_y + pad_y + std::max(0, (usable_h - row_step * line_count) / 2);
@@ -137,21 +156,13 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
                          kTypeBody, 16, box_w - 2 * pad_x, line_col, Weight::Regular);
         }
         if (!spec.footer_note.empty()) {
-            fit_text_raw(ui, spec.footer_note, box_x, box_y + box_h + 10, kTypeCaption, 14, box_w,
+            fit_text_raw(ui, spec.footer_note, box_x, box_y + box_h + 8, kTypeCaption, 14, box_w,
                          muted_color(ui), Weight::Regular);
         }
     } else if (!spec.body.empty()) {
-        draw_wrapped(ui, spec.body, x + 48, y + 118, kTypeTitle, w - 96, 6, muted_color(ui),
-                     Weight::Regular, Align::Left, 4);
+        draw_wrapped(ui, spec.body, x + pad, content_top + 6, kTypeTitle, w - 2 * pad, 6, muted_color(ui),
+                     Weight::Regular, Align::Left, 5);
     }
-
-    // Stacked bottom-docked 683x63 r=12 XDS CTAs
-    const int bw = has_lines ? (w - 96) : std::min(kDialogButtonW, w - 96);
-    const int bh = kDialogButtonH;  // 63
-    const int bx = x + 48;
-    const bool two = !spec.secondary.empty();
-    const int by1 = two ? (y + h - 166) : (y + h - 98);
-    const int by2 = y + h - 87;
 
     const bool hov_ok = ui.hover(hit::kDialogConfirm, bx, by1, bw, bh);
     const bool f_ok = !two || focus == 0;
@@ -454,81 +465,88 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     const int pw = std::min(kGuideW, ui.width() - safe.left - safe.right - 2 * kGuideX);
     const int ph = ui.height() - safe.top - safe.bottom - 2 * kGuideY;
     const int rx = px + kGuidePad;
-    const int inner_w = pw - 2 * kGuidePad;  // 472
+    const int inner_w = pw - 2 * kGuidePad;
+    const bool compact_h = ph < 780;
 
     ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kElevation2Translucent, 190, kGlassBorderBright);
 
     // Top Guide Tabs: Arched Cloud X (0), Trophy (1), People (2) + Close X
-    draw_guide_tabs(ui, px + 44 - kGuideX, py + 24, pw - 56, sh.guide_tab, sh.social.tab_bar_focused,
+    const int rail_y = compact_h ? 12 : 24;
+    draw_guide_tabs(ui, px + kGuidePad, py + rail_y, inner_w, sh.guide_tab, sh.social.tab_bar_focused,
                     "Guide", hit::kGuideTabBase, false, hit::kGuideClose, 0);
 
     // Subtle divider below tab bar
-    ui.fill(px + 24, py + 104, pw - 48, 1, kHairline);
+    const int top_div_y = py + (compact_h ? 78 : 104);
+    ui.fill(px + 24, top_div_y, pw - 48, 1, kHairline);
 
-    // Section heading inside Guide (exact [s.x+28, s.y+124])
+    // Section heading inside Guide
     const char *tab_title = sh.guide_tab == guide_tab::kAchievements
                                 ? T("Achievements")
                                 : (sh.guide_tab == guide_tab::kFriends ? T("Friends") : T("Guide"));
-    ui.text_raw(tab_title, px + 28, py + 124, kTypeSection, kText, Weight::Bold);
+    const int heading_y = py + (compact_h ? 88 : 124);
+    ui.text_raw(tab_title, px + 28, heading_y, kTypeSection, kText, Weight::Bold);
 
-    const int bottom_div_y = py + ph - 104;
+    const int bottom_div_y = py + ph - (compact_h ? 76 : 104);
+    const int list_top_y = py + (compact_h ? 132 : 184);
     if (sh.guide_tab == guide_tab::kAchievements) {
-        draw_achievements_list(ui, sh.social, rx, py + 184, inner_w, bottom_div_y - (py + 196));
+        draw_achievements_list(ui, sh.social, rx, list_top_y, inner_w, bottom_div_y - (list_top_y + 10));
     } else if (sh.guide_tab == guide_tab::kFriends) {
-        draw_friends_list(ui, sh.social, rx, py + 184, inner_w, bottom_div_y - (py + 196));
+        draw_friends_list(ui, sh.social, rx, list_top_y, inner_w, bottom_div_y - (list_top_y + 10));
     } else {
-        int ry = py + 184;
+        int ry = list_top_y;
+        const int row_gap = compact_h ? 6 : 12;
 
         // Compact profile row (keeps guide_focus::kProfile reachable and clean)
         {
-            const int rh = 72;
+            const int rh = compact_h ? 56 : 72;
             const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kProfile;
             const bool hov = ui.hover(hit::kGuideProfile, rx, ry, inner_w, rh);
             ds::action_row(ui, rx, ry, inner_w, rh, kRadiusTile, f, hov);
-            const int av = 44;
-            const int ax = rx + 16;
+            const int av = compact_h ? 36 : 44;
+            const int ax = rx + 14;
             const int ay = ry + (rh - av) / 2;
             if (sh.avatar) {
                 ui.image_cover(sh.avatar, ax, ay, av, av);
             } else {
                 ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
-                ui.icon(Icon::User, ax + av / 2, ay + av / 2, 26, kText);
+                ui.icon(Icon::User, ax + av / 2, ay + av / 2, compact_h ? 22 : 26, kText);
             }
             const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
             if (presence.show_dot) {
                 ui.rounded(ax + av - 11, ay + av - 11, 12, 12, 6, f ? kGlassButtonHover : kCard);
                 ui.rounded(ax + av - 9, ay + av - 9, 8, 8, 4, presence.dot_color);
             }
-            const int text_max_w = inner_w - av - 88;
-            fit_optional(ui, sh.gamertag, "Player", ax + av + 16, ry + 12, kTypeMeta, 15,
+            const int text_max_w = inner_w - av - 84;
+            fit_optional(ui, sh.gamertag, "Player", ax + av + 14, ry + (compact_h ? 6 : 12), kTypeMeta, 14,
                          text_max_w, kText, Weight::Bold);
-            fit_text(ui, T(presence.label), ax + av + 16, ry + 40, kTypeCaption, 13,
+            fit_text(ui, T(presence.label), ax + av + 14, ry + (compact_h ? 30 : 40), kTypeCaption, 12,
                      text_max_w, presence.text_color, Weight::Regular);
             ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + rh / 2, 22, muted_color(ui));
-            ry += rh + 12;
+            ry += rh + row_gap;
         }
 
         // Last played quick-launch card when available
         if (sh.has_last_played) {
-            const int lh = 92;
+            const int lh = compact_h ? 62 : 92;
             const bool f_last = !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kLastPlayed;
             const bool hov_last = ui.hover(hit::kGuidePlay, rx, ry, inner_w, lh);
             const Color lcard = f_last ? kGlassButtonHover : (hov_last ? kSurfaceRaised : kCard);
             ui.rounded(rx, ry, inner_w, lh, kRadiusTile, lcard);
-            const int asz = 68;
-            art_rounded(ui, sh.last_played.art, rx + 12, ry + 12, asz, asz, 10, lcard, Icon::Cloud);
-            const int tx = rx + 12 + asz + 16;
+            const int asz = compact_h ? 44 : 68;
+            const int pad_lp = (lh - asz) / 2;
+            art_rounded(ui, sh.last_played.art, rx + 12, ry + pad_lp, asz, asz, 10, lcard, Icon::Cloud);
+            const int tx = rx + 12 + asz + 14;
             const int tw = inner_w - (tx - rx) - 44;
-            ui.text(T("Last played"), tx, ry + 16, kTypeCaption, muted_color(ui), Weight::Regular);
+            ui.text(T("Last played"), tx, ry + (compact_h ? 8 : 16), kTypeCaption, muted_color(ui), Weight::Regular);
             const std::string lp_name =
                 sh.last_played.name.empty() ? std::string(T("Cloud game")) : sh.last_played.name;
-            fit_text_raw(ui, lp_name, tx, ry + 44, kTypeMeta, 15, tw, kText, Weight::Bold);
+            fit_text_raw(ui, lp_name, tx, ry + (compact_h ? 32 : 44), kTypeMeta, 14, tw, kText, Weight::Bold);
             ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + lh / 2, 22, muted_color(ui));
             if (f_last) ds::focus_ring(ui, rx, ry, inner_w, lh, kRadiusTile, 1.0f, kFocusRing);
-            ry += lh + 12;
+            ry += lh + row_gap;
         }
 
-        // Primary navigation rows (exact XDS r=16 #1E2023 cards with Fluent icons + ChevronRight)
+        // Primary navigation rows (dynamically fitted so all 5 stay visible on H=720).
         struct NavRow {
             Icon icon;
             const char *label;
@@ -542,22 +560,24 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
             {Icon::Clock, "Recently played", guide_focus::kRecent, hit::kGuideRowBase + 3},
             {Icon::Search, "Search", guide_focus::kSearch, hit::kGuideRowBase + 4},
         };
-        const int row_h = sh.has_last_played ? 70 : 76;
-        const int row_gap = 12;
+        const int default_rh = sh.has_last_played ? 70 : 76;
+        const int avail_nav_h = std::max(44 * 5, bottom_div_y - 10 - ry);
+        const int fitted_rh = (avail_nav_h - 4 * row_gap) / 5;
+        const int row_h = compact_h ? std::clamp(fitted_rh, 44, default_rh) : default_rh;
         for (const auto &row : navs) {
-            if (ry + row_h > bottom_div_y - 12) break;
+            if (ry + row_h > bottom_div_y - 4) break;
             const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == row.focus;
             const bool hov = ui.hover(row.hit_id, rx, ry, inner_w, row_h);
             ds::action_row(ui, rx, ry, inner_w, row_h, kRadiusTile, f, hov);
-            ui.icon(row.icon, rx + 34, ry + row_h / 2, 28, kText);
+            ui.icon(row.icon, rx + 34, ry + row_h / 2, compact_h ? 24 : 28, kText);
             fit_text(ui, T(row.label), rx + 64, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
-                     kTypeMeta, 16, inner_w - 110, kText, Weight::Bold);
+                     kTypeMeta, 15, inner_w - 110, kText, Weight::Bold);
             ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + row_h / 2, 22, muted_color(ui));
             ry += row_h + row_gap;
         }
     }
 
-    // Bottom quick-action dock (exact xbox-tv-ui-port [52 + i*116, 972, 96, 64] r=12 #1E2023)
+    // Bottom quick-action dock (exact TV coordinates when pw==520 && !compact_h; proportional otherwise).
     ui.fill(px + 24, bottom_div_y, pw - 48, 1, kHairline);
     struct BarItem {
         Icon icon;
@@ -570,16 +590,20 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
         {Icon::SignOut, guide_focus::kSignOut, hit::kGuideSignOut},
         {Icon::Power, guide_focus::kQuit, hit::kGuideQuit},
     };
-    const int fw = 96, fh = 64, fy = py + ph - 92;
+    const bool exact_tv = (pw == kGuideW && !compact_h);
+    const int dock_gap = exact_tv ? 20 : 12;
+    const int fw = exact_tv ? 96 : (inner_w - 3 * dock_gap) / 4;
+    const int fh = compact_h ? 52 : 64;
+    const int fy = bottom_div_y + ((py + ph - bottom_div_y) - fh) / 2;
     for (int i = 0; i < 4; i++) {
-        const int fx = px + 36 + i * 116;
+        const int fx = exact_tv ? (px + 36 + i * 116) : (rx + i * (fw + dock_gap));
         const bool f = sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused &&
                        sh.overlay_focus == bars[i].focus;
         const bool hov = ui.hover(bars[i].hit_id, fx, fy, fw, fh);
         const bool danger = bars[i].focus == guide_focus::kSignOut || bars[i].focus == guide_focus::kQuit;
         ui.rounded(fx, fy, fw, fh, kRadiusIcon,
                    f ? kGlassButtonHover : (hov ? kSurfaceRaised : kCard));
-        ui.icon(bars[i].icon, fx + fw / 2, fy + fh / 2, 28,
+        ui.icon(bars[i].icon, fx + fw / 2, fy + fh / 2, compact_h ? 24 : 28,
                 danger && (f || hov) ? kDanger : kText);
         if (f) ds::focus_ring(ui, fx, fy, fw, fh, kRadiusIcon, 1.0f, kFocusRing);
     }
@@ -591,12 +615,13 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     const float p = motion::clamp01(progress);
     if (interactive) ds::sheet_scrim(ui, p, 158);
 
-    // Exact floating 480x1048 right-anchored sheet [1424, 16, 480, 1048] r=32 #1B1D20FA
-    const int pw = std::min(kProfileW, W - safe.left - safe.right - 2 * kProfileRight);  // 480
-    const int ph = H - safe.top - safe.bottom - 2 * kProfileTop;  // 1048
+    // Exact floating 480x1048 right-anchored sheet on TV; clamped cleanly on smaller displays.
+    const int pw = std::min(kProfileW, W - safe.left - safe.right - 2 * kProfileRight);
+    const int ph = H - safe.top - safe.bottom - 2 * kProfileTop;
+    const bool compact_h = ph < 780;
     const int slide_x = static_cast<int>(std::lround((1.0f - p) * 500.0f));
-    const int px = W - safe.right - kProfileRight - pw + slide_x;  // 1424
-    const int py = safe.top + kProfileTop;                         // 16
+    const int px = W - safe.right - kProfileRight - pw + slide_x;
+    const int py = safe.top + kProfileTop;
     const int cx = px + pw / 2;
 
     if (interactive) ui.hover(hit::kProfileDismiss, 0, 0, W, H);
@@ -604,69 +629,72 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     if (interactive) ui.hover(hit::kProfilePanel, px, py, pw, ph);
 
     // Subtle top ambient green sheen inside Profile Sheet
-    ui.radial_wash(px, py, pw, 340, 0.50f, 0.15f, 0.65f, 0.72f, Color{0, 135, 70, 72});
+    ui.radial_wash(px, py, pw, compact_h ? 220 : 340, 0.50f, 0.15f, 0.65f, 0.72f, Color{0, 135, 70, 72});
 
-    // Top-right Close X [1832, 44, 48, 48]
+    // Top-right Close X
     const int cs = 48;
     const int close_x = px + pw - 72;
-    const int close_y = py + 28;
+    const int close_y = py + (compact_h ? 18 : 28);
     const bool hov_close = interactive && ui.hover(hit::kProfileClose, close_x, close_y, cs, cs);
     if (hov_close) ui.rounded(close_x, close_y, cs, cs, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + cs / 2, close_y + cs / 2, 24, hov_close ? kText : muted_color(ui));
 
-    // Centered 84x84 circular avatar + real presence dot (hidden when Unknown)
-    const int av = 84;
+    // Centered circular avatar + real presence dot (hidden when Unknown)
+    const int av = compact_h ? 60 : 84;
     const int ax = cx - av / 2;
-    const int ay = py + 44;
+    const int ay = py + (compact_h ? 20 : 44);
     if (sh.avatar) {
         ui.image_cover(sh.avatar, ax, ay, av, av);
     } else {
         ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
-        ui.icon(Icon::User, cx, ay + av / 2, 48, kText);
+        ui.icon(Icon::User, cx, ay + av / 2, compact_h ? 34 : 48, kText);
     }
     const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
     if (presence.show_dot) {
-        ui.rounded(ax + av - 20, ay + av - 20, 20, 20, 10, kElevation2);
-        ui.rounded(ax + av - 16, ay + av - 16, 12, 12, 6, presence.dot_color);
+        ui.rounded(ax + av - 18, ay + av - 18, 18, 18, 9, kElevation2);
+        ui.rounded(ax + av - 14, ay + av - 14, 10, 10, 5, presence.dot_color);
     }
 
     // Centered Gamertag
-    fit_optional(ui, sh.gamertag, "Player", cx, py + 142, kTypeSection, 20, pw - 56, kText, Weight::Bold,
-                 Align::Center);
+    fit_optional(ui, sh.gamertag, "Player", cx, py + (compact_h ? 86 : 142),
+                 compact_h ? kTypeTitle : kTypeSection, 18, pw - 56, kText, Weight::Bold, Align::Center);
 
     // Centered status pill (expands up to sheet inner width for long translations)
     const std::string status_text = T(presence.label);
     const int max_pill_w = pw - 56;
     const int pill_w = std::clamp(ui.measure_raw(status_text, kTypeCaption, Weight::Bold) + 40, 200, max_pill_w);
-    const int pill_h = 34;
-    const int pill_x = cx - pill_w / 2, pill_y = py + 188;
+    const int pill_h = compact_h ? 30 : 34;
+    const int pill_x = cx - pill_w / 2, pill_y = py + (compact_h ? 124 : 188);
     ui.rounded(pill_x, pill_y, pill_w, pill_h, kRadiusPill, presence.pill_bg);
     ui.rounded_outline(pill_x, pill_y, pill_w, pill_h, kRadiusPill, 1, presence.pill_border);
     fit_text_raw(ui, status_text, cx, vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold),
                  kTypeCaption, 13, pill_w - 28, presence.text_color, Weight::Bold, Align::Center);
 
     // Optional gamerscore sum from loaded achievements (or display_name)
-    int total_gs = 0;
-    for (const auto &a : sh.social.achievements) total_gs += std::max(0, a.current_score);
-    if (total_gs > 0) {
-        ui.text_raw(std::to_string(total_gs) + " G", cx, py + 232, kTypeMeta, muted_color(ui),
-                    Weight::Bold, Align::Center);
-    } else if (!sh.display_name.empty() && sh.display_name != sh.gamertag) {
-        fit_text_raw(ui, sh.display_name, cx, py + 232, kTypeMeta, 15, pw - 56, muted_color(ui),
-                     Weight::Regular, Align::Center);
+    if (!compact_h) {
+        int total_gs = 0;
+        for (const auto &a : sh.social.achievements) total_gs += std::max(0, a.current_score);
+        if (total_gs > 0) {
+            ui.text_raw(std::to_string(total_gs) + " G", cx, py + 232, kTypeMeta, muted_color(ui),
+                        Weight::Bold, Align::Center);
+        } else if (!sh.display_name.empty() && sh.display_name != sh.gamertag) {
+            fit_text_raw(ui, sh.display_name, cx, py + 232, kTypeMeta, 15, pw - 56, muted_color(ui),
+                         Weight::Regular, Align::Center);
+        }
     }
 
-    ui.fill(px + 28, py + 270, pw - 56, 1, kHairline);
+    const int div_y = py + (compact_h ? 168 : 270);
+    ui.fill(px + 28, div_y, pw - 56, 1, kHairline);
 
     const auto rows = application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account);
     const int other_n = static_cast<int>(sh.other_accounts.size());
     const bool has_others = other_n > 0;
-    const int rx = px + kProfileRowInset;       // 1452
-    const int rw = pw - 2 * kProfileRowInset;   // 424
-    const int row_h = has_others ? 56 : 64;
-    const int row_gap = has_others ? 8 : 10;
+    const int rx = px + kProfileRowInset;
+    const int rw = pw - 2 * kProfileRowInset;
+    const int row_gap = compact_h ? 6 : (has_others ? 8 : 10);
+    const int row_h = compact_h ? 48 : (has_others ? 56 : 64);
     const int focus = rows.empty() ? 0 : std::clamp(sh.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
-    int ry = py + 286;
+    int ry = div_y + (compact_h ? 12 : 16);
 
     // Household Account Switcher section (2-click switching from Home -> Profile -> account).
     if (has_others) {
@@ -794,22 +822,134 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
     }
 }
 
-// Persistent Top Shell Header [0, 0, W, 129] with dynamic W/safe-inset anchors.
-// At W=1920 and safe={0,0,0,0}, positions match the TV reference 1:1.
+// Persistent Top Shell Header (plus bottom tab bar on PhonePortrait).
+// At LayoutMode::Tv (W=1920, safe={0,0,0,0}), positions match the TV reference 1:1.
 void draw_header(Ui &ui, const Shell &sh, int active_nav) {
-    const int W = ui.width();
+    const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
-    const int hy = kHeaderY + safe.top;  // 32
-    const int hbtn = kHeaderBtnSize;     // 65
+    const LayoutMode mode = ui.layout_mode();
+    const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+    const int hy = cm.top_bar_y;
+    const int hbtn = cm.top_btn_h;
 
-    // 1. Left Guide pill [safe.left+80, 32, 65 or 123, 65] + optional portable Back pill.
-    const int gx = safe.left + kHeaderGuideX;
     int online_friends = 0;
     for (const auto &fr : sh.social.friends)
         if (fr.online) online_friends++;
     const int badge_count = sh.unread_notifications > 0 ? sh.unread_notifications : online_friends;
     const bool show_badge = badge_count > 0;
-    const int gw = show_badge ? kHeaderGuideBadgeW : kHeaderGuideW;
+
+    auto draw_avatar_pill = [&](int ax) {
+        const bool f_profile = sh.header_focused && sh.header_cursor == shell_focus::kProfile;
+        const bool hov_profile = ui.hover(hit::kHeaderProfile, ax, hy, hbtn, hbtn);
+        if (f_profile) {
+            ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+        } else if (hov_profile || sh.overlay == Overlay::Profile) {
+            ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+        }
+        const int av_sz = mode == LayoutMode::PhonePortrait ? 40 : 32;
+        const int av_x = ax + (hbtn - av_sz) / 2;
+        const int av_y = hy + (hbtn - av_sz) / 2;
+        ui.rounded(av_x, av_y, av_sz, av_sz, av_sz / 2, kAvatarBackdrop);
+        if (sh.avatar) {
+            ui.image_cover(sh.avatar, av_x, av_y, av_sz, av_sz);
+        } else {
+            ui.icon(Icon::User, av_x + av_sz / 2, av_y + av_sz / 2, 24, muted_color(ui));
+        }
+        const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
+        if (!sh.gamertag.empty() && presence.show_dot) {
+            ui.rounded(av_x + av_sz - 9, av_y + av_sz - 9, 10, 10, 5, kStage);
+            ui.rounded(av_x + av_sz - 7, av_y + av_sz - 7, 7, 7, 4, presence.dot_color);
+        }
+        if (f_profile) ds::focus_ring(ui, ax, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+    };
+
+    if (mode == LayoutMode::PhonePortrait) {
+        // Compact top bar: Back pill or Brand/Guide on left; Search + Profile on right.
+        const int left_x = safe.left + cm.margin_x;
+        const int right_edge = W - safe.right - cm.margin_x;
+        if (sh.show_back_button) {
+            const std::string back_lbl = T("Back");
+            const int tw = ui.measure_raw(back_lbl, kTypeBody, Weight::Bold);
+            const int bw = std::clamp(tw + 74, 148, 220);
+            const bool hov_back = ui.hover(hit::kHeaderBack, left_x, hy, bw, hbtn);
+            ui.rounded(left_x, hy, bw, hbtn, kRadiusPill, hov_back ? kGlassButtonHover : kGlassButton);
+            ui.rounded_outline(left_x, hy, bw, hbtn, kRadiusPill, 1, kGlassBorderBright);
+            ui.icon(Icon::ChevronLeft, left_x + 30, hy + hbtn / 2, 28, kText);
+            fit_text_raw(ui, back_lbl, left_x + 52, vcenter(ui, hy, hbtn, kTypeBody, Weight::Bold),
+                         kTypeBody, 18, bw - 68, kText, Weight::Bold);
+        } else {
+            const int gw = show_badge ? 128 : hbtn;
+            const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
+            const bool hov_guide = ui.hover(hit::kHeaderGuide, left_x, hy, gw, hbtn);
+            if (f_guide) ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, kGlassButtonFocus);
+            else if (hov_guide) ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, kGlassButtonHover);
+            else if (sh.overlay == Overlay::Guide) ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, kHeaderActivePill);
+            if (show_badge) {
+                brand_mark(ui, left_x + 14, hy + (hbtn - kBrandMark) / 2, kBrandMark);
+                ui.icon(Icon::Bell, left_x + 76, hy + hbtn / 2, 26, kText);
+                ui.text_raw(std::to_string(badge_count), left_x + 96,
+                            vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta, kText, Weight::Bold);
+            } else {
+                brand_mark(ui, left_x + (gw - kBrandMark) / 2, hy + (hbtn - kBrandMark) / 2, kBrandMark);
+            }
+            if (f_guide) ds::focus_ring(ui, left_x, hy, gw, hbtn, kRadiusPill, 1.0f, kFocusRing);
+        }
+
+        const int ax = right_edge - hbtn;
+        const int search_x = ax - 12 - hbtn;
+        const bool f_search = sh.header_focused && sh.header_cursor == shell_focus::kSearch;
+        const bool hov_search = ui.hover(hit::kHeaderSearch, search_x, hy, hbtn, hbtn);
+        if (f_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+        else if (hov_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+        else if (active_nav == 4) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
+        ui.icon(Icon::Search, search_x + hbtn / 2, hy + hbtn / 2, 32, kText);
+        if (f_search) ds::focus_ring(ui, search_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+        draw_avatar_pill(ax);
+
+        // Fixed bottom navigation tab bar (88px + safe.bottom).
+        const int bar_h = cm.bottom_bar_h;
+        const int bar_y = H - safe.bottom - bar_h;
+        ui.fill(0, bar_y, W, bar_h + safe.bottom, Color{23, 25, 27, 246});
+        ui.fill(0, bar_y, W, 1, kHairline);
+        struct BottomTab {
+            Icon icon;
+            const char *label;
+            int id;
+            int cursor;
+            bool active;
+        };
+        const BottomTab tabs[4] = {
+            {Icon::Home, "Home", hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
+            {Icon::Library, "Library", hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
+            {Icon::Console, "Consoles", hit::kHeaderConsoles, shell_focus::kConsoles, active_nav == 2},
+            {sh.pad_present ? Icon::Controller : Icon::ControllerDisconnected,
+             "Controllers", hit::kHeaderControllers, shell_focus::kControllers, active_nav == 5},
+        };
+        const int usable_w = std::max(320, W - safe.left - safe.right);
+        const int tab_w = usable_w / 4;
+        for (int i = 0; i < 4; ++i) {
+            const int tx = safe.left + i * tab_w;
+            const bool f = sh.header_focused && sh.header_cursor == tabs[i].cursor;
+            const bool hov = ui.hover(tabs[i].id, tx, bar_y, tab_w, bar_h);
+            if (tabs[i].active) {
+                ui.rounded(tx + tab_w / 2 - 30, bar_y + 6, 60, 4, 2, kBrandLime);
+            }
+            if (hov || f) {
+                ui.rounded(tx + 8, bar_y + 10, tab_w - 16, bar_h - 16, kRadiusCard, kHeaderActivePill);
+            }
+            const Color ic = tabs[i].active ? kText : muted_color(ui);
+            ui.icon(tabs[i].icon, tx + tab_w / 2, bar_y + 34, 30, ic);
+            fit_text(ui, T(tabs[i].label), tx + tab_w / 2, bar_y + 56, 20, 16, tab_w - 12,
+                     tabs[i].active ? kText : muted_color(ui),
+                     tabs[i].active ? Weight::Bold : Weight::Regular, Align::Center);
+            if (f) ds::focus_ring(ui, tx + 8, bar_y + 10, tab_w - 16, bar_h - 16, kRadiusCard, 1.0f, kFocusRing);
+        }
+        return;
+    }
+
+    // 1. Left Guide pill [safe.left+margin, hy, 65/123, hbtn] + optional portable Back pill.
+    const int gx = safe.left + (mode == LayoutMode::Tv ? kHeaderGuideX : cm.margin_x);
+    const int gw = show_badge ? kHeaderGuideBadgeW : hbtn;
     const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
     const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, hy, gw, hbtn);
     if (f_guide) {
@@ -820,8 +960,8 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         ui.rounded(gx, hy, gw, hbtn, kRadiusPill, kHeaderActivePill);
     }
     if (show_badge) {
-        brand_mark(ui, gx + 14, hy + 11, kBrandMark);
-        ui.icon(Icon::Bell, gx + 65 + 13, hy + 20 + 13, 26, kText);
+        brand_mark(ui, gx + 14, hy + (hbtn - kBrandMark) / 2, kBrandMark);
+        ui.icon(Icon::Bell, gx + 65 + 13, hy + hbtn / 2, 26, kText);
         ui.text_raw(std::to_string(badge_count), gx + 99,
                     vcenter(ui, hy, hbtn, kTypeMeta, Weight::Regular), kTypeMeta, kText, Weight::Regular);
     } else {
@@ -829,9 +969,10 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     }
     if (f_guide) ds::focus_ring(ui, gx, hy, gw, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
+    int left_end = gx + gw;
     if (sh.show_back_button) {
         const std::string back_lbl = T("Back");
-        const int bx = gx + gw + 16;
+        const int bx = gx + gw + 12;
         const int tw = ui.measure_raw(back_lbl, kTypeMeta, Weight::Bold);
         const int bw = std::clamp(tw + 68, 128, 220);
         const bool hov_back = ui.hover(hit::kHeaderBack, bx, hy, bw, hbtn);
@@ -840,10 +981,24 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         ui.icon(Icon::ChevronLeft, bx + 28, hy + hbtn / 2, 24, kText);
         fit_text_raw(ui, back_lbl, bx + 48, vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta,
                      14, bw - 64, kText, Weight::Bold);
+        left_end = bx + bw;
     }
 
-    // 2. Center navigation pills: exact 830, 927, 1025 at W=1920.
-    const int center_x0 = W / 2 - 130;
+    // 3. Right utility pills: exact 1620, 1693, 1767 at W=1920 TV with safe.right=0.
+    const int right_edge = W - safe.right - cm.margin_x;
+    const int r_step = (mode == LayoutMode::Tv) ? 74 : (hbtn + 10);
+    const int ax = (mode == LayoutMode::Tv) ? (right_edge - 73) : (right_edge - hbtn);
+    const int cbx = (mode == LayoutMode::Tv) ? (ax - 74) : (ax - r_step);
+    const int rx_console = (mode == LayoutMode::Tv) ? (cbx - 73) : (cbx - r_step);
+
+    // 2. Center navigation pills: exact 830, 927, 1025 at W=1920 TV; clamped on narrow screens.
+    const int c_step = (mode == LayoutMode::Tv) ? 97 : (hbtn + 14);
+    const int c_total_w = 2 * c_step + hbtn;
+    const int ideal_center_x0 = (mode == LayoutMode::Tv) ? (W / 2 - 130) : ((W - c_total_w) / 2);
+    const int center_x0 = (mode == LayoutMode::Tv)
+                              ? ideal_center_x0
+                              : std::clamp(ideal_center_x0, left_end + 12,
+                                           std::max(left_end + 12, rx_console - 12 - c_total_w));
     struct NavItem {
         Icon icon;
         int x;
@@ -853,8 +1008,8 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     };
     const NavItem nav[3] = {
         {Icon::Home, center_x0, hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
-        {Icon::Library, center_x0 + 97, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
-        {Icon::Search, center_x0 + 195, hit::kHeaderSearch, shell_focus::kSearch, active_nav == 4},
+        {Icon::Library, center_x0 + c_step, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
+        {Icon::Search, center_x0 + (mode == LayoutMode::Tv ? 195 : 2 * c_step), hit::kHeaderSearch, shell_focus::kSearch, active_nav == 4},
     };
     for (int i = 0; i < 3; i++) {
         const int x = nav[i].x;
@@ -871,11 +1026,6 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         if (f) ds::focus_ring(ui, x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
     }
 
-    // 3. Right utility pills: exact 1620, 1693, 1767 at W=1920 with safe.right=0.
-    const int right_edge = W - safe.right - kMargin;
-    const int ax = right_edge - 73;
-    const int cbx = ax - 74;
-    const int rx_console = cbx - 73;
     const bool f_console = sh.header_focused && sh.header_cursor == shell_focus::kConsoles;
     const bool hov_console = ui.hover(hit::kHeaderConsoles, rx_console, hy, hbtn, hbtn);
     if (f_console) {
@@ -899,31 +1049,7 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
             cbx + hbtn / 2, hy + hbtn / 2, kHeaderControllerIcon, kText);
     if (f_ctrl) ds::focus_ring(ui, cbx, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
-    const bool f_profile = sh.header_focused && sh.header_cursor == shell_focus::kProfile;
-    const bool hov_profile = ui.hover(hit::kHeaderProfile, ax, hy, hbtn, hbtn);
-    if (f_profile) {
-        ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
-    } else if (hov_profile || sh.overlay == Overlay::Profile) {
-        ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
-    }
-    const int av_sz = 32;
-    const int av_x = ax + (hbtn - av_sz) / 2;
-    const int av_y = hy + (hbtn - av_sz) / 2;
-    ui.rounded(av_x, av_y, av_sz, av_sz, av_sz / 2, kAvatarBackdrop);
-    if (sh.avatar) {
-        ui.image_cover(sh.avatar, av_x, av_y, av_sz, av_sz);
-    } else {
-        ui.icon(Icon::User, av_x + av_sz / 2, av_y + av_sz / 2, 24, muted_color(ui));
-    }
-    // Presence dot at bottom-right of 32x32 circular avatar (hidden when Unknown)
-    const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
-    if (!sh.gamertag.empty() && presence.show_dot) {
-        ui.rounded(av_x + av_sz - 9, av_y + av_sz - 9, 10, 10, 5, kStage);
-        ui.rounded(av_x + av_sz - 7, av_y + av_sz - 7, 7, 7, 4, presence.dot_color);
-    }
-    if (f_profile) {
-        ds::focus_ring(ui, ax, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
-    }
+    draw_avatar_pill(ax);
 }
 
 }  // namespace xs::screens

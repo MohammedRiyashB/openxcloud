@@ -76,59 +76,62 @@ void boot_intro(Ui &ui, double elapsed_s, bool preview) {
     ui.clear(kBootBlack);
 
     // Exact logical 1920x1080 Frame-0 geometry on TV/1080p so splash.png hands off seamlessly.
-    const int mark_x = (W - kFrame0MarkSize) / 2;
-    const int base_mark_y = (H == 1080) ? kFrame0MarkY : (H / 2 - 184);
-    const int mark_y = base_mark_y + static_cast<int>(std::lround(f.mark_offset_y));
+    const bool exact_tv = (ui.layout_mode() == LayoutMode::Tv && H == 1080);
+    const float boot_scale = exact_tv ? 1.0f : std::clamp(static_cast<float>(std::min(W, H)) / 1080.0f, 0.52f, 1.0f);
+    const int mark_size = exact_tv ? kFrame0MarkSize : static_cast<int>(std::lround(kFrame0MarkSize * boot_scale));
+    const int mark_x = (W - mark_size) / 2;
+    const int base_mark_y = exact_tv ? kFrame0MarkY : (H / 2 - static_cast<int>(std::lround(184.0f * boot_scale)));
+    const int mark_y = base_mark_y + static_cast<int>(std::lround(f.mark_offset_y * boot_scale));
     SDL_Texture *mask = g_logo_mask ? g_logo_mask : g_logo;
     if (mask) {
         if (preview && f.crest_fill_frac > f.lime_fill_frac + 0.001f) {
-            ui.image_vertical_fill(mask, mark_x, mark_y, kFrame0MarkSize, kFrame0MarkSize, 0.0f,
+            ui.image_vertical_fill(mask, mark_x, mark_y, mark_size, mark_size, 0.0f,
                                    kBootWhite, kPreviewBlue);
-            draw_wave_crest(ui, mask, mark_x, mark_y, kFrame0MarkSize, f.crest_fill_frac,
+            draw_wave_crest(ui, mask, mark_x, mark_y, mark_size, f.crest_fill_frac,
                             f.wave_phase, kPreviewBlue);
             if (f.lime_fill_frac > 0.0f) {
-                ui.image_vertical_fill(mask, mark_x, mark_y, kFrame0MarkSize, kFrame0MarkSize,
+                ui.image_vertical_fill(mask, mark_x, mark_y, mark_size, mark_size,
                                        f.lime_fill_frac, Color{0, 0, 0, 0}, kBootLime);
             }
         } else {
-            ui.image_vertical_fill(mask, mark_x, mark_y, kFrame0MarkSize, kFrame0MarkSize,
+            ui.image_vertical_fill(mask, mark_x, mark_y, mark_size, mark_size,
                                    f.lime_fill_frac, kBootWhite, kBootLime);
         }
     } else {
         const Color fallback_c = f.fill_progress > 0.5f ? kBootLime : kBootWhite;
-        ui.icon(Icon::Brand, mark_x + kFrame0MarkSize / 2, mark_y + kFrame0MarkSize / 2,
-                kFrame0MarkSize * 78 / 100, fallback_c);
+        ui.icon(Icon::Brand, mark_x + mark_size / 2, mark_y + mark_size / 2,
+                mark_size * 78 / 100, fallback_c);
     }
 
     if (f.wordmark_alpha > 0.002f) {
         const std::string word = "OPENXCLOUD";
-        constexpr int kWordSize = 86;
-        constexpr int kWordTracking = 9;
-        const int word_w = ui.measure_raw(word, kWordSize, Weight::Bold, kWordTracking);
-        const int word_h = ui.line_height(kWordSize, Weight::Bold);
-        const int base_word_y = (H == 1080) ? kWordmarkY : (H / 2 + 174);
-        const int wy = base_word_y + static_cast<int>(std::lround(f.wordmark_offset_y));
+        const int word_size = exact_tv ? 86 : std::max(44, static_cast<int>(std::lround(86.0f * boot_scale)));
+        const int word_track = exact_tv ? 9 : std::max(4, static_cast<int>(std::lround(9.0f * boot_scale)));
+        const int word_w = ui.measure_raw(word, word_size, Weight::Bold, word_track);
+        const int word_h = ui.line_height(word_size, Weight::Bold);
+        const int base_word_y = exact_tv ? kWordmarkY : (H / 2 + static_cast<int>(std::lround(174.0f * boot_scale)));
+        const int wy = base_word_y + static_cast<int>(std::lround(f.wordmark_offset_y * boot_scale));
 
         const std::string pill_text = "PREVIEW";
-        constexpr int kPillSize = 24;
+        const int pill_size = exact_tv ? 24 : std::max(16, static_cast<int>(std::lround(24.0f * boot_scale)));
         constexpr int kPillTrack = 2;
-        constexpr int kPillPadX = 18;
-        constexpr int kPillH = 44;
-        constexpr int kPillGap = 24;
-        const int pill_tw = preview ? ui.measure_raw(pill_text, kPillSize, Weight::Bold, kPillTrack) : 0;
-        const int pill_w = preview ? (pill_tw + kPillPadX * 2) : 0;
-        const int lockup_w = preview ? (word_w + kPillGap + pill_w) : word_w;
+        const int pill_pad_x = exact_tv ? 18 : 14;
+        const int pill_h = exact_tv ? 44 : std::max(32, static_cast<int>(std::lround(44.0f * boot_scale)));
+        const int pill_gap = exact_tv ? 24 : 16;
+        const int pill_tw = preview ? ui.measure_raw(pill_text, pill_size, Weight::Bold, kPillTrack) : 0;
+        const int pill_w = preview ? (pill_tw + pill_pad_x * 2) : 0;
+        const int lockup_w = preview ? (word_w + pill_gap + pill_w) : word_w;
         const int wx = (W - lockup_w) / 2;
 
-        ui.text_raw(word, wx, wy, kWordSize, with_alpha(kBootWhite, f.wordmark_alpha),
-                    Weight::Bold, Align::Left, kWordTracking);
+        ui.text_raw(word, wx, wy, word_size, with_alpha(kBootWhite, f.wordmark_alpha),
+                    Weight::Bold, Align::Left, word_track);
 
         if (preview && f.preview_pill_alpha > 0.002f) {
-            const int px = wx + word_w + kPillGap + static_cast<int>(std::lround(f.preview_pill_offset_x));
-            const int py = wy + (word_h - kPillH) / 2;
-            ui.rounded(px, py, pill_w, kPillH, kPillH / 2, with_alpha(kPreviewBlue, f.preview_pill_alpha));
-            ui.text_raw(pill_text, px + pill_w / 2, vcenter(ui, py, kPillH, kPillSize, Weight::Bold),
-                        kPillSize, with_alpha(kBootWhite, f.preview_pill_alpha), Weight::Bold, Align::Center,
+            const int px = wx + word_w + pill_gap + static_cast<int>(std::lround(f.preview_pill_offset_x * boot_scale));
+            const int py = wy + (word_h - pill_h) / 2;
+            ui.rounded(px, py, pill_w, pill_h, pill_h / 2, with_alpha(kPreviewBlue, f.preview_pill_alpha));
+            ui.text_raw(pill_text, px + pill_w / 2, vcenter(ui, py, pill_h, pill_size, Weight::Bold),
+                        pill_size, with_alpha(kBootWhite, f.preview_pill_alpha), Weight::Bold, Align::Center,
                         kPillTrack);
         }
     }

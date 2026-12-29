@@ -93,15 +93,22 @@ void wide_console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h,
         ds::focus_frame(ui, x, y, w, h, kLowerCardRadius, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
 
-    console_card_backdrop(ui, c, cx, cy, cw, ch, r, 140,
+    const bool compact = (ch < 380);
+    const int icon_sz = compact ? std::max(64, ch * 42 / 100) : 140;
+    console_card_backdrop(ui, c, cx, cy, cw, ch, r, icon_sz,
                           c.status == ConsoleStatus::Unavailable ? kTextDim : kText);
     ui.vertical_scrim(cx, cy, cw, ch, 0.34f, 0.68f, 1.0f, 0, 102, 204);
 
     const PowerInfo pi = pretty_power(ui, c.status);
-    fit_optional(ui, c.name, "Xbox console", cx + 31, cy + 296, kTypeSection, 22, cw - 62, kText,
+    const int pad_x = compact ? 20 : 31;
+    const int title_fs = compact ? kTypeTitle : kTypeSection;
+    const int sub_fs = compact ? kTypeMeta : kTypeBody;
+    const int title_y = compact ? (cy + ch - 78) : (cy + 296);
+    const int sub_y = compact ? (cy + ch - 42) : (cy + 338);
+    fit_optional(ui, c.name, "Xbox console", cx + pad_x, title_y, title_fs, 18, cw - 2 * pad_x, kText,
                  Weight::Bold);
-    fit_text_raw(ui, std::string(pi.label) + "  \xC2\xB7  " + console_type_label(c.type), cx + 31,
-                 cy + 338, kTypeBody, 18, cw - 62, muted_color(ui), Weight::Regular);
+    fit_text_raw(ui, std::string(pi.label) + "  \xC2\xB7  " + console_type_label(c.type), cx + pad_x,
+                 sub_y, sub_fs, 14, cw - 2 * pad_x, muted_color(ui), Weight::Regular);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
@@ -129,14 +136,21 @@ void wide_featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, 
         ui.icon(Icon::Cloud, cx + cw / 2, cy + ch / 2, 96, muted_color(ui));
     }
 
-    // Exact xbox-tv-ui-port spotlight scrim + badge [x+31, y+266] + 32px title [x+31, y+296] + 26px subtitle [x+31, y+338]
+    // Spotlight scrim + badge + title + subtitle (anchored to ch when compact < 380).
+    const bool compact = (ch < 380);
+    const int pad_x = compact ? 20 : 31;
+    const int title_fs = compact ? kTypeTitle : kTypeSection;
+    const int sub_fs = compact ? kTypeMeta : kTypeBody;
+    const int badge_y = compact ? (cy + ch - 110) : (cy + 266);
+    const int title_y = compact ? (cy + ch - 78) : (cy + 296);
+    const int sub_y = compact ? (cy + ch - 42) : (cy + 338);
     ui.vertical_scrim(cx, cy, cw, ch, 0.34f, 0.68f, 1.0f, 0, 102, 204);
     const bool has_badge = t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus;
-    if (has_badge) draw_tile_badge(ui, t.badges, cx + 31, cy + 266, 26, false);
-    fit_optional(ui, t.name, "Cloud game", cx + 31, cy + 296, kTypeSection, 22, cw - 62, kText,
+    if (has_badge) draw_tile_badge(ui, t.badges, cx + pad_x, badge_y, 26, false);
+    fit_optional(ui, t.name, "Cloud game", cx + pad_x, title_y, title_fs, 18, cw - 2 * pad_x, kText,
                  Weight::Bold);
     const std::string sub = !t.publisher.empty() ? t.publisher : std::string(T("Cloud Gaming"));
-    fit_text_raw(ui, sub, cx + 31, cy + 338, kTypeBody, 18, cw - 62, muted_color(ui), Weight::Regular);
+    fit_text_raw(ui, sub, cx + pad_x, sub_y, sub_fs, 14, cw - 2 * pad_x, muted_color(ui), Weight::Regular);
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
@@ -202,7 +216,7 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
                          alpha(muted_color(ui), static_cast<int>(std::lround(166.0f * fp))),
                          Weight::Regular);
         }
-    } else if (!t.art) {
+    } else if (!t.art || ui.layout_mode() == LayoutMode::PhonePortrait) {
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
         const int text_w = cw - 2 * pad;
         auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
@@ -233,6 +247,154 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     (void)draw_hints;
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+
+    // 1. Measured #060709 XDS base surface
+    ui.clear(kStage);
+
+    const int titles_n = static_cast<int>(h.titles.size());
+    const int consoles_n = static_cast<int>(h.consoles.size());
+    const int featured_n = static_cast<int>(h.featured.size());
+    const int lower_n = consoles_n + featured_n;
+
+    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait ||
+        mode == LayoutMode::PhoneLandscape) {
+        const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+        const int M = cm.margin_x + safe.left;
+        const int cw = std::max(320, W - M - cm.margin_x - safe.right);
+        const int bottom_lim = content_bottom_y(ui) - 16;
+        const bool is_phone_port = (mode == LayoutMode::PhonePortrait);
+        const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
+        const int jump_cols = is_phone_port ? 2 : (is_phone_land ? 4 : 3);
+        const int gap = is_phone_port ? 16 : (is_phone_land ? 16 : 20);
+        const int card_w = (cw - (jump_cols - 1) * gap) / jump_cols;
+        const int card_h = is_phone_port ? (card_w * 3 / 4) : (is_phone_land ? 236 : (card_w * 7 / 8));
+        const int jump_rows = is_phone_port ? 3 : (is_phone_land ? 1 : 2);
+        const int max_jump_slots = jump_cols * jump_rows;
+
+        ui.radial_wash(-32, 0, W + 64, H + 36,
+                       kHomeAmbientCenterX, kHomeAmbientCenterY,
+                       kHomeAmbientRadiusX, kHomeAmbientRadiusY,
+                       kHomeAmbientDefault);
+
+        const int head_y = cm.header_bottom + (is_phone_land ? 12 : 24);
+        const int cards_y = head_y + ui.line_height(kTypeSection, Weight::Bold) + (is_phone_land ? 12 : 16);
+
+        if (h.loading) {
+            const float shimmer = motion::shimmer_phase(t, motion ? motion->tier : MotionTier::Fluid);
+            ui.shimmer_rect(M, head_y, 240, 32, 8, shimmer, kStage);
+            for (int i = 0; i < max_jump_slots; ++i) {
+                const int r = i / jump_cols, c = i % jump_cols;
+                const int tx = M + c * (card_w + gap), ty = cards_y + r * (card_h + gap);
+                if (ty + card_h > bottom_lim) break;
+                ui.rounded(tx, ty, card_w, card_h, kRadiusTile, kCard);
+                ui.shimmer_rect(tx, ty, card_w, card_h, kRadiusTile, shimmer - i * 0.06f, kStage);
+            }
+            draw_header(ui, sh, 1);
+            return;
+        }
+
+        if (titles_n == 0 && lower_n == 0) {
+            draw_header(ui, sh, 1);
+            empty_panel(ui, Icon::Cloud, "Nothing here yet", "Cloud games and consoles will appear here.",
+                        M, cards_y, cw, card_h);
+            return;
+        }
+
+        ui.text(T("Jump back in"), M, head_y, kTypeSection, kText, Weight::Bold);
+        const bool has_recent_tile = titles_n > (max_jump_slots - 1);
+        const int shown_games = std::min(titles_n, has_recent_tile ? (max_jump_slots - 1) : max_jump_slots);
+        const int jump_slots = has_recent_tile ? max_jump_slots : shown_games;
+        const int jump_focus_idx = (h.focus >= 1 && h.focus <= jump_slots) ? h.focus - 1 : -1;
+        int jump_bottom = cards_y;
+
+        if (titles_n == 0) {
+            empty_panel(ui, Icon::Cloud, "No recently played games",
+                        "Play a cloud game and it will appear here.", M, cards_y, cw, card_h);
+            jump_bottom = cards_y + card_h;
+        } else {
+            int focus_slot = -1;
+            for (int slot = 0; slot < jump_slots; ++slot) {
+                const int r = slot / jump_cols, c = slot % jump_cols;
+                const int tx = M + c * (card_w + gap), ty = cards_y + r * (card_h + gap);
+                jump_bottom = std::max(jump_bottom, ty + card_h);
+                if (h.focus >= 1 && jump_focus_idx == slot) {
+                    focus_slot = slot;
+                    continue;
+                }
+                if (has_recent_tile && slot == max_jump_slots - 1) {
+                    const bool hov = ui.hover(hit::kHomeRecentlyPlayed, tx, ty, card_w, card_h);
+                    home_recently_played_tile(ui, h.titles, tx, ty, card_w, card_h, false, hov,
+                                              kStage, motion, t);
+                } else if (slot < shown_games) {
+                    const bool hov = ui.hover(hit::kTitleBase + slot, tx, ty, card_w, card_h);
+                    home_jump_card_meta(ui, h.titles[static_cast<size_t>(slot)], tx, ty, card_w, card_h,
+                                        false, hov, kStage, h.now_epoch, motion, t);
+                }
+            }
+            if (focus_slot >= 0) {
+                const int r = focus_slot / jump_cols, c = focus_slot % jump_cols;
+                const int tx = M + c * (card_w + gap), ty = cards_y + r * (card_h + gap);
+                if (has_recent_tile && focus_slot == max_jump_slots - 1) {
+                    ui.hover(hit::kHomeRecentlyPlayed, tx, ty, card_w, card_h);
+                    home_recently_played_tile(ui, h.titles, tx, ty, card_w, card_h, true, false,
+                                              kStage, motion, t);
+                } else {
+                    ui.hover(hit::kTitleBase + focus_slot, tx, ty, card_w, card_h);
+                    home_jump_card_meta(ui, h.titles[static_cast<size_t>(focus_slot)], tx, ty, card_w,
+                                        card_h, true, false, kStage, h.now_epoch, motion, t);
+                }
+            }
+        }
+
+        // Lower shelf ("Your consoles" or featured cloud spotlight) cleanly bounded above bottom bar.
+        const int lower_head_y = jump_bottom + (is_phone_land ? 20 : 32);
+        const int lower_y = lower_head_y + ui.line_height(kTypeSection, Weight::Bold) + 12;
+        if (lower_n > 0 && lower_y + 120 <= bottom_lim) {
+            ui.text(T(consoles_n > 0 ? "Your consoles" : "Featured"), M, lower_head_y,
+                    kTypeSection, kText, Weight::Bold);
+            const int avail_lower_h = bottom_lim - lower_y;
+            const int lower_cols = is_phone_port ? 1 : (is_phone_land ? 3 : 2);
+            const int lw = (cw - (lower_cols - 1) * gap) / lower_cols;
+            const int lh = is_phone_port ? std::min(168, avail_lower_h)
+                                         : (is_phone_land ? std::min(216, avail_lower_h)
+                                                          : std::min(300, avail_lower_h));
+            const int shown_lower = std::min(lower_n, lower_cols * (is_phone_port ? 2 : 1));
+            for (int i = 0; i < shown_lower; ++i) {
+                const int r = i / lower_cols, c = i % lower_cols;
+                const int lx = M + c * (lw + gap), ly = lower_y + r * (lh + gap);
+                if (ly + lh > bottom_lim) break;
+                const bool focused = h.focus == -4 && h.lower_focus == i;
+                const bool hov = ui.hover(hit::kConsoleCardBase + i, lx, ly, lw, lh);
+                if (i < consoles_n) {
+                    const auto &con = h.consoles[static_cast<size_t>(i)];
+                    if (is_phone_port) {
+                        ui.rounded(lx, ly, lw, lh, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
+                        const Color sheen = (con.status == ConsoleStatus::Unavailable)
+                                                ? Color{90, 96, 108, 42}
+                                                : Color{0, 135, 70, 56};
+                        ui.radial_wash(lx, ly, 160, lh, 0.50f, 0.50f, 0.65f, 0.65f, sheen);
+                        ui.icon(console_type_icon(con.type), lx + 76, ly + lh / 2, 76,
+                                (con.status == ConsoleStatus::Unavailable) ? kTextDim : kText);
+                        const PowerInfo pi = pretty_power(ui, con.status);
+                        fit_optional(ui, con.name, "Xbox console", lx + 148, ly + 42, kTypeSection, 20,
+                                     lw - 180, kText, Weight::Bold);
+                        fit_text_raw(ui, std::string(pi.label) + "  \xC2\xB7  " + console_type_label(con.type),
+                                     lx + 148, ly + 86, kTypeBody, 16, lw - 180, muted_color(ui), Weight::Regular);
+                        if (focused) ds::focus_ring(ui, lx, ly, lw, lh, kRadiusCard, 1.0f, kFocusRing);
+                    } else {
+                        wide_console_tile(ui, con, lx, ly, lw, lh, focused, hov, kStage, motion, t);
+                    }
+                } else {
+                    wide_featured_tile(ui, h.featured[static_cast<size_t>(i - consoles_n)], lx, ly, lw, lh,
+                                       focused, hov, kStage, motion, t);
+                }
+            }
+        }
+        draw_header(ui, sh, 1);
+        return;
+    }
+
     const int M_l = kHomeMargin + safe.left;
     const int M_r = kHomeMargin + safe.right;
     const int avail_w = std::max(320, W - M_l - M_r);
@@ -245,13 +407,6 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int lower_w = (cw >= row_base_w) ? kLowerCardW : std::max(320, (cw - kLowerGap) / 2);
     const int lower_h = (cw >= row_base_w) ? kLowerCardH : (lower_w * 9 / 16);
 
-    // 1. Measured #060709 XDS base surface
-    ui.clear(kStage);
-
-    const int titles_n = static_cast<int>(h.titles.size());
-    const int consoles_n = static_cast<int>(h.consoles.size());
-    const int featured_n = static_cast<int>(h.featured.size());
-    const int lower_n = consoles_n + featured_n;
     const bool lower_focused = !h.loading && h.focus == -4 && lower_n > 0;
     const int scroll_y = lower_focused ? 200 : 0;
 

@@ -75,21 +75,24 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     (void)hint_pad;
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
-    const int w = std::min(780, std::max(320, W - safe.left - safe.right - 64));
-    const int h = std::min(740, std::max(420, H - safe.top - safe.bottom - 64));
+    const int w = std::min(780, std::max(320, W - safe.left - safe.right - 32));
+    const int h = std::min(740, std::max(420, H - safe.top - safe.bottom - 32));
     const int x = safe.left + (W - safe.left - safe.right - w) / 2;  // 570
     const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;   // 170
-    const int ix = x + 48;                                           // 618
-    const int inner_w = w - 97;                                      // 683 at w=780
+    const int pad_x = (w < 640) ? 28 : 48;
+    const int ix = x + pad_x;                                        // 618 at w=780
+    const int inner_w = w - 2 * pad_x - ((w == 780) ? 1 : 0);        // 683 at w=780
+    const bool compact_h = h < 720;
 
     ds::sheet_scrim(ui, 1.0f, 204);
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 200, kGlassBorderBright);
 
-    // Header "Let's get ready" + focusable Fluent Close X [1278, 202, 48, 48].
-    fit_text(ui, T("Let's get ready"), ix, y + 38, kTypeSection, 24, inner_w - 64, kText, Weight::Bold);
+    // Header "Let's get ready" + focusable Fluent Close X.
+    const int hdr_y = y + (compact_h ? 24 : 38);
+    fit_text(ui, T("Let's get ready"), ix, hdr_y, kTypeSection, 22, inner_w - 64, kText, Weight::Bold);
     const int close_s = 48;
     const int close_x = x + w - 24 - close_s;  // 1278
-    const int close_y = y + 32;                // 202
+    const int close_y = y + (compact_h ? 20 : 32);
     const bool f_close = focus == 2;
     const bool hov_close = ui.hover(hit::kPreflightClose, close_x, close_y, close_s, close_s);
     if (f_close || hov_close) {
@@ -99,32 +102,37 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     if (f_close) ds::focus_ring(ui, close_x, close_y, close_s, close_s, kRadiusPill, 1.0f, kFocusRing);
 
     // Subtitle "You'll need a controller to play".
-    fit_text(ui, T("You'll need a controller to play"), ix, y + 92, kTypeTitle, 18, inner_w,
+    const int sub_y = y + (compact_h ? 68 : 92);
+    fit_text(ui, T("You'll need a controller to play"), ix, sub_y, kTypeTitle, 18, inner_w,
              muted_color(ui), Weight::Regular);
 
-    // Centered circular medallion (176x176, r=88) with 104x104 Fluent ControllerDisconnected icon.
-    ui.radial_wash(x + w / 2 - 210, y + 150, 420, 270, 0.50f, 0.50f, 0.45f, 0.48f,
-                   Color{94, 104, 118, 76});
-    const int med_s = 176;
-    const int med_x = x + (w - med_s) / 2;
-    const int med_y = y + 196;
-    ui.rounded(med_x, med_y, med_s, med_s, med_s / 2, kSurfaceRaised);
-    ui.rounded_outline(med_x, med_y, med_s, med_s, med_s / 2, 1, kGlassBorderBright);
-    ui.icon(Icon::ControllerDisconnected, med_x + med_s / 2, med_y + med_s / 2, 104, kText);
+    // Bottom-docked CTAs: focus 0 = Continue anyway (#008746), focus 1 = Cancel (glass).
+    const int btn_h = (ui.layout_mode() == LayoutMode::PhonePortrait) ? 72 : 63;
+    const int btn_gap = compact_h ? 10 : 16;
+    const int by2 = compact_h ? (y + h - 24 - btn_h) : (y + 617);
+    const int by1 = compact_h ? (by2 - btn_gap - btn_h) : (y + 538);
 
-    // Status bar [618, 608, 683, 68] r=16 with amber #FFB900 warning icon and border.
-    const int bar_y = y + 438;  // 608
-    const int bar_h = 68;
+    // Status bar with amber #FFB900 warning icon and border.
+    const int bar_h = compact_h ? 58 : 68;
+    const int bar_y = compact_h ? (by1 - 16 - bar_h) : (y + 438);
     ui.rounded(ix, bar_y, inner_w, bar_h, kRadiusCard, kSurfaceRaised);
     ui.rounded_outline(ix, bar_y, inner_w, bar_h, kRadiusCard, 1, alpha(kWarning, 105));
-    ui.icon(Icon::Warning, ix + 36, bar_y + bar_h / 2, 32, kWarning);
-    fit_text(ui, T("Controller not detected"), ix + 68, vcenter(ui, bar_y, bar_h, kTypeTitle, Weight::Bold),
-             kTypeTitle, 18, inner_w - 84, kText, Weight::Bold);
+    ui.icon(Icon::Warning, ix + 34, bar_y + bar_h / 2, compact_h ? 26 : 32, kWarning);
+    fit_text(ui, T("Controller not detected"), ix + 64, vcenter(ui, bar_y, bar_h, kTypeTitle, Weight::Bold),
+             kTypeTitle, 18, inner_w - 80, kText, Weight::Bold);
 
-    // Bottom-docked 683x63 CTAs: focus 0 = Continue anyway (#008746), focus 1 = Cancel (glass).
-    const int btn_h = 63;
-    const int by1 = y + 538;  // 708
-    const int by2 = y + 617;  // 787
+    // Centered circular medallion scaled smoothly to available space between subtitle and status bar.
+    const int med_top = sub_y + ui.line_height(kTypeTitle, Weight::Regular) + 12;
+    const int med_avail = std::max(80, bar_y - 16 - med_top);
+    const int med_s = compact_h ? std::min(156, med_avail) : 176;
+    const int med_x = x + (w - med_s) / 2;
+    const int med_y = compact_h ? (med_top + (med_avail - med_s) / 2) : (y + 196);
+    ui.radial_wash(x + w / 2 - 210, med_y - 24, 420, med_s + 48, 0.50f, 0.50f, 0.45f, 0.48f,
+                   Color{94, 104, 118, 76});
+    ui.rounded(med_x, med_y, med_s, med_s, med_s / 2, kSurfaceRaised);
+    ui.rounded_outline(med_x, med_y, med_s, med_s, med_s / 2, 1, kGlassBorderBright);
+    ui.icon(Icon::ControllerDisconnected, med_x + med_s / 2, med_y + med_s / 2, med_s * 59 / 100, kText);
+
     draw_modal_cta(ui, ix, by1, inner_w, btn_h, hit::kPreflightContinue, T("Continue anyway"), true,
                    focus == 0);
     draw_modal_cta(ui, ix, by2, inner_w, btn_h, hit::kPreflightConnect, T("Cancel"), false, focus == 1);
@@ -175,41 +183,47 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const int pad = kGuidePad;
     const int card_x = px + pad;
     const int card_w = pw - 2 * pad;
+    const bool compact_h = ph < 780;
     ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kOverlay, 200, kGlassBorderBright);
 
     // Top Guide tabs: white Arched Cloud X tab 0, Fluent Trophy tab 1, Fluent People tab 2, Close X.
     const bool tab_bar_focused = social && social->tab_bar_focused;
-    draw_guide_tabs(ui, card_x, py + kGuideRailY, card_w, active_tab, tab_bar_focused, "Session",
-                    hit::kStreamTabBase, true, hit::kGuideClose, 0);
+    draw_guide_tabs(ui, card_x, py + (compact_h ? 10 : kGuideRailY), card_w, active_tab, tab_bar_focused,
+                    "Session", hit::kStreamTabBase, true, hit::kGuideClose, 0);
 
     // Divider below tab bar.
-    ui.fill(px + 24, py + 104, pw - 48, 1, kHairline);
+    const int top_div_y = py + (compact_h ? 76 : 104);
+    ui.fill(px + 24, top_div_y, pw - 48, 1, kHairline);
 
-    // Section heading + active game/console subtitle with clean clearance before row 0 (y=228).
+    // Section heading + active game/console subtitle with clean clearance before row 0.
     const char *tab_title = active_tab == guide_tab::kAchievements
                                 ? "Achievements"
                                 : (active_tab == guide_tab::kFriends
                                        ? "Friends"
                                        : (cloud ? "Cloud session" : "Remote Play session"));
-    ui.text(T(tab_title), px + 28, py + 122, kTypeSection, kText, Weight::Bold);
+    ui.text(T(tab_title), px + 28, py + (compact_h ? 86 : 122), kTypeSection, kText, Weight::Bold);
 
-    const int footer_top = py + ph - 104;
+    const int footer_h = compact_h ? 72 : 104;
+    const int footer_top = py + ph - footer_h;
     if (active_tab == guide_tab::kAchievements && social) {
-        draw_achievements_list(ui, *social, card_x, py + 190, card_w, footer_top - (py + 190) - 16);
+        const int list_y = py + (compact_h ? 132 : 190);
+        draw_achievements_list(ui, *social, card_x, list_y, card_w, footer_top - list_y - 12);
     } else if (active_tab == guide_tab::kFriends && social) {
-        draw_friends_list(ui, *social, card_x, py + 190, card_w, footer_top - (py + 190) - 16);
+        const int list_y = py + (compact_h ? 132 : 190);
+        draw_friends_list(ui, *social, card_x, list_y, card_w, footer_top - list_y - 12);
     } else {
         // Active title subtitle (with optional remaining playtime tag on Cloud).
         const std::string rem_label =
             cloud ? format_remaining_ui(remaining_playtime_seconds) : std::string();
         int sub_max = card_w - 8;
+        const int sub_y = py + (compact_h ? 122 : 166);
         if (!rem_label.empty()) {
             const int rw = ui.measure_raw(rem_label, kTypeBadge, Weight::Bold) + 22;
-            ds::pill_badge(ui, rem_label, px + pw - 28 - rw, py + 168, 26, alpha(kWarning, 44), kWarning,
+            ds::pill_badge(ui, rem_label, px + pw - 28 - rw, sub_y + 2, 26, alpha(kWarning, 44), kWarning,
                            kTypeBadge, 11, Weight::Bold);
             sub_max = std::max(140, card_w - rw - 18);
         }
-        fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, py + 166, kTypeBody,
+        fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, sub_y, kTypeBody,
                      16, sub_max, muted_color(ui), Weight::Regular);
 
         // Clean Cloud (7) and Remote Play (8) session controls from single-source spec.
@@ -238,9 +252,14 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
         const int row_count = application::stream_menu_row_count(cloud);
         const int clamped_hud = std::clamp(hud_mode, 0, xs::SettingsState::kHudModeCount - 1);
 
-        const int iy0 = py + 214;  // y=230, generous clearance below subtitle
-        const int ih = 66;
-        const int igap = 8;
+        const int iy0 = py + (compact_h ? 156 : 214);
+        const int avail_rows_h = std::max(row_count * 44, footer_top - iy0 - 10);
+        int igap = compact_h ? 5 : 8;
+        int ih = 66;
+        if (row_count * ih + (row_count - 1) * igap > avail_rows_h) {
+            ih = std::max(40, (avail_rows_h - (row_count - 1) * igap) / std::max(1, row_count));
+        }
+        const int row_fs = ih < 52 ? kTypeMeta : kTypeBody;
         for (int i = 0; i < row_count; ++i) {
             const int iy = iy0 + i * (ih + igap);
             const bool f = !tab_bar_focused && focus == i;
@@ -248,7 +267,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
             ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
             const Color ico_col = rows[i].danger ? kDanger : kText;
             const RowControl control = row_control(rows[i].action);
-            ui.icon(row_icon(rows[i].action), card_x + 34, iy + ih / 2, 26, ico_col);
+            ui.icon(row_icon(rows[i].action), card_x + 34, iy + ih / 2, ih < 52 ? 22 : 26, ico_col);
             std::string mode_label;
             int chip_w = 0;
             if (control == RowControl::HudCycle) {
@@ -260,17 +279,17 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                     ? std::max(80, card_w - 64 - 16 - chip_w - 12)
                     : card_w - (control == RowControl::Toggle ? 160 : 108);
             fit_text(ui, T(rows[i].label), card_x + 64,
-                     vcenter(ui, iy, ih, kTypeBody, Weight::Bold), kTypeBody, 16, text_max, kText,
+                     vcenter(ui, iy, ih, row_fs, Weight::Bold), row_fs, 14, text_max, kText,
                      Weight::Bold);
             if (control == RowControl::Toggle) {
                 draw_toggle(ui, card_x + card_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
             } else if (control == RowControl::HudCycle) {
                 const int px_chip = card_x + card_w - 16 - chip_w;
-                const int py_chip = iy + (ih - 36) / 2;
+                const int py_chip = iy + (ih - 32) / 2;
                 const Color chip_bg = clamped_hud > 0 ? kAccentCta : kGlassButton;
-                ui.rounded(px_chip, py_chip, chip_w, 36, kRadiusPill, chip_bg);
+                ui.rounded(px_chip, py_chip, chip_w, 32, kRadiusPill, chip_bg);
                 fit_text_raw(ui, mode_label, px_chip + chip_w / 2,
-                             vcenter(ui, py_chip, 36, kTypeCaption, Weight::Bold), kTypeCaption, 13, chip_w - 16,
+                             vcenter(ui, py_chip, 32, kTypeCaption, Weight::Bold), kTypeCaption, 13, chip_w - 16,
                              kText, Weight::Bold, Align::Center);
             } else {
                 ui.icon(Icon::ChevronRight, card_x + card_w - 28, iy + ih / 2, 20, muted_color(ui));
@@ -316,16 +335,18 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const Icon footer_icons[application::kStreamMenuDockCount] = {Icon::Bell, Icon::Controller, Icon::Settings,
                                                                  Icon::Power};
     const int dock_base_focus = application::stream_menu_row_count(cloud);
-    const int fw = (card_w - 3 * 16) / 4;
-    const int fy = footer_top + 16;
+    const int dock_gap = compact_h ? 12 : 16;
+    const int fw = (card_w - 3 * dock_gap) / 4;
+    const int fh = compact_h ? 50 : 64;
+    const int fy = footer_top + (footer_h - fh) / 2;
     for (int i = 0; i < 4; ++i) {
-        const int fx = card_x + i * (fw + 16);
+        const int fx = card_x + i * (fw + dock_gap);
         const bool dock_f =
             active_tab == guide_tab::kPrimary && !tab_bar_focused && focus == dock_base_focus + i;
-        const bool dock_hov = ui.hover(hit::kStreamDockBase + i, fx, fy, fw, 64);
-        ui.rounded(fx, fy, fw, 64, kRadiusIcon, (dock_f || dock_hov) ? kGlassButtonHover : kCard);
-        ui.icon(footer_icons[i], fx + fw / 2, fy + 32, 26, i == 3 ? kDanger : kText);
-        if (dock_f) ds::focus_ring(ui, fx, fy, fw, 64, kRadiusIcon, 1.0f, kFocusRing);
+        const bool dock_hov = ui.hover(hit::kStreamDockBase + i, fx, fy, fw, fh);
+        ui.rounded(fx, fy, fw, fh, kRadiusIcon, (dock_f || dock_hov) ? kGlassButtonHover : kCard);
+        ui.icon(footer_icons[i], fx + fw / 2, fy + fh / 2, compact_h ? 22 : 26, i == 3 ? kDanger : kText);
+        if (dock_f) ds::focus_ring(ui, fx, fy, fw, fh, kRadiusIcon, 1.0f, kFocusRing);
     }
 
     if (modal) {

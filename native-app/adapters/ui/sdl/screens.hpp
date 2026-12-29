@@ -266,7 +266,8 @@ void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = fals
 application::LibraryGridLayout library_grid_layout(const LibraryState &l, int screen_h,
                                                    int64_t now_epoch_override = -1,
                                                    int screen_w = 1920,
-                                                   ui::SafeInsets safe = {});
+                                                   ui::SafeInsets safe = {},
+                                                   ui::LayoutMode mode = ui::LayoutMode::Tv);
 
 struct ConsolesState {
     std::vector<ConsoleTile> consoles;

@@ -57,14 +57,60 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
 }
 
 void draw_detail_loading(Ui &ui, const Shell *shell, double t, bool fluid) {
-    const int W = ui.width();
+    const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+    const float shimmer = motion::shimmer_phase(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
+
+    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait) {
+        const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+        const bool phone_port = (mode == LayoutMode::PhonePortrait);
+        const int m_l = cm.margin_x + safe.left;
+        const int cw = std::max(300, W - m_l - cm.margin_x - safe.right);
+        const int hero_h = std::min(W * 9 / 16, phone_port ? 420 : 580);
+        const int bottom_lim = content_bottom_y(ui) - 16;
+        ui.shimmer_rect(0, 0, W, hero_h, 0, shimmer);
+        int cy = hero_h - 60;
+        ui.shimmer_rect(m_l, cy, cw * 78 / 100, phone_port ? 56 : 70, 12, shimmer - 0.06f);
+        cy += phone_port ? 72 : 88;
+        ui.shimmer_rect(m_l, cy, cw * 55 / 100, 28, 8, shimmer - 0.10f);
+        cy += 46;
+        ui.shimmer_rect(m_l, cy, cw, phone_port ? 86 : 84, kRadiusCard, shimmer - 0.14f);
+        cy += (phone_port ? 86 : 84) + 14;
+        ui.shimmer_rect(m_l, cy, cw, phone_port ? 76 : 74, kRadiusCard, shimmer - 0.18f);
+        cy += (phone_port ? 76 : 74) + 24;
+        if (cy + 112 <= bottom_lim) ui.shimmer_rect(m_l, cy, cw, 112, kRadiusCard, shimmer - 0.22f);
+        if (shell) draw_header(ui, *shell, 0);
+        return;
+    }
+    if (mode == LayoutMode::PhoneLandscape) {
+        const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+        const int m_l = cm.margin_x + safe.left;
+        const int right = W - cm.margin_x - safe.right;
+        const int cw = std::max(320, right - m_l);
+        const int card_w_r = std::min(380, cw * 28 / 100);
+        const int card_x = right - card_w_r;
+        const int bottom_lim = content_bottom_y(ui) - 16;
+        ui.radial_wash(0, 0, W, H, 0.65f, 0.25f, 0.50f, 0.65f, Color{72, 80, 92, 95});
+        int cy = cm.header_bottom + 24;
+        ui.shimmer_rect(m_l, cy, std::min(560, card_x - m_l - 32), 58, 10, shimmer);
+        ui.shimmer_rect(m_l, cy + 72, std::min(380, card_x - m_l - 32), 28, 8, shimmer - 0.08f);
+        ui.shimmer_rect(m_l, cy + 120, std::min(360, (card_x - m_l) / 2), 72, kRadiusCard, shimmer - 0.12f);
+        ui.shimmer_rect(card_x, cm.header_bottom + 72, card_w_r, 156, kRadiusPanel, shimmer - 0.16f);
+        const int lower_y = cy + 220;
+        if (lower_y + 120 <= bottom_lim) {
+            ui.shimmer_rect(m_l, lower_y, cw * 52 / 100, std::min(140, bottom_lim - lower_y), kRadiusCard,
+                            shimmer - 0.20f);
+        }
+        if (shell) draw_header(ui, *shell, 0);
+        return;
+    }
+
     const int m_l = kMargin + safe.left;
     const int right = W - kMargin - safe.right;
     const int cw = std::max(320, right - m_l);
     const int card_w_r = std::min(421, cw / 3);
     const int card_x = right - card_w_r;
-    const float shimmer = motion::shimmer_phase(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
     ui.radial_wash(0, 0, W, 920, 0.65f, 0.25f, 0.50f, 0.65f, Color{72, 80, 92, 95});
     ui.shimmer_rect(m_l, 300, std::min(680, card_x - m_l - 40), 76, 12, shimmer);
     ui.shimmer_rect(m_l, 392, std::min(420, card_x - m_l - 40), 48, 10, shimmer - 0.06f);
@@ -87,11 +133,9 @@ void draw_detail_loading(Ui &ui, const Shell *shell, double t, bool fluid) {
 void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t, const Shell *shell) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
-    const int M = kMargin + safe.left;
-    const int right = W - kMargin - safe.right;
-    const int cw = std::max(320, right - M);
-    const int card_w_r = std::min(421, cw / 3);
-    const int card_x = right - card_w_r;
+    const LayoutMode mode = ui.layout_mode();
+    const bool is_portrait = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
     const TitleTile &tile = d.tile;
     const bool fluid = motion && motion->is_fluid(t);
     const float page_p = motion ? motion->detail_enter_progress(t) : 1.0f;
@@ -110,6 +154,341 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
         return;
     }
+
+    if (is_portrait || is_phone_land) {
+        const ShellChromeMetrics cm = shell_chrome_metrics(ui);
+        const bool phone_port = (mode == LayoutMode::PhonePortrait);
+        const int M = cm.margin_x + safe.left;
+        const int right = W - cm.margin_x - safe.right;
+        const int cw = std::max(320, right - M);
+        const int bottom_lim = content_bottom_y(ui) - 16;
+        const bool header_owns_focus = shell && shell->header_focused;
+        const bool playable = tile.badges.cloud_playable;
+        const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Unavailable"));
+        const std::string fav_label_off = T("Favorite");
+        const std::string fav_label_on = T("Favorited");
+        const std::string &fav_label = tile.favorite ? fav_label_on : fav_label_off;
+        const std::string back_label = T("Back");
+        const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
+        const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
+        const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
+
+        SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;
+        if (is_portrait) {
+            // Stacked vertical portrait layout: 16:9 top hero -> Title -> Badges -> Full-width Play CTA
+            // -> Favorite/Back -> Rating card row -> About -> Capabilities pills.
+            const int hero_h = std::min(W * 9 / 16, phone_port ? 420 : 580);
+            if (bg) {
+                const float art_alpha =
+                    fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
+                ds::cover_image(ui, bg, 0, 0, W, hero_h, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
+                ui.vertical_scrim(0, 0, W, 160, 0.0f, 0.55f, 1.0f, 195, 95, 0);
+                ui.vertical_scrim(0, hero_h * 40 / 100, W, hero_h * 60 / 100 + 2, 0.0f, 0.58f, 1.0f, 0, 170, 255);
+            } else {
+                ui.radial_wash(0, 0, W, hero_h + 120, 0.50f, 0.30f, 0.60f, 0.65f, kHomeAmbientDefault);
+            }
+
+            if (modal) ui.set_hover_enabled(false);
+
+            int cy = hero_h - (phone_port ? 76 : 96);
+            int title_fs = phone_port ? 56 : 72;
+            auto h1_lines = wrap_lines(ui, title, title_fs, cw, Weight::Bold);
+            if (h1_lines && h1_lines->size() > 2) {
+                title_fs = phone_port ? 44 : 56;
+                h1_lines = wrap_lines(ui, title, title_fs, cw, Weight::Bold);
+            }
+            cy = draw_wrapped(ui, title, M, cy, title_fs, cw, 6, kText, Weight::Bold, Align::Left, 2);
+            cy += 12;
+
+            // Publisher + Badge + Ownership
+            {
+                int mx = M;
+                const int lh = ui.line_height(kTypeTitle, Weight::Regular);
+                if (!tile.publisher.empty()) {
+                    mx += fit_text_raw(ui, tile.publisher, mx, cy, kTypeBody, 18, cw * 55 / 100,
+                                       kText, Weight::Regular) + 14;
+                }
+                const int bh = 26;
+                const int by = cy + (lh - bh) / 2;
+                if (tile.badges.game_pass) {
+                    mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 12;
+                } else if (tile.badges.ea_play) {
+                    mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA Play", mx, by, bh) + 12;
+                } else if (tile.badges.ubisoft_plus) {
+                    mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "U+", mx, by, bh) + 12;
+                }
+                const int rem_w = right - mx;
+                if (rem_w > 90) {
+                    const Color own_col{191, 240, 176, 255};
+                    if (!tile.badges.cloud_playable) {
+                        ds::pill_badge(ui, T("Unavailable"), mx, by, bh, alpha(kDanger, 68), kDangerText,
+                                       kTypeBadge, 11, Weight::Bold);
+                    } else if (tile.badges.game_pass) {
+                        fit_text_raw(ui, T("Included with Game Pass"), mx, cy, kTypeBody, 16, rem_w, own_col,
+                                     Weight::Bold);
+                    } else if (tile.badges.owned) {
+                        fit_text_raw(ui, T("Owned"), mx, cy, kTypeBody, 16, rem_w, own_col, Weight::Bold);
+                    } else if (tile.badges.free_to_play) {
+                        fit_text_raw(ui, T("Free to play"), mx, cy, kTypeBody, 16, rem_w, own_col, Weight::Bold);
+                    }
+                }
+                cy += lh + 10;
+            }
+
+            // Metadata strip
+            {
+                int mx = M;
+                const int lh = ui.line_height(kTypeBody, Weight::Regular);
+                const int icy = cy + lh / 2;
+                if (tile.supported_language_count > 0) {
+                    char lang_buf[64];
+                    snprintf(lang_buf, sizeof lang_buf, "%d %s", tile.supported_language_count,
+                             T(tile.supported_language_count == 1 ? "language" : "languages"));
+                    ui.icon(Icon::Globe, mx + 12, icy, 22, muted_color(ui));
+                    mx += 30;
+                    mx += fit_text_raw(ui, lang_buf, mx, cy, kTypeMeta, 16, 220, muted_color(ui), Weight::Regular) + 20;
+                }
+                const std::string total_played = format_total_playtime_ui(d.total_playtime_minutes);
+                const std::string rel_played = format_relative_played_ui(tile.last_played_epoch, d.now_epoch);
+                const std::string time_str = !total_played.empty() ? total_played : rel_played;
+                if (!time_str.empty() && mx < right - 120) {
+                    ui.icon(Icon::Clock, mx + 12, icy, 22, muted_color(ui));
+                    mx += 30;
+                    fit_text_raw(ui, time_str, mx, cy, kTypeMeta, 16, right - mx, muted_color(ui), Weight::Regular);
+                }
+                cy += lh + 20;
+            }
+
+            // Full-width Play CTA (>= 84px on Phone) + Favorite (+ Back when unavailable) row
+            const int play_h = phone_port ? 86 : 84;
+            const int sec_h = phone_port ? 76 : 74;
+            const detail_layout::Rect play_r{M, cy, cw, play_h};
+            draw_detail_button(ui, play_r, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
+                               true, play_focused, playable, !playable, fluid, focus_p);
+            cy += play_h + 14;
+            if (!playable) {
+                const int bw = (cw - 14) / 2;
+                draw_detail_button(ui, {M, cy, bw, sec_h}, hit::kDetailFavorite, fav_label,
+                                   tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
+                                   false, fluid, focus_p, tile.favorite);
+                draw_detail_button(ui, {M + bw + 14, cy, cw - bw - 14, sec_h}, hit::kDetailBack, back_label,
+                                   Icon::ChevronLeft, false,
+                                   !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
+                                   false, fluid, focus_p);
+            } else {
+                draw_detail_button(ui, {M, cy, cw, sec_h}, hit::kDetailFavorite, fav_label,
+                                   tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
+                                   false, fluid, focus_p, tile.favorite);
+            }
+            cy += sec_h + 24;
+
+            // Compact Rating card row
+            if ((!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) &&
+                cy + 116 <= bottom_lim) {
+                const int rh = 112;
+                ui.rounded(M, cy, cw, rh, kRadiusCard, Color{19, 21, 22, 200});
+                ui.rounded_outline(M, cy, cw, rh, kRadiusCard, 1, Color{255, 255, 255, 38});
+                int rx = M + 20;
+                if (!tile.age_rating.empty()) {
+                    const int bw = 96, bh = 74;
+                    ui.rounded(rx, cy + (rh - bh) / 2, bw, bh, 8, Color{214, 38, 44, 255});
+                    fit_text_raw(ui, tile.age_rating, rx + bw / 2,
+                                 vcenter(ui, cy + (rh - bh) / 2, bh, 22, Weight::Bold), 22, 12, bw - 12, kText,
+                                 Weight::Bold, Align::Center);
+                    rx += bw + 18;
+                }
+                const int rw = right - 20 - rx;
+                if (!tile.age_rating.empty()) {
+                    fit_text_raw(ui, tile.age_rating, rx, cy + 20, kTypeBody, 16, rw, kText, Weight::Bold);
+                }
+                if (!tile.genre.empty()) {
+                    fit_text_raw(ui, tile.genre, rx, cy + (tile.age_rating.empty() ? 38 : 58), kTypeMeta, 14,
+                                 rw, muted_color(ui), Weight::Regular);
+                }
+                cy += rh + 24;
+            }
+
+            // About
+            if (!tile.description.empty() && cy + 72 < bottom_lim) {
+                ui.text(T("About"), M, cy, kTypeSection, kText, Weight::Bold);
+                cy += ui.line_height(kTypeSection, Weight::Bold) + 10;
+                const int avail_desc = std::max(36, bottom_lim - cy - 110);
+                const int lines_fit = std::clamp(avail_desc / std::max(1, ui.line_height(kTypeBody, Weight::Regular) + 6), 1, 5);
+                cy = draw_wrapped(ui, tile.description, M, cy, kTypeBody, cw, 6, muted_color(ui),
+                                  Weight::Regular, Align::Left, lines_fit) + 22;
+            }
+
+            // Capabilities pills
+            std::vector<std::string> caps;
+            if (tile.badges.cloud_playable) caps.emplace_back(T("Cloud Gaming"));
+            if (tile.capabilities.optimized_nextgen) caps.emplace_back(T("Optimized"));
+            if (tile.capabilities.smart_delivery) caps.emplace_back(T("Smart Delivery"));
+            if (tile.capabilities.achievements) caps.emplace_back(T("Achievements"));
+            if (tile.capabilities.cloud_saves) caps.emplace_back(T("Cloud Saves"));
+            if (tile.capabilities.mouse_keyboard) caps.emplace_back(T("Mouse & Keyboard"));
+            if (tile.capabilities.touch_controls) caps.emplace_back(T("Touch"));
+            if (!caps.empty() && cy + 88 <= bottom_lim) {
+                ui.text(T("Capabilities"), M, cy, kTypeSection, kText, Weight::Bold);
+                int px = M;
+                int py = cy + ui.line_height(kTypeSection, Weight::Bold) + 12;
+                const int pill_h = 46, pill_gap = 10;
+                for (const std::string &cap : caps) {
+                    const int tw = ui.measure_raw(cap, kTypeMeta, Weight::Bold);
+                    const int pw = std::min(cw, tw + 36);
+                    if (px + pw > right && px > M) {
+                        px = M;
+                        py += pill_h + pill_gap;
+                    }
+                    if (py + pill_h > bottom_lim) break;
+                    ui.rounded(px, py, pw, pill_h, kRadiusPill, kGlassButton);
+                    ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, kHairline);
+                    fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeMeta, Weight::Bold),
+                                 kTypeMeta, 13, pw - 20, kText, Weight::Bold, Align::Center);
+                    px += pw + pill_gap;
+                }
+            }
+        } else {
+            // Compact PhoneLandscape (H = 720): Hero + Title + Buttons + Rating + About/Caps cleanly inside 720px!
+            const int card_w_r = std::min(380, cw * 28 / 100);
+            const int card_x = right - card_w_r;
+            if (bg) {
+                const float art_alpha =
+                    fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
+                ds::cover_image(ui, bg, W / 5, 0, W - W / 5, H, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
+                ui.horizontal_scrim(0, 0, W * 72 / 100, H, kStage, 0.22f, 0.58f, 1.0f, 255, 200, 0);
+                ui.vertical_scrim(0, H / 3, W, H - H / 3, 0.0f, 0.58f, 0.92f, 0, 175, 255);
+                ui.vertical_scrim(0, 0, W, 120, 0.0f, 0.55f, 1.0f, 185, 85, 0);
+            } else {
+                ui.radial_wash(0, 0, W, H, 0.65f, 0.25f, 0.50f, 0.65f, kHomeAmbientDefault);
+            }
+            if (modal) ui.set_hover_enabled(false);
+
+            int cy = cm.header_bottom + 20;
+            const int left_w = std::max(320, card_x - M - 32);
+            cy = draw_wrapped(ui, title, M, cy, 58, left_w, 4, kText, Weight::Bold, Align::Left, 2) + 8;
+
+            // Publisher + badge
+            {
+                int mx = M;
+                const int lh = ui.line_height(kTypeTitle, Weight::Regular);
+                if (!tile.publisher.empty()) {
+                    mx += fit_text_raw(ui, tile.publisher, mx, cy, kTypeBody, 16, left_w * 55 / 100,
+                                       kText, Weight::Regular) + 14;
+                }
+                const int bh = 26, by = cy + (lh - bh) / 2;
+                if (tile.badges.game_pass) {
+                    mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 12;
+                } else if (tile.badges.ea_play) {
+                    mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA Play", mx, by, bh) + 12;
+                } else if (tile.badges.ubisoft_plus) {
+                    mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "U+", mx, by, bh) + 12;
+                }
+                if (tile.badges.game_pass && left_w - (mx - M) > 100) {
+                    fit_text_raw(ui, T("Included with Game Pass"), mx, cy, kTypeBody, 15,
+                                 left_w - (mx - M), Color{191, 240, 176, 255}, Weight::Bold);
+                }
+                cy += lh + 18;
+            }
+
+            // Action buttons row (h = 72px)
+            const int btn_h = 72, btn_gap = 14;
+            const int play_w = std::min(360, left_w * 52 / 100);
+            const int fav_w = std::min(240, left_w - play_w - btn_gap - (playable ? 0 : 140));
+            const int back_w = std::max(110, left_w - play_w - fav_w - 2 * btn_gap);
+            const detail_layout::ActionButtons btns =
+                detail_layout::compute_buttons(M, cy, play_w, fav_w, back_w, btn_h, btn_gap);
+            draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
+                               true, play_focused, playable, !playable, fluid, focus_p);
+            draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
+                               tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
+                               fluid, focus_p, tile.favorite);
+            if (!playable) {
+                draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
+                                   !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
+                                   false, fluid, focus_p);
+            }
+            cy += btn_h + 26;
+
+            // Right rating card aligned compactly
+            if (!tile.age_rating.empty() || !tile.genre.empty()) {
+                const int ry_card = cm.header_bottom + 72;
+                const int rh_card = 156;
+                ui.rounded(card_x, ry_card, card_w_r, rh_card, kRadiusPanel, Color{19, 21, 22, 196});
+                ui.rounded_outline(card_x, ry_card, card_w_r, rh_card, kRadiusPanel, 1, Color{255, 255, 255, 38});
+                int rx = card_x + 20;
+                if (!tile.age_rating.empty()) {
+                    const int bw = 96;
+                    ui.rounded(rx, ry_card + 24, bw, 78, 8, Color{214, 38, 44, 255});
+                    fit_text_raw(ui, tile.age_rating, rx + bw / 2, vcenter(ui, ry_card + 24, 78, 22, Weight::Bold),
+                                 22, 12, bw - 12, kText, Weight::Bold, Align::Center);
+                    rx += bw + 16;
+                }
+                const int rw = card_x + card_w_r - 18 - rx;
+                if (!tile.age_rating.empty()) {
+                    fit_text_raw(ui, tile.age_rating, rx, ry_card + 24, kTypeBody, 15, rw, kText, Weight::Bold);
+                }
+                if (!tile.genre.empty()) {
+                    draw_wrapped(ui, tile.genre, rx, ry_card + 58, kTypeCaption, rw, 4, muted_color(ui),
+                                 Weight::Regular, Align::Left, 2);
+                }
+            }
+
+            // Lower row: About (left) + Capabilities (right), strictly above bottom_lim
+            const int about_w = tile.description.empty() ? 0 : (cw * 54 / 100);
+            if (!tile.description.empty() && cy + 40 < bottom_lim) {
+                ui.text(T("About"), M, cy, kTypeTitle, kText, Weight::Bold);
+                const int desc_y = cy + ui.line_height(kTypeTitle, Weight::Bold) + 8;
+                const int max_lines = std::clamp((bottom_lim - desc_y) / std::max(1, ui.line_height(kTypeMeta, Weight::Regular) + 4), 1, 4);
+                draw_wrapped(ui, tile.description, M, desc_y, kTypeMeta, about_w, 4, muted_color(ui),
+                             Weight::Regular, Align::Left, max_lines);
+            }
+            std::vector<std::string> caps;
+            if (tile.badges.cloud_playable) caps.emplace_back(T("Cloud Gaming"));
+            if (tile.capabilities.optimized_nextgen) caps.emplace_back(T("Optimized"));
+            if (tile.capabilities.achievements) caps.emplace_back(T("Achievements"));
+            if (tile.capabilities.cloud_saves) caps.emplace_back(T("Cloud Saves"));
+            if (tile.capabilities.touch_controls) caps.emplace_back(T("Touch"));
+            if (!caps.empty() && cy + 40 < bottom_lim) {
+                const int cap_x = tile.description.empty() ? M : (M + about_w + 36);
+                ui.text(T("Capabilities"), cap_x, cy, kTypeTitle, kText, Weight::Bold);
+                int px = cap_x;
+                int py = cy + ui.line_height(kTypeTitle, Weight::Bold) + 10;
+                const int pill_h = 40, pill_gap = 8;
+                for (const std::string &cap : caps) {
+                    const int tw = ui.measure_raw(cap, kTypeCaption, Weight::Bold);
+                    const int pw = std::min(right - cap_x, tw + 30);
+                    if (px + pw > right && px > cap_x) {
+                        px = cap_x;
+                        py += pill_h + pill_gap;
+                    }
+                    if (py + pill_h > bottom_lim) break;
+                    ui.rounded(px, py, pw, pill_h, kRadiusPill, kGlassButton);
+                    ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, kHairline);
+                    fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeCaption, Weight::Bold),
+                                 kTypeCaption, 12, pw - 16, kText, Weight::Bold, Align::Center);
+                    px += pw + pill_gap;
+                }
+            }
+        }
+
+        if (shell) draw_header(ui, *shell, 0);
+        if (page_p < 0.999f) {
+            const int veil_a = std::clamp(static_cast<int>(std::lround((1.0f - page_p) * 190.0f)), 0, 255);
+            if (veil_a > 0) ui.fill(0, 0, W, H, alpha(kStage, veil_a));
+        }
+        if (modal) {
+            ui.set_hover_enabled(true);
+            const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+            draw_shell_overlay(ui, *shell, t, op);
+        }
+        return;
+    }
+
+    const int M = kMargin + safe.left;
+    const int right = W - kMargin - safe.right;
+    const int cw = std::max(320, right - M);
+    const int card_w_r = std::min(421, cw / 3);
+    const int card_x = right - card_w_r;
 
     // 1. Full-bleed hero artwork + dual smooth scrims blending into #060709.
     SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;

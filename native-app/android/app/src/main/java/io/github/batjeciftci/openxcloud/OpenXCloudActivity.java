@@ -113,7 +113,7 @@ public class OpenXCloudActivity extends SDLActivity {
 
     private static volatile OpenXCloudActivity sInstance = null;
     private static volatile boolean sCrashHandlerInstalled = false;
-    private static final boolean ALLOW_PORTRAIT_SHELL = false;
+    private static final boolean ALLOW_PORTRAIT_SHELL = true;
 
     private SurfaceView mVideoSurface = null;
     private View.OnLayoutChangeListener mLayoutChangeListener = null;

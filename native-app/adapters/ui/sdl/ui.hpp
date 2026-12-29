@@ -66,6 +66,11 @@ public:
     void set_safe_insets_logical(SafeInsets insets) { safe_insets_ = insets; }
     SafeInsets safe_insets() const { return safe_insets_; }
 
+    // Active form factor (defaults to Tv for zero-regression on webOS/Tizen/Android TV).
+    void set_form_factor(ports::FormFactor ff) { form_factor_ = ff; }
+    ports::FormFactor form_factor() const { return form_factor_; }
+    LayoutMode layout_mode() const { return compute_layout_mode(form_factor_, logical_w_, logical_h_); }
+
     // Accessibility controls: high-contrast borders/muted text/focus rings and UI text scale.
     void set_accessibility(bool high_contrast, int text_scale);
     bool high_contrast() const { return high_contrast_; }
@@ -268,6 +273,7 @@ private:
     SDL_Renderer *ren_;
     int logical_w_ = 1920, logical_h_ = 1080, out_w_ = 1920, out_h_ = 1080;
     SafeInsets safe_insets_{};
+    ports::FormFactor form_factor_ = ports::FormFactor::Tv;
     float scale_ = 1.0f, scale_y_ = 1.0f;
     uint64_t draw_calls_ = 0;
     std::unique_ptr<Font> light_, regular_, bold_;

@@ -28,28 +28,248 @@ std::string display_uri(std::string uri) {
 void sign_in(Ui &ui, const SignIn &s, double t) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+    const bool is_portrait = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
     const int usable_w = std::max(320, W - safe.left - safe.right);
+    const int usable_h = std::max(320, H - safe.top - safe.bottom);
     stage_bg(ui);
     ui.radial_wash(0, 0, W, H, 0.50f, 0.16f, 0.45f, 0.58f, Color{0, 135, 70, 96});
 
-    // Centered 136x136 monochrome white Arched Cloud X mark.
-    brand_mark(ui, W / 2 - 68, 96 + safe.top, 136);
-
+    const std::string base_uri = s.uri.empty() ? "https://www.microsoft.com/link" : s.uri;
+    const std::string url = display_uri(base_uri);
+    const bool show_browser_btn = s.can_open_browser && !s.code.empty();
     const char *page_title =
         s.portable_form_factor ? T("Sign in to Xbox") : T("Sign in on another device");
+
+    auto draw_waiting_status = [&](int lx, int sy, int lw) {
+        if (!s.error.empty()) {
+            ui.icon(Icon::Warning, lx + 16, sy + 20, 24, kDangerText);
+            draw_wrapped(ui, s.error, lx + 44, sy + 4, kTypeBody, lw - 44, 4, kDangerText, Weight::Regular,
+                         Align::Left, 3);
+        } else if (!s.code.empty()) {
+            ui.spinner(lx + 16, sy + 20, 14, t, kAccentHighlight);
+            const char *msg = s.browser_opened
+                                  ? (s.code_copied ? T("Code copied, finish sign-in in browser")
+                                                   : T("Opened in browser"))
+                                  : T("Waiting for approval");
+            const int secs = std::max(0, static_cast<int>(s.seconds_left));
+            char time_buf[32];
+            snprintf(time_buf, sizeof time_buf, "%d:%02d", secs / 60, secs % 60);
+            const int tw = ui.measure_raw(time_buf, kTypeCaption, Weight::Bold) + 26;
+            const int chip_x = lx + lw - tw;
+            const int msg_w = std::max(100, chip_x - (lx + 42) - 10);
+            fit_text(ui, msg, lx + 42, sy + 6, kTypeBody, 14, msg_w, kText, Weight::Regular);
+            ui.rounded(chip_x, sy + 2, tw, 36, kRadiusPill, kSurfaceRaised);
+            ui.text_raw(time_buf, chip_x + tw / 2, vcenter(ui, sy + 2, 36, kTypeCaption, Weight::Bold),
+                        kTypeCaption, kText, Weight::Bold, Align::Center);
+        } else {
+            ui.spinner(lx + 16, sy + 20, 14, t, kAccentHighlight);
+            fit_text(ui, T("Preparing your sign-in code\xE2\x80\xA6"), lx + 42, sy + 6, kTypeBody, 16,
+                     lw - 42, muted_color(ui), Weight::Regular);
+        }
+    };
+
+    auto draw_cancel_pill = [&](int by, int max_w, int bh) {
+        if (!s.can_cancel) return;
+        const char *back_hint =
+            (s.portable_form_factor && !s.hint_pad) ? T("Cancel") : T("Press Back to return");
+        const int tw = ui.measure_raw(back_hint, kTypeMeta, Weight::Regular);
+        const int bw = std::clamp(tw + 76, 240, max_w);
+        const int bx = safe.left + (usable_w - bw) / 2;
+        const bool hov = ui.hover(hit::kSignInCancel, bx, by, bw, bh);
+        const bool focused = (!show_browser_btn || s.focus == 1);
+        ui.rounded(bx, by, bw, bh, kRadiusPill, (focused || hov) ? kGlassButtonHover : kGlassButton);
+        ui.rounded_outline(bx, by, bw, bh, kRadiusPill, 1, kHairline);
+        const int max_tw = std::max(40, bw - 68);
+        const int shown_tw = std::min(tw, max_tw);
+        const int lockup_w = 22 + 8 + shown_tw;
+        const int lx0 = bx + (bw - lockup_w) / 2;
+        ui.icon(Icon::ChevronLeft, lx0 + 11, by + bh / 2, 22, kTextSoft);
+        fit_text_raw(ui, back_hint, lx0 + 30, vcenter(ui, by, bh, kTypeMeta, Weight::Regular), kTypeMeta,
+                     15, max_tw, kTextSoft, Weight::Regular);
+        if (focused && show_browser_btn) {
+            ds::focus_ring(ui, bx, by, bw, bh, kRadiusPill, 1.0f, kFocusRing);
+        }
+    };
+
+    if (is_portrait) {
+        // Centered single-column portrait stack (PhonePortrait & TabletPortrait).
+        const bool phone = (mode == LayoutMode::PhonePortrait);
+        const int mark_sz = phone ? 88 : 116;
+        const int top_pad = phone ? 28 : 56;
+        const int mark_y = safe.top + top_pad;
+        brand_mark(ui, W / 2 - mark_sz / 2, mark_y, mark_sz);
+
+        const int title_y = mark_y + mark_sz + (phone ? 18 : 24);
+        const int title_fs = phone ? 38 : kTypePageTitle;
+        fit_text(ui, page_title, W / 2, title_y, title_fs, 28, usable_w - 64, kText, Weight::Bold,
+                 Align::Center);
+
+        const int pad = phone ? 32 : 48;
+        const int pw = std::min(phone ? 640 : 720, usable_w - (phone ? 48 : 96));
+        const int inner_w = pw - 2 * pad;
+        const int code_h = phone ? 92 : 104;
+        const int btn_h = phone ? 84 : 76;
+        const int qr_sz = phone ? 200 : 232;
+        const int cancel_h = phone ? 76 : 58;
+        const int cancel_reserve = s.can_cancel ? (cancel_h + 24) : 0;
+
+        const int ph_raw = 36 + 38 + 38 + 20 + code_h + (show_browser_btn ? (20 + btn_h) : 0) +
+                           24 + 44 + 28 + qr_sz + 36 + 28;
+        const int max_ph = std::max(400, usable_h - (title_y - safe.top) - 68 - cancel_reserve - 24);
+        const int ph = std::min(ph_raw, max_ph);
+        const int px = safe.left + (usable_w - pw) / 2;
+        const int py = title_y + ui.line_height(title_fs, Weight::Bold) + (phone ? 24 : 36);
+        ds::sheet_panel(ui, px, py, pw, ph, kRadiusDialog, kOverlay, 160, kHairline);
+
+        const int lx = px + pad;
+        int cy = py + 32;
+        fit_text_raw(ui, std::string(T("1. Go to ")) + url, lx, cy, kTypeBody, 18, inner_w, kTextSoft,
+                     Weight::Regular);
+        cy += 38;
+        fit_text(ui, T("2. Enter this code on your phone or PC:"), lx, cy, kTypeBody, 18, inner_w,
+                 muted_color(ui), Weight::Regular);
+        cy += 44;
+
+        ui.rounded(lx, cy, inner_w, code_h, kRadiusCard, kSurfaceRaised);
+        ui.rounded_outline(lx, cy, inner_w, code_h, kRadiusCard, 2, kAccentCta);
+        if (s.code.empty()) {
+            ui.spinner(lx + 48, cy + code_h / 2, 18, t, kAccentHighlight);
+            fit_text(ui, T("Requesting code\xE2\x80\xA6"), lx + 84,
+                     vcenter(ui, cy, code_h, kTypeBody, Weight::Regular), kTypeBody, 16, inner_w - 104,
+                     kTextSoft, Weight::Regular);
+        } else {
+            fit_text_raw(ui, s.code, lx + inner_w / 2, vcenter(ui, cy, code_h, 46, Weight::Bold), 46,
+                         28, inner_w - 32, kAccentHighlight, Weight::Bold, Align::Center);
+        }
+        cy += code_h + 18;
+
+        if (show_browser_btn) {
+            const bool hov = ui.hover(hit::kSignInOpenBrowser, lx, cy, inner_w, btn_h);
+            const bool focused = (!s.can_cancel || s.focus == 0);
+            ui.rounded(lx, cy, inner_w, btn_h, kRadiusCard,
+                       (focused || hov) ? kAccentCtaHover : kAccentCta);
+            ui.icon(Icon::Globe, lx + 40, cy + btn_h / 2, 28, kText);
+            fit_text(ui, T("Sign in in browser"), lx + inner_w / 2 + 12,
+                     vcenter(ui, cy, btn_h, kTypeTitle, Weight::Bold), kTypeTitle, 18, inner_w - 92, kText,
+                     Weight::Bold, Align::Center);
+            if (focused || hov) ds::focus_ring(ui, lx, cy, inner_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
+            cy += btn_h + 20;
+        }
+
+        draw_waiting_status(lx, cy, inner_w);
+        cy += 58;
+
+        const int qr_fit = std::min(qr_sz, std::max(120, (py + ph - 52) - cy));
+        const int qr_x = px + (pw - qr_fit) / 2;
+        if (qr_fit >= 120) {
+            if (!s.code.empty()) {
+                if (!ui.qr(signin_qr_url(base_uri, s.code), qr_x, cy, qr_fit)) {
+                    ui.rounded(qr_x, cy, qr_fit, qr_fit, kRadiusCard, kStage);
+                    ui.text(T("QR unavailable"), qr_x + qr_fit / 2, cy + qr_fit / 2 - 12, kTypeBody,
+                            muted_color(ui), Weight::Regular, Align::Center);
+                }
+            } else {
+                ui.rounded(qr_x, cy, qr_fit, qr_fit, kRadiusCard, kSurfaceRaised);
+                ui.spinner(qr_x + qr_fit / 2, cy + qr_fit / 2, 28, t, kAccentHighlight);
+            }
+            fit_text(ui, T("Or scan QR code"), px + pw / 2, cy + qr_fit + 12, kTypeCaption, 14,
+                     inner_w, muted_color(ui), Weight::Regular, Align::Center);
+        }
+
+        draw_cancel_pill(py + ph + 24, pw, cancel_h);
+        return;
+    }
+
+    if (is_phone_land) {
+        // Compact landscape layout fitting cleanly inside H = 720 + safe insets.
+        const int hdr_y = safe.top + 22;
+        brand_mark(ui, W / 2 - 220, hdr_y, 56);
+        fit_text(ui, page_title, W / 2 - 148, vcenter(ui, hdr_y, 56, 38, Weight::Bold), 38, 26,
+                 usable_w - 220, kText, Weight::Bold, Align::Left);
+
+        const int cancel_reserve = s.can_cancel ? 78 : 16;
+        const int py = hdr_y + 72;
+        const int ph = std::min(show_browser_btn ? 430 : 390,
+                                std::max(300, H - safe.bottom - cancel_reserve - py));
+        const int pw = std::min(960, usable_w - 64);
+        const int px = safe.left + (usable_w - pw) / 2;
+        ds::sheet_panel(ui, px, py, pw, ph, kRadiusDialog, kOverlay, 160, kHairline);
+
+        const int pad = 36;
+        const int qr_sz = std::min(220, ph - 108);
+        const int qr_x = px + pw - pad - qr_sz;
+        const int qr_y = py + (ph - qr_sz - 34) / 2;
+        const int lx = px + pad;
+        const int left_w = std::max(240, qr_x - lx - 40);
+
+        fit_text_raw(ui, std::string(T("1. Go to ")) + url, lx, py + 30, kTypeBody, 16, left_w, kTextSoft,
+                     Weight::Regular);
+        fit_text(ui, T("2. Enter this code on your phone or PC:"), lx, py + 68, kTypeBody, 16, left_w,
+                 muted_color(ui), Weight::Regular);
+
+        const int code_y = py + 114;
+        const int code_w = std::min(460, left_w);
+        const int code_h = show_browser_btn ? 88 : 96;
+        ui.rounded(lx, code_y, code_w, code_h, kRadiusCard, kSurfaceRaised);
+        ui.rounded_outline(lx, code_y, code_w, code_h, kRadiusCard, 2, kAccentCta);
+        if (s.code.empty()) {
+            ui.spinner(lx + 44, code_y + code_h / 2, 18, t, kAccentHighlight);
+            fit_text(ui, T("Requesting code\xE2\x80\xA6"), lx + 80,
+                     vcenter(ui, code_y, code_h, kTypeBody, Weight::Regular), kTypeBody, 16, code_w - 96,
+                     kTextSoft, Weight::Regular);
+        } else {
+            fit_text_raw(ui, s.code, lx + code_w / 2, vcenter(ui, code_y, code_h, 44, Weight::Bold), 44,
+                         26, code_w - 28, kAccentHighlight, Weight::Bold, Align::Center);
+        }
+
+        int sy = code_y + code_h + 24;
+        if (show_browser_btn) {
+            const int btn_y = code_y + code_h + 18, btn_h = 72;
+            const bool hov = ui.hover(hit::kSignInOpenBrowser, lx, btn_y, code_w, btn_h);
+            const bool focused = (!s.can_cancel || s.focus == 0);
+            ui.rounded(lx, btn_y, code_w, btn_h, kRadiusCard,
+                       (focused || hov) ? kAccentCtaHover : kAccentCta);
+            ui.icon(Icon::Globe, lx + 36, btn_y + btn_h / 2, 24, kText);
+            fit_text(ui, T("Sign in in browser"), lx + code_w / 2 + 12,
+                     vcenter(ui, btn_y, btn_h, kTypeTitle, Weight::Bold), kTypeTitle, 16, code_w - 88, kText,
+                     Weight::Bold, Align::Center);
+            if (focused || hov) ds::focus_ring(ui, lx, btn_y, code_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
+            sy = btn_y + btn_h + 20;
+        }
+        draw_waiting_status(lx, std::min(sy, py + ph - 52), left_w);
+
+        if (!s.code.empty()) {
+            if (!ui.qr(signin_qr_url(base_uri, s.code), qr_x, qr_y, qr_sz)) {
+                ui.rounded(qr_x, qr_y, qr_sz, qr_sz, kRadiusCard, kStage);
+                ui.text(T("QR unavailable"), qr_x + qr_sz / 2, qr_y + qr_sz / 2 - 12, kTypeBody,
+                        muted_color(ui), Weight::Regular, Align::Center);
+            }
+        } else {
+            ui.rounded(qr_x, qr_y, qr_sz, qr_sz, kRadiusCard, kSurfaceRaised);
+            ui.spinner(qr_x + qr_sz / 2, qr_y + qr_sz / 2, 28, t, kAccentHighlight);
+        }
+        fit_text(ui, T("Or scan QR code"), qr_x + qr_sz / 2, qr_y + qr_sz + 12, kTypeCaption, 14,
+                 qr_sz + 32, muted_color(ui), Weight::Regular, Align::Center);
+
+        draw_cancel_pill(py + ph + 16, pw, 56);
+        return;
+    }
+
+    // Centered 136x136 monochrome white Arched Cloud X mark (TV & TabletLandscape).
+    brand_mark(ui, W / 2 - 68, 96 + safe.top, 136);
+
     fit_text(ui, page_title, W / 2, 240 + safe.top, kTypePageTitle, 32, usable_w - 80, kText, Weight::Bold,
              Align::Center);
 
     // Centered elevated sheet; grows slightly when one-tap browser sign-in button is shown.
-    const bool show_browser_btn = s.can_open_browser && !s.code.empty();
     const int pw = std::min(960, usable_w - 96);
     const int ph = show_browser_btn ? 500 : 464;
     const int px = safe.left + (usable_w - pw) / 2;
     const int py = 336 + safe.top;
     ds::sheet_panel(ui, px, py, pw, ph, kRadiusDialog, kOverlay, 160, kHairline);
 
-    const std::string base_uri = s.uri.empty() ? "https://www.microsoft.com/link" : s.uri;
-    const std::string url = display_uri(base_uri);
     const int lx = px + 60;
     const int qr_size = std::min(256, std::max(180, pw / 3 - 20));
     const int left_w = std::max(240, pw - 120 - qr_size - 84);
@@ -93,31 +313,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
 
     // Waiting status / browser feedback / expiry timer / error below code (and button).
     const int sy = py + (show_browser_btn ? 372 : 312);
-    if (!s.error.empty()) {
-        ui.icon(Icon::Warning, lx + 16, sy + 20, 24, kDangerText);
-        draw_wrapped(ui, s.error, lx + 44, sy + 4, kTypeBody, left_w - 44, 4, kDangerText, Weight::Regular,
-                     Align::Left, 3);
-    } else if (!s.code.empty()) {
-        ui.spinner(lx + 16, sy + 20, 14, t, kAccentHighlight);
-        const char *msg = s.browser_opened
-                              ? (s.code_copied ? T("Code copied, finish sign-in in browser")
-                                               : T("Opened in browser"))
-                              : T("Waiting for approval");
-        const int secs = std::max(0, static_cast<int>(s.seconds_left));
-        char time_buf[32];
-        snprintf(time_buf, sizeof time_buf, "%d:%02d", secs / 60, secs % 60);
-        const int tw = ui.measure_raw(time_buf, kTypeCaption, Weight::Bold) + 26;
-        const int chip_x = lx + left_w - tw;
-        const int msg_w = std::max(120, chip_x - (lx + 42) - 12);
-        fit_text(ui, msg, lx + 42, sy + 6, kTypeBody, 13, msg_w, kText, Weight::Regular);
-        ui.rounded(chip_x, sy + 2, tw, 36, kRadiusPill, kSurfaceRaised);
-        ui.text_raw(time_buf, chip_x + tw / 2, vcenter(ui, sy + 2, 36, kTypeCaption, Weight::Bold),
-                    kTypeCaption, kText, Weight::Bold, Align::Center);
-    } else {
-        ui.spinner(lx + 16, sy + 20, 14, t, kAccentHighlight);
-        fit_text(ui, T("Preparing your sign-in code\xE2\x80\xA6"), lx + 42, sy + 6, kTypeBody, 16,
-                 left_w - 42, muted_color(ui), Weight::Regular);
-    }
+    draw_waiting_status(lx, sy, left_w);
 
     // Right column: real scannable QR code + "Or scan QR code".
     const int qr_x = px + pw - 60 - qr_size;
@@ -135,25 +331,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     fit_text(ui, T("Or scan QR code"), qr_x + qr_size / 2, qr_y + qr_size + 18, kTypeCaption, 14,
              qr_size + 40, muted_color(ui), Weight::Regular, Align::Center);
 
-    if (s.can_cancel) {
-        const char *back_hint =
-            (s.portable_form_factor && !s.hint_pad) ? T("Cancel") : T("Press Back to return");
-        const int bh = 48;
-        const int tw = ui.measure_raw(back_hint, kTypeMeta, Weight::Regular);
-        const int bw = std::clamp(tw + 76, 260, pw);
-        const int bx = (W - bw) / 2;
-        const int by = py + ph + 32;
-        const bool hov = ui.hover(hit::kSignInCancel, bx, by, bw, bh);
-        const bool focused = (!show_browser_btn || s.focus == 1);
-        ui.rounded(bx, by, bw, bh, kRadiusPill, (focused || hov) ? kGlassButtonHover : kGlassButton);
-        ui.rounded_outline(bx, by, bw, bh, kRadiusPill, 1, kHairline);
-        ui.icon(Icon::ChevronLeft, bx + 28, by + bh / 2, 20, kTextSoft);
-        fit_text_raw(ui, back_hint, bx + 48, vcenter(ui, by, bh, kTypeMeta, Weight::Regular), kTypeMeta,
-                     15, bw - 68, kTextSoft, Weight::Regular);
-        if (focused && show_browser_btn) {
-            ds::focus_ring(ui, bx, by, bw, bh, kRadiusPill, 1.0f, kFocusRing);
-        }
-    }
+    draw_cancel_pill(py + ph + 32, pw, 48);
 }
 
 // ---------------------------------------------------------------------------------------------

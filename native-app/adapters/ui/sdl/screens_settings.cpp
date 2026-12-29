@@ -84,24 +84,166 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
                      float progress = 1.0f) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
     const float p = motion::clamp01(progress);
     const int slide_y = static_cast<int>(std::lround((1.0f - p) * 20.0f));
     const int usable_w = std::max(320, W - safe.left - safe.right);
+
+    if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait) {
+        // Portrait Settings: Top header + horizontal category pill strip + full-width touch rows
+        // with inline help subtitles (zero right-side help column clipping).
+        const bool phone = (mode == LayoutMode::PhonePortrait);
+        const int M = safe.left + (phone ? 24 : 40);
+        const int right = W - safe.right - (phone ? 24 : 40);
+        const int cw = std::max(300, right - M);
+        const int bottom_lim = H - safe.bottom - 16;
+
+        ui.fill(0, 0, W, H, kStage);
+
+        const int hdr_y = slide_y + safe.top + (phone ? 18 : 28);
+        const int close_s = phone ? 64 : 56;
+        const int close_x = right - close_s;
+        const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, hdr_y, close_s, close_s);
+        ui.rounded(close_x, hdr_y, close_s, close_s, kRadiusPill, hov_close ? kGlassButtonHover : kGlassButton);
+        ui.icon(Icon::Close, close_x + close_s / 2, hdr_y + close_s / 2, 26, kText);
+        ui.text(T("Settings"), M, vcenter(ui, hdr_y, close_s, phone ? 40 : kTypePageTitle, Weight::Bold),
+                phone ? 40 : kTypePageTitle, kText, Weight::Bold);
+
+        // Horizontal category pill strip (4 categories evenly fitted in cw).
+        const int strip_y = hdr_y + close_s + (phone ? 18 : 24);
+        const int strip_h = phone ? 68 : 64;
+        const int strip_gap = phone ? 8 : 12;
+        const int cat_w = (cw - 3 * strip_gap) / 4;
+        for (int g = 0; g < kSettingCategories; ++g) {
+            const int rx = M + g * (cat_w + strip_gap);
+            const bool selected = v.category == g;
+            const bool focused = v.category_focus && selected;
+            const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, strip_y, cat_w, strip_h);
+            ui.rounded(rx, strip_y, cat_w, strip_h, kRadiusPill,
+                       selected ? (focused || hov ? Color{40, 74, 48, 250} : Color{24, 42, 28, 225})
+                                : (focused || hov ? kGlassButtonHover : kGlassButton));
+            ui.rounded_outline(rx, strip_y, cat_w, strip_h, kRadiusPill, selected ? 2 : 1,
+                               selected ? alpha(kBrandLime, 195) : kHairline);
+            fit_text_raw(ui, setting_group_label(g), rx + cat_w / 2,
+                         vcenter(ui, strip_y, strip_h, phone ? 20 : kTypeMeta, Weight::Bold),
+                         phone ? 20 : kTypeMeta, 13, cat_w - 14,
+                         selected ? kText : muted_color(ui), Weight::Bold, Align::Center);
+            if (focused) ds::focus_ring(ui, rx, strip_y, cat_w, strip_h, kRadiusPill, 1.0f, kFocusRing);
+        }
+
+        // Scrollable full-width vertical touch rows with concise inline help subtitle.
+        std::vector<SettingRowLayout> layout;
+        int cur_y = 0;
+        const int row_gap = 12;
+        int focus_pos_idx = 0;
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            const SettingRow &row = rows[static_cast<size_t>(i)];
+            if (row.group != v.category) continue;
+            SettingRowLayout item;
+            item.index = i;
+            item.toggle = row.toggle;
+            item.slider = !row.action && !row.toggle && row.value_index >= 0 && row.value_count > 1;
+            const int control_w = item.toggle ? 84 : (item.slider ? 220 : 210);
+            const int text_w = std::max(180, cw - 48 - control_w - 16);
+            item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, text_w, Weight::Bold);
+            const int lh = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
+            int help_reserve = 0;
+            if (!row.help.empty()) {
+                const WrappedLines hl = wrap_lines(ui, T(row.help.c_str()), 19, text_w, Weight::Regular);
+                const int hcount = hl ? std::min<int>(static_cast<int>(hl->size()), 2) : 0;
+                if (hcount > 0) {
+                    help_reserve = 6 + hcount * ui.line_height(19, Weight::Regular) +
+                                   std::max(0, hcount - 1) * 2;
+                }
+            }
+            item.h = std::max(phone ? 94 : 92, lh + help_reserve + 36);
+            item.y = cur_y;
+            if (i == v.focus) focus_pos_idx = static_cast<int>(layout.size());
+            cur_y += item.h + row_gap;
+            layout.push_back(std::move(item));
+        }
+
+        const int list_top = strip_y + strip_h + 22;
+        const int avail_h = std::max(120, bottom_lim - list_top);
+        int scroll_y = 0;
+        if (!layout.empty() && cur_y > avail_h) {
+            const auto &fi = layout[static_cast<size_t>(focus_pos_idx)];
+            scroll_y = std::clamp(fi.y + fi.h / 2 - avail_h / 2, 0, cur_y - avail_h);
+        }
+
+        ScopedClipRect clip(ui, M - 16, list_top - 8, cw + 32, std::max(0, bottom_lim - (list_top - 8)));
+        for (const auto &item : layout) {
+            const int ry = list_top + item.y - scroll_y;
+            if (ry + item.h < list_top - 8 || ry > bottom_lim) continue;
+            const SettingRow &row = rows[static_cast<size_t>(item.index)];
+            const bool focused = !v.category_focus && v.focus == item.index;
+            const bool editing_row = focused && v.editing && !row.action && !row.toggle;
+            const bool hov =
+                interactive && ui.hover(hit::kSettingRowBase + item.index, M, ry, cw, item.h);
+            const bool danger = row.label == "Sign out";
+
+            ui.rounded(M, ry, cw, item.h, 20, focused || hov ? kSurfaceRaised : kCard);
+            ui.rounded_outline(M, ry, cw, item.h, 20, 1,
+                               editing_row ? alpha(kAccentHighlight, 160) : kHairline);
+
+            const int control_w = item.toggle ? 84 : (item.slider ? 220 : 210);
+            const int text_w = std::max(180, cw - 48 - control_w - 16);
+            const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
+            const int text_y = row.help.empty() ? (ry + (item.h - label_h) / 2) : (ry + 18);
+            draw_text_lines(ui, item.label_lines, M + 24, text_y, kTypeTitle, 4,
+                            danger ? kDangerText : kText, Weight::Bold);
+            if (!row.help.empty()) {
+                draw_wrapped(ui, T(row.help.c_str()), M + 24, text_y + label_h + 6, 19, text_w, 2,
+                             muted_color(ui), Weight::Regular, Align::Left, 2);
+            }
+
+            const int cy = ry + item.h / 2;
+            if (item.toggle) {
+                draw_toggle(ui, right - 24 - kSettingsToggleW, cy - kSettingsToggleH / 2, row.value == "On");
+            } else if (item.slider) {
+                const int count = std::max(2, row.value_count);
+                const int idx = std::clamp(row.value_index, 0, count - 1);
+                const float norm = static_cast<float>(idx) / static_cast<float>(count - 1);
+                draw_stepper_slider(ui, right - 24 - 220, cy - 18, 220, 36, norm, T(row.value.c_str()),
+                                    focused, editing_row);
+            } else {
+                const std::string val = row.value.empty() ? std::string(T("Open")) : std::string(T(row.value.c_str()));
+                const int pill_w = std::clamp(ui.measure_raw(val, kTypeCaption, Weight::Bold) + 34, 104, 210);
+                const int pill_x = right - 24 - pill_w;
+                const int pill_y = cy - 22;
+                ui.rounded(pill_x, pill_y, pill_w, 44, kRadiusPill,
+                           editing_row || focused ? (danger ? kDanger : kAccentCta) : kGlassButton);
+                fit_text_raw(ui, val, pill_x + pill_w / 2, vcenter(ui, pill_y, 44, kTypeCaption, Weight::Bold),
+                             kTypeCaption, 13, pill_w - 18, kText, Weight::Bold, Align::Center);
+            }
+            if (focused) {
+                ds::focus_ring(ui, M, ry, cw, item.h, 20, 1.0f,
+                               editing_row ? kAccentHighlight : kFocusRing);
+            }
+        }
+        return;
+    }
+
+    const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
     // Keep help card hidden below 1720px usable width so list_w >= 676 always separates label & slider.
-    const bool show_help = usable_w >= 1720;
-    const int lw = (show_help ? kSettingsLeftW : std::max(280, usable_w * 28 / 100)) + safe.left;
+    const bool show_help = !is_phone_land && usable_w >= 1720;
+    const int lw = (show_help ? kSettingsLeftW : (is_phone_land ? 264 : std::max(280, usable_w * 28 / 100))) + safe.left;
 
     // 1. Base surface + left navigation rail.
     ui.fill(0, 0, W, H, kStage);
     ui.fill(0, slide_y, lw, H, kSidebar);
     ui.fill(lw - 1, slide_y, 1, H, kHairline);
 
-    ui.text(T("Settings"), safe.left + 44, slide_y + 56, kTypePageTitle, kText, Weight::Bold);
+    const int title_top = slide_y + (is_phone_land ? 24 : 56);
+    const int title_fs = is_phone_land ? 36 : kTypePageTitle;
+    ui.text(T("Settings"), safe.left + (is_phone_land ? 28 : 44), title_top, title_fs, kText, Weight::Bold);
 
-    const int cat_y0 = slide_y + 152;
-    const int cat_h = 64, cat_gap = 12;
+    const int cat_y0 = slide_y + (is_phone_land ? 92 : 152);
+    const int cat_h = is_phone_land ? 56 : 64, cat_gap = is_phone_land ? 8 : 12;
     for (int g = 0; g < kSettingCategories; g++) {
-        const int rx = safe.left + 36, ry = cat_y0 + g * (cat_h + cat_gap), rw = lw - safe.left - 72;
+        const int rx = safe.left + (is_phone_land ? 16 : 36);
+        const int ry = cat_y0 + g * (cat_h + cat_gap);
+        const int rw = lw - safe.left - (is_phone_land ? 32 : 72);
         const bool selected = v.category == g;
         const bool focused = v.category_focus && selected;
         const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_h);
@@ -113,35 +255,40 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             ui.rounded(rx, ry, rw, cat_h, kRadiusIcon, Color{255, 255, 255, 10});
         }
         if (selected) {
-            ui.rounded(rx + 4, ry + 16, 4, 32, 2, kAccentHighlight);
+            ui.rounded(rx + 4, ry + 14, 4, cat_h - 28, 2, kAccentHighlight);
         }
         const Color col = (focused || selected || hov) ? kText : muted_color(ui);
-        ui.icon(setting_group_icon(g), rx + 36, ry + cat_h / 2, 26, col);
-        fit_text(ui, setting_group_label(g), rx + 66,
-                 vcenter(ui, ry, cat_h, kTypeBody, selected ? Weight::Bold : Weight::Regular), kTypeBody,
-                 16, rw - 82, col, selected ? Weight::Bold : Weight::Regular);
+        ui.icon(setting_group_icon(g), rx + (is_phone_land ? 28 : 36), ry + cat_h / 2, is_phone_land ? 22 : 26, col);
+        fit_text(ui, setting_group_label(g), rx + (is_phone_land ? 52 : 66),
+                 vcenter(ui, ry, cat_h, is_phone_land ? kTypeMeta : kTypeBody,
+                         selected ? Weight::Bold : Weight::Regular),
+                 is_phone_land ? kTypeMeta : kTypeBody, 14, rw - (is_phone_land ? 64 : 82), col,
+                 selected ? Weight::Bold : Weight::Regular);
         if (focused) ds::focus_ring(ui, rx, ry, rw, cat_h, kRadiusIcon, 1.0f, kFocusRing);
     }
 
     // 2. Right Detail Pane heading + Close X.
-    const int right_pad = 52 + safe.right;
-    const int list_x = lw + 64;
+    const int right_pad = (is_phone_land ? 28 : 52) + safe.right;
+    const int list_x = lw + (is_phone_land ? 32 : 64);
     const int hx = W - right_pad - 424;
     const int list_w = show_help ? std::max(360, hx - 48 - list_x)
                                  : std::max(360, W - right_pad - list_x);
-    const int close_s = 56, close_x = W - right_pad - close_s, close_y = slide_y + 52;
+    const int close_s = is_phone_land ? 52 : 56;
+    const int close_x = W - right_pad - close_s;
+    const int close_y = slide_y + (is_phone_land ? 20 : 52);
     const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, close_y, close_s, close_s);
     if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButtonHover);
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, hov_close ? kText : kTextSoft);
 
-    fit_text(ui, setting_group_label(v.category), list_x, slide_y + 60, kTypePageTitle, 28,
+    fit_text(ui, setting_group_label(v.category), list_x, title_top, title_fs, 26,
              close_x - list_x - 24, kText, Weight::Bold);
 
-    // 3. Grouped XDS setting cards (r=20, #1E2023 rest / #25282C focused + 1px hairline).
+    // 3. Grouped XDS setting cards (scrollable in PhoneLandscape so zero rows clip at H=720).
     std::vector<SettingRowLayout> layout;
     layout.reserve(rows.size());
-    int row_y = slide_y + 156;
-    const int row_gap = 14;
+    int rel_y = 0;
+    const int row_gap = is_phone_land ? 10 : 14;
+    int focus_pos_idx = 0;
     for (int i = 0; i < static_cast<int>(rows.size()); i++) {
         const SettingRow &row = rows[static_cast<size_t>(i)];
         if (row.group != v.category) continue;
@@ -153,29 +300,45 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const int label_w = std::max(240, list_w - 56 - control_reserve);
         item.label_lines = wrap_lines(ui, T(row.label.c_str()), kTypeTitle, label_w, Weight::Bold);
         const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
-        item.h = std::max(84, label_h + 36);
-        item.y = row_y;
-        row_y += item.h + row_gap;
+        item.h = is_phone_land ? std::max(72, label_h + 26) : std::max(84, label_h + 36);
+        item.y = rel_y;
+        if (i == v.focus) focus_pos_idx = static_cast<int>(layout.size());
+        rel_y += item.h + row_gap;
         layout.push_back(std::move(item));
     }
 
+    const int list_top = slide_y + (is_phone_land ? 92 : 156);
+    const int bottom_lim = H - safe.bottom - 14;
+    const int avail_h = std::max(120, bottom_lim - list_top);
+    int scroll_y = 0;
+    if (is_phone_land && !layout.empty() && rel_y > avail_h) {
+        const auto &fi = layout[static_cast<size_t>(focus_pos_idx)];
+        scroll_y = std::clamp(fi.y + fi.h / 2 - avail_h / 2, 0, rel_y - avail_h);
+    }
+
+    std::optional<ScopedClipRect> clip;
+    if (is_phone_land) {
+        clip.emplace(ui, list_x - 16, list_top - 8, list_w + 32, std::max(0, bottom_lim - (list_top - 8)));
+    }
     for (const auto &item : layout) {
+        const int ry = list_top + item.y - scroll_y;
+        if (is_phone_land && (ry + item.h < list_top - 8 || ry > bottom_lim)) continue;
         const SettingRow &row = rows[static_cast<size_t>(item.index)];
         const bool focused = !v.category_focus && v.focus == item.index;
         const bool editing_row = focused && v.editing && !row.action && !row.toggle;
         const bool hov =
-            interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
+            interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, ry, list_w, item.h);
         const bool danger = row.label == "Sign out";
 
-        ui.rounded(list_x, item.y, list_w, item.h, 20, focused || hov ? kSurfaceRaised : kCard);
-        ui.rounded_outline(list_x, item.y, list_w, item.h, 20, 1,
+        ui.rounded(list_x, ry, list_w, item.h, 20, focused || hov ? kSurfaceRaised : kCard);
+        ui.rounded_outline(list_x, ry, list_w, item.h, 20, 1,
                            editing_row ? alpha(kAccentHighlight, 160) : kHairline);
 
         const int label_h = wrap_height(ui, item.label_lines, kTypeTitle, 4, Weight::Bold);
-        draw_text_lines(ui, item.label_lines, list_x + 28, item.y + (item.h - label_h) / 2, kTypeTitle, 4,
+        draw_text_lines(ui, item.label_lines, list_x + 28, ry + (item.h - label_h) / 2, kTypeTitle, 4,
                         danger ? kDangerText : kText, Weight::Bold);
 
-        const int cy = item.y + item.h / 2;
+        const int cy = ry + item.h / 2;
         if (item.toggle) {
             draw_toggle(ui, list_x + list_w - 88, cy - kSettingsToggleH / 2, row.value == "On");
         } else if (item.slider) {
@@ -206,7 +369,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         }
 
         if (focused) {
-            ds::focus_ring(ui, list_x, item.y, list_w, item.h, 20, 1.0f,
+            ds::focus_ring(ui, list_x, ry, list_w, item.h, 20, 1.0f,
                            editing_row ? kAccentHighlight : kFocusRing);
         }
     }

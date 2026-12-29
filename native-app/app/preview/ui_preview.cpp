@@ -33,16 +33,34 @@ void clear_transparent(ui::Ui &ui) { ui.clear({0, 0, 0, 0}); }
 
 int main(int argc, char *argv[]) {
     bool portable = false;
+    ports::FormFactor form_factor = ports::FormFactor::Tv;
+    bool ff_explicit = false;
     int opt_width = 0;
     int opt_height = 0;
-    int safe_left = 0;
+    int safe_top = 0;
     int safe_right = 0;
+    int safe_bottom = 0;
+    int safe_left = 0;
     std::vector<std::string> only_shots;
     std::vector<const char *> pos;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--portable") {
             portable = true;
+            if (!ff_explicit) form_factor = ports::FormFactor::Phone;
+        } else if (a == "--form-factor" && i + 1 < argc) {
+            const std::string val = argv[++i];
+            ff_explicit = true;
+            if (val == "phone") {
+                form_factor = ports::FormFactor::Phone;
+                portable = true;
+            } else if (val == "tablet") {
+                form_factor = ports::FormFactor::Tablet;
+                portable = true;
+            } else {
+                form_factor = ports::FormFactor::Tv;
+                portable = false;
+            }
         } else if (a == "--width" && i + 1 < argc) {
             opt_width = std::atoi(argv[++i]);
         } else if (a == "--height" && i + 1 < argc) {
@@ -51,6 +69,14 @@ int main(int argc, char *argv[]) {
             safe_left = std::max(0, std::atoi(argv[++i]));
         } else if (a == "--safe-right" && i + 1 < argc) {
             safe_right = std::max(0, std::atoi(argv[++i]));
+        } else if (a == "--safe-insets" && i + 1 < argc) {
+            int t = 0, r = 0, b = 0, l = 0;
+            if (std::sscanf(argv[++i], "%d,%d,%d,%d", &t, &r, &b, &l) == 4) {
+                safe_top = std::max(0, t);
+                safe_right = std::max(0, r);
+                safe_bottom = std::max(0, b);
+                safe_left = std::max(0, l);
+            }
         } else if (a == "--only" && i + 1 < argc) {
             std::string list = argv[++i];
             size_t start = 0;
@@ -68,16 +94,16 @@ int main(int argc, char *argv[]) {
     }
     if (pos.size() < 2) {
         fprintf(stderr,
-                "usage: %s [--width W] [--height H] [--portable] [--safe-left L] [--safe-right R] "
-                "[--only a,b] <font dir> <output dir> [avatar] [logo] [art dir] [logo mask]\n",
+                "usage: %s [--form-factor phone|tablet|tv] [--width W] [--height H] [--portable] "
+                "[--safe-insets T,R,B,L] [--safe-left L] [--safe-right R] [--only a,b] "
+                "<font dir> <output dir> [avatar] [logo] [art dir] [logo mask]\n",
                 argv[0]);
         return 2;
     }
     const bool small = getenv("XS_PREVIEW_720") != nullptr;
     const int out_w = opt_width > 0 ? opt_width : (small ? 1280 : 1920);
     const int out_h = opt_height > 0 ? opt_height : (small ? 720 : 1080);
-    const ui::LogicalViewport vp = ui::compute_logical_viewport(
-        portable ? ports::FormFactor::Phone : ports::FormFactor::Tv, out_w, out_h);
+    const ui::LogicalViewport vp = ui::compute_logical_viewport(form_factor, out_w, out_h);
     SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, out_w, out_h, 32, SDL_PIXELFORMAT_ARGB8888);
     if (!surf) return 1;
     SDL_Renderer *ren = SDL_CreateSoftwareRenderer(surf);
@@ -90,7 +116,8 @@ int main(int argc, char *argv[]) {
     int ret = 0;
     {
         ui::Ui ui(ren, {pos[0], "/usr/share/fonts/truetype/dejavu"});
-        ui.set_safe_insets_logical({0, safe_right, 0, safe_left});
+        ui.set_form_factor(form_factor);
+        ui.set_safe_insets_logical({safe_top, safe_right, safe_bottom, safe_left});
 
         SDL_Texture *avatar = nullptr;
         SDL_Texture *logo = nullptr;
@@ -622,6 +649,16 @@ int main(int argc, char *argv[]) {
             sh.show_back_button = portable;
             screens::library(ui, base_library, sh);
         }});
+        shots.push_back({"library-de", [&] {
+            i18n::set_language("de");
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            sh.show_back_button = portable;
+            auto l = base_library;
+            l.filters = catalog_filter::kGamePass | catalog_filter::kCloudPlayable | catalog_filter::kFavorites;
+            screens::library(ui, l, sh);
+            i18n::set_language("en");
+        }});
         shots.push_back({"library-filters", [&] {
             auto l = base_library;
             l.filters = catalog_filter::kGamePass | catalog_filter::kCloudPlayable;
@@ -836,6 +873,14 @@ int main(int argc, char *argv[]) {
             v.focus = 0;
             v.category = screens::kGroupAudioVideo;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-de", [&] {
+            i18n::set_language("de");
+            screens::SettingsState v;
+            v.focus = 0;
+            v.category = screens::kGroupAudioVideo;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+            i18n::set_language("en");
         }});
         shots.push_back({"settings-slider", [&] {
             screens::SettingsState v;

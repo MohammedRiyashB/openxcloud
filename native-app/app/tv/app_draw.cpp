@@ -281,6 +281,7 @@ void App::draw(App::Screen screen, double t) {
         ui_.set_hover_enabled(false);
     }
     shell_.session_active = session_overlay_;
+    ui_.set_form_factor(platform_.capabilities().form_factor);
     shell_.portable_shell = ports::is_portable_form_factor(platform_.capabilities().form_factor);
     shell_.show_back_button = shell_.portable_shell &&
                               (screen == Screen::Library || screen == Screen::Consoles ||

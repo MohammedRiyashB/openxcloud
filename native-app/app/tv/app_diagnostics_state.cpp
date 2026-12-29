@@ -37,19 +37,20 @@ ports::DiagnosticState App::build_diagnostics_state() {
     }
     {
         const int n = static_cast<int>(library_titles_.size());
-        const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
-        st.search_query = library_.query;
-        st.search_results = n;
-        st.search_visible_rows = visible_rows;
+        const auto layout = library_grid_layout_locked();
+        int scroll_row = 0;
         if (n > 0) {
             const int focus_idx = library_.focus >= 1 ? library_.focus - 1 : -1;
             const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
-            const auto layout = library_grid_layout_locked();
-            st.search_scroll_row =
+            scroll_row =
                 library_.keyboard_open ? 0
                                        : layout.scroll_row_for_focus(library_.scroll_row,
                                                                      focus_idx >= 0 ? focus_idx : saved);
         }
+        st.search_query = library_.query;
+        st.search_results = n;
+        st.search_visible_rows = library_.keyboard_open ? 1 : std::max(1, layout.visible_row_span(scroll_row));
+        if (n > 0) st.search_scroll_row = scroll_row;
     }
     st.idle = worker_.finished() && screen_ != Screen::Busy && !after_cancel_;
 
@@ -245,23 +246,20 @@ ports::DiagnosticState App::build_diagnostics_state() {
     if (screen_ == Screen::Home) {
         if (!add_shell_modal("home")) {
             add_header_actions();
+            const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
             const int n = static_cast<int>(recent_titles_.size());
-            const int jump_focus = home_.focus >= 1 ? home_.focus - 1 : -1;
-            const int saved = std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, std::max(0, n - 1));
-            const int page = (jump_focus >= 0 ? jump_focus : saved) / screens::kJumpPerPage;
-            const int start = page * screens::kJumpPerPage;
-            const int end = std::min(n, start + screens::kJumpPerPage);
-            for (int i = start; i < end; i++) {
+            const int end = hl.jump_game_slots(n);
+            for (int i = 0; i < end; i++) {
                 const Game &t = recent_titles_[static_cast<size_t>(i)];
                 add_action("title:" + t.id, game_label(t), "title", home_.focus == i + 1,
                            home_.focus == i + 1);
             }
             const int cn = static_cast<int>(consoles_.size());
             const int fn = static_cast<int>(home_.featured.size());
-            const int lower_n = cn + fn;
-            const int lower_page = std::max(0, home_.lower_focus) / screens::kLowerPerPage;
-            const int lower_start = lower_page * screens::kLowerPerPage;
-            const int lower_end = std::min(lower_n, lower_start + screens::kLowerPerPage);
+            const int raw_lower_n = cn + fn;
+            const int lower_n = hl.clamped_lower_count(raw_lower_n);
+            const int lower_start = hl.responsive ? 0 : (std::max(0, home_.lower_focus) / screens::kLowerPerPage) * screens::kLowerPerPage;
+            const int lower_end = hl.responsive ? lower_n : std::min(lower_n, lower_start + screens::kLowerPerPage);
             for (int i = lower_start; i < lower_end; i++) {
                 const bool f = home_.focus == -4 && home_.lower_focus == i;
                 if (i < cn) {
@@ -287,7 +285,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
                     st.focus.label = tile_label(t);
                 }
                 st.focus.path = "home/lower/" + st.focus.id;
-            } else if (n > 5 && home_.focus == 6) {
+            } else if (hl.has_recent_tile(n) && home_.focus == hl.max_jump_slots) {
                 st.focus.kind = "action";
                 st.focus.id = "home:recently_played";
                 st.focus.label = i18n::tr("Recently played");
@@ -408,8 +406,14 @@ ports::DiagnosticState App::build_diagnostics_state() {
             add_header_actions();
             const int console_n = static_cast<int>(consoles_.size());
             const int focus_idx = consoles_view_.focus >= 0 ? consoles_view_.focus : -1;
-            const auto win = application::consoles_page_window(
-                console_n, focus_idx, consoles_view_.saved_focus, screens::kConsolesPerPage);
+            const bool resp_consoles = ui::consoles_columns_for_mode(ui_.layout_mode()) <= 2;
+            const auto win = resp_consoles
+                                 ? application::consoles_page_window(console_n, focus_idx,
+                                                                     consoles_view_.saved_focus,
+                                                                     std::max(1, console_n) + 1)
+                                 : application::consoles_page_window(console_n, focus_idx,
+                                                                     consoles_view_.saved_focus,
+                                                                     screens::kConsolesPerPage);
             for (int i = win.start; i < win.end; i++) {
                 const Console &c = consoles_[static_cast<size_t>(i)];
                 add_action("console:" + std::to_string(i), console_label(c), "console",

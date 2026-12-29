@@ -428,6 +428,7 @@ int main(int argc, char *argv[]) {
             uint64_t last_drawn_rev = 0;
 
             const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
+            ui->set_form_factor(form_factor);
             uint64_t last_insets_gen = UINT64_MAX;
             ui::SafeInsets last_safe_insets{};
             int last_canvas_w = 0;

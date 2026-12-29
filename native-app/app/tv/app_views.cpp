@@ -157,15 +157,18 @@ void App::normalize_shell_focus_locked() {
     f.header_cursor = shell_.header_cursor;
     f.home_header_cursor = screens::shell_focus::kHome;
     f.consoles_header_cursor = screens::shell_focus::kConsoles;
+    const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
     f.home_focus = home_.focus;
     f.home_saved_focus = home_.saved_jump_focus;
-    f.home_jump_count = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
-    f.home_lower_count = static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size());
+    f.home_jump_count = hl.jump_slot_count(static_cast<int>(home_.titles.size()));
+    f.home_lower_count = hl.clamped_lower_count(
+        static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size()));
     f.home_lower_focus = home_.lower_focus;
     f.consoles_focus = consoles_view_.focus;
     f.consoles_saved_focus = consoles_view_.saved_focus;
     f.consoles_count = static_cast<int>(consoles_.size());
-    f.consoles_per_page = screens::kConsolesPerPage;
+    const int resp_cols = ui::consoles_columns_for_mode(ui_.layout_mode());
+    f.consoles_per_page = (resp_cols <= 2) ? (std::max(1, f.consoles_count) + 1) : screens::kConsolesPerPage;
     application::normalize_shell_focus(f);
     shell_.header_focused = f.header_focused;
     shell_.header_cursor = f.header_cursor;
@@ -189,8 +192,10 @@ void App::rebuild_home_tiles_locked() {
     constexpr size_t kMaxHomeFeatured = 6;
     const auto featured = application::select_home_featured(all_titles_, favorites_, kMaxHomeFeatured);
     for (const auto &t : featured) home_.featured.push_back(make_tile(t));
-    const int lower_n = static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size());
-    const int jump_slots = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
+    const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
+    const int lower_n = hl.clamped_lower_count(
+        static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size()));
+    const int jump_slots = hl.jump_slot_count(static_cast<int>(home_.titles.size()));
     if (home_.lower_focus < 0) home_.lower_focus = 0;
     if (lower_n > 0 && home_.lower_focus >= lower_n) home_.lower_focus = lower_n - 1;
     if (home_.focus >= 1) {
@@ -213,7 +218,8 @@ void App::rebuild_home_tiles_locked() {
 application::LibraryGridLayout App::library_grid_layout_locked() const {
     const int64_t now =
         library_.now_epoch > 0 ? library_.now_epoch : static_cast<int64_t>(clock_.unix_seconds());
-    return screens::library_grid_layout(library_, ui_.height(), now, ui_.width(), ui_.safe_insets());
+    return screens::library_grid_layout(library_, ui_.height(), now, ui_.width(), ui_.safe_insets(),
+                                        ui_.layout_mode());
 }
 
 // With m_ held: rebuild Library results from AND-combined filters and the inline query.
@@ -306,10 +312,11 @@ void App::set_consoles(const std::vector<Console> &consoles) {
         consoles_view_.focus = std::clamp(consoles_view_.focus, 0, n - 1);
         consoles_view_.saved_focus = std::clamp(consoles_view_.saved_focus, 0, n - 1);
     }
-    const int lower_n = n + static_cast<int>(home_.featured.size());
+    const ui::HomeLayoutDescriptor hl = ui::home_layout_for_mode(ui_.layout_mode());
+    const int lower_n = hl.clamped_lower_count(n + static_cast<int>(home_.featured.size()));
     if (home_.lower_focus >= lower_n) home_.lower_focus = std::max(0, lower_n - 1);
     if (home_.focus == -4 && lower_n == 0) {
-        const int jump_slots = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
+        const int jump_slots = hl.jump_slot_count(static_cast<int>(home_.titles.size()));
         home_.focus = jump_slots == 0 ? -2 : std::clamp(home_.saved_jump_focus, 1, jump_slots);
     }
     shell_.console_count = n;

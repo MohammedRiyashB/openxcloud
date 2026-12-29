@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "adapters/media/timing/feed_timing.hpp"
 #include "android/adapters/mediacodec_media_sink_policy.hpp"
@@ -95,6 +96,7 @@ private:
     bool audio_fade_pending_ = true;
     bool audio_subsystem_init_ = false;
     uint32_t audio_device_buffer_bytes_ = 0;  // SDL_AudioSpec.size of the open device
+    std::vector<int16_t> audio_fade_buf_;     // reusable fade-in scratch (guarded by audio_mutex_)
     std::atomic<int> audio_target_ms_{40};
     std::atomic<uint64_t> audio_feed_errors_{0};
     std::atomic<uint64_t> audio_dropped_{0};

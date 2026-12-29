@@ -9,17 +9,7 @@
 
 namespace xs::tv::app_detail {
 
-unsigned library_facet_bit(int facet) {
-    switch (facet) {
-        case 0: return catalog_filter::kRecent;
-        case 2: return catalog_filter::kGamePass;
-        case 3: return catalog_filter::kCloudPlayable;
-        case 4: return catalog_filter::kFreeToPlay;
-        case 5: return catalog_filter::kOwned;
-        case 6: return catalog_filter::kFavorites;
-        default: return catalog_filter::kAll;
-    }
-}
+unsigned library_facet_bit(int facet) { return catalog_filter_bit(facet); }
 
 const char *library_facet_slug(int facet) {
     static const char *const slugs[] = {"recent", "all", "game_pass", "cloud",
@@ -34,8 +24,7 @@ const char *library_facet_name(int facet) {
 }
 
 bool library_facet_selected(CatalogFilterMask filters, int facet) {
-    if (facet == 1) return filters == catalog_filter::kAll;
-    return (filters & library_facet_bit(facet)) != 0;
+    return catalog_filter_selected(filters, facet);
 }
 
 const char *library_sort_name(LibrarySort sort) {

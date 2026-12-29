@@ -2514,6 +2514,16 @@ static void test_favorites_and_library_sort() {
         CHECK(r.outcome == LibraryFilterNavOutcome::FocusGrid);
         r = step_library_filter_navigation(kFavorites, UiAction::Down, false, false);
         CHECK(r.outcome == LibraryFilterNavOutcome::Stay);  // no titles -> stay on Row 1
+
+        // Shared "My games" selection stays active when combined with facet pills.
+        CHECK(catalog_filter_selected(catalog_filter::kAll, 1));
+        CHECK(catalog_filter_selected(catalog_filter::kGamePass, 1));
+        CHECK(catalog_filter_selected(catalog_filter::kGamePass, 2));
+        CHECK(catalog_filter_selected(catalog_filter::kGamePass | catalog_filter::kFavorites, 1));
+        CHECK(!catalog_filter_selected(catalog_filter::kRecent | catalog_filter::kGamePass, 1));
+        CHECK(catalog_filter_selected(catalog_filter::kRecent | catalog_filter::kGamePass, 0));
+        CHECK(!catalog_filter_selected(catalog_filter::kOwned | catalog_filter::kCloudPlayable, 1));
+        CHECK(catalog_filter_selected(catalog_filter::kOwned | catalog_filter::kCloudPlayable, 5));
     }
 }
 

@@ -229,6 +229,7 @@ void MediaCodecSinkPolicy::reset() {
     audio_reset_pending_ = false;
     fatal_ = false;
     consecutive_errors_ = 0;
+    consecutive_audio_drops_ = 0;
     active_csd_ = {};
     video_next_pts_us_ = 0;
     video_fallback_delta_us_ = 16667;
@@ -249,12 +250,14 @@ void MediaCodecSinkPolicy::set_feed_epoch(uint64_t epoch) {
     if (epoch == feed_epoch_) return;
     feed_epoch_ = epoch;
     await_keyframe_ = true;
+    consecutive_audio_drops_ = 0;
 }
 
 void MediaCodecSinkPolicy::set_background(bool background) {
     if (background == background_) return;
     background_ = background;
     await_keyframe_ = true;
+    consecutive_audio_drops_ = 0;
     if (!background) {
         arm_keyframe_request();
         audio_reset_pending_ = true;
@@ -387,6 +390,23 @@ bool MediaCodecSinkPolicy::take_audio_reset_pending() {
     if (!audio_reset_pending_) return false;
     audio_reset_pending_ = false;
     return true;
+}
+
+AudioQueueDecision MediaCodecSinkPolicy::classify_audio_queue_step(uint32_t queued_bytes, int target_ms,
+                                                                   int sample_rate, int channels,
+                                                                   uint32_t device_buffer_bytes) {
+    const AudioQueueDecision raw =
+        classify_audio_queue(queued_bytes, target_ms, sample_rate, channels, device_buffer_bytes);
+    if (raw == AudioQueueDecision::DropIncoming) {
+        ++consecutive_audio_drops_;
+        if (consecutive_audio_drops_ >= kMaxConsecutiveAudioDrops) {
+            consecutive_audio_drops_ = 0;
+            return AudioQueueDecision::ClearAndQueue;
+        }
+        return AudioQueueDecision::DropIncoming;
+    }
+    consecutive_audio_drops_ = 0;
+    return raw;
 }
 
 void MediaCodecSinkPolicy::add_bounded(uint64_t &value, uint64_t delta, uint64_t cap) {

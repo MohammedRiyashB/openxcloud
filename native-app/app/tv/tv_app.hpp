@@ -132,7 +132,7 @@ public:
     void on_viewport_changed();
     bool stream_menu_open() const { return menu_open_atomic_.load(std::memory_order_acquire); }
     bool stream_post_menu_frame_presented() const {
-        return stream_non_menu_present_seq_.load(std::memory_order_acquire) >
+        return stream_non_menu_present_seq_.load(std::memory_order_acquire) !=
                stream_menu_closed_at_seq_.load(std::memory_order_acquire);
     }
     void load_home();
@@ -622,8 +622,9 @@ private:
     uint16_t pad_buttons_ = 0;
     bool menu_open_ = false;
     std::atomic<bool> menu_open_atomic_{false};
-    std::atomic<uint64_t> stream_non_menu_present_seq_{0};
-    std::atomic<uint64_t> stream_menu_closed_at_seq_{0};
+    // 32-bit atomics only: Tizen 5.5 V8 6.9 forbids WASM i64.atomic.* opcodes.
+    std::atomic<uint32_t> stream_non_menu_present_seq_{0};
+    std::atomic<uint32_t> stream_menu_closed_at_seq_{0};
     std::atomic<bool> stream_overlay_dirty_{false};
     int menu_focus_ = 0;
     bool drew_stream_menu_ = false;

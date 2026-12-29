@@ -87,7 +87,8 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     const float p = motion::clamp01(progress);
     const int slide_y = static_cast<int>(std::lround((1.0f - p) * 20.0f));
     const int usable_w = std::max(320, W - safe.left - safe.right);
-    const bool show_help = usable_w >= 1550;
+    // Keep help card hidden below 1720px usable width so list_w >= 676 always separates label & slider.
+    const bool show_help = usable_w >= 1720;
     const int lw = (show_help ? kSettingsLeftW : std::max(280, usable_w * 28 / 100)) + safe.left;
 
     // 1. Base surface + left navigation rail.

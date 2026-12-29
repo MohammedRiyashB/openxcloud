@@ -1249,6 +1249,36 @@ static void test_viewport_policy_and_dynamic_canvas() {
     CHECK_EQ(ultra.height, 1080);
     CHECK_EQ(ultra.width & 1, 0);
 
+    // Portrait branch (compute_logical_viewport handles portrait even before PR B unlocks it).
+    const auto phone_port = ui::compute_logical_viewport(ports::FormFactor::Phone, 1080, 2400);
+    CHECK_EQ(phone_port.width, 1080);
+    CHECK_EQ(phone_port.height, 2400);
+    CHECK(phone_port.portrait);
+    CHECK(phone_port.compact);
+
+    const auto tablet_port = ui::compute_logical_viewport(ports::FormFactor::Tablet, 1536, 2048);
+    CHECK_EQ(tablet_port.width, 1080);
+    CHECK_EQ(tablet_port.height, 1440);
+    CHECK(tablet_port.portrait);
+    CHECK(!tablet_port.compact);
+
+    // physical_to_logical_insets: non-positive dims return zero insets safely.
+    const auto zero_out = ui::physical_to_logical_insets({20, 30, 40, 50}, 0, 1080, 1920, 1080);
+    CHECK_EQ(zero_out.top, 0);
+    CHECK_EQ(zero_out.right, 0);
+    CHECK_EQ(zero_out.bottom, 0);
+    CHECK_EQ(zero_out.left, 0);
+    const auto neg_log = ui::physical_to_logical_insets({20, 30, 40, 50}, 2400, 1080, -1, 1080);
+    CHECK_EQ(neg_log.top, 0);
+    CHECK_EQ(neg_log.right, 0);
+    CHECK_EQ(neg_log.bottom, 0);
+    CHECK_EQ(neg_log.left, 0);
+    const auto zero_log_h = ui::physical_to_logical_insets({20, 30, 40, 50}, 2400, 1080, 2400, 0);
+    CHECK_EQ(zero_log_h.top, 0);
+    CHECK_EQ(zero_log_h.right, 0);
+    CHECK_EQ(zero_log_h.bottom, 0);
+    CHECK_EQ(zero_log_h.left, 0);
+
     // physical_to_logical_insets: ceil() rounding so nothing clips under cutouts, plus edge clamping.
     const auto exact = ui::physical_to_logical_insets({0, 48, 0, 96}, 2400, 1080, 2400, 1080);
     CHECK_EQ(exact.top, 0);

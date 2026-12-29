@@ -227,11 +227,32 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const int fav_text_w = std::max(ui.measure_raw(fav_label_off, kTypeTitle, Weight::Bold),
                                     ui.measure_raw(fav_label_on, kTypeTitle, Weight::Bold));
     const int fav_w = std::clamp(fav_text_w + 24 + 12 + 56, 232, 340);
-    const int play_w = std::min(458, std::max(280, cw / 3));
-    const int fav_w_clamped = std::min(fav_w, std::max(180, cw / 4));
-    const int back_w = std::min(220, std::max(140, cw / 6));
+    const bool has_rating_card = !tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable;
+    constexpr int kBtnGap = 16;
+    const int max_row_w = has_rating_card ? std::max(320, card_x - M - 32) : cw;
+    int play_w = std::min(458, std::max(280, cw / 3));
+    int fav_w_clamped = std::min(fav_w, std::max(180, cw / 4));
+    int back_w = std::min(220, std::max(140, cw / 6));
+    if (!playable) {
+        const int gaps = 2 * kBtnGap;
+        const int sum_w = play_w + fav_w_clamped + back_w;
+        if (sum_w + gaps > max_row_w) {
+            const int avail = std::max(240, max_row_w - gaps);
+            play_w = std::max(120, play_w * avail / sum_w);
+            fav_w_clamped = std::max(96, fav_w_clamped * avail / sum_w);
+            back_w = std::max(84, avail - play_w - fav_w_clamped);
+            if (play_w + fav_w_clamped + back_w > avail) {
+                play_w = std::max(96, avail - fav_w_clamped - back_w);
+            }
+        }
+    } else if (play_w + kBtnGap + fav_w_clamped > max_row_w) {
+        const int avail = std::max(220, max_row_w - kBtnGap);
+        const int sum_w = play_w + fav_w_clamped;
+        play_w = std::max(120, play_w * avail / sum_w);
+        fav_w_clamped = std::max(96, avail - play_w);
+    }
     const detail_layout::ActionButtons btns =
-        detail_layout::compute_buttons(M, 574, play_w, fav_w_clamped, back_w, 95, 16);
+        detail_layout::compute_buttons(M, 574, play_w, fav_w_clamped, back_w, 95, kBtnGap);
     const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
     const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
     draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,

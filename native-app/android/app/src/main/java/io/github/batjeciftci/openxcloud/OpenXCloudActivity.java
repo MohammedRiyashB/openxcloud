@@ -215,7 +215,7 @@ public class OpenXCloudActivity extends SDLActivity {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 WindowInsets result = v.onApplyWindowInsets(insets);
-                pushSafeInsets();
+                pushSafeInsets(result != null ? result : insets);
                 return result;
             }
         });
@@ -230,12 +230,12 @@ public class OpenXCloudActivity extends SDLActivity {
                 if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
                     applyVideoSurfaceLayout();
                 }
-                pushSafeInsets();
+                pushSafeInsets(null);
             }
         };
         mLayout.addOnLayoutChangeListener(mLayoutChangeListener);
         applyVideoSurfaceLayout();
-        pushSafeInsets();
+        pushSafeInsets(null);
     }
 
     @Override
@@ -257,7 +257,7 @@ public class OpenXCloudActivity extends SDLActivity {
         if (hasFocus) {
             applyKeepScreenOn();
             applyImmersiveMode();
-            pushSafeInsets();
+            pushSafeInsets(null);
         }
     }
 
@@ -292,7 +292,7 @@ public class OpenXCloudActivity extends SDLActivity {
         }
     }
 
-    private void pushSafeInsets() {
+    private void pushSafeInsets(WindowInsets supplied) {
         if (mBrokenLibraries || mLayout == null) return;
         int top = 0;
         int right = 0;
@@ -301,9 +301,9 @@ public class OpenXCloudActivity extends SDLActivity {
         if (!isTv()) {
             int[] insets;
             if (Build.VERSION.SDK_INT >= 30) {
-                insets = Api30InsetsHelper.readSafeInsets(mLayout);
+                insets = Api30InsetsHelper.readSafeInsets(mLayout, supplied);
             } else if (Build.VERSION.SDK_INT >= 28) {
-                insets = Api28CutoutHelper.readSafeInsets(mLayout);
+                insets = Api28CutoutHelper.readSafeInsets(mLayout, supplied);
             } else {
                 insets = null;
             }
@@ -372,9 +372,12 @@ public class OpenXCloudActivity extends SDLActivity {
             }
             mPreviousCrashDialog = null;
         }
-        if (mLayout != null && mLayoutChangeListener != null) {
-            mLayout.removeOnLayoutChangeListener(mLayoutChangeListener);
-            mLayoutChangeListener = null;
+        if (mLayout != null) {
+            mLayout.setOnApplyWindowInsetsListener(null);
+            if (mLayoutChangeListener != null) {
+                mLayout.removeOnLayoutChangeListener(mLayoutChangeListener);
+                mLayoutChangeListener = null;
+            }
         }
         if (!mBrokenLibraries) {
             try {
@@ -1109,8 +1112,8 @@ public class OpenXCloudActivity extends SDLActivity {
             }
         }
 
-        static int[] readSafeInsets(View view) {
-            WindowInsets wi = view.getRootWindowInsets();
+        static int[] readSafeInsets(View view, WindowInsets supplied) {
+            WindowInsets wi = supplied != null ? supplied : view.getRootWindowInsets();
             if (wi == null) return null;
             DisplayCutout dc = wi.getDisplayCutout();
             if (dc == null) return new int[] {0, 0, 0, 0};
@@ -1141,8 +1144,8 @@ public class OpenXCloudActivity extends SDLActivity {
             controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
         }
 
-        static int[] readSafeInsets(View view) {
-            WindowInsets wi = view.getRootWindowInsets();
+        static int[] readSafeInsets(View view, WindowInsets supplied) {
+            WindowInsets wi = supplied != null ? supplied : view.getRootWindowInsets();
             if (wi == null) return null;
             Insets cutout = wi.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
             Insets bars = wi.getInsets(WindowInsets.Type.systemBars());

@@ -449,8 +449,9 @@ int main(int argc, char *argv[]) {
                 const ui::LogicalViewport vp = ui::compute_logical_viewport(form_factor, out_w, out_h);
                 const bool size_changed = window.sync_logical_size(vp.width, vp.height);
                 ui->refresh_render_state();
-                const jni::SafeInsetsPx px = jni::get_safe_insets_px();
+                // Read generation before values to match release-before-fetch_add in nativeSetSafeInsets.
                 last_insets_gen = jni::safe_insets_generation();
+                const jni::SafeInsetsPx px = jni::get_safe_insets_px();
                 const ui::SafeInsets logical_insets =
                     (form_factor == ports::FormFactor::Tv)
                         ? ui::SafeInsets{}

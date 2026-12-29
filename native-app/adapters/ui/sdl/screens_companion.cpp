@@ -395,7 +395,7 @@ void companion_tv_approval_modal(Ui &ui, const TvApprovalModalState &s, double t
     const int avail_w = std::max(320, W - safe.left - safe.right - 64);
     const int avail_h = std::max(320, H - safe.top - safe.bottom - 64);
     const int w = std::min(780, avail_w);
-    const int h = std::min(420, avail_h);
+    const int h = std::min(460, avail_h);
     const int x = safe.left + (W - safe.left - safe.right - w) / 2;
     const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
     const int pad = (w < 640) ? 28 : 40;
@@ -436,13 +436,17 @@ void companion_tv_approval_modal(Ui &ui, const TvApprovalModalState &s, double t
     const std::string body_msg =
         i18n::tr_replace("{device} wants to cast to this TV.", "{device}", dev_name);
     const int body_y = div_y + 24;
+    const int pill_h = 54;
+    const int max_pill_y = btn_y - 24 - pill_h;
+    const int body_line_h = ui.line_height(kTypeTitle, Weight::Regular);
+    const int body_avail_h = std::max(body_line_h, max_pill_y - 16 - body_y);
+    const int body_max_lines =
+        std::clamp(max_wrapped_lines_for_height(body_avail_h, body_line_h, 6), 1, 3);
     const int after_body_y =
         draw_wrapped(ui, body_msg, inner_x, body_y, kTypeTitle, inner_w, 6, kText, Weight::Regular,
-                     Align::Left, 3) +
+                     Align::Left, body_max_lines) +
         18;
-
-    const int pill_h = 54;
-    const int pill_y = std::min(after_body_y, btn_y - 24 - pill_h);
+    const int pill_y = std::min(after_body_y, max_pill_y);
     const std::string code_str =
         s.match_code.empty()
             ? std::string()

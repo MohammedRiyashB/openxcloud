@@ -879,6 +879,12 @@ void CompanionReceiverState::prune_cooldowns(int64_t now_ms) {
         std::remove_if(approval_cooldowns_.begin(), approval_cooldowns_.end(),
                        [now_ms](const CooldownEntry &e) { return now_ms >= e.until_ms; }),
         approval_cooldowns_.end());
+    approval_cancel_windows_.erase(
+        std::remove_if(approval_cancel_windows_.begin(), approval_cancel_windows_.end(),
+                       [now_ms](const CancelWindowEntry &e) {
+                           return now_ms >= e.window_until_ms;
+                       }),
+        approval_cancel_windows_.end());
 }
 
 int CompanionReceiverState::cooldown_retry_seconds(std::string_view peer_id,
@@ -919,6 +925,43 @@ void CompanionReceiverState::arm_cooldown(std::string_view peer_id, std::string_
     };
     if (!peer_id.empty()) insert_key("id:" + std::string(peer_id));
     if (!peer_ip.empty()) insert_key("ip:" + std::string(peer_ip));
+}
+
+void CompanionReceiverState::record_approval_cancel(std::string_view peer_id,
+                                                    std::string_view peer_ip, int64_t now_ms) {
+    prune_cooldowns(now_ms);
+    bool should_cooldown = false;
+    auto bump_key = [&](const std::string &key) {
+        if (key.empty()) return;
+        for (auto &e : approval_cancel_windows_) {
+            if (e.key == key) {
+                if (now_ms >= e.window_until_ms) {
+                    e.count = 1;
+                    e.window_until_ms = now_ms + kApprovalCancelWindowMs;
+                } else {
+                    ++e.count;
+                    e.window_until_ms = now_ms + kApprovalCancelWindowMs;
+                }
+                if (e.count >= kMaxApprovalCancelsBeforeCooldown) should_cooldown = true;
+                return;
+            }
+        }
+        if (approval_cancel_windows_.size() >= kMaxApprovalCooldownEntries) {
+            auto oldest = std::min_element(
+                approval_cancel_windows_.begin(), approval_cancel_windows_.end(),
+                [](const CancelWindowEntry &a, const CancelWindowEntry &b) {
+                    return a.window_until_ms < b.window_until_ms;
+                });
+            approval_cancel_windows_.erase(oldest);
+        }
+        approval_cancel_windows_.push_back({key, 1, now_ms + kApprovalCancelWindowMs});
+        if (1 >= kMaxApprovalCancelsBeforeCooldown) should_cooldown = true;
+    };
+    if (!peer_id.empty()) bump_key("id:" + std::string(peer_id));
+    if (!peer_ip.empty()) bump_key("ip:" + std::string(peer_ip));
+    if (should_cooldown) {
+        arm_cooldown(peer_id, peer_ip, now_ms);
+    }
 }
 
 void CompanionReceiverState::upsert_peer(const CryptoOps &crypto, PairedPeer peer) {
@@ -1431,6 +1474,7 @@ bool CompanionReceiverState::handle_approval_cancel(const CryptoOps &crypto, int
         return false;
     }
     cancelled_request_id_out = pending_approval_.request_id;
+    record_approval_cancel(pending_approval_.peer_id, pending_approval_.peer_ip, now_ms);
     clear_terminal_approval(crypto);
     terminal_approval_.valid = true;
     terminal_approval_.status = ApprovalStatus::Cancelled;
@@ -1665,6 +1709,7 @@ void CompanionReceiverState::wipe_all(const CryptoOps &crypto, std::string repla
     clear_pending_approval(crypto);
     clear_terminal_approval(crypto);
     approval_cooldowns_.clear();
+    approval_cancel_windows_.clear();
     if (is_valid_id(replacement_tv_id)) tv_id_ = std::move(replacement_tv_id);
 }
 

@@ -64,7 +64,8 @@ public:
     Result<PairedTv> request_pair_approval(
         const std::string &host, uint16_t tcp_port, const std::string &device_label = {},
         ports::CompanionPort::ApprovalPendingCallback on_pending = {}, int timeout_ms = 35000,
-        ports::CompanionPort::CancelCheck cancelled = {}) override;
+        ports::CompanionPort::CancelCheck cancelled = {},
+        ports::CompanionPort::CancelCheck fast_shutdown = {}) override;
     Result<CastReply> send_cast_prepare(const std::string &tv_id, const CastRequest &req,
                                         int timeout_ms = 3000,
                                         ports::CompanionPort::CancelCheck cancelled = {}) override;

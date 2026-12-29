@@ -920,6 +920,7 @@ const ExtraRow kExtraRows[] = {
         {"Please wait {n} s before trying again", {"Wacht {n} s voordat je het opnieuw probeert", "Tekrar denemeden önce {n} sn bekleyin", "Veuillez patienter {n} s avant de réessayer", "Bitte warte {n} s, bevor du es erneut versuchst", "Espera {n} s antes de intentarlo de nuevo", "Attendi {n} s prima di riprovare", "Aguarde {n} s antes de tentar novamente", "Poczekaj {n} s przed ponowną próbą", "Подождите {n} с перед повторной попыткой"}},
         {"Tap to connect", {"Tik om te verbinden", "Bağlanmak için dokunun", "Appuyez pour connecter", "Zum Verbinden tippen", "Toca para conectar", "Tocca per connettere", "Toque para ligar", "Dotknij, aby połączyć", "Нажмите для подключения"}},
         {"Connect", {"Verbinden", "Bağlan", "Connecter", "Verbinden", "Conectar", "Connetti", "Ligar", "Połącz", "Подключить"}},
+        {"Pairing verification failed", {"Koppelverificatie mislukt", "Eşleştirme doğrulaması başarısız oldu", "Échec de la vérification d'association", "Kopplungsverifizierung fehlgeschlagen", "Error en la verificación de vinculación", "Verifica di associazione non riuscita", "Falha na verificação de associação", "Weryfikacja parowania nie powiodła się", "Ошибка проверки сопряжения"}},
 };
 
 const std::unordered_map<std::string, Table> &extra_tables() {

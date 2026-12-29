@@ -125,6 +125,15 @@ ports::DiagnosticState App::build_diagnostics_state() {
         st.focus.path = prefix + "/header/" + st.focus.id;
     };
     auto add_shell_modal = [&](const std::string &prefix) -> bool {
+        if (tv_approval_modal_.open) {
+            st.modal = "companion_tv_approval";
+            st.focus.kind = "dialog";
+            st.focus.id = tv_approval_modal_.focus == 0 ? "companion_tv_approval:allow"
+                                                        : "companion_tv_approval:decline";
+            st.focus.label = i18n::tr(tv_approval_modal_.focus == 0 ? "Allow" : "Decline");
+            st.focus.path = prefix + "/companion_tv_approval/" + st.focus.id;
+            return true;
+        }
         if (tv_pair_modal_.open) {
             st.modal = "companion_tv_pair";
             st.focus.kind = "dialog";
@@ -514,7 +523,14 @@ ports::DiagnosticState App::build_diagnostics_state() {
             }
         }
     } else if (screen_ == Screen::Settings) {
-        if (tv_pair_modal_.open) {
+        if (tv_approval_modal_.open) {
+            st.modal = "companion_tv_approval";
+            st.focus.kind = "dialog";
+            st.focus.id = tv_approval_modal_.focus == 0 ? "companion_tv_approval:allow"
+                                                        : "companion_tv_approval:decline";
+            st.focus.label = i18n::tr(tv_approval_modal_.focus == 0 ? "Allow" : "Decline");
+            st.focus.path = "settings/companion_tv_approval/" + st.focus.id;
+        } else if (tv_pair_modal_.open) {
             st.modal = "companion_tv_pair";
             st.focus.kind = "dialog";
             st.focus.id = "companion_tv_pair";

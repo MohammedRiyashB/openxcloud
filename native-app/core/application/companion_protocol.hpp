@@ -100,6 +100,127 @@ struct TvCastLaunchPrep {
 TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
                                           bool has_physical_controller);
 
+// Pure TV 1-click approval eligibility policy shared by check_approval_eligible and
+// on_incoming_pair_request so blocking dialogs, Error, Busy, SignIn, PiP, and Streaming
+// always reject consistently.
+struct TvApprovalUiContext {
+    bool receiver_enabled = false;
+    bool signed_in = false;
+    bool on_sign_in_screen = false;
+    bool add_account_active = false;
+    bool streaming_screen = false;
+    bool active_pip = false;
+    bool active_session = false;
+    bool boot_intro_or_busy = false;
+    bool error_screen = false;
+    bool tv_pair_modal_open = false;
+    bool blocking_dialog_open = false;
+};
+
+inline ApprovalEligibility evaluate_tv_approval_eligibility(const TvApprovalUiContext &ui) {
+    ApprovalEligibility elig;
+    elig.receiver_enabled = ui.receiver_enabled;
+    elig.signed_in = ui.signed_in && !ui.on_sign_in_screen && !ui.add_account_active;
+    elig.tv_busy = ui.streaming_screen || ui.active_pip || ui.active_session ||
+                   ui.boot_intro_or_busy || ui.error_screen || ui.tv_pair_modal_open ||
+                   ui.blocking_dialog_open;
+    return elig;
+}
+
+inline bool is_approval_eligible(const ApprovalEligibility &elig) {
+    return elig.receiver_enabled && elig.signed_in && !elig.tv_busy;
+}
+
+// Pure RPC cancellation policy for modal dismiss, waiting-view cancel, and backgrounding:
+// always bumps generation unconditionally so same-frame completed results and queued
+// continuations can never fire after cancel or close.
+enum class CompanionRpcOp : uint8_t {
+    Discover = 0,
+    Pair = 1,
+    ApprovalPair = 2,
+    CastPrepare = 3,
+    DirectLaunch = 4,
+    StopTv = 5,
+    ForgetTv = 6,
+};
+
+inline bool rpc_is_modal_owned(CompanionRpcOp op) {
+    return op == CompanionRpcOp::Discover || op == CompanionRpcOp::ApprovalPair ||
+           op == CompanionRpcOp::Pair || op == CompanionRpcOp::CastPrepare;
+}
+
+struct CompanionRpcCancelPlan {
+    bool bump_generation = true;
+    bool set_cancel_flag = false;
+    bool clear_pending_continuation = true;
+    bool clear_approval_pending = true;
+    bool clear_queued_result = false;
+};
+
+inline CompanionRpcCancelPlan plan_cancel_approval_wait(bool rpc_running, CompanionRpcOp active_op,
+                                                        bool has_queued_result,
+                                                        CompanionRpcOp queued_op) {
+    CompanionRpcCancelPlan plan;
+    plan.bump_generation = true;
+    plan.set_cancel_flag = rpc_running && active_op == CompanionRpcOp::ApprovalPair;
+    plan.clear_pending_continuation = true;
+    plan.clear_approval_pending = true;
+    plan.clear_queued_result = has_queued_result && queued_op == CompanionRpcOp::ApprovalPair;
+    return plan;
+}
+
+inline CompanionRpcCancelPlan plan_close_cast_modal(bool rpc_running, CompanionRpcOp active_op,
+                                                    bool has_queued_result) {
+    CompanionRpcCancelPlan plan;
+    plan.bump_generation = true;
+    plan.set_cancel_flag = rpc_running && rpc_is_modal_owned(active_op);
+    plan.clear_pending_continuation = true;
+    plan.clear_approval_pending = true;
+    plan.clear_queued_result = has_queued_result;
+    return plan;
+}
+
+inline CompanionRpcCancelPlan plan_background_cast_cancel(bool rpc_running,
+                                                          CompanionRpcOp active_op,
+                                                          bool has_queued_result,
+                                                          CompanionRpcOp queued_op) {
+    CompanionRpcCancelPlan plan;
+    const bool bg_op =
+        (active_op == CompanionRpcOp::Discover || active_op == CompanionRpcOp::ApprovalPair);
+    plan.bump_generation = true;
+    plan.set_cancel_flag = rpc_running && bg_op;
+    plan.clear_pending_continuation = true;
+    plan.clear_approval_pending = true;
+    plan.clear_queued_result =
+        has_queued_result &&
+        (queued_op == CompanionRpcOp::Discover || queued_op == CompanionRpcOp::ApprovalPair);
+    return plan;
+}
+
+// Pure account-transition companion cleanup policy: every account switch/commit/rejection
+// wipes paired secrets immediately so prior-account credentials never persist across accounts.
+enum class CompanionAccountTransition : uint8_t {
+    SignOut = 0,
+    SwitchAccount = 1,
+    AddAccountCommit = 2,
+    StartupAuthRejected = 3,
+    RestoreDefaults = 4,
+};
+
+struct CompanionAccountCleanupPlan {
+    bool wipe_pairings_and_stop = true;
+    bool resync_receiver_after_wipe = false;
+};
+
+inline CompanionAccountCleanupPlan plan_companion_account_cleanup(
+    CompanionAccountTransition transition) {
+    CompanionAccountCleanupPlan plan;
+    plan.wipe_pairings_and_stop = true;
+    plan.resync_receiver_after_wipe = (transition == CompanionAccountTransition::RestoreDefaults ||
+                                       transition == CompanionAccountTransition::AddAccountCommit);
+    return plan;
+}
+
 // Pure discovery list with tv_id deduplication, sanitization and 15s TTL pruning.
 class DiscoveryTable {
 public:
@@ -272,6 +393,12 @@ private:
         int64_t until_ms = 0;
     };
 
+    struct CancelWindowEntry {
+        std::string key;  // "id:<peer_id>" or "ip:<peer_ip>"
+        int count = 0;
+        int64_t window_until_ms = 0;
+    };
+
     void clear_active_pin(const CryptoOps &crypto);
     void clear_pending_approval(const CryptoOps &crypto);
     void clear_terminal_approval(const CryptoOps &crypto);
@@ -279,6 +406,8 @@ private:
     int cooldown_retry_seconds(std::string_view peer_id, std::string_view peer_ip,
                                int64_t now_ms) const;
     void arm_cooldown(std::string_view peer_id, std::string_view peer_ip, int64_t now_ms);
+    void record_approval_cancel(std::string_view peer_id, std::string_view peer_ip,
+                                int64_t now_ms);
     void upsert_peer(const CryptoOps &crypto, PairedPeer peer);
     bool rotate_ephemeral_session(const CryptoOps &crypto, int64_t now_ms);
     int lockout_retry_seconds(int64_t now_ms) const;
@@ -309,6 +438,7 @@ private:
     PendingApproval pending_approval_;
     ApprovalTerminalRecord terminal_approval_;
     std::vector<CooldownEntry> approval_cooldowns_;
+    std::vector<CancelWindowEntry> approval_cancel_windows_;
 };
 
 }  // namespace xs::companion

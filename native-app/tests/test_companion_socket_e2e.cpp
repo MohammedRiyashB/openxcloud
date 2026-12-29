@@ -1378,11 +1378,12 @@ static void test_e2e_approval_security_antispam_and_cancel() {
         CHECK(!p1_res->ok());
         CHECK_EQ(p1_res->error().code, std::string("declined"));
 
-        // Immediate retry blocked by 30s cooldown (both peer_id and 127.0.0.1 IP!).
+        // Immediate retry blocked by 30s cooldown (both peer_id and 127.0.0.1 IP!), with retry_after_s propagated!
         auto p1_cd =
             tx1.request_pair_approval("127.0.0.1", rx.bound_tcp_port(), "Phone 1", {}, 3000);
         CHECK(!p1_cd.ok());
         CHECK_EQ(p1_cd.error().code, std::string("cooldown"));
+        CHECK(p1_cd.error().message_key.find("companion.cooldown:") == 0);
 
         clk.advance_ms(kApprovalCooldownMs + 500);
     }
@@ -1480,6 +1481,161 @@ static void test_e2e_approval_security_antispam_and_cancel() {
     rx.stop();
 }
 
+// 15. Fast shutdown cancellation of request_pair_approval() against a stalled/unresponsive peer
+//     MUST complete in <= 50 ms (never blocking 500 ms inside send_best_effort_cancel), AND
+//     wipe_all() right after approve_pair_request() must not rewrite companion.json.
+static void test_e2e_approval_fast_shutdown_and_wipe_persist() {
+    // (a) Stalled TCP peer after Pending: fast_shutdown aborts in <= 50 ms!
+    {
+        TempDir tx_dir("appr-shut-tx");
+        storage::FileStorage tx_fs(tx_dir.path);
+        MockClock clk(300000, 1798573260);
+        PosixCompanionService tx(tx_fs, clk);
+        const CryptoOps crypto = openssl_crypto_ops();
+        KeyPair fake_tv_kp{};
+        CHECK(crypto.generate_x25519(fake_tv_kp));
+        const std::string fake_pk_t = bytes_to_hex(fake_tv_kp.pub.data(), fake_tv_kp.pub.size());
+
+        int srv = ::socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(srv >= 0);
+        int yes = 1;
+        ::setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(0);
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        CHECK_EQ(::bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+        CHECK_EQ(::listen(srv, 4), 0);
+        socklen_t alen = sizeof(addr);
+        CHECK_EQ(::getsockname(srv, reinterpret_cast<sockaddr *>(&addr), &alen), 0);
+        const uint16_t stall_port = ntohs(addr.sin_port);
+
+        std::atomic<bool> stop_srv{false};
+        std::thread fake_tv([&] {
+            // 1st connection: reply Pending to pair_request.
+            pollfd pfd{srv, POLLIN, 0};
+            if (::poll(&pfd, 1, 2000) > 0) {
+                int cfd = ::accept(srv, nullptr, nullptr);
+                if (cfd >= 0) {
+                    std::string line;
+                    if (recv_line_timeout(cfd, 1000, line)) {
+                        DecodedMessage dec;
+                        if (decode_tcp_message(line, dec) &&
+                            dec.type == MessageType::PairApprovalRequest) {
+                            PairStatusReplyMessage rep;
+                            rep.status = ApprovalStatus::Pending;
+                            rep.tv_id = "1122334455667788";
+                            rep.label = "Stalled TV";
+                            rep.pk_t = fake_pk_t;
+                            rep.request_id = dec.pair_approval_request.request_id;
+                            rep.expires_in_s = 30;
+                            const std::string wire = encode_pair_status_reply(rep) + "\n";
+                            (void)send_raw(cfd, wire.data(), wire.size());
+                        }
+                    }
+                    ::close(cfd);
+                }
+            }
+            // Subsequent connections (e.g. pair_status or pair_cancel): accept and stall silently!
+            std::vector<int> held;
+            while (!stop_srv.load(std::memory_order_acquire)) {
+                pollfd spfd{srv, POLLIN, 0};
+                if (::poll(&spfd, 1, 20) > 0) {
+                    int cfd = ::accept(srv, nullptr, nullptr);
+                    if (cfd >= 0) held.push_back(cfd);
+                }
+            }
+            for (int fd : held) ::close(fd);
+        });
+
+        std::atomic<bool> saw_pending{false};
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> fast_shutdown{false};
+        std::chrono::steady_clock::time_point shut_t0;
+        std::atomic<bool> shut_armed{false};
+
+        std::thread trigger([&] {
+            for (int i = 0; i < 200 && !saw_pending.load(std::memory_order_acquire); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            shut_t0 = std::chrono::steady_clock::now();
+            shut_armed.store(true, std::memory_order_release);
+            fast_shutdown.store(true, std::memory_order_release);
+            cancel.store(true, std::memory_order_release);
+        });
+
+        auto res = tx.request_pair_approval(
+            "127.0.0.1", stall_port, "Phone",
+            [&](const ApprovalPendingInfo &) {
+                saw_pending.store(true, std::memory_order_release);
+            },
+            10000, [&cancel] { return cancel.load(std::memory_order_acquire); },
+            [&fast_shutdown] { return fast_shutdown.load(std::memory_order_acquire); });
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - shut_t0)
+                                    .count();
+
+        trigger.join();
+        stop_srv.store(true, std::memory_order_release);
+        fake_tv.join();
+        ::close(srv);
+
+        CHECK(saw_pending.load(std::memory_order_acquire));
+        CHECK(shut_armed.load(std::memory_order_acquire));
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("cancelled"));
+        CHECK(elapsed_ms <= 50);
+    }
+
+    // (b) Immediate wipe_all() after approve_pair_request() clears persist_pending_ so
+    //     companion.json stays deleted on disk.
+    {
+        TempDir rx_dir("appr-wipe-rx"), tx_dir("appr-wipe-tx");
+        storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+        MockClock clk(400000, 1798573260);
+        PosixCompanionService rx(rx_fs, clk);
+        PosixCompanionService tx(tx_fs, clk);
+
+        std::mutex pmu;
+        std::string req_id;
+        std::atomic<bool> got_req{false};
+        auto h = default_ready_handler();
+        h.on_incoming_pair_request = [&](const ApprovalPromptInfo &info) {
+            std::lock_guard<std::mutex> lock(pmu);
+            req_id = info.request_id;
+            got_req.store(true, std::memory_order_release);
+        };
+        CHECK(rx.start_receiver(loopback_config("Wipe TV"), std::move(h)));
+        MainPump pump(rx);
+
+        std::atomic<bool> cancel{false};
+        std::thread phone([&] {
+            (void)tx.request_pair_approval(
+                "127.0.0.1", rx.bound_tcp_port(), "Phone", {}, 5000,
+                [&cancel] { return cancel.load(std::memory_order_acquire); },
+                [&cancel] { return cancel.load(std::memory_order_acquire); });
+        });
+        for (int i = 0; i < 200 && !got_req.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(got_req.load(std::memory_order_acquire));
+        std::string id_copy;
+        {
+            std::lock_guard<std::mutex> lock(pmu);
+            id_copy = req_id;
+        }
+        CHECK(rx.approve_pair_request(id_copy));
+        rx.wipe_all();
+        cancel.store(true, std::memory_order_release);
+        phone.join();
+        rx.stop();
+
+        struct stat st{};
+        CHECK(::stat((rx_dir.path + "/companion.json").c_str(), &st) != 0);
+    }
+}
+
 int main() {
     test_e2e_discovery();
     test_e2e_pairing_and_mitm_and_perms();
@@ -1495,6 +1651,7 @@ int main() {
     test_e2e_outbound_rpc_cancellation();
     test_e2e_approval_full_flow_and_auto_cast();
     test_e2e_approval_security_antispam_and_cancel();
+    test_e2e_approval_fast_shutdown_and_wipe_persist();
     if (g_fail) {
         fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

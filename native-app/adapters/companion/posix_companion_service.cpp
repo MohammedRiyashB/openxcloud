@@ -957,6 +957,7 @@ struct PosixCompanionService::Impl {
     void wipe_all() {
         {
             std::lock_guard<std::mutex> store_lock(store_mutex_);
+            persist_pending_.store(false, std::memory_order_release);
             {
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
@@ -1822,11 +1823,22 @@ struct PosixCompanionService::Impl {
         return decoded;
     }
 
+    void send_tcp_oneway(const std::string &host, uint16_t tcp_port, const std::string &wire_line,
+                         int timeout_ms, const ports::CompanionPort::CancelCheck &abort_check) {
+        if (is_cancelled(abort_check)) return;
+        const int clamped_timeout = std::clamp(timeout_ms, 10, 500);
+        const int64_t deadline = steady_now_ms() + clamped_timeout;
+        ScopedFd sock;
+        if (!connect_tcp_nonblocking(host, tcp_port, clamped_timeout, sock, abort_check)) return;
+        (void)send_all_nonblocking(sock.fd, wire_line + "\n", deadline, abort_check);
+    }
+
     Result<PairedTv> request_pair_approval(
         const std::string &host, uint16_t tcp_port, const std::string &device_label,
         const ports::CompanionPort::ApprovalPendingCallback &on_pending, int timeout_ms,
-        const ports::CompanionPort::CancelCheck &cancelled) {
-        if (is_cancelled(cancelled)) {
+        const ports::CompanionPort::CancelCheck &cancelled,
+        const ports::CompanionPort::CancelCheck &fast_shutdown) {
+        if (is_cancelled(cancelled) || is_cancelled(fast_shutdown)) {
             return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
         }
         if (!is_valid_ipv4(host) || tcp_port == 0) {
@@ -1848,8 +1860,12 @@ struct PosixCompanionService::Impl {
             return Result<PairedTv>::failure({"internal_error", "companion.crypto_failed"});
         }
 
+        auto combined_cancel = [&]() {
+            return is_cancelled(cancelled) || is_cancelled(fast_shutdown);
+        };
+
         const std::string req_wire = encode_pair_approval_request(req_msg);
-        auto init_res = tcp_exchange_single(host, tcp_port, req_wire, 3000, cancelled);
+        auto init_res = tcp_exchange_single(host, tcp_port, req_wire, 3000, combined_cancel);
         if (!init_res) {
             openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
             return Result<PairedTv>::failure(init_res.error());
@@ -1857,7 +1873,11 @@ struct PosixCompanionService::Impl {
         if (init_res->type == MessageType::Error) {
             openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
             const char *code = status_code_name(init_res->error_reply.code);
-            return Result<PairedTv>::failure({code, std::string("companion.") + code});
+            std::string key = std::string("companion.") + code;
+            if (init_res->error_reply.retry_after_s > 0) {
+                key += ":" + std::to_string(init_res->error_reply.retry_after_s);
+            }
+            return Result<PairedTv>::failure({code, std::move(key)});
         }
         if (init_res->type != MessageType::PairStatusReply ||
             init_res->pair_status_reply.status != ApprovalStatus::Pending ||
@@ -1888,12 +1908,15 @@ struct PosixCompanionService::Impl {
         }
 
         auto send_best_effort_cancel = [&]() {
+            // Skip network cancel on app shutdown so teardown always finishes in <= 50 ms even
+            // against a blackholed TV IP; on UI cancel use a tight <= 120 ms connect+send only.
+            if (is_cancelled(fast_shutdown)) return;
             PairCancelMessage cancel_msg;
             cancel_msg.version = kProtocolVersion;
             cancel_msg.request_id = req_msg.request_id;
             cancel_msg.peer_id = my_id;
             const std::string cancel_wire = encode_pair_cancel(cancel_msg);
-            (void)tcp_exchange_single(host, tcp_port, cancel_wire, 500, {});
+            send_tcp_oneway(host, tcp_port, cancel_wire, 120, fast_shutdown);
         };
 
         const int clamped_total = std::clamp(timeout_ms, 1000, 45000);
@@ -1905,9 +1928,9 @@ struct PosixCompanionService::Impl {
         const std::string poll_wire = encode_pair_status(poll_msg);
 
         while (true) {
-            // Sleep ~400 ms in 25 ms cancellable chunks so Back/Cancel dismisses TV prompt fast.
+            // Sleep ~400 ms in 25 ms cancellable chunks so Back/Cancel/shutdown abort promptly.
             for (int step = 0; step < 16; ++step) {
-                if (is_cancelled(cancelled)) {
+                if (combined_cancel()) {
                     send_best_effort_cancel();
                     openssl_cleanse(pair_key.data(), pair_key.size());
                     return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
@@ -1919,9 +1942,10 @@ struct PosixCompanionService::Impl {
             if (rem_ms <= 0) break;
 
             const int rpc_timeout = static_cast<int>(std::min<int64_t>(2000, rem_ms));
-            auto st_res = tcp_exchange_single(host, tcp_port, poll_wire, rpc_timeout, cancelled);
+            auto st_res =
+                tcp_exchange_single(host, tcp_port, poll_wire, rpc_timeout, combined_cancel);
             if (!st_res) {
-                if (is_cancelled(cancelled)) {
+                if (combined_cancel()) {
                     send_best_effort_cancel();
                     openssl_cleanse(pair_key.data(), pair_key.size());
                     return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
@@ -2196,9 +2220,10 @@ Result<PairedTv> PosixCompanionService::pair_with_tv(
 Result<PairedTv> PosixCompanionService::request_pair_approval(
     const std::string &host, uint16_t tcp_port, const std::string &device_label,
     ports::CompanionPort::ApprovalPendingCallback on_pending, int timeout_ms,
-    ports::CompanionPort::CancelCheck cancelled) {
+    ports::CompanionPort::CancelCheck cancelled,
+    ports::CompanionPort::CancelCheck fast_shutdown) {
     return impl_->request_pair_approval(host, tcp_port, device_label, on_pending, timeout_ms,
-                                        cancelled);
+                                        cancelled, fast_shutdown);
 }
 
 Result<CastReply> PosixCompanionService::send_cast_prepare(

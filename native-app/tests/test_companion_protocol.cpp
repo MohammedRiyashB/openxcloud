@@ -1133,7 +1133,8 @@ static void test_approval_handshake_crypto_and_antispam() {
     const int64_t t0 = 50000;
     const int64_t unix_s = 1798573260;
 
-    // Sanitization: control chars stripped, UTF-8 safely clamped <= 48 bytes.
+    // Sanitization: control chars stripped, UTF-8 safely clamped <= 48 bytes (incl. multi-byte
+    // character straddling byte 48 without leaving a truncated UTF-8 sequence).
     {
         const std::string dirty = "Pixel\x07 9\n Pro " + std::string(60, 'x');
         const std::string clean = sanitize_approval_device_name(dirty, "Phone");
@@ -1141,6 +1142,132 @@ static void test_approval_handshake_crypto_and_antispam() {
         CHECK(!has_control_or_nul(clean));
         CHECK(clean.find("Pixel 9 Pro") == 0);
         CHECK_EQ(sanitize_approval_device_name("\x01\x02   ", "Phone"), std::string("Phone"));
+
+        // 47 ASCII 'a' + 2-byte UTF-8 'é' (0xC3 0xA9) = 49 bytes -> must clamp cleanly to 47 bytes.
+        const std::string straddle2 = std::string(47, 'a') + "\xC3\xA9";
+        const std::string clamped2 = sanitize_approval_device_name(straddle2, "Phone");
+        CHECK_EQ(clamped2.size(), size_t{47});
+        CHECK_EQ(clamped2, std::string(47, 'a'));
+
+        // 45 ASCII 'b' + 4-byte emoji (0xF0 0x9F 0x93 0xB1) = 49 bytes -> must clamp to 45 bytes.
+        const std::string straddle4 = std::string(45, 'b') + "\xF0\x9F\x93\xB1";
+        const std::string clamped4 = sanitize_approval_device_name(straddle4, "Phone");
+        CHECK_EQ(clamped4.size(), size_t{45});
+        CHECK_EQ(clamped4, std::string(45, 'b'));
+    }
+
+    // Low-order / all-zero X25519 pk_p and pk_t MUST be rejected on both TV and Phone sides.
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+
+        const std::string zero_pk(64, '0');
+        // RFC 7748 low-order point: 1 followed by 31 zero bytes.
+        const std::string low_order_pk = "01" + std::string(62, '0');
+
+        PairApprovalRequestMessage bad_req;
+        bad_req.version = kProtocolVersion;
+        bad_req.peer_id = peer1_id;
+        bad_req.device_name = "Bad Key";
+        bad_req.request_id = "0123456789abcdef0123456789abcdef";
+
+        bad_req.pk_p = zero_pk;
+        CHECK(rx.handle_approval_request(crypto, t0, bad_req, "192.168.1.60", ready).status ==
+              StatusCode::AuthFailed);
+        bad_req.pk_p = low_order_pk;
+        CHECK(rx.handle_approval_request(crypto, t0, bad_req, "192.168.1.60", ready).status ==
+              StatusCode::AuthFailed);
+        CHECK(!rx.pending_approval_info(t0).active);
+
+        KeyPair phone_kp{};
+        CHECK(crypto.generate_x25519(phone_kp));
+        std::string code;
+        std::array<uint8_t, kKeyBytes> key{};
+        CHECK(!compute_approval_client_session(crypto, phone_kp, tv_id, peer1_id,
+                                               bad_req.request_id, zero_pk, code, key));
+        CHECK(!compute_approval_client_session(crypto, phone_kp, tv_id, peer1_id,
+                                               bad_req.request_id, low_order_pk, code, key));
+    }
+
+    // Cooldown table cap eviction (> 32 distinct peers/IPs): bounded at 32 entries, evicts oldest
+    // while keeping newest entries enforced.
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+        KeyPair kp{};
+
+        // Generate 20 distinct declined peers+IPs (= 40 cooldown keys > 32 cap).
+        std::vector<std::string> ids;
+        std::vector<std::string> ips;
+        for (int i = 0; i < 20; ++i) {
+            char id_buf[24];
+            std::snprintf(id_buf, sizeof(id_buf), "%016x", 0x1000 + i);
+            char ip_buf[24];
+            std::snprintf(ip_buf, sizeof(ip_buf), "192.168.9.%d", 10 + i);
+            ids.push_back(id_buf);
+            ips.push_back(ip_buf);
+
+            PairApprovalRequestMessage req;
+            CHECK(build_approval_pair_request(crypto, id_buf, "Phone", kp, req));
+            const int64_t ts = t0 + i * 100;
+            CHECK(rx.handle_approval_request(crypto, ts, req, ip_buf, ready).status ==
+                  StatusCode::Ok);
+            CHECK(rx.decline_pending_approval(crypto, req.request_id, ts + 10));
+        }
+
+        // Most recent peer MUST still be in cooldown.
+        {
+            PairApprovalRequestMessage req;
+            CHECK(build_approval_pair_request(crypto, ids.back(), "Phone", kp, req));
+            CHECK(rx.handle_approval_request(crypto, t0 + 2500, req, ips.back(), ready).status ==
+                  StatusCode::Cooldown);
+        }
+        // Oldest peer/IP was evicted once > 32 entries accumulated, so it is no longer blocked.
+        {
+            PairApprovalRequestMessage req;
+            CHECK(build_approval_pair_request(crypto, ids.front(), "Phone", kp, req));
+            CHECK(rx.handle_approval_request(crypto, t0 + 2500, req, ips.front(), ready).status ==
+                  StatusCode::Ok);
+        }
+    }
+
+    // pair_cancel spam loop triggers 30s cooldown on 2nd cancel within 60s (per peer_id and IP).
+    {
+        CompanionReceiverState rx;
+        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        ApprovalEligibility ready{true, true, false};
+        KeyPair kp{};
+
+        // 1st request + cancel: allowed (legitimate accidental tap).
+        PairApprovalRequestMessage r1;
+        CHECK(build_approval_pair_request(crypto, peer1_id, "Phone", kp, r1));
+        CHECK(rx.handle_approval_request(crypto, t0, r1, "192.168.1.91", ready).status ==
+              StatusCode::Ok);
+        std::string cid;
+        CHECK(rx.handle_approval_cancel(crypto, t0 + 200,
+                                        {kProtocolVersion, r1.request_id, peer1_id}, cid));
+
+        // 2nd request + cancel within 60s (even with rotated peer_id from same IP!): arms 30s cooldown!
+        PairApprovalRequestMessage r2;
+        CHECK(build_approval_pair_request(crypto, peer2_id, "Phone", kp, r2));
+        CHECK(rx.handle_approval_request(crypto, t0 + 400, r2, "192.168.1.91", ready).status ==
+              StatusCode::Ok);
+        CHECK(rx.handle_approval_cancel(crypto, t0 + 600,
+                                        {kProtocolVersion, r2.request_id, peer2_id}, cid));
+
+        // 3rd immediate attempt from same IP -> Cooldown!
+        PairApprovalRequestMessage r3;
+        CHECK(build_approval_pair_request(crypto, "aaaaaaaaaaaaaaaa", "Spammer", kp, r3));
+        auto cd = rx.handle_approval_request(crypto, t0 + 800, r3, "192.168.1.91", ready);
+        CHECK(cd.status == StatusCode::Cooldown);
+        CHECK(cd.retry_after_s >= 29);
+
+        // After 30s cooldown elapses, request succeeds again.
+        CHECK(rx.handle_approval_request(crypto, t0 + 600 + kApprovalCooldownMs, r3,
+                                         "192.168.1.91", ready)
+                  .status == StatusCode::Ok);
     }
 
     // Wire round-trip & disambiguation between PIN pair_request and Approval pair_request.

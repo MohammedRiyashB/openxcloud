@@ -618,6 +618,15 @@ void App::job_add_account() {
         on_error_ok_ = [this] { load_home(); };
         on_error_back_ = [this] { quit_ = true; };
     }
+    // Account isolation: immediately revoke prior-account pairings off-lock and schedule
+    // UI-thread receiver wipe/rotation before publish_home_locked re-enables the receiver.
+    if (companion_) {
+        companion_->close_pairing();
+        companion_->cancel_pending_approval();
+        companion_->wipe_all();
+    }
+    companion_wipe_pending_.store(true, std::memory_order_release);
+    request_shell_event(shell_event::kCompanion);
     set_busy("Loading your profile", "Fetching consoles and cloud games");
     art_.clear_images();
     {
@@ -1016,6 +1025,12 @@ void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outc
             std::lock_guard<std::mutex> lock(m_);
             clear_account_state_locked();
         }
+        if (companion_) {
+            companion_->close_pairing();
+            companion_->cancel_pending_approval();
+            companion_->wipe_all();
+        }
+        companion_wipe_pending_.store(true, std::memory_order_release);
         {
             storage::StartupCacheStore store(account_storage_);
             store.clear();

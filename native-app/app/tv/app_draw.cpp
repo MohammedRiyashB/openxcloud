@@ -6,6 +6,7 @@ void App::draw(App::Screen screen, double t) {
     screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
     // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.
     if (rejected_.exchange(false)) {
+        wipe_companion_state(false);
         load_home();  // no token any more -> sign-in screen
         return;
     }

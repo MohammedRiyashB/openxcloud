@@ -452,7 +452,6 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     sync_companion_receiver_state();
                     lock.lock();
                     refresh_settings_rows();
-                    refresh_settings_rows();
                 }
             }
         } else {

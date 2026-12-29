@@ -85,7 +85,7 @@ public:
     virtual Result<companion::PairedTv> request_pair_approval(
         const std::string &host, uint16_t tcp_port, const std::string &device_label = {},
         ApprovalPendingCallback on_pending = {}, int timeout_ms = 35000,
-        CancelCheck cancelled = {}) = 0;
+        CancelCheck cancelled = {}, CancelCheck fast_shutdown = {}) = 0;
     virtual Result<companion::CastReply> send_cast_prepare(const std::string &tv_id,
                                                            const companion::CastRequest &req,
                                                            int timeout_ms = 3000,

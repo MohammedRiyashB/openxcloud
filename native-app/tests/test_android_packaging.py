@@ -227,6 +227,73 @@ def check_sdl2_java_patch():
             assert 'haptic.name = (name != null) ? name : ""' in ctrl_java
 
 
+def elf_dt_needed(data):
+    """Parse DT_NEEDED shared library names from a 32-bit or 64-bit little-endian ELF."""
+    assert data[:4] == b"\x7fELF", "not an ELF binary"
+    ei_class = data[4]
+    ei_data = data[5]
+    assert ei_data == 1, f"expected little-endian ELF, got ei_data={ei_data}"
+    if ei_class == 1:
+        e_shoff, = struct.unpack_from("<I", data, 32)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 46)
+        sh_fmt = "<IIIIIIIIII"
+        dyn_fmt = "<ii"
+        dyn_size = 8
+    elif ei_class == 2:
+        e_shoff, = struct.unpack_from("<Q", data, 40)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+        sh_fmt = "<IIQQQQIIQQ"
+        dyn_fmt = "<qq"
+        dyn_size = 16
+    else:
+        raise AssertionError(f"unsupported ELF class {ei_class}")
+
+    sections = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        sections.append(struct.unpack_from(sh_fmt, data, off))
+
+    needed = []
+    for sec in sections:
+        sh_type = sec[1]
+        if sh_type != 6:  # SHT_DYNAMIC
+            continue
+        sh_offset = sec[4]
+        sh_size = sec[5]
+        sh_link = sec[6]
+        strtab = sections[sh_link]
+        str_off = strtab[4]
+        str_size = strtab[5]
+        str_bytes = data[str_off : str_off + str_size]
+        for pos in range(sh_offset, sh_offset + sh_size, dyn_size):
+            d_tag, d_val = struct.unpack_from(dyn_fmt, data, pos)
+            if d_tag == 0:  # DT_NULL
+                break
+            if d_tag == 1:  # DT_NEEDED
+                end = str_bytes.find(b"\x00", d_val)
+                name = str_bytes[d_val : (end if end != -1 else len(str_bytes))]
+                needed.append(name.decode("utf-8", "replace"))
+    return needed
+
+
+def check_no_static_aaudio_linkage():
+    android_cmake = (NATIVE_APP / "android" / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "adapters/android_aaudio_sink.cpp" in android_cmake, (
+        "android/CMakeLists.txt must compile adapters/android_aaudio_sink.cpp"
+    )
+    assert "adapters/android_audio_ring.cpp" in android_cmake, (
+        "android/CMakeLists.txt must compile adapters/android_audio_ring.cpp"
+    )
+    for cmake_path in (NATIVE_APP / "android" / "CMakeLists.txt", NATIVE_APP / "CMakeLists.txt"):
+        text = cmake_path.read_text(encoding="utf-8")
+        non_comment = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+        assert "-laaudio" not in non_comment, f"{cmake_path} must never link -laaudio (breaks minSdk 21)"
+        for block in re.findall(r"target_link_libraries\s*\((.*?)\)", non_comment, re.DOTALL):
+            assert not re.search(r"\baaudio\b", block), (
+                f"{cmake_path} must never link aaudio in target_link_libraries (breaks minSdk 21): {block}"
+            )
+
+
 def check_built_apks():
     dist = NATIVE_APP / "dist"
     for name in (f"OpenXCloud_{VERSION}_android.apk", f"OpenXCloud_{VERSION}_android-debug.apk"):
@@ -255,6 +322,12 @@ def check_built_apks():
                     assert entries[rel].compress_type == zipfile.ZIP_STORED, (
                         f"{name}: {rel} must be stored uncompressed for page alignment"
                     )
+                    if so == "libmain.so":
+                        needed = elf_dt_needed(zf.read(rel))
+                        assert "liblog.so" in needed, f"{name}: {rel} unexpected DT_NEEDED={needed}"
+                        assert "libaaudio.so" not in needed, (
+                            f"{name}: {rel} must never carry DT_NEEDED libaaudio.so (breaks minSdk 21)"
+                        )
 
 
 def check_android_openssl_version():
@@ -293,6 +366,7 @@ def main():
     check_resources_and_activity()
     check_sdl2_java_patch()
     check_android_openssl_version()
+    check_no_static_aaudio_linkage()
     check_built_apks()
     print("android packaging checks passed")
 

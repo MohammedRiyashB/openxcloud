@@ -168,6 +168,10 @@ compile android -I . -I core -pthread \
     adapters/diagnostics/local/diagnostics_protocol.cpp \
     adapters/diagnostics/local/diagnostics_ring.cpp \
     adapters/diagnostics/local/diagnostics_local.cpp
+compile android-audio-ring -I . -I core -pthread \
+    tests/test_android_audio_ring.cpp \
+    android/adapters/android_audio_ring.cpp \
+    android/adapters/mediacodec_media_sink_policy.cpp
 have_opus=0
 if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opus; then
     have_opus=1
@@ -250,6 +254,7 @@ run_test catalog
 run_test webos-ca-bundle
 run_test tizen
 run_test android
+run_test android-audio-ring
 run_test input
 run_test auth
 [[ $have_opus == 1 ]] && run_test audio-decoder

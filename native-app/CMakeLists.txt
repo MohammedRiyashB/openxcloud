@@ -320,5 +320,29 @@ if (XC_TARGET_TIZEN)
 elseif (XC_TARGET_ANDROID)
     add_subdirectory(android)
 elseif (XC_TARGET_WEBOS)
+    # Optimize cold UI layout, shell control-plane, and companion JSON/socket TUs for size on
+    # webOS (< 5 MB IPK budget) while keeping hot media/WebRTC/evdev/glyph rendering at -O2.
+    target_compile_options(xc_tv_shell PRIVATE -Os)
+    set_property(SOURCE
+        core/application/companion_protocol.cpp
+        adapters/companion/companion_crypto.cpp
+        adapters/companion/companion_lan_addrs.cpp
+        adapters/companion/companion_wire.cpp
+        adapters/companion/companion_store.cpp
+        adapters/companion/posix_companion_service.cpp
+        adapters/ui/sdl/i18n.cpp
+        adapters/ui/sdl/screens.cpp
+        adapters/ui/sdl/screens_boot.cpp
+        adapters/ui/sdl/screens_shell.cpp
+        adapters/ui/sdl/screens_home.cpp
+        adapters/ui/sdl/screens_detail.cpp
+        adapters/ui/sdl/screens_library.cpp
+        adapters/ui/sdl/screens_consoles.cpp
+        adapters/ui/sdl/screens_settings.cpp
+        adapters/ui/sdl/screens_pairing.cpp
+        adapters/ui/sdl/screens_overlays.cpp
+        adapters/ui/sdl/screens_companion.cpp
+        adapters/ui/sdl/screens_signin.cpp
+        APPEND PROPERTY COMPILE_OPTIONS "-Os")
     add_subdirectory(webos)
 endif ()

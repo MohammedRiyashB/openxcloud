@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-29
+
+### Fixed
+
+- Samsung Tizen 5.5 second-session EMSS frozen frame, productinfo privilege URI, and Samsung CSE probe scope: `EmssMediaSink` now pauses `HTMLMediaElement` before `Close()`, retries transient state-change refusals up to 1 s, detaches via `HasSrc()`-guarded `SetSrc(nullptr)` including in `~EmssMediaSink()`, and recreates `ElementaryMediaStreamSource` cleanly per session; `config.xml` now declares Samsung `http://developer.samsung.com/privilege/productinfo` for DUID availability; and Samsung CSE TLS probing and logging now run only for actual Samsung CSE hosts (pending physical Samsung Tizen 5.5 TV confirmation) (Refs #90, PR #110).
+- Sign-in Retry feedback, device-code polling resilience, and Android system CA fallback: clicking Try again on `Screen::Error` when signed out now immediately transitions to a visible `Connecting...` busy state; device-code polling tolerates up to 5 consecutive transient network/5xx errors before failing and classifies connection, TLS, timeout, and service errors distinctly across all 9 locales; and Android falls back to `/system/etc/security/cacerts` via `CURLOPT_CAPATH` when the bundled CA file is absent or unreadable without weakening TLS verification (pending physical Android device confirmation) (PR #111).
+- Host test reliability: bounded mock `cv.wait` waits and cancel checks in `test_startup_cache.cpp` to prevent rare CI hangs (PR #109).
+
 ## [1.5.0] - 2026-12-28
 
 ### Added
@@ -1130,7 +1138,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/batjeciftci/openxcloud/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/batjeciftci/openxcloud/compare/v1.4.8...v1.5.0
 [1.4.8]: https://github.com/batjeciftci/openxcloud/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/batjeciftci/openxcloud/compare/v1.4.6...v1.4.7

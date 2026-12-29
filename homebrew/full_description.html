@@ -7,10 +7,12 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.5.0</h2>
-  <h3>Added</h3>
+  <h2>What is new in 1.5.1</h2>
+  <h3>Fixed</h3>
   <ul>
-    <li>Photo-friendly, PII-free Diagnostics Info dialog and fatal exception fallbacks across webOS, Tizen, and Android: added pure C++17 diagnostic card formatting and PII redaction (stripping tokens, XBL3.0 headers, URL userinfo, emails, IPv4/IPv6, MAC addresses, and sensitive key=value fields), an in-app Settings -&gt; Diagnostics modal with 9-locale translations and last fatal error capture (cleared on sign-out/account switch), a Tizen Chromium 69 ES5 HTML fatal-error overlay gated to abort/WASM/pre-boot failures with clean Back/Close dismissal, and enriched Android startup AlertDialog plus chained UncaughtExceptionHandler previous-crash diagnostics dialog (pending physical LG webOS, Samsung Tizen, and Android/Android TV verification) (PR #108).</li>
+    <li>Samsung Tizen 5.5 second-session EMSS frozen frame, productinfo privilege URI, and Samsung CSE probe scope: <code>EmssMediaSink</code> now pauses <code>HTMLMediaElement</code> before <code>Close()</code>, retries transient state-change refusals up to 1 s, detaches via <code>HasSrc()</code>-guarded <code>SetSrc(nullptr)</code> including in <code>~EmssMediaSink()</code>, and recreates <code>ElementaryMediaStreamSource</code> cleanly per session; <code>config.xml</code> now declares Samsung <code>http://developer.samsung.com/privilege/productinfo</code> for DUID availability; and Samsung CSE TLS probing and logging now run only for actual Samsung CSE hosts (pending physical Samsung Tizen 5.5 TV confirmation) (Refs #90, PR #110).</li>
+    <li>Sign-in Retry feedback, device-code polling resilience, and Android system CA fallback: clicking Try again on <code>Screen::Error</code> when signed out now immediately transitions to a visible <code>Connecting...</code> busy state; device-code polling tolerates up to 5 consecutive transient network/5xx errors before failing and classifies connection, TLS, timeout, and service errors distinctly across all 9 locales; and Android falls back to <code>/system/etc/security/cacerts</code> via <code>CURLOPT_CAPATH</code> when the bundled CA file is absent or unreadable without weakening TLS verification (pending physical Android device confirmation) (PR #111).</li>
+    <li>Host test reliability: bounded mock <code>cv.wait</code> waits and cancel checks in <code>test_startup_cache.cpp</code> to prevent rare CI hangs (PR #109).</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

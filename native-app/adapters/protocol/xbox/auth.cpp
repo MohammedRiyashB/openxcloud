@@ -755,7 +755,12 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
         LOGW("auth", "%s", err.c_str());
         return false;
     }
-    if (samsung_attempt) {
+    if (samsung_attempt && !is_samsung_cse_base_uri(token.base_uri)) {
+        // A standard GSSV host proves nothing about Samsung CSE: the token keeps native TLS like a
+        // clean login instead of being marked as CSE verified.
+        LOGI("auth", "%s Samsung identity login returned a standard GSSV host; CSE probe skipped",
+             offering.c_str());
+    } else if (samsung_attempt) {
         GssvCloudHeaders probe_headers = make_gssv_cloud_api_headers(
             token.gs_token, "android", 1920, 1080, false, false, true);
         http::RequestOptions probe_options;

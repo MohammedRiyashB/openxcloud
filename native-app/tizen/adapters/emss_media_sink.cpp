@@ -25,6 +25,14 @@ bool op_ok(samsung::wasm::OperationResult result) {
     return result == samsung::wasm::OperationResult::kSuccess;
 }
 
+// Close() refused only because a play/pause transition, Open() or an earlier Close() has not
+// settled yet.
+bool close_refusal_transient(samsung::wasm::OperationResult result) {
+    return result == samsung::wasm::OperationResult::kPlaybackStateChangeInProgress ||
+           result == samsung::wasm::OperationResult::kOpenInProgress ||
+           result == samsung::wasm::OperationResult::kCloseInProgress;
+}
+
 template <typename T>
 bool result_ok(const samsung::wasm::Result<T> &result) {
     return static_cast<bool>(result);
@@ -155,18 +163,48 @@ EmssMediaSink::EmssMediaSink(ports::AudioDecoderPort &audio, std::string element
     : audio_(audio),
       element_id_(std::move(element_id)),
       alive_(std::make_shared<std::atomic<bool>>(true)),
-      media_(element_id_.c_str()),
-      source_(samsung::wasm::ElementaryMediaStreamSource::Mode::kLowLatency) {
+      media_(element_id_.c_str()) {
     if (!media_.IsValid()) {
         fail("xc-video element is missing or invalid");
         return;
     }
-    if (!source_.IsValid()) {
+    create_source();
+}
+
+bool EmssMediaSink::create_source() {
+    source_.emplace(samsung::wasm::ElementaryMediaStreamSource::Mode::kLowLatency);
+    source_used_ = false;
+    if (!source_->IsValid()) {
+        source_.reset();
         fail("EMSS ElementaryMediaStreamSource is unavailable");
-        return;
+        return false;
     }
+    // Cleared before the token is read: a close() rotating the token after this point sets the
+    // flag again, so the pump re-attaches only when these listeners really are stale.
+    listeners_stale_.store(false, std::memory_order_release);
     attach_listeners();
-    if (!result_ok(media_.SetSrc(&source_))) fail("HTMLMediaElement SetSrc failed");
+    if (!result_ok(media_.SetSrc(&*source_))) {
+        fail("HTMLMediaElement SetSrc failed");
+        return false;
+    }
+    return true;
+}
+
+// The SDK documents SetSrc(nullptr) as the detach path (source back to kDetached) and requires the
+// source to be detached before it is destroyed, because the element keeps a raw pointer to it.
+// HasSrc() guards the SDK's unconditional dereference of its previous source.
+void EmssMediaSink::recycle_source() {
+    if (media_.IsValid()) {
+        const auto pause = media_.Pause();
+        (void)pause;
+        if (media_.HasSrc()) {
+            const auto detach = media_.SetSrc(nullptr);
+            if (!result_ok(detach))
+                LOGW("video", "EMSS SetSrc(nullptr) failed: %d", static_cast<int>(detach.operation_result));
+        }
+    }
+    source_.reset();
+    create_source();
 }
 
 std::shared_ptr<std::atomic<bool>> EmssMediaSink::alive_token() const {
@@ -204,6 +242,13 @@ EmssMediaSink::~EmssMediaSink() {
     close_requested_.store(true, std::memory_order_release);
     source_open_.store(false, std::memory_order_release);
     detach_listeners();
+    // The element keeps a raw pointer to source_, which is destroyed before media_.
+    if (source_ && media_.IsValid() && media_.HasSrc()) {
+        const auto pause = media_.Pause();
+        (void)pause;
+        const auto detach = media_.SetSrc(nullptr);
+        (void)detach;
+    }
     std::lock_guard<std::mutex> wake_lock(wake_mutex_);
     wake_ = nullptr;
 }
@@ -220,8 +265,8 @@ void EmssMediaSink::attach_listeners() {
         const auto media_result = media_.SetListener(media_listener_.get());
         if (!result_ok(media_result)) LOGW("video", "HTMLMediaElement SetListener failed");
     }
-    if (source_.IsValid()) {
-        const auto source_result = source_.SetListener(source_listener_.get());
+    if (source_ && source_->IsValid()) {
+        const auto source_result = source_->SetListener(source_listener_.get());
         if (!result_ok(source_result)) LOGW("video", "EMSS SetListener failed");
     }
 }
@@ -238,8 +283,8 @@ void EmssMediaSink::detach_listeners() {
         const auto result = media_.SetListener(nullptr);
         (void)result;
     }
-    if (source_.IsValid()) {
-        const auto result = source_.SetListener(nullptr);
+    if (source_ && source_->IsValid()) {
+        const auto result = source_->SetListener(nullptr);
         (void)result;
     }
     const auto detach_track = [](samsung::wasm::ElementaryMediaTrack &track) {
@@ -442,7 +487,7 @@ void EmssMediaSink::close() {
     }
 }
 
-void EmssMediaSink::remove_retired_tracks() {
+void EmssMediaSink::remove_retired_tracks(bool detach_from_source) {
     std::vector<samsung::wasm::ElementaryMediaTrack> video;
     std::vector<samsung::wasm::ElementaryMediaTrack> audio;
     {
@@ -453,12 +498,13 @@ void EmssMediaSink::remove_retired_tracks() {
         std::lock_guard<std::mutex> lock(audio_track_mutex_);
         audio.swap(retired_audio_tracks_);
     }
-    const auto remove_all = [this](std::vector<samsung::wasm::ElementaryMediaTrack> &tracks) {
+    const auto remove_all = [this, detach_from_source](std::vector<samsung::wasm::ElementaryMediaTrack> &tracks) {
         for (auto &track : tracks) {
             if (!track.IsValid()) continue;
             const auto detach_result = track.SetListener(nullptr);
             (void)detach_result;
-            const auto result = source_.RemoveTrack(track);
+            if (!detach_from_source || !source_ || !source_->IsValid()) continue;
+            const auto result = source_->RemoveTrack(track);
             if (!result_ok(result)) {
                 LOGW("video", "EMSS RemoveTrack failed: %d", static_cast<int>(result.operation_result));
             }
@@ -468,11 +514,10 @@ void EmssMediaSink::remove_retired_tracks() {
     remove_all(audio);
 }
 
+// Runs on the main thread. closing_ stays set until the source is recycled so pump() cannot add
+// tracks to, or open, the old source while it is being replaced.
 void EmssMediaSink::finish_close(samsung::wasm::OperationResult result) {
     if (!op_ok(result)) LOGW("video", "EMSS Close completion %d", static_cast<int>(result));
-    pipeline_started_.store(false, std::memory_order_release);
-    closing_.store(false, std::memory_order_release);
-    close_requested_.store(false, std::memory_order_release);
     source_open_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
@@ -483,7 +528,14 @@ void EmssMediaSink::finish_close(samsung::wasm::OperationResult result) {
         std::lock_guard<std::mutex> audio_lock(audio_track_mutex_);
         retire_active_tracks_locked();
     }
-    remove_retired_tracks();
+    // A source that failed to close is not in kClosed, so RemoveTrack would be refused; it is
+    // destroyed below anyway.
+    remove_retired_tracks(op_ok(result));
+    recycle_source();
+    close_retry_.reset();
+    pipeline_started_.store(false, std::memory_order_release);
+    closing_.store(false, std::memory_order_release);
+    close_requested_.store(false, std::memory_order_release);
 }
 
 void EmssMediaSink::on_source_open() {
@@ -633,13 +685,23 @@ void EmssMediaSink::pump() {
                 token = alive_;
             }
             detach_listeners();
-            const auto close_result = source_.Close([this, token](samsung::wasm::OperationResult result) {
+            // Pause first: closing a source whose element is still playing is what legacy Tizen 5.5
+            // answers with Close completion 21 (kFailed), leaving the old pipeline attached.
+            const auto pause_result = media_.Pause();
+            if (!result_ok(pause_result))
+                LOGW("video", "EMSS media Pause failed: %d", static_cast<int>(pause_result.operation_result));
+            auto close_result = source_ ? source_->Close([this, token](samsung::wasm::OperationResult result) {
                 if (!token || !token->load(std::memory_order_acquire)) return;
                 finish_close(result);
-            });
+            }) : samsung::wasm::Result<void>{samsung::wasm::OperationResult::kInvalidState};
             if (!result_ok(close_result)) {
-                LOGW("video", "EMSS Close request failed");
-                finish_close(close_result.operation_result);
+                const auto code = close_result.operation_result;
+                if (close_refusal_transient(code) && close_retry_.should_retry(steady_ms())) {
+                    closing_.store(false, std::memory_order_release);
+                    return;
+                }
+                LOGW("video", "EMSS Close request failed: %d", static_cast<int>(code));
+                finish_close(code);
             }
             return;
         }
@@ -651,6 +713,7 @@ void EmssMediaSink::pump() {
             retire_active_tracks_locked();
         }
         remove_retired_tracks();
+        if (source_used_) recycle_source();
         return;
     }
     if (failed_.load(std::memory_order_acquire)) return;
@@ -666,6 +729,7 @@ void EmssMediaSink::pump() {
         fps = video_fps_;
     }
     if (!is_alive_now()) return;
+    if (!source_ && !create_source()) return;
 
     bool has_active_tracks = false;
     bool has_retired_tracks = false;
@@ -683,7 +747,7 @@ void EmssMediaSink::pump() {
         samsung::wasm::ElementaryVideoTrackConfig video_config(
             kVideoMime, std::vector<uint8_t>{}, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
             static_cast<uint32_t>(std::max(1, fps)), 1);
-        auto video_result = source_.AddTrack(video_config);
+        auto video_result = source_->AddTrack(video_config);
         if (!result_ok(video_result)) {
             fail("EMSS AddTrack(video) failed: " + std::to_string(static_cast<int>(video_result.operation_result)));
             return;
@@ -691,7 +755,7 @@ void EmssMediaSink::pump() {
         samsung::wasm::ElementaryAudioTrackConfig audio_config(
             kAudioMime, std::vector<uint8_t>{}, samsung::wasm::SampleFormat::kS16,
             samsung::wasm::ChannelLayout::kStereo, kAudioSampleRate);
-        auto audio_result = source_.AddTrack(audio_config);
+        auto audio_result = source_->AddTrack(audio_config);
         if (!result_ok(audio_result)) {
             fail("EMSS AddTrack(audio) failed: " + std::to_string(static_cast<int>(audio_result.operation_result)));
             return;
@@ -720,7 +784,8 @@ void EmssMediaSink::pump() {
         pipeline_started_.store(false, std::memory_order_release);
         return;
     }
-    const auto open_result = source_.Open([this, token](samsung::wasm::OperationResult result) {
+    source_used_ = true;
+    const auto open_result = source_->Open([this, token](samsung::wasm::OperationResult result) {
         if (!token || !token->load(std::memory_order_acquire)) return;
         if (!op_ok(result)) {
             pipeline_started_.store(false, std::memory_order_release);

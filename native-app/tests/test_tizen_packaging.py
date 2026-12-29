@@ -93,11 +93,14 @@ def check_config():
     assert metadata.get("http://samsung.com/tv/metadata/use.game.mode") == "true"
 
     privileges = {
-        item.attrib.get("name", "").rsplit("/", 1)[-1]
-        for item in root.findall(f"{{{TIZEN_NS}}}privilege")
+        item.attrib.get("name", "") for item in root.findall(f"{{{TIZEN_NS}}}privilege")
     }
-    missing = REQUIRED_PRIVILEGES - privileges
+    missing = REQUIRED_PRIVILEGES - {name.rsplit("/", 1)[-1] for name in privileges}
     assert not missing, f"missing Tizen privileges: {sorted(missing)}"
+    # webapis.productinfo.getDuid() only works under Samsung's own privilege URI (the tizen.org one
+    # leaves the DUID unavailable on a physical TV).
+    assert "http://developer.samsung.com/privilege/productinfo" in privileges
+    assert "http://tizen.org/privilege/productinfo" not in privileges
 
     icon = root.find(f"{{{WIDGET_NS}}}icon")
     assert icon is not None and icon.attrib.get("src") == "icon.png"

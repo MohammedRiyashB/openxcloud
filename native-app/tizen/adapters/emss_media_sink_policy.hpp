@@ -65,6 +65,28 @@ constexpr bool emss_video_accepted(EmssVideoDecision decision) { return decision
 
 constexpr bool emss_audio_accepted(EmssAudioDecision decision) { return decision == EmssAudioDecision::Accept; }
 
+// Close() is refused while a play/pause transition or Open() is still in flight. The sink retries on
+// later pumps for kWindowMs, then tears the source down anyway so a stuck pipeline cannot block the
+// next session. One instance per sink; the window starts at the first refusal of a teardown.
+class EmssCloseRetry {
+public:
+    static constexpr int64_t kWindowMs = 1000;
+
+    bool should_retry(int64_t now_ms) {
+        if (!started_) {
+            started_ = true;
+            first_refusal_ms_ = now_ms;
+        }
+        return now_ms - first_refusal_ms_ < kWindowMs;
+    }
+
+    void reset() { started_ = false; }
+
+private:
+    bool started_ = false;
+    int64_t first_refusal_ms_ = 0;
+};
+
 class EmssMediaSinkPolicy {
 public:
     // Uncompressed PCM packets are independent random-access points for the EMSS audio track.

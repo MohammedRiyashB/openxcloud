@@ -894,6 +894,29 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         CHECK(std::find(regions.begin(), regions.end(), "weu") != regions.end());
     }
 
+    // A standard GSSV host (no Samsung CSE) is never reported as CSE verified, even when it
+    // answers the probe URL with HTTP 200: no probe, no clean retry, native TLS credential.
+    set_samsung_tv_identity(true, "DUID-PROBE-6");
+    {
+        g_http = FakeHttp{};
+        g_http.samsung_cse_probe_status = 200;
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        ports::set_log_port(nullptr);
+        CHECK_EQ(error, std::string());
+        CHECK(auth.cloud_available());
+        CHECK_EQ(auth.cloud().base_uri, clean_base);
+        CHECK(!auth.cloud().prefer_system_tls);
+        CHECK(storage.files["tokens.json"].find("\"prefer_system_tls\": false") != std::string::npos);
+        CHECK(g_http.cloud_probe_calls.empty());
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        for (const auto &line : logs.lines) CHECK(line.find("Samsung CSE verified") == std::string::npos);
+    }
+
     // Account switch does not leak the previous account's verified Samsung state.
     set_samsung_tv_identity(true, "DUID-PROBE-3");
     {

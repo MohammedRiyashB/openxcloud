@@ -44,13 +44,14 @@ namespace {
 class FakeUpdatePort : public ports::UpdatePort {
 public:
     std::string version;
+    std::string release_notes;
     std::optional<DomainError> error;
     int calls = 0;
 
     Result<ports::LatestRelease> fetch_latest_release() override {
         calls++;
         if (error) return Result<ports::LatestRelease>::failure(*error);
-        return ports::LatestRelease{version};
+        return ports::LatestRelease{version, release_notes};
     }
 };
 
@@ -148,9 +149,15 @@ static void test_update_decisions_and_port_mapping() {
 
     FakeUpdatePort port;
     port.version = "0.2.2";
+    port.release_notes = "  - Faster <b>startup</b>\n\n  - Fixed https://example.com/issue  ";
     auto ok = check_for_update(port, "0.2.1");
     CHECK(ok.status == UpdateCheckStatus::Available);
+    CHECK_EQ(ok.info.release_notes, std::string("- Faster startup\n- Fixed"));
     CHECK_EQ(port.calls, 1);
+
+    auto up_to_date_notes = evaluate_update("0.2.2", "0.2.2", ports::UpdateChannel::Release, "Ignored");
+    CHECK(up_to_date_notes.status == UpdateCheckStatus::UpToDate);
+    CHECK(up_to_date_notes.info.release_notes.empty());
 
     FakeUpdatePort preview_port;
     preview_port.version = "0.4.3";
@@ -200,6 +207,50 @@ static void test_auto_check_gate() {
     auto active_session = gate;
     active_session.active_session = true;
     CHECK(!should_start_auto_update_check(active_session));
+
+    // Signed-out SignIn screen allows the once-per-session check even while Auth polling keeps
+    // worker busy (home_idle == false), but remains blocked on overlays, busy/BootIntro or sessions.
+    UpdateAutoCheckGate signin;
+    signin.signin_screen = true;
+    signin.home_idle = false;
+    CHECK(should_start_auto_update_check(signin));
+    auto signin_attempted = signin;
+    signin_attempted.already_attempted = true;
+    CHECK(!should_start_auto_update_check(signin_attempted));
+    auto signin_in_flight = signin;
+    signin_in_flight.check_in_flight = true;
+    CHECK(!should_start_auto_update_check(signin_in_flight));
+    auto signin_modal = signin;
+    signin_modal.modal_or_overlay = true;
+    CHECK(!should_start_auto_update_check(signin_modal));
+    auto signin_busy = signin;
+    signin_busy.streaming_or_busy = true;
+    CHECK(!should_start_auto_update_check(signin_busy));
+    auto signin_session = signin;
+    signin_session.active_session = true;
+    CHECK(!should_start_auto_update_check(signin_session));
+}
+
+static void test_compact_release_notes() {
+    using namespace application;
+    CHECK(compact_release_notes("").empty());
+    CHECK(compact_release_notes("   <b>  </b> \n\t https://example.com/a  ").empty());
+    CHECK_EQ(compact_release_notes("  Hello   <script>alert(1)</script>  world\r\n\r\n  - Next\titem "),
+             std::string("Hello alert(1) world\n- Next item"));
+    CHECK_EQ(compact_release_notes("Fix \x01" "audio\x7F glitch\xC2\x85 \xE2\x80\x94 smoother stream"),
+             std::string("Fix audio glitch - smoother stream"));
+    CHECK_EQ(compact_release_notes("See HTTP://evil.example/x?a=1 and https://evil.example/y now"),
+             std::string("See and now"));
+    CHECK_EQ(compact_release_notes("Unclosed <img src=x"), std::string("Unclosed"));
+    // Truncation respects UTF-8 multi-byte codepoint boundaries (each 'é' is 2 bytes).
+    const std::string utf8 = "café résumé naïve";
+    const std::string trunc = compact_release_notes(utf8, 8);
+    CHECK_EQ(trunc, std::string("café..."));
+    CHECK_EQ(compact_release_notes("ab\xC3\xA9", 3), std::string("ab\xC3\xA9"));
+    CHECK_EQ(compact_release_notes("ab\xC3\xA9" "cd", 4), std::string("a..."));
+    CHECK(compact_release_notes("abcdef", 0).empty());
+    CHECK_EQ(compact_release_notes("abcdef", 3), std::string("abc"));
+    CHECK(compact_release_notes(std::string(300, 'x')).size() == kMaxReleaseNotesChars);
 }
 
 static void test_manual_update_gate() {
@@ -277,15 +328,28 @@ static void test_homebrew_manifest_fixtures() {
          "manifest": {"id": "io.github.batjeciftci.openxcloud.preview", "version": "9.9.9"}},
         {"id": "com.example.other", "manifest": {"version": "8.8.8"}},
         {"id": "io.github.batjeciftci.openxcloud",
-         "manifest": {"id": "io.github.batjeciftci.openxcloud", "version": "0.2.10"}}
+         "manifest": {"id": "io.github.batjeciftci.openxcloud", "version": "0.2.10",
+                      "releaseNotes": "- Faster startup\n- Audio fix"}}
       ]
     })";
     auto parsed = parse_homebrew_apps_json(valid);
     CHECK(parsed.ok());
     CHECK_EQ(parsed->version, std::string("0.2.10"));
+    CHECK_EQ(parsed->release_notes, std::string("- Faster startup\n- Audio fix"));
     auto parsed_preview = parse_homebrew_apps_json(valid, ports::UpdateChannel::Preview);
     CHECK(parsed_preview.ok());
     CHECK_EQ(parsed_preview->version, std::string("9.9.9"));
+    CHECK(parsed_preview->release_notes.empty());
+
+    // Optional releaseNotes of non-string type is ignored for backwards compatibility.
+    const char *non_string_notes = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud",
+                    "manifest": {"version": "0.2.11", "releaseNotes": ["a", "b"]}}]
+    })";
+    auto parsed_bad_notes = parse_homebrew_apps_json(non_string_notes);
+    CHECK(parsed_bad_notes.ok());
+    CHECK_EQ(parsed_bad_notes->version, std::string("0.2.11"));
+    CHECK(parsed_bad_notes->release_notes.empty());
 
     const char *preview_only = R"({
       "packages": [{"id": "io.github.batjeciftci.openxcloud.preview",
@@ -617,6 +681,7 @@ static void test_update_translations() {
         "Checking the latest published release.",
         "Up to date",
         "Update available",
+        "What's new",
         "Couldn’t check for updates",
         "Couldn’t open the browser",
         "You have the latest version, {version}.",
@@ -721,6 +786,7 @@ int main() {
     test_version_parsing_and_compare();
     test_update_decisions_and_port_mapping();
     test_auto_check_gate();
+    test_compact_release_notes();
     test_manual_update_gate();
     test_toast_queue();
     test_homebrew_manifest_fixtures();

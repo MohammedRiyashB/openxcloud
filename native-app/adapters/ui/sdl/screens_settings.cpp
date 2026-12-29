@@ -258,6 +258,10 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
             spec.body = i18n::tr_format("Update {version} available", version);
             spec.icon = Icon::Info;
             spec.icon_color = kAccentHighlight;
+            if (!v.update_release_notes.empty()) {
+                spec.details_title = T("What's new");
+                spec.details = v.update_release_notes;
+            }
             if (application::is_release_page_url(v.update_dialog_url)) spec.qr_url = v.update_dialog_url;
             spec.qr_note = T(v.supports_store_update
                                  ? "Scan the QR code or open Homebrew Channel to update."

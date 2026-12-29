@@ -30,6 +30,8 @@ struct ModalDialogSpec {
     bool spinner = false;
     std::string qr_url;
     std::string qr_note;
+    std::string details_title;
+    std::string details;
     std::vector<std::string> body_lines;  // pre-formatted compact lines (e.g. diagnostics card)
     std::string footer_note;
 };

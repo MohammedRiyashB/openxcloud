@@ -298,6 +298,7 @@ struct SettingsState {
     int update_dialog_focus = 0;               // 0 primary, 1 secondary
     std::string update_latest_version;
     std::string update_dialog_url;
+    std::string update_release_notes;
     bool supports_store_update = false;
     bool supports_browser_open = false;
     bool rollback_dialog = false;

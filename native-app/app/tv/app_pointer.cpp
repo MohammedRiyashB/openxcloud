@@ -697,6 +697,10 @@ void App::dispatch_pointer(int hit_id) {
             }
             return;
         }
+        case Screen::CompanionController: {
+            companion_controller_pointer(hit_id);
+            return;
+        }
         case Screen::Streaming: {
             if (stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
                 hit_id == kStreamPadLostContinue) {

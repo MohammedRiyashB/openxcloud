@@ -1114,6 +1114,7 @@ bool App::modal_owns_input_locked() const {
         return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
                rollback_dialog_ || diagnostics_dialog_;
     if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
+    if (screen_ == Screen::CompanionController) return companion_ctrl_.confirm_open;
     if (screen_ == Screen::Streaming) return stream_confirm_ != 0 || stream_pad_lost_overlay_.load(std::memory_order_acquire);
     return false;
 }

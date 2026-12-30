@@ -228,11 +228,14 @@ enum class CompanionRpcOp : uint8_t {
     DirectLaunch = 4,
     StopTv = 5,
     ForgetTv = 6,
+    ControllerBind = 7,
+    ControllerUnbind = 8,
 };
 
 inline bool rpc_is_modal_owned(CompanionRpcOp op) {
     return op == CompanionRpcOp::Discover || op == CompanionRpcOp::ApprovalPair ||
-           op == CompanionRpcOp::Pair || op == CompanionRpcOp::CastPrepare;
+           op == CompanionRpcOp::Pair || op == CompanionRpcOp::CastPrepare ||
+           op == CompanionRpcOp::ControllerBind;
 }
 
 struct CompanionRpcCancelPlan {
@@ -271,17 +274,127 @@ inline CompanionRpcCancelPlan plan_background_cast_cancel(bool rpc_running,
                                                           bool has_queued_result,
                                                           CompanionRpcOp queued_op) {
     CompanionRpcCancelPlan plan;
-    const bool bg_op =
-        (active_op == CompanionRpcOp::Discover || active_op == CompanionRpcOp::ApprovalPair);
+    const bool bg_op = (active_op == CompanionRpcOp::Discover ||
+                        active_op == CompanionRpcOp::ApprovalPair ||
+                        active_op == CompanionRpcOp::ControllerBind);
     plan.bump_generation = true;
     plan.set_cancel_flag = rpc_running && bg_op;
     plan.clear_pending_continuation = true;
     plan.clear_approval_pending = true;
     plan.clear_queued_result =
         has_queued_result &&
-        (queued_op == CompanionRpcOp::Discover || queued_op == CompanionRpcOp::ApprovalPair);
+        (queued_op == CompanionRpcOp::Discover || queued_op == CompanionRpcOp::ApprovalPair ||
+         queued_op == CompanionRpcOp::ControllerBind);
     return plan;
 }
+
+// Pure post-cast offer & phone controller surface lifecycle policy (shared by App and host tests).
+inline bool should_offer_phone_controller(const CastReply &reply, uint32_t tv_caps) {
+    return reply.code == StatusCode::Ok && reply.awaiting_controller &&
+           (tv_caps & caps::kController) != 0u;
+}
+
+inline bool should_apply_controller_bind_result(uint32_t result_gen, uint32_t current_gen,
+                                                bool app_backgrounded, bool modal_open) {
+    return result_gen == current_gen && !app_backgrounded && modal_open;
+}
+
+enum class CompanionControllerAction : uint8_t {
+    None = 0,
+    OpenConfirm,
+    CloseConfirm,
+    DisconnectConfirmed,
+};
+
+struct CompanionControllerExitPlan {
+    bool was_active = false;
+    bool send_fast_unbind = false;
+    bool send_tcp_unbind = false;
+    std::string tv_id;
+    uint32_t bind_id = 0;
+};
+
+struct CompanionControllerUiState {
+    bool active = false;
+    std::string tv_id;
+    std::string tv_label;
+    uint32_t bind_id = 0;
+    bool confirm_open = false;
+    int confirm_focus = 1;  // 0 = Disconnect, 1 = Keep playing (safe default)
+
+    void enter(std::string id, std::string label, uint32_t bid) {
+        active = true;
+        tv_id = std::move(id);
+        tv_label = std::move(label);
+        bind_id = bid;
+        confirm_open = false;
+        confirm_focus = 1;
+    }
+
+    CompanionControllerExitPlan exit(bool explicit_disconnect) {
+        CompanionControllerExitPlan plan;
+        plan.was_active = active || !tv_id.empty() || bind_id != 0u;
+        plan.send_fast_unbind = plan.was_active;
+        plan.send_tcp_unbind = explicit_disconnect && !tv_id.empty() && bind_id != 0u;
+        plan.tv_id = std::move(tv_id);
+        plan.bind_id = bind_id;
+        active = false;
+        tv_id.clear();
+        tv_label.clear();
+        bind_id = 0;
+        confirm_open = false;
+        confirm_focus = 1;
+        return plan;
+    }
+
+    CompanionControllerAction open_confirm() {
+        if (!active || confirm_open) return CompanionControllerAction::None;
+        confirm_open = true;
+        confirm_focus = 1;
+        return CompanionControllerAction::OpenConfirm;
+    }
+
+    CompanionControllerAction handle_action(UiAction k) {
+        if (!active) return CompanionControllerAction::None;
+        if (!confirm_open) {
+            if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu ||
+                k == UiAction::Confirm) {
+                confirm_open = true;
+                confirm_focus = 1;
+                return CompanionControllerAction::OpenConfirm;
+            }
+            return CompanionControllerAction::None;
+        }
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            confirm_open = false;
+            confirm_focus = 1;
+            return CompanionControllerAction::CloseConfirm;
+        }
+        if (k == UiAction::Confirm) {
+            if (confirm_focus == 0) return CompanionControllerAction::DisconnectConfirmed;
+            confirm_open = false;
+            confirm_focus = 1;
+            return CompanionControllerAction::CloseConfirm;
+        }
+        if (k == UiAction::Up || k == UiAction::Left) {
+            confirm_focus = 0;
+        } else if (k == UiAction::Down || k == UiAction::Right) {
+            confirm_focus = 1;
+        }
+        return CompanionControllerAction::None;
+    }
+
+    CompanionControllerAction handle_confirm_choice(bool disconnect) {
+        if (!active || !confirm_open) return CompanionControllerAction::None;
+        if (disconnect) {
+            confirm_focus = 0;
+            return CompanionControllerAction::DisconnectConfirmed;
+        }
+        confirm_open = false;
+        confirm_focus = 1;
+        return CompanionControllerAction::CloseConfirm;
+    }
+};
 
 // Pure account-transition companion cleanup policy: every account switch/commit/rejection
 // wipes paired secrets immediately so prior-account credentials never persist across accounts.

@@ -588,7 +588,8 @@ inline ViewportVideoResyncMode resolve_viewport_video_resync(ports::FormFactor f
 }
 
 // Pure 2D D-pad navigation for the Cast-to-TV Picker modal.
-// Focus slots: [0..paired_n-1] Paired TVs (subfocus 0=Cast, 1=Stop, 2=Forget),
+// Focus slots: [0..paired_n-1] Paired TVs (3-button row: 0=Cast, 1=Stop, 2=Forget;
+// or 2x2 grid when paired_ctrl_mask bit is set: 0=Cast, 1=Controller, 2=Stop, 3=Forget),
 // [paired_n..paired_n+disc_n-1] Nearby TVs, [footer_base+0]=Scan, +1=Manual IP, +2=Close.
 struct CastPickerFocus {
     int focus = 0;
@@ -596,13 +597,19 @@ struct CastPickerFocus {
 };
 
 inline CastPickerFocus cast_picker_step_focus(LayoutMode mode, int paired_n, int disc_n,
-                                              CastPickerFocus cur, int dx, int dy) {
+                                              CastPickerFocus cur, int dx, int dy,
+                                              uint8_t paired_ctrl_mask = 0) {
     paired_n = std::max(0, paired_n);
     disc_n = std::max(0, disc_n);
     const int footer_base = paired_n + disc_n;
     const int max_focus = footer_base + 2;
+    auto has_ctrl = [&](int row) -> bool {
+        return row >= 0 && row < 8 && (paired_ctrl_mask & (1u << row)) != 0u;
+    };
+    auto max_sub = [&](int row) -> int { return has_ctrl(row) ? 3 : 2; };
+
     cur.focus = std::clamp(cur.focus, 0, max_focus);
-    cur.subfocus = std::clamp(cur.subfocus, 0, 2);
+    cur.subfocus = (cur.focus < paired_n) ? std::clamp(cur.subfocus, 0, max_sub(cur.focus)) : 0;
 
     const bool portrait =
         (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
@@ -610,26 +617,63 @@ inline CastPickerFocus cast_picker_step_focus(LayoutMode mode, int paired_n, int
         // Portrait layout: stacked list above Row 1 [Scan | Manual IP] above Row 2 [Close].
         if (dx < 0) {
             if (cur.focus < paired_n) {
-                cur.subfocus = std::max(0, cur.subfocus - 1);
+                if (has_ctrl(cur.focus)) {
+                    if (cur.subfocus == 1 || cur.subfocus == 3) cur.subfocus -= 1;
+                } else {
+                    cur.subfocus = std::max(0, cur.subfocus - 1);
+                }
             } else if (cur.focus == footer_base + 1) {
                 cur.focus = footer_base;
             }
         } else if (dx > 0) {
             if (cur.focus < paired_n) {
-                cur.subfocus = std::min(2, cur.subfocus + 1);
+                if (has_ctrl(cur.focus)) {
+                    if (cur.subfocus == 0 || cur.subfocus == 2) cur.subfocus += 1;
+                } else {
+                    cur.subfocus = std::min(2, cur.subfocus + 1);
+                }
             } else if (cur.focus == footer_base) {
                 cur.focus = footer_base + 1;
             }
         } else if (dy < 0) {
-            if (cur.focus == footer_base + 2) {
+            if (cur.focus < paired_n) {
+                if (has_ctrl(cur.focus) && cur.subfocus >= 2) {
+                    cur.subfocus -= 2;
+                } else if (cur.focus > 0) {
+                    const int col = has_ctrl(cur.focus) ? (cur.subfocus & 1) : std::min(1, cur.subfocus);
+                    cur.focus--;
+                    cur.subfocus = has_ctrl(cur.focus) ? (2 + col) : std::clamp(cur.subfocus, 0, 2);
+                }
+            } else if (cur.focus == footer_base + 2) {
                 cur.focus = footer_base;
             } else if (cur.focus == footer_base || cur.focus == footer_base + 1) {
-                if (footer_base > 0) cur.focus = footer_base - 1;
+                if (footer_base > 0) {
+                    const int col = (cur.focus == footer_base + 1) ? 1 : 0;
+                    cur.focus = footer_base - 1;
+                    if (cur.focus < paired_n) {
+                        cur.subfocus = has_ctrl(cur.focus) ? (2 + col) : std::clamp(cur.subfocus, 0, 2);
+                    }
+                }
             } else if (cur.focus > 0) {
                 cur.focus--;
+                if (cur.focus < paired_n) {
+                    cur.subfocus = has_ctrl(cur.focus) ? 2 : std::clamp(cur.subfocus, 0, 2);
+                }
             }
         } else if (dy > 0) {
-            if (cur.focus < footer_base - 1) {
+            if (cur.focus < paired_n) {
+                if (has_ctrl(cur.focus) && cur.subfocus < 2) {
+                    cur.subfocus += 2;
+                } else if (cur.focus < footer_base - 1) {
+                    const int col = has_ctrl(cur.focus) ? (cur.subfocus & 1) : std::min(1, cur.subfocus);
+                    cur.focus++;
+                    if (cur.focus < paired_n) {
+                        cur.subfocus = has_ctrl(cur.focus) ? col : std::clamp(cur.subfocus, 0, 2);
+                    }
+                } else {
+                    cur.focus = footer_base;
+                }
+            } else if (cur.focus < footer_base - 1) {
                 cur.focus++;
             } else if (cur.focus == footer_base - 1) {
                 cur.focus = footer_base;
@@ -644,47 +688,122 @@ inline CastPickerFocus cast_picker_step_focus(LayoutMode mode, int paired_n, int
     // horizontal 3-button footer [Scan | Manual IP | Close].
     if (dx < 0) {
         if (cur.focus < paired_n) {
-            if (cur.subfocus > 0) cur.subfocus--;
+            if (has_ctrl(cur.focus)) {
+                if (cur.subfocus == 1 || cur.subfocus == 3) cur.subfocus -= 1;
+            } else if (cur.subfocus > 0) {
+                cur.subfocus--;
+            }
         } else if (cur.focus < footer_base) {
             if (paired_n > 0) {
                 cur.focus = std::min(cur.focus - paired_n, paired_n - 1);
-                cur.subfocus = 2;
+                cur.subfocus = has_ctrl(cur.focus) ? 1 : 2;
             }
         } else if (cur.focus > footer_base) {
             cur.focus--;
         }
     } else if (dx > 0) {
         if (cur.focus < paired_n) {
-            if (cur.subfocus < 2) {
-                cur.subfocus++;
-            } else if (disc_n > 0) {
-                cur.focus = paired_n + std::min(cur.focus, disc_n - 1);
+            if (has_ctrl(cur.focus)) {
+                if (cur.subfocus == 0 || cur.subfocus == 2) {
+                    cur.subfocus += 1;
+                } else if (disc_n > 0) {
+                    cur.focus = paired_n + std::min(cur.focus, disc_n - 1);
+                    cur.subfocus = 0;
+                }
+            } else {
+                if (cur.subfocus < 2) {
+                    cur.subfocus++;
+                } else if (disc_n > 0) {
+                    cur.focus = paired_n + std::min(cur.focus, disc_n - 1);
+                    cur.subfocus = 0;
+                }
             }
         } else if (cur.focus >= footer_base && cur.focus < max_focus) {
             cur.focus++;
         }
     } else if (dy < 0) {
         if (cur.focus < paired_n) {
-            if (cur.focus > 0) cur.focus--;
+            if (has_ctrl(cur.focus) && cur.subfocus >= 2) {
+                cur.subfocus -= 2;
+            } else if (cur.focus > 0) {
+                const int col = has_ctrl(cur.focus) ? (cur.subfocus & 1) : std::min(1, cur.subfocus);
+                cur.focus--;
+                cur.subfocus = has_ctrl(cur.focus) ? (2 + col) : std::clamp(cur.subfocus, 0, 2);
+            }
         } else if (cur.focus < footer_base) {
             if (cur.focus > paired_n) cur.focus--;
         } else if (cur.focus == footer_base) {
-            if (paired_n > 0) cur.focus = paired_n - 1;
-            else if (disc_n > 0) cur.focus = footer_base - 1;
+            if (paired_n > 0) {
+                cur.focus = paired_n - 1;
+                cur.subfocus = has_ctrl(cur.focus) ? 2 : std::clamp(cur.subfocus, 0, 2);
+            } else if (disc_n > 0) {
+                cur.focus = footer_base - 1;
+            }
         } else {
-            if (disc_n > 0) cur.focus = footer_base - 1;
-            else if (paired_n > 0) cur.focus = paired_n - 1;
+            if (disc_n > 0) {
+                cur.focus = footer_base - 1;
+            } else if (paired_n > 0) {
+                cur.focus = paired_n - 1;
+                cur.subfocus = has_ctrl(cur.focus) ? 3 : std::clamp(cur.subfocus, 0, 2);
+            }
         }
     } else if (dy > 0) {
         if (cur.focus < paired_n) {
-            if (cur.focus + 1 < paired_n) cur.focus++;
-            else cur.focus = footer_base;
+            if (has_ctrl(cur.focus) && cur.subfocus < 2) {
+                cur.subfocus += 2;
+            } else if (cur.focus + 1 < paired_n) {
+                const int col = has_ctrl(cur.focus) ? (cur.subfocus & 1) : std::min(1, cur.subfocus);
+                cur.focus++;
+                cur.subfocus = has_ctrl(cur.focus) ? col : std::clamp(cur.subfocus, 0, 2);
+            } else {
+                cur.focus = footer_base;
+            }
         } else if (cur.focus < footer_base) {
             if (cur.focus + 1 < footer_base) cur.focus++;
             else cur.focus = footer_base + 2;
         }
     }
     return cur;
+}
+
+// Single-source geometry for the top-center Phone Controller status bar and [Disconnect] pill.
+// Strictly positioned in the open horizontal center band [28%..72%] and below the touch gamepad's
+// top-center View/Guide/Menu/Hide bar (y <= 11%) so no shoulder or utility button overlaps it.
+struct CompanionControllerBarLayout {
+    int bar_x = 0;
+    int bar_y = 0;
+    int bar_w = 0;
+    int bar_h = 0;
+    int disconnect_x = 0;
+    int disconnect_y = 0;
+    int disconnect_w = 0;
+    int disconnect_h = 0;
+
+    bool disconnect_contains(int lx, int ly) const {
+        return disconnect_w > 0 && disconnect_h > 0 &&
+               lx >= disconnect_x && lx < disconnect_x + disconnect_w &&
+               ly >= disconnect_y && ly < disconnect_y + disconnect_h;
+    }
+};
+
+inline CompanionControllerBarLayout compute_companion_controller_bar(int logical_w, int logical_h,
+                                                                     SafeInsets safe = {}) {
+    CompanionControllerBarLayout out;
+    if (logical_w <= 0 || logical_h <= 0) return out;
+    const int usable_w = std::max(240, logical_w - safe.left - safe.right);
+    const int max_center_w = std::max(240, (logical_w * 44) / 100);
+    out.bar_w = std::min({560, max_center_w, usable_w - 24});
+    out.bar_h = (logical_h <= 760) ? 58 : 62;
+    out.bar_x = (logical_w - out.bar_w) / 2;
+    const int min_y = std::max(safe.top + 8, (logical_h * 155) / 1000);
+    out.bar_y = std::min(min_y, std::max(safe.top + 8, logical_h - safe.bottom - out.bar_h - 16));
+
+    const int pad = 6;
+    out.disconnect_h = out.bar_h - 2 * pad;
+    out.disconnect_w = std::clamp((out.bar_w * 34) / 100, 128, 176);
+    out.disconnect_x = out.bar_x + out.bar_w - pad - out.disconnect_w;
+    out.disconnect_y = out.bar_y + pad;
+    return out;
 }
 
 }  // namespace xs::ui

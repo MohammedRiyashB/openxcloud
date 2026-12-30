@@ -133,7 +133,9 @@ void App::start_manual_update_check() {
         application::UpdateCheckGate gate;
         gate.check_in_flight = update_check_running_.load();
         gate.active_session = application::session_is_active(session_activity_locked());
-        gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy;
+        gate.streaming_or_busy = screen_ == Screen::Streaming ||
+                                 screen_ == Screen::CompanionController ||
+                                 screen_ == Screen::Busy;
         gate.app_backgrounded = app_backgrounded_;
         if (application::update_check_blocked_during_session(gate)) {
             refused = true;
@@ -238,7 +240,9 @@ void App::maybe_auto_update_check() {
         gate.signin_screen = screen_ == Screen::SignIn && !after_cancel_;
         gate.modal_or_overlay =
             shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
-        gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy ||
+        gate.streaming_or_busy = screen_ == Screen::Streaming ||
+                                 screen_ == Screen::CompanionController ||
+                                 screen_ == Screen::Busy ||
                                  screen_ == Screen::Pair || screen_ == Screen::Error ||
                                  screen_ == Screen::BootIntro;
         gate.active_session = application::session_is_active(session_activity_locked());

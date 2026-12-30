@@ -16,9 +16,12 @@
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens.hpp"
 #include "adapters/ui/sdl/viewport_policy.hpp"
+#include "android/adapters/android_touch_gamepad.hpp"
+#include "android/adapters/android_touch_overlay.hpp"
 #include "core/application/preview_identity.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/shell_focus.hpp"
+#include "core/domain/companion.hpp"
 
 using namespace xs;
 
@@ -1579,11 +1582,14 @@ int main(int argc, char *argv[]) {
             c.view = screens::CastModalView::Picker;
             c.pending_target_title = "Sea of Thieves";
             c.paired = {
-                {"0123456789abcdef", "OpenXCloud TV (webOS)", "192.168.1.42", 47961, true, false, false},
+                {"0123456789abcdef", "OpenXCloud TV (webOS)", "192.168.1.42", 47961, true, false,
+                 false, companion::caps::kCast | companion::caps::kController},
             };
             c.discovered = {
-                {"fedcba9876543210", "OpenXCloud TV (Android TV)", "192.168.1.58", 47961, true, false, true},
-                {"1122334455667788", "Bedroom TV (webOS)", "192.168.1.73", 47961, true, false, false},
+                {"fedcba9876543210", "OpenXCloud TV (Android TV)", "192.168.1.58", 47961, true, false,
+                 true, companion::caps::kCast | companion::caps::kController},
+                {"1122334455667788", "Bedroom TV (webOS)", "192.168.1.73", 47961, true, false,
+                 false, companion::caps::kCast},
             };
             c.focus = 0;
             c.peer_subfocus = 0;
@@ -1663,6 +1669,40 @@ int main(int argc, char *argv[]) {
             sh.has_paired_tv = true;
             screens::home(ui, base_home, sh);
             screens::companion_cast_modal(ui, make_cast_modal_picker(), 0.4);
+        }});
+        shots.push_back({"cast-picker-controller", [&] {
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::home(ui, base_home, sh);
+            screens::CastModalState c = make_cast_modal_picker();
+            c.peer_subfocus = 1;  // Highlight [Controller] in the 2x2 paired card grid.
+            screens::companion_cast_modal(ui, c, 0.4);
+        }});
+        shots.push_back({"cast-awaiting-controller", [&] {
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::home(ui, base_home, sh);
+            screens::CastModalState c;
+            c.open = true;
+            c.view = screens::CastModalView::ControllerOffer;
+            c.target_tv_id = "0123456789abcdef";
+            c.target_label = "OpenXCloud TV (webOS)";
+            c.offer_focus = 0;
+            screens::companion_cast_modal(ui, c, 0.4);
+        }});
+        shots.push_back({"companion-controller-mode", [&] {
+            screens::CompanionControllerView cv;
+            cv.tv_label = "OpenXCloud TV (webOS)";
+            cv.confirm_open = false;
+            screens::companion_controller_surface(ui, cv);
+            android::AndroidTouchGamepad pad(static_cast<float>(out_w) / static_cast<float>(out_h));
+            pad.set_visibility(android::TouchVisibility::Visible);
+            android::AndroidTouchOverlay overlay;
+            overlay.render(ren, pad);
         }});
         shots.push_back({"cast-allow-popup", [&] {
             screens::home(ui, base_home, base_shell);

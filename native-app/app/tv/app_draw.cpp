@@ -42,18 +42,15 @@ void App::draw(App::Screen screen, double t) {
         if (refresh_active_home) request_refresh();
     }
 
-    const bool cast_open = cast_modal_open_atomic_.load(std::memory_order_acquire);
-    if (screen == Screen::Streaming && (menu_open_ || cast_open)) {
+    if (screen == Screen::Streaming && menu_open_) {
         const bool coop = settings_.local_coop != 0;
         const bool coop_pending = stream_live_.load(std::memory_order_acquire) && (coop != stream_local_coop_);
         const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
-        const bool supports_cast = companion_sender_enabled();
         int menu_tab = 0;
         int remaining_s = 0;
         screens::SocialListView social_copy;
         AchievementSummary running_ach;
         bool has_running_ach = false;
-        screens::CastModalState cast_copy;
         {
             std::lock_guard<std::mutex> lock(m_);
             menu_tab = stream_menu_tab_;
@@ -63,10 +60,8 @@ void App::draw(App::Screen screen, double t) {
                 running_ach = *a;
                 has_running_ach = true;
             }
-            if (cast_modal_.open) cast_copy = cast_modal_;
         }
-        const bool changed = cast_copy.open || drawn_stream_cast_modal_ != cast_copy.open ||
-                             !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
+        const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
                              drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
                              drawn_menu_hud_mode_ != hud_mode ||
@@ -86,19 +81,13 @@ void App::draw(App::Screen screen, double t) {
                              drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
         if (changed) {
             ui_.begin_frame();
-            if (cast_copy.open) {
-                ui_.clear({0, 0, 0, 0});
-                screens::companion_cast_modal(ui_, cast_copy, t);
-            } else {
-                screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
-                                     stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
-                                     has_running_ach ? &running_ach : nullptr, hud_mode, supports_cast);
-            }
+            screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
+                                 stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
+                                 has_running_ach ? &running_ach : nullptr, hud_mode);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
-            drew_stream_menu_ = !cast_copy.open;
-            drawn_stream_cast_modal_ = cast_copy.open;
+            drew_stream_menu_ = true;
             drawn_menu_focus_ = menu_focus_;
             drawn_menu_coop_ = coop;
             drawn_menu_coop_pending_ = coop_pending;
@@ -126,7 +115,6 @@ void App::draw(App::Screen screen, double t) {
         return;
     }
     drew_stream_menu_ = false;
-    drawn_stream_cast_modal_ = false;
     if (screen == Screen::Streaming) {
         // Transparent/shell overlay over the hardware video plane. Toast overlay state is
         // cached by the shell event path, so this path never locks m_ or copies vectors per tick.
@@ -299,7 +287,6 @@ void App::draw(App::Screen screen, double t) {
     shell_.session_active = session_overlay_;
     ui_.set_form_factor(platform_.capabilities().form_factor);
     shell_.portable_shell = ports::is_portable_form_factor(platform_.capabilities().form_factor);
-    shell_.supports_cast = companion_sender_enabled();
     shell_.show_back_button = shell_.portable_shell &&
                               (screen == Screen::Library || screen == Screen::Consoles ||
                                screen == Screen::GameDetail);
@@ -426,7 +413,6 @@ void App::draw(App::Screen screen, double t) {
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;
             detail_.suppress_hints = preflight_state_.open || companion_modal;
-            detail_.supports_cast = shell_.supports_cast;
             screens::game_detail(ui_, detail_, &motion_, t, &shell_);
             motion_.had_active = motion_.active(t);
             break;
@@ -469,6 +455,8 @@ void App::draw(App::Screen screen, double t) {
             p.pad_name = pad_draw_snapshot.pad_name;
             p.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
             p.show_back_button = shell_.portable_shell;
+            p.supports_phone_controller = companion_sender_enabled();
+            p.external_modal = companion_modal;
             if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0) {
                 const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())
@@ -486,6 +474,9 @@ void App::draw(App::Screen screen, double t) {
                 if (d.connected) bt_connected.push_back(d.name);
             p.connected = application::merge_connected_controllers(pad_connected, bt_connected);
             lock.unlock();
+            if (p.supports_phone_controller && companion_) {
+                p.phone_controller_paired_count = static_cast<int>(companion_->paired_tvs().size());
+            }
             screens::pairing(ui_, p, pip_active);
             break;
         }

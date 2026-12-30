@@ -127,30 +127,30 @@ struct Settings : SettingsState {
              "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Startup sound", startup_sound ? "On" : "Off",
              "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true}};
-        if (supports_companion_receiver) {
-            const std::string paired_val = companion_paired_count > 0
-                                               ? i18n::tr_count("{n} paired", companion_paired_count)
-                                               : std::string("Open");
-            out.push_back({"Allow Cast from phones",
-                           effective_companion_receiver(supports_companion_receiver) ? "On" : "Off",
-                           "Allow paired phones and tablets on your local network to launch games on this TV.",
-                           false, ui::Icon::Cast, screens::kGroupStreaming, -1, 0, true});
-            out.push_back({"Pair phone or tablet", paired_val,
-                           "Show a pairing PIN and QR code to link a phone or tablet on your local network.",
-                           true, ui::Icon::Cast, screens::kGroupStreaming, -1, 0});
-        } else if (supports_companion_sender) {
-            const std::string paired_val = companion_paired_count > 0
-                                               ? i18n::tr_count("{n} paired", companion_paired_count)
-                                               : std::string("Open");
-            out.push_back({"Cast to TV", paired_val,
-                           "Find and pair a TV running OpenXCloud on your local network.",
-                           true, ui::Icon::Cast, screens::kGroupStreaming, -1, 0});
-        }
         out.push_back({"Controllers", "Manage",
                        bluetooth_pairing
                            ? "Scan and pair Bluetooth controllers directly from this app."
                            : "View connected controllers; pair new ones in the TV's Bluetooth settings.",
                        true, ui::Icon::Controller, screens::kGroupInput, -1, 0});
+        if (supports_companion_receiver) {
+            const std::string paired_val = companion_paired_count > 0
+                                               ? i18n::tr_count("{n} paired", companion_paired_count)
+                                               : std::string("Open");
+            out.push_back({"Allow phone controllers",
+                           effective_companion_receiver(supports_companion_receiver) ? "On" : "Off",
+                           "Allow paired phones and tablets on your local network to connect as wireless controllers.",
+                           false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true});
+            out.push_back({"Pair phone controller", paired_val,
+                           "Show a pairing PIN and QR code to link a phone or tablet as a wireless controller.",
+                           true, ui::Icon::Controller, screens::kGroupInput, -1, 0});
+        } else if (supports_companion_sender) {
+            const std::string paired_val = companion_paired_count > 0
+                                               ? i18n::tr_count("{n} paired", companion_paired_count)
+                                               : std::string("Open");
+            out.push_back({"Phone controller for TV", paired_val,
+                           "Use this device as a wireless controller for OpenXCloud on your TV.",
+                           true, ui::Icon::Controller, screens::kGroupInput, -1, 0});
+        }
         out.push_back({"Controller rumble", rumble ? "On" : "Off",
                        "Enable haptic vibration feedback on supported controllers while streaming.",
                        false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true});

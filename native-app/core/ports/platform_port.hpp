@@ -26,8 +26,8 @@ struct PlatformCapabilities {
     bool supports_remote_exit_menu = true;
     bool supports_fluid_motion = true;      // smooth animations/transitions on capable hardware
     bool supports_rumble = false;           // controller haptic/rumble output backend
-    bool supports_companion_receiver = false;  // TV LAN Cast-to-TV receiver capability
-    bool supports_companion_sender = false;    // portable LAN Cast-to-TV sender capability
+    bool supports_companion_receiver = false;  // TV Wireless Phone Controller receiver capability
+    bool supports_companion_sender = false;    // portable Wireless Phone Controller sender capability
     FormFactor form_factor = FormFactor::Tv;
     bool has_touchscreen = false;
 };
@@ -68,7 +68,7 @@ public:
     }
     // Opens the platform's update install surface when supported.
     virtual bool open_update_store() { return false; }
-    // Acquires or releases foreground multicast/broadcast lock (Android TV Cast receiver).
+    // Acquires or releases foreground multicast/broadcast lock (Android TV companion receiver).
     virtual void set_companion_multicast_lock(bool active) { (void)active; }
     // Platform-native full-screen capture bytes; width/height may be filled or 0.
     virtual bool capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) {

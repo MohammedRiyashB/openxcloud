@@ -102,7 +102,6 @@ compile companion-socket-e2e -I . -I core -pthread \
     adapters/companion/posix_companion_service.cpp \
     adapters/storage/file/atomic_file.cpp \
     adapters/storage/file/file_storage.cpp \
-    adapters/transport/webrtc/session_teardown.cpp \
     -lcrypto
 compile ui-shape -I . -isystem third_party/stb \
     tests/test_ui_shape.cpp

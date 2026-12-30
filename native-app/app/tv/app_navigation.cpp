@@ -35,11 +35,6 @@ void App::activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock)
             lock.unlock();
             open_controllers();
             break;
-        case screens::shell_focus::kCast:
-            shell_.header_focused = false;
-            lock.unlock();
-            open_cast_modal(true);
-            break;
         case screens::shell_focus::kProfile:
             shell_.header_focused = false;
             open_profile_overlay_locked();
@@ -175,12 +170,6 @@ void App::activate_profile_item_locked(const application::ProfileRowItem &item,
             lock.unlock();
             open_controllers();
             break;
-        case ProfileRowKind::CastToTv:
-            shell_.overlay = screens::Overlay::None;
-            normalize_shell_focus_locked();
-            lock.unlock();
-            open_cast_modal(true);
-            break;
         case ProfileRowKind::Settings:
             shell_.overlay = screens::Overlay::None;
             open_settings_locked();
@@ -293,10 +282,9 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
         return true;
     }
     if (shell_.overlay == screens::Overlay::Profile) {
-        const bool supports_cast = companion_sender_enabled();
         const auto outcome = application::step_profile_navigation(
             shell_.overlay_focus, shell_.profile_account_scroll, shell_.other_accounts.size(),
-            shell_.can_add_account, k, application::kProfileMaxVisibleSwitchAccounts, supports_cast);
+            shell_.can_add_account, k, application::kProfileMaxVisibleSwitchAccounts);
         if (outcome == application::ProfileNavOutcome::CloseProfile) {
             shell_.overlay = screens::Overlay::None;
             normalize_shell_focus_locked();
@@ -304,7 +292,7 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
         }
         if (outcome == application::ProfileNavOutcome::Activate) {
             const auto rows = application::build_profile_rows(
-                shell_.other_accounts.size(), shell_.can_add_account, supports_cast);
+                shell_.other_accounts.size(), shell_.can_add_account);
             if (shell_.overlay_focus >= 0 && shell_.overlay_focus < static_cast<int>(rows.size())) {
                 activate_profile_item_locked(rows[static_cast<size_t>(shell_.overlay_focus)], lock);
             }
@@ -347,25 +335,8 @@ bool App::shell_header_key_locked(UiAction k, std::unique_lock<std::mutex> &lock
     if (!shell_.header_focused) return false;
     if (k == UiAction::Left || k == UiAction::Right) {
         const int dir = (k == UiAction::Right) ? 1 : -1;
-        if (companion_sender_enabled()) {
-            static constexpr int kOrder[screens::shell_focus::kCountWithCast] = {
-                screens::shell_focus::kGuide,      screens::shell_focus::kHome,
-                screens::shell_focus::kLibrary,    screens::shell_focus::kSearch,
-                screens::shell_focus::kCast,       screens::shell_focus::kConsoles,
-                screens::shell_focus::kControllers, screens::shell_focus::kProfile};
-            int pos = 0;
-            for (int i = 0; i < screens::shell_focus::kCountWithCast; ++i) {
-                if (kOrder[i] == shell_.header_cursor) {
-                    pos = i;
-                    break;
-                }
-            }
-            pos = std::clamp(pos + dir, 0, screens::shell_focus::kCountWithCast - 1);
-            shell_.header_cursor = kOrder[pos];
-        } else {
-            shell_.header_cursor =
-                application::step_header_cursor(shell_.header_cursor, dir, screens::shell_focus::kCount);
-        }
+        shell_.header_cursor =
+            application::step_header_cursor(shell_.header_cursor, dir, screens::shell_focus::kCount);
         return true;
     }
     if (k == UiAction::Confirm) {
@@ -999,8 +970,7 @@ void App::detail_key(UiAction k) {
         const int dx = (k == UiAction::Right) ? 1 : (k == UiAction::Left ? -1 : 0);
         const int dy = (k == UiAction::Down) ? 1 : (k == UiAction::Up ? -1 : 0);
         const int next = ui::detail_step_focus_for_mode(ui_.layout_mode(), detail_.focus,
-                                                        detail_game_.cloud_playable, dx, dy,
-                                                        companion_sender_enabled());
+                                                        detail_game_.cloud_playable, dx, dy);
         if (next < 0) {
             shell_.header_focused = true;
             detail_.scroll_px = 0;
@@ -1024,11 +994,6 @@ void App::detail_key(UiAction k) {
     } else if (k == UiAction::Confirm) {
         if (detail_.focus == screens::detail_focus::kFavorite) {
             toggle_favorite_locked(detail_game_.id);
-        } else if (detail_.focus == screens::detail_focus::kCast && detail_game_.cloud_playable &&
-                   companion_sender_enabled()) {
-            Game t = detail_game_;
-            lock.unlock();
-            trigger_direct_cast_for_game(t);
         } else if (detail_.focus == screens::detail_focus::kPlay && detail_game_.cloud_playable) {
             Game t = detail_game_;
             lock.unlock();

@@ -3585,46 +3585,36 @@ static void test_companion_cast_ui_policies_and_settings() {
     CHECK(application::has_shell_event(taken, ShellEvent::CompanionEvent));
     CHECK_EQ(pending, uint32_t{0});
 
-    // 2. Stream Quick Menu rows: TV (supports_cast=false) keeps exact 7 Cloud / 8 Remote Play;
-    //    Portable (supports_cast=true) inserts CastToTv at index 2 right below RestartStream.
-    CHECK_EQ(application::stream_menu_row_count(true, false), 7);
-    CHECK_EQ(application::stream_menu_row_count(false, false), 8);
-    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::CastToTv, false), -1);
-    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::CastToTv, false), -1);
-
-    CHECK_EQ(application::stream_menu_row_count(true, true), 8);
-    CHECK_EQ(application::stream_menu_row_count(false, true), 9);
-    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::CastToTv, true), 2);
-    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::CastToTv, true), 2);
-    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::QuitApp, true), 7);
-    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::QuitApp, true), 8);
+    // 2. Stream Quick Menu rows: fixed 7 Cloud / 8 Remote Play rows (no LAN Cast-to-TV row).
+    CHECK_EQ(application::stream_menu_row_count(true), 7);
+    CHECK_EQ(application::stream_menu_row_count(false), 8);
+    CHECK_EQ(application::stream_menu_row_index(true, StreamMenuAction::QuitApp), 6);
+    CHECK_EQ(application::stream_menu_row_index(false, StreamMenuAction::QuitApp), 7);
     constexpr int kItemBase = 270;
     constexpr int kDockBase = 444;
-    CHECK_EQ(application::stream_menu_focus_for_hit(kItemBase + 2, kItemBase, kDockBase, true, true), 2);
-    CHECK_EQ(application::stream_menu_focus_for_hit(kDockBase + 0, kItemBase, kDockBase, true, true), 8);
-    CHECK_EQ(application::stream_menu_focus_for_hit(kDockBase + 0, kItemBase, kDockBase, false, true), 9);
+    CHECK_EQ(application::stream_menu_focus_for_hit(kItemBase + 2, kItemBase, kDockBase, true), 2);
+    CHECK_EQ(application::stream_menu_focus_for_hit(kDockBase + 0, kItemBase, kDockBase, true), 7);
+    CHECK_EQ(application::stream_menu_focus_for_hit(kDockBase + 0, kItemBase, kDockBase, false), 8);
 
-    // 3. Profile overlay rows: CastToTv gated on supports_cast and placed directly above Settings.
+    // 3. Profile overlay rows: 6 standard rows (AddAccount, Consoles, Controllers, Settings, Search, SignOut).
     {
-        const auto tv_rows = application::build_profile_rows(0, true, false);
-        CHECK_EQ(application::find_profile_row_index(tv_rows, ProfileRowKind::CastToTv), -1);
-        const auto portable_rows = application::build_profile_rows(1, true, true);
-        const int cast_idx = application::find_profile_row_index(portable_rows, ProfileRowKind::CastToTv);
-        const int settings_idx = application::find_profile_row_index(portable_rows, ProfileRowKind::Settings);
-        CHECK(cast_idx >= 0);
-        CHECK_EQ(cast_idx + 1, settings_idx);
+        const auto rows = application::build_profile_rows(1, true);
+        const int ctrl_idx = application::find_profile_row_index(rows, ProfileRowKind::Controllers);
+        const int settings_idx = application::find_profile_row_index(rows, ProfileRowKind::Settings);
+        CHECK(ctrl_idx >= 0);
+        CHECK_EQ(ctrl_idx + 1, settings_idx);
 
         int focus = 0;
         int scroll = 0;
-        for (int i = 0; i < cast_idx; ++i) {
+        for (int i = 0; i < ctrl_idx; ++i) {
             CHECK(application::step_profile_navigation(
                       focus, scroll, 1, true, UiAction::Down,
-                      application::kProfileMaxVisibleSwitchAccounts, true) == ProfileNavOutcome::None);
+                      application::kProfileMaxVisibleSwitchAccounts) == ProfileNavOutcome::None);
         }
-        CHECK_EQ(focus, cast_idx);
+        CHECK_EQ(focus, ctrl_idx);
         CHECK(application::step_profile_navigation(
                   focus, scroll, 1, true, UiAction::Confirm,
-                  application::kProfileMaxVisibleSwitchAccounts, true) == ProfileNavOutcome::Activate);
+                  application::kProfileMaxVisibleSwitchAccounts) == ProfileNavOutcome::Activate);
     }
 
     // 4. Screenshot refusal on TV Companion Pairing modal & Phone Cast modal (full & UI readback).
@@ -3749,16 +3739,16 @@ static void test_companion_cast_ui_policies_and_settings() {
             CHECK(p_running.set_cancel_flag);
         }
 
-        // P1-1: close_cast_modal cancels CastPrepare/Pair/ApprovalPair/Discover & clears results.
+        // P1-1: close_phone_controller_modal cancels Pair/ApprovalPair/Discover/ControllerBind & clears results.
         {
-            const auto p_prep = companion::plan_close_cast_modal(
-                /*rpc_running=*/true, CompanionRpcOp::CastPrepare, false);
-            CHECK(p_prep.bump_generation);
-            CHECK(p_prep.set_cancel_flag);
-            CHECK(p_prep.clear_pending_continuation);
+            const auto p_pair = companion::plan_close_phone_controller_modal(
+                /*rpc_running=*/true, CompanionRpcOp::Pair, false);
+            CHECK(p_pair.bump_generation);
+            CHECK(p_pair.set_cancel_flag);
+            CHECK(p_pair.clear_pending_continuation);
 
-            const auto p_done = companion::plan_close_cast_modal(
-                /*rpc_running=*/false, CompanionRpcOp::CastPrepare, true);
+            const auto p_done = companion::plan_close_phone_controller_modal(
+                /*rpc_running=*/false, CompanionRpcOp::Discover, true);
             CHECK(p_done.bump_generation);
             CHECK(p_done.clear_queued_result);
         }
@@ -3840,18 +3830,21 @@ static void test_companion_cast_ui_policies_and_settings() {
         CHECK(loaded.effective_companion_receiver(true));
     }
 
-    // 6. All Cast-to-TV visible strings localized across all 9 non-English locales, zero em dashes.
+    // 6. All Wireless Phone Controller & rehomed Settings/Controllers strings localized across
+    //    all 9 non-English locales, zero em dashes.
     const char *const kLangs[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
-    const char *const kCastKeys[] = {
-        "Allow Cast from phones",
-        "Pair phone or tablet",
-        "Cast to TV",
+    const char *const kControllerKeys[] = {
+        "Allow phone controllers",
+        "Pair phone controller",
+        "Phone controller for TV",
+        "Use as TV controller",
+        "Control OpenXCloud on a TV over Wi-Fi",
+        "Phone controller",
         "New PIN",
         "Unpair all devices",
         "Enter this PIN or IP in OpenXCloud on your phone",
         "Paired TVs",
         "Nearby TVs",
-        "Stop on TV",
         "Forget",
         "Scan again",
         "Enter IP manually",
@@ -3863,15 +3856,8 @@ static void test_companion_cast_ui_policies_and_settings() {
         "TV unreachable",
         "Sign in on your TV first",
         "TV is busy",
-        "This game isn't available on the TV's signed-in account",
-        "Console not found on TV",
-        "TV is playing another game. Replace it?",
-        "Replace",
-        "Connect a controller on your TV to finish launching",
-        "Play here",
-        "Handing off your stream...",
-        "Allow phone to cast?",
-        "{device} wants to cast to this TV.",
+        "Allow phone controller?",
+        "{device} wants to connect as a controller on this TV.",
         "Code: {code}",
         "Allow",
         "Decline",
@@ -3882,7 +3868,7 @@ static void test_companion_cast_ui_policies_and_settings() {
         "Request declined on TV",
         "Request expired on TV",
         "Another pairing request is already open on this TV",
-        "Casting is disabled on this TV",
+        "Phone controllers are disabled on this TV",
         "Please wait {n} s before trying again",
         "Tap to connect",
         "Connect",
@@ -3891,7 +3877,7 @@ static void test_companion_cast_ui_policies_and_settings() {
     const std::string prev_lang = i18n::language();
     for (const char *lang : kLangs) {
         i18n::set_language(lang);
-        for (const char *key : kCastKeys) {
+        for (const char *key : kControllerKeys) {
             const char *val = i18n::tr(key);
             CHECK(val != nullptr && val[0] != '\0');
             const bool cognate_code =
@@ -4008,32 +3994,11 @@ static void test_companion_cast_ui_policies_and_settings() {
 }
 
 static void test_companion_wireless_controller_ui_lifecycle() {
-    using companion::CastReply;
     using companion::CompanionControllerAction;
     using companion::CompanionControllerUiState;
     using companion::CompanionRpcOp;
-    using companion::StatusCode;
-    namespace caps = companion::caps;
 
-    // 1. Post-Cast awaiting_controller 1-tap offer gating on caps::kController.
-    CastReply awaiting;
-    awaiting.code = StatusCode::Ok;
-    awaiting.awaiting_controller = true;
-    CHECK(companion::should_offer_phone_controller(awaiting, caps::kCast | caps::kController));
-    CHECK(!companion::should_offer_phone_controller(awaiting, caps::kCast));
-    CHECK(!companion::should_offer_phone_controller(awaiting, 0u));
-
-    CastReply ready;
-    ready.code = StatusCode::Ok;
-    ready.awaiting_controller = false;
-    CHECK(!companion::should_offer_phone_controller(ready, caps::kCast | caps::kController));
-
-    CastReply busy;
-    busy.code = StatusCode::Busy;
-    busy.awaiting_controller = true;
-    CHECK(!companion::should_offer_phone_controller(busy, caps::kCast | caps::kController));
-
-    // 2. Screen::CompanionController lifecycle: enter, Back -> confirm (Keep playing / Disconnect),
+    // 1. Screen::CompanionController lifecycle: enter, Back -> confirm (Keep playing / Disconnect),
     //    and non-TCP fast unbind on background / sign-out / Restore defaults.
     CompanionControllerUiState st;
     CHECK(!st.active);
@@ -4095,9 +4060,9 @@ static void test_companion_wireless_controller_ui_lifecycle() {
     CHECK(!noop_exit.send_fast_unbind);
     CHECK(!noop_exit.send_tcp_unbind);
 
-    // 3. Stale ControllerBind RPC cancellation on modal close and app backgrounding.
+    // 2. Stale ControllerBind RPC cancellation on modal close and app backgrounding.
     CHECK(companion::rpc_is_modal_owned(CompanionRpcOp::ControllerBind));
-    const auto close_plan = companion::plan_close_cast_modal(
+    const auto close_plan = companion::plan_close_phone_controller_modal(
         /*rpc_running=*/true, CompanionRpcOp::ControllerBind, /*has_queued_result=*/true);
     CHECK(close_plan.bump_generation);
     CHECK(close_plan.set_cancel_flag);
@@ -4118,19 +4083,18 @@ static void test_companion_wireless_controller_ui_lifecycle() {
     CHECK(!companion::should_apply_controller_bind_result(7u, 7u, true, true));
     CHECK(!companion::should_apply_controller_bind_result(7u, 7u, false, false));
 
-    // 3b. [PR #139 P1-1] Shared orientation & low-latency Wi-Fi lock ownership across Streaming
+    // 2b. [PR #139 P1-1] Shared orientation & low-latency Wi-Fi lock ownership across Streaming
     //     and CompanionController: neither exit path releases locks while the other mode is active.
     CHECK(!companion::should_hold_streaming_session_locks(false, false));
     CHECK(companion::should_hold_streaming_session_locks(true, false));
     CHECK(companion::should_hold_streaming_session_locks(false, true));
     CHECK(companion::should_hold_streaming_session_locks(true, true));
 
-    // 3c. [PR #139 P2-4] Best-effort ControllerUnbind is preemptable by every user-initiated RPC
+    // 2c. [PR #139 P2-4] Best-effort ControllerUnbind is preemptable by every user-initiated RPC
     //     and is cancelled immediately on app backgrounding.
     for (CompanionRpcOp op : {CompanionRpcOp::Discover, CompanionRpcOp::Pair,
-                              CompanionRpcOp::ApprovalPair, CompanionRpcOp::CastPrepare,
-                              CompanionRpcOp::DirectLaunch, CompanionRpcOp::StopTv,
-                              CompanionRpcOp::ForgetTv, CompanionRpcOp::ControllerBind}) {
+                              CompanionRpcOp::ApprovalPair, CompanionRpcOp::ForgetTv,
+                              CompanionRpcOp::ControllerBind}) {
         CHECK(companion::companion_rpc_is_preemptable(CompanionRpcOp::ControllerUnbind, op));
     }
     CHECK(!companion::companion_rpc_is_preemptable(CompanionRpcOp::ControllerUnbind,
@@ -4142,7 +4106,7 @@ static void test_companion_wireless_controller_ui_lifecycle() {
     CHECK(bg_unbind_plan.set_cancel_flag);
     CHECK(bg_unbind_plan.clear_queued_result);
 
-    // 3d. [PR #139 P3-5] slots_full error code maps to the dedicated slot-exhausted message key.
+    // 2d. [PR #139 P3-5] slots_full error code maps to the dedicated slot-exhausted message key.
     CHECK_EQ(std::string(companion::controller_bind_error_message_key("slots_full")),
              std::string("No free controller slot on TV"));
     CHECK_EQ(std::string(companion::controller_bind_error_message_key("busy")),
@@ -4150,19 +4114,16 @@ static void test_companion_wireless_controller_ui_lifecycle() {
     CHECK_EQ(std::string(companion::controller_bind_error_message_key("not_signed_in")),
              std::string("Sign in on your TV first"));
     CHECK_EQ(std::string(companion::controller_bind_error_message_key("disabled")),
-             std::string("Casting is disabled on this TV"));
+             std::string("Phone controllers are disabled on this TV"));
     CHECK_EQ(std::string(companion::controller_bind_error_message_key("timeout")),
              std::string("TV unreachable"));
     CHECK_EQ(std::string(companion::controller_bind_error_message_key("internal_error")),
              std::string("Couldn't connect controller"));
 
-    // 4. All new Wireless Controller UI strings exist across all 9 locales without U+2014 em dashes.
+    // 3. All Wireless Controller UI strings exist across all 9 locales without U+2014 em dashes.
     static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
     static const char *const kKeys[] = {
-        "No controller on TV",
-        "Use this phone as a wireless controller for {tv}?",
         "Use as controller",
-        "Not now",
         "Connected to {tv}",
         "Disconnect controller?",
         "Disconnect this phone from {tv}?",

@@ -324,11 +324,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const std::string fav_label_on = T("Favorited");
         const std::string &fav_label = tile.favorite ? fav_label_on : fav_label_off;
         const std::string back_label = T("Back");
-        const std::string cast_label = T("Cast to TV");
-        const bool show_cast = d.supports_cast && playable;
         const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
         const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
-        const bool cast_focused = !header_owns_focus && !modal && d.focus == detail_focus::kCast;
         const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
 
         SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;
@@ -424,7 +421,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                     cy += lh + 20;
                 }
 
-                // Full-width Play CTA (>= 84px on Phone) + [Cast to TV | Favorite] or Favorite (+ Back) row
+                // Full-width Play CTA (>= 84px on Phone) + Favorite (+ Back when unavailable) row
                 const int play_h = phone_port ? 86 : 84;
                 const int sec_h = phone_port ? 76 : 74;
                 const detail_layout::Rect play_r{M, cy, cw, play_h};
@@ -441,13 +438,6 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                                        Icon::ChevronLeft, false,
                                        !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
                                        false, fluid, focus_p, false, clip_top, clip_bottom);
-                } else if (show_cast) {
-                    const int bw = (cw - 14) / 2;
-                    draw_detail_button(ui, {M, cy, bw, sec_h}, hit::kDetailCast, cast_label, Icon::Cast, true,
-                                       cast_focused, false, false, fluid, focus_p, false, clip_top, clip_bottom);
-                    draw_detail_button(ui, {M + bw + 14, cy, cw - bw - 14, sec_h}, hit::kDetailFavorite, fav_label,
-                                       tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
-                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom);
                 } else {
                     draw_detail_button(ui, {M, cy, cw, sec_h}, hit::kDetailFavorite, fav_label,
                                        tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
@@ -574,37 +564,21 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
 
                 // Action buttons row (h = 72px)
                 const int btn_h = 72, btn_gap = 12;
-                if (show_cast) {
-                    const int avail_w = std::max(300, left_w - 2 * btn_gap);
-                    const int play_w = std::clamp(avail_w * 42 / 100, 210, 360);
-                    const int cast_w = std::clamp(avail_w * 30 / 100, 170, 260);
-                    const int fav_w = std::clamp(avail_w - play_w - cast_w, 140, 240);
-                    const detail_layout::ActionButtons btns =
-                        detail_layout::compute_buttons_with_cast(M, cy, play_w, cast_w, fav_w, btn_h, btn_gap);
-                    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, Icon::Play, true,
-                                       play_focused, true, false, fluid, focus_p, false, clip_top, clip_bottom);
-                    draw_detail_button(ui, btns.cast, hit::kDetailCast, cast_label, Icon::Cast, true,
-                                       cast_focused, false, false, fluid, focus_p, false, clip_top, clip_bottom);
-                    draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
-                                       tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
-                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom);
-                } else {
-                    const int play_w = std::min(360, left_w * 52 / 100);
-                    const int fav_w = std::min(240, left_w - play_w - btn_gap - (playable ? 0 : 140));
-                    const int back_w = std::max(110, left_w - play_w - fav_w - 2 * btn_gap);
-                    const detail_layout::ActionButtons btns =
-                        detail_layout::compute_buttons(M, cy, play_w, fav_w, back_w, btn_h, btn_gap);
-                    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
-                                       true, play_focused, playable, !playable, fluid, focus_p, false,
-                                       clip_top, clip_bottom);
-                    draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
-                                       tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
-                                       fluid, focus_p, tile.favorite, clip_top, clip_bottom);
-                    if (!playable) {
-                        draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
-                                           !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
-                                           false, fluid, focus_p, false, clip_top, clip_bottom);
-                    }
+                const int play_w = std::min(360, left_w * 52 / 100);
+                const int fav_w = std::min(240, left_w - play_w - btn_gap - (playable ? 0 : 140));
+                const int back_w = std::max(110, left_w - play_w - fav_w - 2 * btn_gap);
+                const detail_layout::ActionButtons btns =
+                    detail_layout::compute_buttons(M, cy, play_w, fav_w, back_w, btn_h, btn_gap);
+                draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
+                                   true, play_focused, playable, !playable, fluid, focus_p, false,
+                                   clip_top, clip_bottom);
+                draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
+                                   tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
+                                   fluid, focus_p, tile.favorite, clip_top, clip_bottom);
+                if (!playable) {
+                    draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
+                                       !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
+                                       false, fluid, focus_p, false, clip_top, clip_bottom);
                 }
                 cy += btn_h + 26;
 
@@ -807,8 +781,6 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const std::string fav_label_on = T("Favorited");
     const std::string &fav_label = tile.favorite ? fav_label_on : fav_label_off;
     const std::string back_label = T("Back");
-    const std::string cast_label = T("Cast to TV");
-    const bool show_cast = d.supports_cast && playable;
     const int fav_text_w = std::max(ui.measure_raw(fav_label_off, kTypeTitle, Weight::Bold),
                                     ui.measure_raw(fav_label_on, kTypeTitle, Weight::Bold));
     const int fav_w = std::clamp(fav_text_w + 24 + 12 + 56, 232, 340);
@@ -820,58 +792,35 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     int back_w = std::min(220, std::max(140, cw / 6));
     const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
     const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
-    const bool cast_focused = !header_owns_focus && !modal && d.focus == detail_focus::kCast;
-    if (show_cast) {
-        const int cast_text_w = ui.measure_raw(cast_label, kTypeTitle, Weight::Bold);
-        int cast_w = std::clamp(cast_text_w + 24 + 12 + 56, 224, 300);
+    if (!playable) {
         const int gaps = 2 * kBtnGap;
-        const int sum_w = play_w + cast_w + fav_w_clamped;
+        const int sum_w = play_w + fav_w_clamped + back_w;
         if (sum_w + gaps > max_row_w) {
-            const int avail = std::max(300, max_row_w - gaps);
-            play_w = std::max(160, play_w * avail / sum_w);
-            cast_w = std::max(140, cast_w * avail / sum_w);
-            fav_w_clamped = std::max(120, avail - play_w - cast_w);
-        }
-        const detail_layout::ActionButtons btns =
-            detail_layout::compute_buttons_with_cast(M, 574, play_w, cast_w, fav_w_clamped, 95, kBtnGap);
-        draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, Icon::Play, true, play_focused,
-                           true, false, fluid, focus_p);
-        draw_detail_button(ui, btns.cast, hit::kDetailCast, cast_label, Icon::Cast, true, cast_focused,
-                           false, false, fluid, focus_p);
-        draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
-                           tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
-                           fluid, focus_p, tile.favorite);
-    } else {
-        if (!playable) {
-            const int gaps = 2 * kBtnGap;
-            const int sum_w = play_w + fav_w_clamped + back_w;
-            if (sum_w + gaps > max_row_w) {
-                const int avail = std::max(240, max_row_w - gaps);
-                play_w = std::max(120, play_w * avail / sum_w);
-                fav_w_clamped = std::max(96, fav_w_clamped * avail / sum_w);
-                back_w = std::max(84, avail - play_w - fav_w_clamped);
-                if (play_w + fav_w_clamped + back_w > avail) {
-                    play_w = std::max(96, avail - fav_w_clamped - back_w);
-                }
-            }
-        } else if (play_w + kBtnGap + fav_w_clamped > max_row_w) {
-            const int avail = std::max(220, max_row_w - kBtnGap);
-            const int sum_w = play_w + fav_w_clamped;
+            const int avail = std::max(240, max_row_w - gaps);
             play_w = std::max(120, play_w * avail / sum_w);
-            fav_w_clamped = std::max(96, avail - play_w);
+            fav_w_clamped = std::max(96, fav_w_clamped * avail / sum_w);
+            back_w = std::max(84, avail - play_w - fav_w_clamped);
+            if (play_w + fav_w_clamped + back_w > avail) {
+                play_w = std::max(96, avail - fav_w_clamped - back_w);
+            }
         }
-        const detail_layout::ActionButtons btns =
-            detail_layout::compute_buttons(M, 574, play_w, fav_w_clamped, back_w, 95, kBtnGap);
-        draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
-                           true, play_focused, playable, !playable, fluid, focus_p);
-        draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
-                           tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
-                           fluid, focus_p, tile.favorite);
-        if (!playable) {
-            draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
-                               !header_owns_focus && !modal && d.focus == detail_focus::kBack, false, false,
-                               fluid, focus_p);
-        }
+    } else if (play_w + kBtnGap + fav_w_clamped > max_row_w) {
+        const int avail = std::max(220, max_row_w - kBtnGap);
+        const int sum_w = play_w + fav_w_clamped;
+        play_w = std::max(120, play_w * avail / sum_w);
+        fav_w_clamped = std::max(96, avail - play_w);
+    }
+    const detail_layout::ActionButtons btns =
+        detail_layout::compute_buttons(M, 574, play_w, fav_w_clamped, back_w, 95, kBtnGap);
+    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
+                       true, play_focused, playable, !playable, fluid, focus_p);
+    draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
+                       tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
+                       fluid, focus_p, tile.favorite);
+    if (!playable) {
+        draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
+                           !header_owns_focus && !modal && d.focus == detail_focus::kBack, false, false,
+                           fluid, focus_p);
     }
 
     // 6. Right-side frosted rating card anchored to right safe edge (exact [1419,478,421,191] at 1920).

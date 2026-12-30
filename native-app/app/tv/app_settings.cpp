@@ -84,7 +84,7 @@ void App::cycle_setting(int dir) {
             (settings_.ui_animations + dir + Settings::kUiAnimationCount) % Settings::kUiAnimationCount;
         sync_motion_tier_locked();
     } else if (label == "Startup sound") settings_.startup_sound = (settings_.startup_sound + dir + 2) % 2;
-    else if (label == "Allow Cast from phones")
+    else if (label == "Allow phone controllers")
         settings_.companion_receiver =
             settings_.effective_companion_receiver(companion_receiver_enabled()) ? 0 : 1;
     else if (label == "High contrast") {
@@ -208,7 +208,6 @@ void App::restore_defaults() {
     if (tv_approval_modal_.open) (void)close_tv_approval_modal_locked();
     if (cast_modal_.open) close_cast_modal_locked();
     last_discovered_tvs_.clear();
-    shell_.has_paired_tv = false;
     refresh_settings_rows();
     sync_settings_selection_locked();
     toasts_.push("settings_reset", i18n::tr("Settings reset to defaults"), clock_.monotonic_ms(), 5000);
@@ -361,12 +360,12 @@ void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
         open_controllers();
         return;
     }
-    if (label == "Pair phone or tablet") {
+    if (label == "Pair phone controller") {
         lock.unlock();
         open_tv_companion_pair_modal();
         return;
     }
-    if (label == "Cast to TV") {
+    if (label == "Phone controller for TV") {
         lock.unlock();
         open_cast_modal(true);
         return;

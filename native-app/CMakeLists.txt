@@ -134,6 +134,12 @@ else ()
 endif ()
 
 # ---- core ring: pure C++17, platform-agnostic, no third-party headers -------------------------
+if (XC_TARGET_WEBOS)
+    set(XC_ENABLE_COMPANION_SENDER 0)
+else ()
+    set(XC_ENABLE_COMPANION_SENDER 1)
+endif ()
+
 add_library(xc_core STATIC
     core/application/background_policy.cpp
     core/application/catalog_use_case.cpp
@@ -143,6 +149,7 @@ add_library(xc_core STATIC
     core/application/ui_automation.cpp
     core/application/update_check.cpp)
 target_include_directories(xc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
+target_compile_definitions(xc_core PUBLIC XC_ENABLE_COMPANION_SENDER=${XC_ENABLE_COMPANION_SENDER})
 target_compile_options(xc_core PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
 add_custom_target(check-core-boundaries

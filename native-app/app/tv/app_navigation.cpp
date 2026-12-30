@@ -1105,7 +1105,8 @@ void App::quick_launch_focused() {
 
 // With m_ held: true when a modal overlay owns input on the current screen.
 bool App::modal_owns_input_locked() const {
-    if (tv_pair_modal_.open || cast_modal_.open || preflight_state_.open) return true;
+    if (tv_approval_modal_.open || tv_pair_modal_.open || cast_modal_.open || preflight_state_.open)
+        return true;
     if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles ||
         screen_ == Screen::GameDetail)
         return shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;

@@ -10,6 +10,7 @@ struct ScreenshotRefusalInput {
     bool is_shell_account_screen = false;
     bool log_overlay_visible = false;
     bool companion_tv_pair_open = false;
+    bool companion_tv_approval_open = false;
     bool companion_cast_open = false;
 };
 
@@ -20,6 +21,10 @@ inline const char *screenshot_refusal_reason(const ScreenshotRefusalInput &in, b
     }
     if (in.companion_tv_pair_open) {
         return "companion pairing modal shows a pairing PIN/QR and LAN IP and is not capturable; "
+               "use sanitized state/logs";
+    }
+    if (in.companion_tv_approval_open) {
+        return "companion approval modal shows a pairing match code and device name and is not capturable; "
                "use sanitized state/logs";
     }
     if (in.companion_cast_open) {

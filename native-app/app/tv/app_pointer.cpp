@@ -221,6 +221,10 @@ void App::dispatch_pointer(int hit_id) {
     using namespace screens::hit;
     {
         std::unique_lock<std::mutex> lock(m_);
+        if (tv_approval_modal_.open) {
+            tv_approval_modal_pointer_locked(hit_id, lock);
+            return;
+        }
         if (tv_pair_modal_.open) {
             tv_pair_modal_pointer_locked(hit_id, lock);
             return;

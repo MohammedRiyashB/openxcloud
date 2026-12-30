@@ -12,15 +12,28 @@
 namespace xs::tv::app_detail {
 namespace {
 
-std::string localize_companion_error(companion::StatusCode code, int retry_after_s = 0) {
+std::string localize_companion_error(companion::StatusCode code, int retry_after_s = 0,
+                                     bool approval_flow = false) {
     using companion::StatusCode;
     switch (code) {
         case StatusCode::NotSignedIn: return i18n::tr("Sign in on your TV first");
         case StatusCode::Busy: return i18n::tr("TV is busy");
+        case StatusCode::TvBusy:
+            return i18n::tr("TV is busy; finish current game or pair in TV Settings");
+        case StatusCode::PairBusy:
+            return i18n::tr("Another pairing request is already open on this TV");
+        case StatusCode::Disabled: return i18n::tr("Casting is disabled on this TV");
+        case StatusCode::Cooldown:
+            return i18n::tr_count("Please wait {n} s before trying again",
+                                  std::max(1, retry_after_s > 0 ? retry_after_s : 30));
+        case StatusCode::Declined: return i18n::tr("Request declined on TV");
+        case StatusCode::Expired: return i18n::tr("Request expired on TV");
         case StatusCode::TitleUnavailable:
             return i18n::tr("This game isn't available on the TV's signed-in account");
         case StatusCode::ConsoleUnavailable: return i18n::tr("Console not found on TV");
-        case StatusCode::AuthFailed: return i18n::tr("Incorrect PIN");
+        case StatusCode::AuthFailed:
+            return approval_flow ? i18n::tr("Pairing verification failed")
+                                 : i18n::tr("Incorrect PIN");
         case StatusCode::LockedOut:
             return i18n::tr_count("Too many attempts. Try again in {n} s",
                                   std::max(1, retry_after_s > 0 ? retry_after_s : 30));
@@ -32,8 +45,23 @@ std::string localize_companion_error(companion::StatusCode code, int retry_after
     }
 }
 
-std::string localize_error_code(const std::string &code, int retry_after_s = 0) {
-    return localize_companion_error(companion::parse_status_code(code), retry_after_s);
+std::string localize_error_code(const std::string &code, int retry_after_s = 0,
+                                bool approval_flow = false) {
+    return localize_companion_error(companion::parse_status_code(code), retry_after_s,
+                                    approval_flow);
+}
+
+int parse_retry_after_from_key(const std::string &message_key) {
+    const size_t colon = message_key.rfind(':');
+    if (colon == std::string::npos || colon + 1 >= message_key.size()) return 0;
+    int val = 0;
+    for (size_t i = colon + 1; i < message_key.size(); ++i) {
+        const char c = message_key[i];
+        if (c < '0' || c > '9') return 0;
+        val = val * 10 + (c - '0');
+        if (val > 3600) return 3600;
+    }
+    return val;
 }
 
 int clamp_tv_pair_focus(int focus, bool show_unpair) {
@@ -84,18 +112,20 @@ void App::init_companion() {
         shell_.supports_cast = companion_sender_enabled();
         shell_.has_paired_tv = has_paired;
     }
-    if (companion_receiver_enabled() && settings_.companion_receiver != 0) {
+    if (companion_receiver_active_setting()) {
         sync_companion_receiver_state();
     }
 }
 
 void App::shutdown_companion(bool &detached) {
-    companion_rpc_cancel_.store(true, std::memory_order_release);
-    companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
+    companion_rpc_shutdown_.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+        companion_rpc_cancel_.store(true, std::memory_order_release);
+        companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
         pending_companion_rpc_ = nullptr;
         companion_rpc_result_.reset();
+        companion_approval_pending_.reset();
     }
     if (join_or_detach_thread(companion_rpc_thread_, nonblocking_wait_,
                               companion_rpc_done_.load(std::memory_order_acquire))) {
@@ -104,13 +134,35 @@ void App::shutdown_companion(bool &detached) {
     platform_.set_companion_multicast_lock(false);
     if (companion_) {
         companion_->set_wake_callback({});
+        companion_->cancel_pending_approval();
         companion_->stop();
     }
 }
 
+companion::ApprovalEligibility App::approval_eligibility_locked() const {
+    companion::TvApprovalUiContext ui_ctx;
+    ui_ctx.receiver_enabled = companion_receiver_active_setting();
+    ui_ctx.signed_in = sign_in_.has_session();
+    ui_ctx.on_sign_in_screen = (screen_ == Screen::SignIn);
+    ui_ctx.add_account_active = add_account_active_.load(std::memory_order_acquire);
+    ui_ctx.streaming_screen = (screen_ == Screen::Streaming);
+    ui_ctx.active_pip = (session_overlay_ && stream_ != nullptr);
+    ui_ctx.active_session = session_use_case_.active();
+    ui_ctx.boot_intro_or_busy = (screen_ == Screen::BootIntro || screen_ == Screen::Busy);
+    ui_ctx.error_screen = (screen_ == Screen::Error);
+    ui_ctx.tv_pair_modal_open = tv_pair_modal_.open;
+    ui_ctx.blocking_dialog_open = preflight_state_.open ||
+                                  (shell_.confirm != screens::kConfirmNone) ||
+                                  (settings_confirm_action_ != 0) ||
+                                  (update_dialog_ != screens::update_dialog::kNone) ||
+                                  rollback_dialog_ || diagnostics_dialog_ ||
+                                  pair_state_.confirm_unpair;
+    return companion::evaluate_tv_approval_eligibility(ui_ctx);
+}
+
 void App::sync_companion_receiver_state() {
     if (!companion_receiver_enabled()) return;
-    const bool want_running = (settings_.companion_receiver != 0) && sign_in_.has_session();
+    const bool want_running = companion_receiver_active_setting() && sign_in_.has_session();
     if (want_running && !companion_->running()) {
         ports::CompanionConfig cfg;
         cfg.udp_port = companion::kDefaultPort;
@@ -153,6 +205,51 @@ void App::sync_companion_receiver_state() {
             refresh_settings_rows();
             mark_ui_dirty();
         };
+        handler.check_approval_eligible = [this]() {
+            std::lock_guard<std::mutex> lock(m_);
+            return approval_eligibility_locked();
+        };
+        handler.on_incoming_pair_request = [this](const companion::ApprovalPromptInfo &prompt) {
+            if (!prompt.active) return;
+            // Query live pending state strictly outside m_ to avoid locking order inversion.
+            const companion::ApprovalPromptInfo live =
+                companion_ ? companion_->pending_approval_info() : companion::ApprovalPromptInfo{};
+            bool should_cancel_pending = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                const companion::ApprovalEligibility elig = approval_eligibility_locked();
+                const bool stale = !live.active || live.request_id != prompt.request_id;
+                if (stale || !companion::is_approval_eligible(elig)) {
+                    should_cancel_pending = live.active && live.request_id == prompt.request_id;
+                } else {
+                    tv_approval_modal_ = {};
+                    tv_approval_modal_.open = true;
+                    tv_approval_modal_.request_id = prompt.request_id;
+                    tv_approval_modal_.device_name = prompt.device_name;
+                    tv_approval_modal_.match_code = prompt.match_code;
+                    tv_approval_modal_.expires_in_s =
+                        prompt.expires_in_ms > 0
+                            ? static_cast<int>((prompt.expires_in_ms + 999) / 1000)
+                            : 30;
+                    tv_approval_modal_.focus = 0;  // 1-click OK on Allow (armed after 400 ms).
+                    tv_approval_opened_ms_ = clock_.monotonic_ms();
+                    tv_approval_last_shown_s_ = tv_approval_modal_.expires_in_s;
+                    mark_ui_dirty();
+                    wake_ui();
+                    return;
+                }
+            }
+            if (should_cancel_pending && companion_) {
+                companion_->cancel_pending_approval();
+            }
+        };
+        handler.on_pair_request_closed = [this](const std::string &request_id) {
+            std::lock_guard<std::mutex> lock(m_);
+            if (tv_approval_modal_.open &&
+                (request_id.empty() || tv_approval_modal_.request_id == request_id)) {
+                (void)close_tv_approval_modal_locked();
+            }
+        };
 
         std::string err;
         if (companion_->start_receiver(cfg, std::move(handler), &err)) {
@@ -173,6 +270,11 @@ void App::sync_companion_receiver_state() {
             mark_ui_dirty();
         }
     } else if (!want_running) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            (void)close_tv_approval_modal_locked();
+        }
+        companion_->cancel_pending_approval();
         platform_.set_companion_multicast_lock(false);
         if (companion_->running()) {
             companion_->stop();
@@ -188,13 +290,44 @@ void App::set_companion_background(bool background) {
         {
             std::lock_guard<std::mutex> lock(m_);
             was_pair_open = close_tv_companion_pair_modal_locked();
+            (void)close_tv_approval_modal_locked();
+            if (cast_modal_.open &&
+                cast_modal_.view == screens::CastModalView::WaitingApproval) {
+                cast_modal_.view = screens::CastModalView::Picker;
+                cast_modal_.busy = false;
+                cast_modal_.approval_code.clear();
+                cast_modal_.error.clear();
+                sync_cast_modal_anim_atomic_locked();
+                mark_ui_dirty();
+                mark_stream_dirty();
+            } else if (cast_modal_.open && cast_modal_.scanning) {
+                cast_modal_.scanning = false;
+                sync_cast_modal_anim_atomic_locked();
+                mark_ui_dirty();
+                mark_stream_dirty();
+            }
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            const bool running = companion_rpc_running_.load(std::memory_order_acquire);
+            const auto active_op = static_cast<CompanionRpcKind>(
+                companion_rpc_active_kind_.load(std::memory_order_acquire));
+            const bool has_res = companion_rpc_result_.has_value();
+            const CompanionRpcKind queued_op =
+                has_res ? companion_rpc_result_->kind : CompanionRpcKind::Discover;
+            const auto plan =
+                companion::plan_background_cast_cancel(running, active_op, has_res, queued_op);
+            if (plan.bump_generation) companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
+            if (plan.set_cancel_flag) companion_rpc_cancel_.store(true, std::memory_order_release);
+            if (plan.clear_pending_continuation) pending_companion_rpc_ = nullptr;
+            if (plan.clear_approval_pending) companion_approval_pending_.reset();
+            if (plan.clear_queued_result) companion_rpc_result_.reset();
         }
         if (was_pair_open) companion_->close_pairing();
+        companion_->cancel_pending_approval();
         companion_->set_paused(true);
         platform_.set_companion_multicast_lock(false);
         return;
     }
-    if (companion_receiver_enabled() && settings_.companion_receiver != 0 && sign_in_.has_session()) {
+    if (companion_receiver_active_setting() && sign_in_.has_session()) {
         if (!companion_->running()) {
             sync_companion_receiver_state();
         } else {
@@ -205,18 +338,21 @@ void App::set_companion_background(bool background) {
 }
 
 void App::wipe_companion_state(bool reset_receiver_setting) {
-    companion_rpc_cancel_.store(true, std::memory_order_release);
-    companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
     companion_has_paired_tv_.store(false, std::memory_order_release);
     companion_resync_pending_.store(false, std::memory_order_release);
+    companion_wipe_pending_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+        companion_rpc_cancel_.store(true, std::memory_order_release);
+        companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
         pending_companion_rpc_ = nullptr;
         companion_rpc_result_.reset();
+        companion_approval_pending_.reset();
     }
     {
         std::lock_guard<std::mutex> lock(m_);
         (void)close_tv_companion_pair_modal_locked();
+        (void)close_tv_approval_modal_locked();
         if (cast_modal_.open) close_cast_modal_locked();
         last_discovered_tvs_.clear();
         shell_.has_paired_tv = false;
@@ -225,6 +361,7 @@ void App::wipe_companion_state(bool reset_receiver_setting) {
     platform_.set_companion_multicast_lock(false);
     if (!companion_) return;
     companion_->close_pairing();
+    companion_->cancel_pending_approval();
     companion_->wipe_all();
     if (companion_->running()) {
         companion_->stop();
@@ -233,9 +370,10 @@ void App::wipe_companion_state(bool reset_receiver_setting) {
 }
 
 void App::service_companion_events() {
-    if (companion_resync_pending_.exchange(false, std::memory_order_acq_rel)) {
-        sync_companion_receiver_state();
-    }
+    const bool do_wipe = companion_wipe_pending_.exchange(false, std::memory_order_acq_rel);
+    const bool do_resync = companion_resync_pending_.exchange(false, std::memory_order_acq_rel);
+    if (do_wipe) wipe_companion_state(false);
+    if (do_resync) sync_companion_receiver_state();
     if (companion_) companion_->poll_main();
     poll_companion_rpc();
 }
@@ -272,7 +410,7 @@ companion::CastReply App::companion_handle_cast(const companion::CastRequest &re
     {
         std::lock_guard<std::mutex> lock(m_);
         launch_screen = classify_tv_cast_launch_screen(screen_);
-        ctx.receiver_enabled = settings_.companion_receiver != 0;
+        ctx.receiver_enabled = companion_receiver_active_setting();
         ctx.signed_in = sign_in_.has_session() && screen_ != Screen::SignIn;
         ctx.busy = screen_ == Screen::BootIntro || screen_ == Screen::Busy ||
                    add_account_active_.load(std::memory_order_acquire);
@@ -319,6 +457,7 @@ companion::CastReply App::companion_handle_cast(const companion::CastRequest &re
         {
             std::lock_guard<std::mutex> lock(m_);
             was_pair_open = close_tv_companion_pair_modal_locked();
+            (void)close_tv_approval_modal_locked();
             if (session_overlay_ && stream_) resume_pip = true;
             if (menu_open_) {
                 set_menu_open(false);
@@ -327,6 +466,7 @@ companion::CastReply App::companion_handle_cast(const companion::CastRequest &re
             }
         }
         if (was_pair_open && companion_) companion_->close_pairing();
+        if (companion_) companion_->cancel_pending_approval();
         if (resume_pip) resume_session();
         if (closed_menu) {
             mark_stream_dirty();
@@ -342,6 +482,7 @@ companion::CastReply App::companion_handle_cast(const companion::CastRequest &re
         {
             std::lock_guard<std::mutex> lock(m_);
             was_pair_open = close_tv_companion_pair_modal_locked();
+            (void)close_tv_approval_modal_locked();
             if (cast_modal_.open) close_cast_modal_locked();
             shell_.overlay = screens::Overlay::None;
             shell_.confirm = screens::kConfirmNone;
@@ -352,6 +493,7 @@ companion::CastReply App::companion_handle_cast(const companion::CastRequest &re
             if (menu_open_) set_menu_open(false);
         }
         if (was_pair_open && companion_) companion_->close_pairing();
+        if (companion_) companion_->cancel_pending_approval();
         if (prep.stop_active_stream) stop_stream();
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -458,12 +600,14 @@ void App::open_tv_companion_pair_modal() {
     bool need_save = false;
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (settings_.companion_receiver == 0) {
+        (void)close_tv_approval_modal_locked();
+        if (!companion_receiver_active_setting()) {
             settings_.companion_receiver = 1;
             need_save = true;
         }
     }
     if (need_save) settings_.save(storage_);
+    companion_->cancel_pending_approval();
     sync_companion_receiver_state();
     // Open pairing (getifaddrs / ioctl) strictly outside m_.
     const companion::PairingSessionInfo info = companion_->open_pairing(false);
@@ -601,6 +745,96 @@ bool App::tv_pair_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> 
         tv_pair_modal_.confirm_focus = 1;
     }
     mark_ui_dirty();
+    return true;
+}
+
+// ---- TV 1-Click Approval Modal Lifecycle ---------------------------------------------------
+
+bool App::close_tv_approval_modal_locked() {
+    if (!tv_approval_modal_.open) return false;
+    tv_approval_modal_ = {};
+    tv_approval_last_shown_s_ = -1;
+    tv_approval_opened_ms_ = 0;
+    mark_ui_dirty();
+    return true;
+}
+
+void App::cancel_tv_approval_prompt() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        (void)close_tv_approval_modal_locked();
+    }
+    if (companion_) companion_->cancel_pending_approval();
+}
+
+void App::tick_tv_approval_modal_countdown() {
+    if (!companion_) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (!tv_approval_modal_.open) return;
+    }
+    // Query companion state strictly outside m_.
+    const companion::ApprovalPromptInfo info = companion_->pending_approval_info();
+    std::lock_guard<std::mutex> lock(m_);
+    if (!tv_approval_modal_.open) return;
+    if (!info.active || info.request_id != tv_approval_modal_.request_id) {
+        (void)close_tv_approval_modal_locked();
+        return;
+    }
+    const int rem_s =
+        info.expires_in_ms > 0 ? static_cast<int>((info.expires_in_ms + 999) / 1000) : 0;
+    if (rem_s != tv_approval_last_shown_s_) {
+        tv_approval_modal_.expires_in_s = rem_s;
+        tv_approval_last_shown_s_ = rem_s;
+        mark_ui_dirty();
+    }
+}
+
+bool App::tv_approval_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+    if (!tv_approval_modal_.open) return false;
+    const int64_t elapsed_ms =
+        std::max<int64_t>(0, clock_.monotonic_ms() - tv_approval_opened_ms_);
+    const auto outcome =
+        application::step_tv_approval_modal(tv_approval_modal_.focus, k, elapsed_ms);
+    if (outcome == application::TvApprovalModalOutcome::Allow) {
+        const std::string req_id = tv_approval_modal_.request_id;
+        const std::string dev_name = tv_approval_modal_.device_name;
+        (void)close_tv_approval_modal_locked();
+        bool approved = false;
+        if (companion_) {
+            lock.unlock();
+            approved = companion_->approve_pair_request(req_id);
+            lock.lock();
+        }
+        if (approved) {
+            refresh_settings_rows();
+            const std::string label = dev_name.empty() ? std::string("Phone") : dev_name;
+            toasts_.push("companion_pair", i18n::tr_replace("Paired with {tv}", "{tv}", label),
+                         clock_.monotonic_ms(), 4000);
+        }
+    } else if (outcome == application::TvApprovalModalOutcome::Decline) {
+        const std::string req_id = tv_approval_modal_.request_id;
+        (void)close_tv_approval_modal_locked();
+        if (companion_) {
+            lock.unlock();
+            (void)companion_->decline_pair_request(req_id);
+            lock.lock();
+        }
+    }
+    mark_ui_dirty();
+    return true;
+}
+
+bool App::tv_approval_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock) {
+    if (!tv_approval_modal_.open) return false;
+    using namespace screens::hit;
+    if (hit_id == kCastApprovalAllow) {
+        tv_approval_modal_.focus = 0;
+        return tv_approval_modal_key_locked(UiAction::Confirm, lock);
+    }
+    if (hit_id == kCastApprovalDecline || hit_id == kCastModalDismiss) {
+        return tv_approval_modal_key_locked(UiAction::Back, lock);
+    }
     return true;
 }
 
@@ -768,13 +1002,16 @@ void App::close_cast_modal_locked() {
     pending_replace_tv_id_.clear();
     {
         std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
-        pending_companion_rpc_ = nullptr;
-        if (companion_rpc_running_.load(std::memory_order_acquire) &&
-            companion_rpc_active_kind_.load(std::memory_order_acquire) ==
-                static_cast<uint8_t>(CompanionRpcKind::Discover)) {
-            companion_rpc_cancel_.store(true, std::memory_order_release);
-            companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
-        }
+        const bool running = companion_rpc_running_.load(std::memory_order_acquire);
+        const auto active_op = static_cast<CompanionRpcKind>(
+            companion_rpc_active_kind_.load(std::memory_order_acquire));
+        const auto plan =
+            companion::plan_close_cast_modal(running, active_op, companion_rpc_result_.has_value());
+        if (plan.bump_generation) companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
+        if (plan.set_cancel_flag) companion_rpc_cancel_.store(true, std::memory_order_release);
+        if (plan.clear_pending_continuation) pending_companion_rpc_ = nullptr;
+        if (plan.clear_approval_pending) companion_approval_pending_.reset();
+        if (plan.clear_queued_result) companion_rpc_result_.reset();
     }
     refresh_input_live_locked();
     mark_ui_dirty();
@@ -785,10 +1022,13 @@ App::CompanionRpcDispatch App::schedule_or_preempt_companion_rpc(CompanionRpcKin
                                                                  std::function<void()> launch) {
     std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
     if (companion_rpc_running_.load(std::memory_order_acquire)) {
-        // User-initiated actions supersede an active auto-scan immediately without UI blocking.
-        if (kind != CompanionRpcKind::Discover &&
-            companion_rpc_active_kind_.load(std::memory_order_acquire) ==
-                static_cast<uint8_t>(CompanionRpcKind::Discover)) {
+        // User-initiated actions supersede an active auto-scan or cancelled approval poll immediately.
+        const uint8_t active_kind = companion_rpc_active_kind_.load(std::memory_order_acquire);
+        const bool preemptable =
+            (active_kind == static_cast<uint8_t>(CompanionRpcKind::Discover) &&
+             kind != CompanionRpcKind::Discover) ||
+            (active_kind == static_cast<uint8_t>(CompanionRpcKind::ApprovalPair));
+        if (preemptable) {
             companion_rpc_cancel_.store(true, std::memory_order_release);
             companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
             pending_companion_rpc_ = std::move(launch);
@@ -953,6 +1193,85 @@ void App::start_cast_pair(const std::string &host, uint16_t port, const std::str
         } else {
             out.transport_ok = false;
             out.error_code = res.error().code;
+        }
+        {
+            std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+            companion_rpc_result_ = std::move(out);
+            companion_rpc_running_.store(false, std::memory_order_release);
+        }
+        request_shell_event(shell_event::kCompanion);
+    });
+}
+
+void App::start_cast_approval_pair(const std::string &tv_id, const std::string &tv_label,
+                                   const std::string &host, uint16_t port) {
+    if (!companion_sender_enabled() || host.empty() || port == 0) return;
+    const CompanionRpcDispatch disp = schedule_or_preempt_companion_rpc(
+        CompanionRpcKind::ApprovalPair, [this, tv_id, tv_label, host, port] {
+            start_cast_approval_pair(tv_id, tv_label, host, port);
+        });
+    if (disp == CompanionRpcDispatch::Busy) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cast_modal_.view = screens::CastModalView::WaitingApproval;
+        cast_modal_.target_tv_id = tv_id;
+        cast_modal_.target_label = tv_label;
+        cast_modal_.host_input = host + ":" + std::to_string(port);
+        cast_modal_.pin_input.clear();
+        cast_modal_.approval_code.clear();
+        cast_modal_.approval_expires_in_s = static_cast<int>(companion::kApprovalPromptTtlMs / 1000);
+        cast_modal_.approval_focus = 0;
+        cast_modal_.scanning = false;
+        cast_modal_.busy = true;
+        cast_modal_.busy_message.clear();
+        cast_modal_.error.clear();
+        sync_cast_modal_anim_atomic_locked();
+        mark_ui_dirty();
+        mark_stream_dirty();
+    }
+    if (disp == CompanionRpcDispatch::QueuedAfterScan) return;
+    if (companion_rpc_thread_.joinable()) companion_rpc_thread_.join();
+
+    const std::string dev_label = companion_device_label();
+    uint32_t gen = 0;
+    {
+        std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+        gen = companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        companion_approval_pending_.reset();
+        companion_approval_pending_gen_ = gen;
+        companion_rpc_cancel_.store(false, std::memory_order_release);
+        companion_rpc_shutdown_.store(false, std::memory_order_release);
+        companion_rpc_active_kind_.store(static_cast<uint8_t>(CompanionRpcKind::ApprovalPair),
+                                         std::memory_order_release);
+        companion_rpc_running_.store(true, std::memory_order_release);
+    }
+    companion_rpc_done_.store(false, std::memory_order_release);
+    companion_rpc_thread_ = std::thread([this, gen, host, port, dev_label] {
+        ThreadDoneGuard done{companion_rpc_done_};
+        auto cancelled = [this] { return companion_rpc_cancel_.load(std::memory_order_acquire); };
+        auto fast_shutdown = [this] {
+            return companion_rpc_shutdown_.load(std::memory_order_acquire);
+        };
+        auto on_pending = [this, gen](const companion::ApprovalPendingInfo &info) {
+            {
+                std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+                if (gen != companion_rpc_gen_.load(std::memory_order_acquire)) return;
+                companion_approval_pending_ = info;
+                companion_approval_pending_gen_ = gen;
+            }
+            request_shell_event(shell_event::kCompanion);
+        };
+        CompanionRpcResult out;
+        out.kind = CompanionRpcKind::ApprovalPair;
+        out.gen = gen;
+        auto res = companion_->request_pair_approval(host, port, dev_label, on_pending, 35000,
+                                                     cancelled, fast_shutdown);
+        if (res) {
+            out.paired_tv = *res;
+        } else {
+            out.transport_ok = false;
+            out.error_code = res.error().code;
+            out.retry_after_s = parse_retry_after_from_key(res.error().message_key);
         }
         {
             std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
@@ -1260,9 +1579,18 @@ void App::poll_companion_rpc() {
         companion_rpc_thread_.join();
     }
     std::optional<CompanionRpcResult> res;
+    std::optional<companion::ApprovalPendingInfo> approval_pending;
+    uint32_t approval_pending_gen = 0;
+    uint32_t current_gen = 0;
     std::function<void()> next_rpc;
     {
         std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+        current_gen = companion_rpc_gen_.load(std::memory_order_acquire);
+        if (companion_approval_pending_.has_value()) {
+            approval_pending = std::move(companion_approval_pending_);
+            approval_pending_gen = companion_approval_pending_gen_;
+            companion_approval_pending_.reset();
+        }
         if (companion_rpc_result_.has_value()) {
             res = std::move(companion_rpc_result_);
             companion_rpc_result_.reset();
@@ -1272,7 +1600,19 @@ void App::poll_companion_rpc() {
             pending_companion_rpc_ = nullptr;
         }
     }
-    if (res.has_value() && res->gen == companion_rpc_gen_.load(std::memory_order_acquire)) {
+    if (approval_pending.has_value() && approval_pending_gen == current_gen) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (cast_modal_.open && cast_modal_.view == screens::CastModalView::WaitingApproval) {
+            cast_modal_.approval_code = approval_pending->match_code;
+            if (!approval_pending->tv_label.empty()) {
+                cast_modal_.target_label = approval_pending->tv_label;
+            }
+            cast_modal_.approval_expires_in_s = approval_pending->expires_in_s;
+            mark_ui_dirty();
+            mark_stream_dirty();
+        }
+    }
+    if (res.has_value() && res->gen == current_gen) {
         switch (res->kind) {
             case CompanionRpcKind::Discover: {
                 std::lock_guard<std::mutex> lock(m_);
@@ -1285,7 +1625,8 @@ void App::poll_companion_rpc() {
                 mark_stream_dirty();
                 break;
             }
-            case CompanionRpcKind::Pair: {
+            case CompanionRpcKind::Pair:
+            case CompanionRpcKind::ApprovalPair: {
                 std::string auto_cast_tv_id;
                 {
                     std::lock_guard<std::mutex> lock(m_);
@@ -1296,15 +1637,28 @@ void App::poll_companion_rpc() {
                         cast_modal_.view = screens::CastModalView::Picker;
                         cast_modal_.error.clear();
                         cast_modal_.pin_input.clear();
+                        cast_modal_.approval_code.clear();
                         sync_cast_modal_peers_locked();
                         refresh_settings_rows();
                         toasts_.push("companion_pair", i18n::tr_replace("Paired with {tv}", "{tv}", lbl),
                                      clock_.monotonic_ms(), 4000);
                         if (pending_cast_.active && !pending_cast_.target_id.empty()) {
                             auto_cast_tv_id = res->paired_tv->tv_id;
+                        } else {
+                            cast_modal_.busy_message =
+                                i18n::tr_replace("Paired with {tv}", "{tv}", lbl);
                         }
+                    } else if (res->kind == CompanionRpcKind::ApprovalPair &&
+                               res->error_code == "cancelled") {
+                        cast_modal_.approval_code.clear();
                     } else {
-                        cast_modal_.error = localize_error_code(res->error_code);
+                        const bool is_approval = (res->kind == CompanionRpcKind::ApprovalPair);
+                        cast_modal_.error =
+                            localize_error_code(res->error_code, res->retry_after_s, is_approval);
+                        if (is_approval) {
+                            cast_modal_.approval_code.clear();
+                            cast_modal_.approval_focus = 1;  // Highlight [Enter PIN instead] fallback.
+                        }
                     }
                     sync_cast_modal_anim_atomic_locked();
                     mark_ui_dirty();
@@ -1566,6 +1920,57 @@ bool App::cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) 
         return true;
     }
 
+    if (cast_modal_.view == screens::CastModalView::WaitingApproval) {
+        const ui::LayoutMode mode = ui_.layout_mode();
+        const bool portrait =
+            (mode == ui::LayoutMode::PhonePortrait || mode == ui::LayoutMode::TabletPortrait);
+        auto cancel_approval_wait = [&]() {
+            {
+                std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
+                const bool running = companion_rpc_running_.load(std::memory_order_acquire);
+                const auto active_op = static_cast<CompanionRpcKind>(
+                    companion_rpc_active_kind_.load(std::memory_order_acquire));
+                const bool has_res = companion_rpc_result_.has_value();
+                const CompanionRpcKind queued_op =
+                    has_res ? companion_rpc_result_->kind : CompanionRpcKind::Discover;
+                const auto plan =
+                    companion::plan_cancel_approval_wait(running, active_op, has_res, queued_op);
+                if (plan.bump_generation)
+                    companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
+                if (plan.set_cancel_flag)
+                    companion_rpc_cancel_.store(true, std::memory_order_release);
+                if (plan.clear_pending_continuation) pending_companion_rpc_ = nullptr;
+                if (plan.clear_approval_pending) companion_approval_pending_.reset();
+                if (plan.clear_queued_result) companion_rpc_result_.reset();
+            }
+            cast_modal_.busy = false;
+            cast_modal_.approval_code.clear();
+            cast_modal_.error.clear();
+            sync_cast_modal_anim_atomic_locked();
+        };
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            cancel_approval_wait();
+            cast_modal_.view = screens::CastModalView::Picker;
+        } else if (k == UiAction::Confirm) {
+            const int f = cast_modal_.approval_focus;
+            cancel_approval_wait();
+            if (f == 1) {
+                cast_modal_.view = screens::CastModalView::PinEntry;
+                cast_modal_.pin_input.clear();
+                cast_modal_.editing_host = false;
+                cast_modal_.key_focus = 0;
+            } else {
+                cast_modal_.view = screens::CastModalView::Picker;
+            }
+        } else {
+            cast_modal_.approval_focus =
+                application::step_two_button_dialog_focus(cast_modal_.approval_focus, k, portrait);
+        }
+        mark_ui_dirty();
+        mark_stream_dirty();
+        return true;
+    }
+
     if (cast_modal_.view == screens::CastModalView::Picker) {
         const int paired_n = static_cast<int>(cast_modal_.paired.size());
         const int disc_n = static_cast<int>(cast_modal_.discovered.size());
@@ -1593,15 +1998,10 @@ bool App::cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) 
                 return true;
             }
             if (cast_modal_.focus < footer_base) {
-                const auto &d = cast_modal_.discovered[static_cast<size_t>(cast_modal_.focus - paired_n)];
-                cast_modal_.view = screens::CastModalView::PinEntry;
-                cast_modal_.target_tv_id = d.tv_id;
-                cast_modal_.target_label = d.label;
-                cast_modal_.host_input = d.host + ":" + std::to_string(d.tcp_port);
-                cast_modal_.pin_input.clear();
-                cast_modal_.editing_host = false;
-                cast_modal_.key_focus = 0;
-                cast_modal_.error.clear();
+                const auto d = cast_modal_.discovered[static_cast<size_t>(cast_modal_.focus - paired_n)];
+                lock.unlock();
+                start_cast_approval_pair(d.tv_id, d.label, d.host, d.tcp_port);
+                return true;
             } else if (cast_modal_.focus == footer_base) {
                 lock.unlock();
                 start_cast_discover();
@@ -1694,6 +2094,18 @@ bool App::cast_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lo
             cast_modal_key_locked(UiAction::Confirm, lock);
         } else if (hit_id == kDialogCancel) {
             cast_modal_key_locked(UiAction::Back, lock);
+        }
+        return true;
+    }
+    if (cast_modal_.view == screens::CastModalView::WaitingApproval) {
+        if (hit_id == kCastWaitingCancel) {
+            cast_modal_.approval_focus = 0;
+            cast_modal_key_locked(UiAction::Back, lock);
+        } else if (hit_id == kCastWaitingPinFallback) {
+            cast_modal_.approval_focus = 1;
+            cast_modal_key_locked(UiAction::Confirm, lock);
+        } else if (hit_id == kCastModalClose || hit_id == kCastModalDismiss) {
+            close_cast_modal_locked();
         }
         return true;
     }

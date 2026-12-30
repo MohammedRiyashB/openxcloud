@@ -18,6 +18,7 @@
 #include "app/tv/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
 #include "core/application/background_policy.hpp"
+#include "core/application/companion_protocol.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
 #include "core/application/control_bootstrap.hpp"
@@ -3599,18 +3600,188 @@ static void test_companion_cast_ui_policies_and_settings() {
         CHECK(application::screenshot_refusal_reason(tv_pair, false) != nullptr);
         CHECK(application::screenshot_refusal_reason(tv_pair, true) != nullptr);
 
+        ScreenshotRefusalInput tv_approval;
+        tv_approval.companion_tv_approval_open = true;
+        CHECK(application::screenshot_refusal_reason(tv_approval, false) != nullptr);
+        CHECK(application::screenshot_refusal_reason(tv_approval, true) != nullptr);
+
         ScreenshotRefusalInput phone_cast;
         phone_cast.companion_cast_open = true;
         CHECK(application::screenshot_refusal_reason(phone_cast, false) != nullptr);
         CHECK(application::screenshot_refusal_reason(phone_cast, true) != nullptr);
     }
 
-    // 5. Settings persistence for companion_receiver (default 0 / Off) + restore defaults reset.
+    // 4b. TV Approval modal horizontal D-pad navigation + 400 ms Allow input-arm grace delay.
+    {
+        using application::kTvApprovalAllowArmDelayMs;
+        using application::TvApprovalModalOutcome;
+        CHECK_EQ(kTvApprovalAllowArmDelayMs, int64_t{400});
+
+        int focus = 0;  // Initial focus = Allow (1-click OK on TV remote).
+        // Confirm on Allow MUST be ignored before 400 ms to prevent accidental/clickjacked Allow.
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm, 0) ==
+              TvApprovalModalOutcome::None);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm, 399) ==
+              TvApprovalModalOutcome::None);
+        // Back / Exit and Left/Right navigation work IMMEDIATELY at 0 ms.
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Back, 0) ==
+              TvApprovalModalOutcome::Decline);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Exit, 0) ==
+              TvApprovalModalOutcome::Decline);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Right, 0) ==
+              TvApprovalModalOutcome::None);
+        CHECK_EQ(focus, 1);
+        // Confirm on Decline also works immediately at 0 ms.
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm, 0) ==
+              TvApprovalModalOutcome::Decline);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Left, 0) ==
+              TvApprovalModalOutcome::None);
+        CHECK_EQ(focus, 0);
+        // At >= 400 ms, Confirm on Allow succeeds cleanly.
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm, 400) ==
+              TvApprovalModalOutcome::Allow);
+        CHECK(application::step_tv_approval_modal(focus, UiAction::Confirm, 500) ==
+              TvApprovalModalOutcome::Allow);
+    }
+
+    // 4c. TV Approval eligibility policy (blocking dialogs, Error, Busy, Streaming, PiP, SignIn),
+    //     stale-generation RPC cancellation policy, and account-transition cleanup policy.
+    {
+        using companion::CompanionAccountTransition;
+        using companion::CompanionRpcOp;
+        using companion::TvApprovalUiContext;
+
+        TvApprovalUiContext ok_home;
+        ok_home.receiver_enabled = true;
+        ok_home.signed_in = true;
+        CHECK(companion::is_approval_eligible(companion::evaluate_tv_approval_eligibility(ok_home)));
+
+        // Blocking dialogs (preflight, Quit/Sign-out confirm, Update, Rollback, Diagnostics, BT confirm)
+        // and Screen::Error MUST mark tv_busy = true so tv_approval_modal never stacks over them.
+        {
+            TvApprovalUiContext dlg = ok_home;
+            dlg.blocking_dialog_open = true;
+            const auto e = companion::evaluate_tv_approval_eligibility(dlg);
+            CHECK(e.tv_busy);
+            CHECK(!companion::is_approval_eligible(e));
+        }
+        {
+            TvApprovalUiContext err = ok_home;
+            err.error_screen = true;
+            const auto e = companion::evaluate_tv_approval_eligibility(err);
+            CHECK(e.tv_busy);
+            CHECK(!companion::is_approval_eligible(e));
+        }
+        {
+            TvApprovalUiContext stream = ok_home;
+            stream.active_pip = true;
+            CHECK(!companion::is_approval_eligible(
+                companion::evaluate_tv_approval_eligibility(stream)));
+        }
+        {
+            TvApprovalUiContext add_acct = ok_home;
+            add_acct.add_account_active = true;
+            const auto e = companion::evaluate_tv_approval_eligibility(add_acct);
+            CHECK(!e.signed_in);
+            CHECK(!companion::is_approval_eligible(e));
+        }
+
+        // P1-1: cancel_approval_wait unconditionally bumps gen & clears queued continuations/results
+        // even when Discover is running (Repro A) or ApprovalPair already completed (Repro B).
+        {
+            const auto p_behind_disc = companion::plan_cancel_approval_wait(
+                /*rpc_running=*/true, CompanionRpcOp::Discover, false, CompanionRpcOp::Discover);
+            CHECK(p_behind_disc.bump_generation);
+            CHECK(p_behind_disc.clear_pending_continuation);
+            CHECK(p_behind_disc.clear_approval_pending);
+            CHECK(!p_behind_disc.set_cancel_flag);
+
+            const auto p_completed = companion::plan_cancel_approval_wait(
+                /*rpc_running=*/false, CompanionRpcOp::ApprovalPair, true,
+                CompanionRpcOp::ApprovalPair);
+            CHECK(p_completed.bump_generation);
+            CHECK(p_completed.clear_queued_result);
+            CHECK(p_completed.clear_pending_continuation);
+            CHECK(p_completed.clear_approval_pending);
+
+            const auto p_running = companion::plan_cancel_approval_wait(
+                /*rpc_running=*/true, CompanionRpcOp::ApprovalPair, false,
+                CompanionRpcOp::ApprovalPair);
+            CHECK(p_running.bump_generation);
+            CHECK(p_running.set_cancel_flag);
+        }
+
+        // P1-1: close_cast_modal cancels CastPrepare/Pair/ApprovalPair/Discover & clears results.
+        {
+            const auto p_prep = companion::plan_close_cast_modal(
+                /*rpc_running=*/true, CompanionRpcOp::CastPrepare, false);
+            CHECK(p_prep.bump_generation);
+            CHECK(p_prep.set_cancel_flag);
+            CHECK(p_prep.clear_pending_continuation);
+
+            const auto p_done = companion::plan_close_cast_modal(
+                /*rpc_running=*/false, CompanionRpcOp::CastPrepare, true);
+            CHECK(p_done.bump_generation);
+            CHECK(p_done.clear_queued_result);
+        }
+
+        // P1-4: backgrounding cancels active ApprovalPair / Discover polling.
+        {
+            const auto p_bg = companion::plan_background_cast_cancel(
+                true, CompanionRpcOp::ApprovalPair, true, CompanionRpcOp::ApprovalPair);
+            CHECK(p_bg.bump_generation);
+            CHECK(p_bg.set_cancel_flag);
+            CHECK(p_bg.clear_queued_result);
+            CHECK(p_bg.clear_pending_continuation);
+        }
+
+        // P1-2 & P2-2: every account transition wipes pairings & stops receiver; AddAccountCommit
+        // and RestoreDefaults resync receiver cleanly while SignOut and StartupAuthRejected stay off.
+        {
+            const auto so = companion::plan_companion_account_cleanup(CompanionAccountTransition::SignOut);
+            CHECK(so.wipe_pairings_and_stop);
+            CHECK(!so.resync_receiver_after_wipe);
+
+            const auto rej =
+                companion::plan_companion_account_cleanup(CompanionAccountTransition::StartupAuthRejected);
+            CHECK(rej.wipe_pairings_and_stop);
+            CHECK(!rej.resync_receiver_after_wipe);
+
+            const auto add =
+                companion::plan_companion_account_cleanup(CompanionAccountTransition::AddAccountCommit);
+            CHECK(add.wipe_pairings_and_stop);
+            CHECK(add.resync_receiver_after_wipe);
+
+            const auto rst =
+                companion::plan_companion_account_cleanup(CompanionAccountTransition::RestoreDefaults);
+            CHECK(rst.wipe_pairings_and_stop);
+            CHECK(rst.resync_receiver_after_wipe);
+        }
+    }
+
+    // 5. Settings persistence for companion_receiver (unset -> auto-On on receiver-capable TVs,
+    //    preserving explicit saved false in settings.json) + restore defaults reset.
     {
         SettingsState s;
-        CHECK_EQ(s.companion_receiver, 0);
+        CHECK_EQ(s.companion_receiver, -1);
+        CHECK(s.effective_companion_receiver(true));
+        CHECK(!s.effective_companion_receiver(false));
         const std::string def_json = storage::save_settings_text(s);
-        CHECK(def_json.find("\"companion_receiver\": false") != std::string::npos);
+        CHECK(def_json.find("\"companion_receiver\"") == std::string::npos);
+
+        SettingsState loaded_unset;
+        storage::load_settings_text("{\"logs\": false}", loaded_unset);
+        CHECK_EQ(loaded_unset.companion_receiver, -1);
+        CHECK(loaded_unset.effective_companion_receiver(true));
+        CHECK(!loaded_unset.effective_companion_receiver(false));
+
+        s.companion_receiver = 0;
+        const std::string off_json = storage::save_settings_text(s);
+        CHECK(off_json.find("\"companion_receiver\": false") != std::string::npos);
+        SettingsState loaded_off;
+        storage::load_settings_text(off_json, loaded_off);
+        CHECK_EQ(loaded_off.companion_receiver, 0);
+        CHECK(!loaded_off.effective_companion_receiver(true));
 
         s.companion_receiver = 1;
         const std::string on_json = storage::save_settings_text(s);
@@ -3619,13 +3790,16 @@ static void test_companion_cast_ui_policies_and_settings() {
         SettingsState loaded;
         storage::load_settings_text(on_json, loaded);
         CHECK_EQ(loaded.companion_receiver, 1);
+        CHECK(loaded.effective_companion_receiver(true));
+        CHECK(!loaded.effective_companion_receiver(false));
 
         SettingsState loaded_int;
         storage::load_settings_text("{\"companion_receiver\": 1}", loaded_int);
         CHECK_EQ(loaded_int.companion_receiver, 1);
 
         loaded.defaults();
-        CHECK_EQ(loaded.companion_receiver, 0);
+        CHECK_EQ(loaded.companion_receiver, -1);
+        CHECK(loaded.effective_companion_receiver(true));
     }
 
     // 6. All Cast-to-TV visible strings localized across all 9 non-English locales, zero em dashes.
@@ -3658,6 +3832,23 @@ static void test_companion_cast_ui_policies_and_settings() {
         "Connect a controller on your TV to finish launching",
         "Play here",
         "Handing off your stream...",
+        "Allow phone to cast?",
+        "{device} wants to cast to this TV.",
+        "Code: {code}",
+        "Allow",
+        "Decline",
+        "Check your TV",
+        "Select Allow on {tv}",
+        "Enter PIN instead",
+        "TV is busy; finish current game or pair in TV Settings",
+        "Request declined on TV",
+        "Request expired on TV",
+        "Another pairing request is already open on this TV",
+        "Casting is disabled on this TV",
+        "Please wait {n} s before trying again",
+        "Tap to connect",
+        "Connect",
+        "Pairing verification failed",
     };
     const std::string prev_lang = i18n::language();
     for (const char *lang : kLangs) {
@@ -3665,7 +3856,10 @@ static void test_companion_cast_ui_policies_and_settings() {
         for (const char *key : kCastKeys) {
             const char *val = i18n::tr(key);
             CHECK(val != nullptr && val[0] != '\0');
-            CHECK(std::strcmp(val, key) != 0);
+            const bool cognate_code =
+                std::strcmp(key, "Code: {code}") == 0 &&
+                (std::strcmp(lang, "nl") == 0 || std::strcmp(lang, "de") == 0);
+            if (!cognate_code) CHECK(std::strcmp(val, key) != 0);
             CHECK(std::string(val).find("\xE2\x80\x94") == std::string::npos);
         }
     }

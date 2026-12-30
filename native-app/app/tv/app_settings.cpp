@@ -85,7 +85,8 @@ void App::cycle_setting(int dir) {
         sync_motion_tier_locked();
     } else if (label == "Startup sound") settings_.startup_sound = (settings_.startup_sound + dir + 2) % 2;
     else if (label == "Allow Cast from phones")
-        settings_.companion_receiver = (settings_.companion_receiver + dir + 2) % 2;
+        settings_.companion_receiver =
+            settings_.effective_companion_receiver(companion_receiver_enabled()) ? 0 : 1;
     else if (label == "High contrast") {
         settings_.high_contrast = (settings_.high_contrast + dir + 2) % 2;
         sync_accessibility_locked();
@@ -204,6 +205,7 @@ void App::restore_defaults() {
     settings_scroll_px_ = 0;
     settings_touch_scroll_active_ = false;
     if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
+    if (tv_approval_modal_.open) (void)close_tv_approval_modal_locked();
     if (cast_modal_.open) close_cast_modal_locked();
     last_discovered_tvs_.clear();
     shell_.has_paired_tv = false;
@@ -221,12 +223,12 @@ void App::restore_defaults() {
 void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &lock) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const bool coop_before = settings_.local_coop != 0;
-    const bool rx_before = settings_.companion_receiver != 0;
+    const bool rx_before = companion_receiver_active_setting();
     const int ui_locale_before = settings_.ui_locale;
     cycle_setting(dir);
     cycle_controller_setting(dir);
     const bool coop_changed = coop_before != (settings_.local_coop != 0);
-    const bool rx_changed = rx_before != (settings_.companion_receiver != 0);
+    const bool rx_changed = rx_before != companion_receiver_active_setting();
     if (settings_.ui_locale != ui_locale_before) {
         apply_language();
         ui_.clear_text_caches();
@@ -446,7 +448,8 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                 } else if (action == 2) {
                     restore_defaults();
                     lock.unlock();
-                    wipe_companion_state(true);
+                    wipe_companion_state(false);
+                    sync_companion_receiver_state();
                     lock.lock();
                     refresh_settings_rows();
                 }

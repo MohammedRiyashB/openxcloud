@@ -1663,6 +1663,36 @@ int main(int argc, char *argv[]) {
             screens::home(ui, base_home, sh);
             screens::companion_cast_modal(ui, make_cast_modal_picker(), 0.4);
         }});
+        shots.push_back({"cast-allow-popup", [&] {
+            screens::home(ui, base_home, base_shell);
+            screens::TvApprovalModalState a;
+            a.open = true;
+            a.request_id = "0123456789abcdef0123456789abcdef";
+            a.device_name = "Pixel 9";
+            a.match_code = "4821";
+            a.expires_in_s = 28;
+            a.focus = 0;
+            screens::companion_tv_approval_modal(ui, a, 0.2);
+        }});
+        shots.push_back({"cast-waiting-tv", [&] {
+            screens::Shell sh = base_shell;
+            sh.portable_shell = portable;
+            sh.supports_cast = true;
+            sh.has_paired_tv = true;
+            screens::home(ui, base_home, sh);
+            screens::CastModalState c;
+            c.open = true;
+            c.view = screens::CastModalView::WaitingApproval;
+            c.busy = true;
+            c.pending_target_title = "Sea of Thieves";
+            c.target_tv_id = "0123456789abcdef";
+            c.target_label = "OpenXCloud TV (webOS)";
+            c.host_input = "192.168.1.42:47961";
+            c.approval_code = "4821";
+            c.approval_expires_in_s = 28;
+            c.approval_focus = 0;
+            screens::companion_cast_modal(ui, c, 0.4);
+        }});
         shots.push_back({"cast-modal-pin-entry", [&] {
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;

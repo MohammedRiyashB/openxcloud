@@ -212,6 +212,25 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
     // TCP messages
     switch (type) {
         case MessageType::PairRequest: {
+            if (j.contains("request_id")) {
+                if (j.contains("nonce_p") || j.contains("device_id")) return false;
+                out.type = MessageType::PairApprovalRequest;
+                auto &m = out.pair_approval_request;
+                m.version = version;
+                if (!read_string(j, "peer_id", m.peer_id, kIdHexLen) || !is_valid_id(m.peer_id))
+                    return false;
+                auto dnit = j.find("device_name");
+                if (dnit == j.end() || !dnit->is_string()) return false;
+                const std::string raw_name = dnit->get<std::string>();
+                if (raw_name.size() > 128) return false;
+                m.device_name = sanitize_approval_device_name(raw_name, "Phone");
+                if (!read_string(j, "pk_p", m.pk_p, kKeyHexLen) || !is_valid_key_hex(m.pk_p))
+                    return false;
+                if (!read_string(j, "request_id", m.request_id, kRequestIdHexLen) ||
+                    !is_valid_request_id(m.request_id))
+                    return false;
+                return true;
+            }
             auto &m = out.pair_request;
             m.version = version;
             if (!read_string(j, "device_id", m.device_id, kIdHexLen) || !is_valid_id(m.device_id))
@@ -225,6 +244,61 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
                 return false;
             return true;
         }
+        case MessageType::PairStatus: {
+            auto &m = out.pair_status;
+            m.version = version;
+            if (!read_string(j, "request_id", m.request_id, kRequestIdHexLen) ||
+                !is_valid_request_id(m.request_id))
+                return false;
+            if (!read_string(j, "peer_id", m.peer_id, kIdHexLen) || !is_valid_id(m.peer_id))
+                return false;
+            return true;
+        }
+        case MessageType::PairCancel: {
+            auto &m = out.pair_cancel;
+            m.version = version;
+            if (!read_string(j, "request_id", m.request_id, kRequestIdHexLen) ||
+                !is_valid_request_id(m.request_id))
+                return false;
+            if (!read_string(j, "peer_id", m.peer_id, kIdHexLen) || !is_valid_id(m.peer_id))
+                return false;
+            return true;
+        }
+        case MessageType::PairStatusReply: {
+            auto &m = out.pair_status_reply;
+            m.version = version;
+            std::string st_str;
+            if (!read_string(j, "status", st_str, 24)) return false;
+            m.status = parse_approval_status(st_str);
+            if (m.status == ApprovalStatus::Unknown) return false;
+            if (!read_string(j, "request_id", m.request_id, kRequestIdHexLen) ||
+                !is_valid_request_id(m.request_id))
+                return false;
+            if (m.status == ApprovalStatus::Pending) {
+                if (!read_string(j, "tv_id", m.tv_id, kIdHexLen) || !is_valid_id(m.tv_id))
+                    return false;
+                std::string raw_label;
+                if (!read_string(j, "label", raw_label, 128)) return false;
+                m.label = sanitize_label(raw_label, "OpenXCloud TV");
+                if (!read_string(j, "pk_t", m.pk_t, kKeyHexLen) || !is_valid_key_hex(m.pk_t))
+                    return false;
+                if (!read_int_opt(j, "expires_in_s", m.expires_in_s, 30, 300)) return false;
+                if (j.contains("caps") && !read_u32(j, "caps", m.caps)) return false;
+            } else if (m.status == ApprovalStatus::Approved) {
+                if (!read_string(j, "tv_id", m.tv_id, kIdHexLen) || !is_valid_id(m.tv_id))
+                    return false;
+                std::string raw_label;
+                if (!read_string(j, "label", raw_label, 128)) return false;
+                m.label = sanitize_label(raw_label, "OpenXCloud TV");
+                if (!read_u32(j, "caps", m.caps)) return false;
+                if (!read_string(j, "tv_proof", m.tv_proof, kKeyHexLen) ||
+                    !is_valid_key_hex(m.tv_proof))
+                    return false;
+            }
+            return true;
+        }
+        case MessageType::PairApprovalRequest:
+            return false;
         case MessageType::PairChallenge: {
             auto &m = out.pair_challenge;
             m.version = version;
@@ -428,6 +502,55 @@ std::string encode_pair_complete(const PairCompleteMessage &msg) {
              {"caps", msg.caps},
              {"tv_proof", msg.tv_proof}},
         kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_approval_request(const PairApprovalRequestMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_request"},
+             {"peer_id", msg.peer_id},
+             {"device_name", sanitize_approval_device_name(msg.device_name, "Phone")},
+             {"pk_p", msg.pk_p},
+             {"request_id", msg.request_id}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_status(const PairStatusMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_status"},
+             {"request_id", msg.request_id},
+             {"peer_id", msg.peer_id}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_cancel(const PairCancelMessage &msg) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "pair_cancel"},
+             {"request_id", msg.request_id},
+             {"peer_id", msg.peer_id}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_pair_status_reply(const PairStatusReplyMessage &msg) {
+    json j{{"v", kProtocolVersion},
+           {"type", "pair_status_reply"},
+           {"status", approval_status_name(msg.status)},
+           {"request_id", msg.request_id}};
+    if (msg.status == ApprovalStatus::Pending) {
+        j["tv_id"] = msg.tv_id;
+        j["label"] = sanitize_label(msg.label, "OpenXCloud TV");
+        j["caps"] = msg.caps;
+        j["pk_t"] = msg.pk_t;
+        j["expires_in_s"] = msg.expires_in_s;
+    } else if (msg.status == ApprovalStatus::Approved) {
+        j["tv_id"] = msg.tv_id;
+        j["label"] = sanitize_label(msg.label, "OpenXCloud TV");
+        j["caps"] = msg.caps;
+        j["tv_proof"] = msg.tv_proof;
+    }
+    return dump_bounded(j, kMaxTcpFrameBytes);
 }
 
 std::string encode_auth_envelope(const AuthEnvelope &env) {

@@ -42,6 +42,11 @@ public:
     void close_pairing() override;
     PairingSessionInfo pairing_info() const override;
 
+    ApprovalPromptInfo pending_approval_info() const override;
+    bool approve_pair_request(const std::string &request_id) override;
+    bool decline_pair_request(const std::string &request_id) override;
+    void cancel_pending_approval() override;
+
     std::vector<PairedPeer> paired_peers() const override;
     std::vector<PairedTv> paired_tvs() const override;
     bool unpair_peer(const std::string &device_id) override;
@@ -56,6 +61,11 @@ public:
                                   const std::string &pin, const std::string &expected_fp = {},
                                   const std::string &device_label = {}, int timeout_ms = 4000,
                                   ports::CompanionPort::CancelCheck cancelled = {}) override;
+    Result<PairedTv> request_pair_approval(
+        const std::string &host, uint16_t tcp_port, const std::string &device_label = {},
+        ports::CompanionPort::ApprovalPendingCallback on_pending = {}, int timeout_ms = 35000,
+        ports::CompanionPort::CancelCheck cancelled = {},
+        ports::CompanionPort::CancelCheck fast_shutdown = {}) override;
     Result<CastReply> send_cast_prepare(const std::string &tv_id, const CastRequest &req,
                                         int timeout_ms = 3000,
                                         ports::CompanionPort::CancelCheck cancelled = {}) override;

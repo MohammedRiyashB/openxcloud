@@ -599,4 +599,35 @@ inline int step_two_button_dialog_focus(int current_focus, UiAction action, bool
     }
 }
 
+inline constexpr int64_t kTvApprovalAllowArmDelayMs = 400;
+
+enum class TvApprovalModalOutcome : uint8_t {
+    None = 0,
+    Allow,
+    Decline,
+};
+
+// Horizontal 2-button TV Cast approval popup: 0 = Allow (initial focus), 1 = Decline.
+// Left/Right moves between Allow and Decline; Back/Exit always declines immediately.
+// Confirm on Allow requires >= 400 ms elapsed since modal open to block accidental presses.
+inline TvApprovalModalOutcome step_tv_approval_modal(
+    int &focus, UiAction action, int64_t elapsed_ms = kTvApprovalAllowArmDelayMs) {
+    focus = std::clamp(focus, 0, 1);
+    if (action == UiAction::Back || action == UiAction::Exit) {
+        return TvApprovalModalOutcome::Decline;
+    }
+    if (action == UiAction::Confirm) {
+        if (focus == 0) {
+            return elapsed_ms >= kTvApprovalAllowArmDelayMs ? TvApprovalModalOutcome::Allow
+                                                            : TvApprovalModalOutcome::None;
+        }
+        return TvApprovalModalOutcome::Decline;
+    }
+    if (action == UiAction::Left || action == UiAction::Right || action == UiAction::Up ||
+        action == UiAction::Down) {
+        focus = step_two_button_dialog_focus(focus, action, /*vertical=*/false);
+    }
+    return TvApprovalModalOutcome::None;
+}
+
 }  // namespace xs::application

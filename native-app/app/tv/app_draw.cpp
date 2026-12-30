@@ -6,6 +6,7 @@ void App::draw(App::Screen screen, double t) {
     screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
     // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.
     if (rejected_.exchange(false)) {
+        wipe_companion_state(false);
         load_home();  // no token any more -> sign-in screen
         return;
     }
@@ -238,7 +239,7 @@ void App::draw(App::Screen screen, double t) {
     bool pip_active = session_overlay_ && stream_ != nullptr;
     bool pip_live = pip_live_;
     bool pip_paused = pip_paused_;
-    const bool companion_modal = tv_pair_modal_.open || cast_modal_.open;
+    const bool companion_modal = tv_pair_modal_.open || tv_approval_modal_.open || cast_modal_.open;
     const bool shell_modal = shell_.overlay != screens::Overlay::None ||
                              shell_.confirm != screens::kConfirmNone || companion_modal;
     bool pip_modal = pip_active &&
@@ -504,12 +505,14 @@ void App::draw(App::Screen screen, double t) {
     int preflight_focus = 0;
     bool preflight_hint_pad = false;
     screens::TvCompanionPairState tv_pair_copy;
+    screens::TvApprovalModalState tv_approval_copy;
     screens::CastModalState cast_copy;
     if (lock.owns_lock()) {
         draw_preflight = preflight_state_.open;
         preflight_focus = preflight_state_.focus;
         preflight_hint_pad = shell_.hint_pad;
         if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
+        if (tv_approval_modal_.open) tv_approval_copy = tv_approval_modal_;
         if (cast_modal_.open) cast_copy = cast_modal_;
         lock.unlock();
     } else {
@@ -518,9 +521,13 @@ void App::draw(App::Screen screen, double t) {
         preflight_focus = preflight_state_.focus;
         preflight_hint_pad = shell_.hint_pad;
         if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
+        if (tv_approval_modal_.open) tv_approval_copy = tv_approval_modal_;
         if (cast_modal_.open) cast_copy = cast_modal_;
     }
-    if (tv_pair_copy.open) {
+    if (tv_approval_copy.open) {
+        ui_.set_hover_enabled(true);
+        screens::companion_tv_approval_modal(ui_, tv_approval_copy, t);
+    } else if (tv_pair_copy.open) {
         ui_.set_hover_enabled(true);
         screens::companion_tv_pair_modal(ui_, tv_pair_copy, t);
     } else if (cast_copy.open) {
@@ -532,7 +539,8 @@ void App::draw(App::Screen screen, double t) {
         ui_.set_hover_enabled(true);
         screens::controller_preflight_modal(ui_, preflight_focus, preflight_hint_pad);
     }
-    if (pip_active && !pip_modal && !draw_preflight && !tv_pair_copy.open && !cast_copy.open &&
+    if (pip_active && !pip_modal && !draw_preflight && !tv_approval_copy.open && !tv_pair_copy.open &&
+        !cast_copy.open &&
         (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
          screen == Screen::GameDetail || screen == Screen::Settings || screen == Screen::Pair))
         screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);

@@ -131,7 +131,8 @@ struct Settings : SettingsState {
             const std::string paired_val = companion_paired_count > 0
                                                ? i18n::tr_count("{n} paired", companion_paired_count)
                                                : std::string("Open");
-            out.push_back({"Allow Cast from phones", companion_receiver ? "On" : "Off",
+            out.push_back({"Allow Cast from phones",
+                           effective_companion_receiver(supports_companion_receiver) ? "On" : "Off",
                            "Allow paired phones and tablets on your local network to launch games on this TV.",
                            false, ui::Icon::Cast, screens::kGroupStreaming, -1, 0, true});
             out.push_back({"Pair phone or tablet", paired_val,

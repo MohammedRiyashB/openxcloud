@@ -300,10 +300,22 @@ bool recv_line_nonblocking(int fd, std::string &inbuf, int64_t deadline_ms, std:
 
 struct PosixCompanionService::Impl {
     struct MainTask {
-        enum class Kind { Status, CastPrepare, CastLaunch, CastStop, PeerUnpaired, StateChanged };
+        enum class Kind {
+            Status,
+            CastPrepare,
+            CastLaunch,
+            CastStop,
+            PeerUnpaired,
+            StateChanged,
+            CheckApprovalEligible,
+            IncomingPairRequest,
+            PairRequestClosed,
+        };
         Kind kind = Kind::Status;
         CastRequest request;
         std::string device_id;
+        std::string request_id;
+        ApprovalPromptInfo approval_prompt;
 
         std::mutex mutex;
         std::condition_variable cv;
@@ -311,6 +323,7 @@ struct PosixCompanionService::Impl {
         bool cancelled = false;
         CastReply cast_reply;
         TvStatusSnapshot status_reply;
+        ApprovalEligibility approval_elig;
 
         void finish_cast(CastReply reply) {
             {
@@ -324,6 +337,14 @@ struct PosixCompanionService::Impl {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 status_reply = std::move(st);
+                completed = true;
+            }
+            cv.notify_all();
+        }
+        void finish_approval_elig(ApprovalEligibility elig) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                approval_elig = elig;
                 completed = true;
             }
             cv.notify_all();
@@ -365,6 +386,7 @@ struct PosixCompanionService::Impl {
 
     struct TcpClient {
         int fd = -1;
+        std::string peer_ip;
         std::string inbuf;
         std::string outbuf;
         size_t out_off = 0;
@@ -404,6 +426,7 @@ struct PosixCompanionService::Impl {
     std::atomic<bool> running_{false};
     std::atomic<bool> stopping_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool> persist_pending_{false};
     std::atomic<uint16_t> bound_tcp_port_{0};
     std::atomic<uint16_t> bound_udp_port_{0};
     uint16_t resume_tcp_port_ = 0;
@@ -635,6 +658,31 @@ struct PosixCompanionService::Impl {
                         }
                         task->finish_void();
                         break;
+                    case MainTask::Kind::CheckApprovalEligible: {
+                        ApprovalEligibility elig;
+                        if (handler_copy.check_approval_eligible) {
+                            elig = handler_copy.check_approval_eligible();
+                        } else if (handler_copy.get_status) {
+                            const TvStatusSnapshot st = handler_copy.get_status();
+                            elig.receiver_enabled = true;
+                            elig.signed_in = st.signed_in;
+                            elig.tv_busy = st.busy || st.active_session || st.active_pip;
+                        }
+                        task->finish_approval_elig(elig);
+                        break;
+                    }
+                    case MainTask::Kind::IncomingPairRequest:
+                        if (handler_copy.on_incoming_pair_request) {
+                            handler_copy.on_incoming_pair_request(task->approval_prompt);
+                        }
+                        task->finish_void();
+                        break;
+                    case MainTask::Kind::PairRequestClosed:
+                        if (handler_copy.on_pair_request_closed) {
+                            handler_copy.on_pair_request_closed(task->request_id);
+                        }
+                        task->finish_void();
+                        break;
                 }
             } catch (...) {
                 task->cancel();
@@ -773,6 +821,9 @@ struct PosixCompanionService::Impl {
         pause_cv_.notify_all();
         if (was_running) wake_worker();
         if (worker_.joinable()) worker_.join();
+        if (persist_pending_.exchange(false, std::memory_order_acq_rel)) {
+            persist_current_state();
+        }
 
         std::vector<TcpClient> empty;
         close_listener_sockets(empty);
@@ -787,7 +838,10 @@ struct PosixCompanionService::Impl {
     }
 
     void set_paused(bool want_paused) {
-        if (want_paused) close_pairing();
+        if (want_paused) {
+            close_pairing();
+            cancel_pending_approval();
+        }
         if (!running_.load(std::memory_order_acquire)) {
             paused_.store(want_paused, std::memory_order_release);
             return;
@@ -829,6 +883,41 @@ struct PosixCompanionService::Impl {
         return receiver_state_.pairing_info(clock_.monotonic_ms(), host, port);
     }
 
+    ApprovalPromptInfo pending_approval_info() const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return receiver_state_.pending_approval_info(clock_.monotonic_ms());
+    }
+
+    bool approve_pair_request(const std::string &request_id) {
+        ApprovalDecisionResult res;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            res = receiver_state_.approve_pending_approval(
+                crypto_, request_id, clock_.monotonic_ms(),
+                static_cast<int64_t>(clock_.unix_seconds()));
+        }
+        if (res.store_dirty) {
+            // Defer disk persistence onto the companion worker so UI Allow never blocks on I/O.
+            if (running_.load(std::memory_order_acquire)) {
+                persist_pending_.store(true, std::memory_order_release);
+                wake_worker();
+            } else {
+                persist_current_state();
+            }
+        }
+        return res.ok;
+    }
+
+    bool decline_pair_request(const std::string &request_id) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return receiver_state_.decline_pending_approval(crypto_, request_id, clock_.monotonic_ms());
+    }
+
+    void cancel_pending_approval() {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        (void)receiver_state_.cancel_pending_approval(crypto_, clock_.monotonic_ms());
+    }
+
     std::vector<PairedPeer> paired_peers() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
         return receiver_state_.paired_peers();
@@ -868,6 +957,7 @@ struct PosixCompanionService::Impl {
     void wipe_all() {
         {
             std::lock_guard<std::mutex> store_lock(store_mutex_);
+            persist_pending_.store(false, std::memory_order_release);
             {
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
@@ -883,7 +973,8 @@ struct PosixCompanionService::Impl {
         enqueue_main(std::move(note));
     }
 
-    std::string handle_tcp_line(const std::string &line, bool &close_after) {
+    std::string handle_tcp_line(const std::string &line, const std::string &peer_ip,
+                                bool &close_after) {
         close_after = false;
         DecodedMessage msg;
         if (!decode_tcp_message(line, msg)) {
@@ -893,6 +984,85 @@ struct PosixCompanionService::Impl {
 
         const int64_t now_ms = clock_.monotonic_ms();
         const int64_t now_unix_s = static_cast<int64_t>(clock_.unix_seconds());
+
+        if (msg.type == MessageType::PairApprovalRequest) {
+            close_after = true;
+            int retry_s = 0;
+            int dispatch_timeout_ms = 1500;
+            StatusCode pre_st = StatusCode::Ok;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                dispatch_timeout_ms = config_.main_dispatch_timeout_ms;
+                pre_st = receiver_state_.precheck_approval_request(
+                    crypto_, now_ms, msg.pair_approval_request, peer_ip, retry_s);
+            }
+            if (pre_st != StatusCode::Ok) {
+                return encode_error_reply({pre_st, status_code_name(pre_st), retry_s});
+            }
+
+            auto elig_task = std::make_shared<MainTask>();
+            elig_task->kind = MainTask::Kind::CheckApprovalEligible;
+            enqueue_main(elig_task);
+            if (!elig_task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+                return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
+            }
+            ApprovalEligibility elig;
+            {
+                std::lock_guard<std::mutex> lock(elig_task->mutex);
+                elig = elig_task->approval_elig;
+            }
+
+            ApprovalRequestResult res;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                res = receiver_state_.handle_approval_request(
+                    crypto_, clock_.monotonic_ms(), msg.pair_approval_request, peer_ip, elig);
+            }
+            if (res.status != StatusCode::Ok) {
+                return encode_error_reply(
+                    {res.status, status_code_name(res.status), res.retry_after_s});
+            }
+            auto notify = std::make_shared<MainTask>();
+            notify->kind = MainTask::Kind::IncomingPairRequest;
+            notify->approval_prompt = res.prompt;
+            enqueue_main(std::move(notify));
+            return encode_pair_status_reply(res.reply);
+        }
+
+        if (msg.type == MessageType::PairStatus) {
+            close_after = true;
+            ApprovalStatusResult res;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                res = receiver_state_.handle_approval_status(crypto_, now_ms, msg.pair_status);
+            }
+            if (res.status != StatusCode::Ok) {
+                return encode_error_reply({res.status, status_code_name(res.status), 0});
+            }
+            return encode_pair_status_reply(res.reply);
+        }
+
+        if (msg.type == MessageType::PairCancel) {
+            close_after = true;
+            std::string cancelled_id;
+            bool was_active = false;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                was_active = receiver_state_.handle_approval_cancel(
+                    crypto_, now_ms, msg.pair_cancel, cancelled_id);
+            }
+            if (was_active) {
+                auto note = std::make_shared<MainTask>();
+                note->kind = MainTask::Kind::PairRequestClosed;
+                note->request_id = std::move(cancelled_id);
+                enqueue_main(std::move(note));
+            }
+            PairStatusReplyMessage reply;
+            reply.version = kProtocolVersion;
+            reply.status = ApprovalStatus::Cancelled;
+            reply.request_id = msg.pair_cancel.request_id;
+            return encode_pair_status_reply(reply);
+        }
 
         if (msg.type == MessageType::PairRequest) {
             PairChallengeResult res;
@@ -1039,7 +1209,7 @@ struct PosixCompanionService::Impl {
                 break;
             }
             bool close_after = false;
-            const std::string reply = handle_tcp_line(line, close_after);
+            const std::string reply = handle_tcp_line(line, client.peer_ip, close_after);
             if (!reply.empty()) {
                 client.outbuf += reply;
                 client.outbuf.push_back('\n');
@@ -1098,9 +1268,20 @@ struct PosixCompanionService::Impl {
                 }
             }
 
+            if (persist_pending_.exchange(false, std::memory_order_acq_rel)) {
+                persist_current_state();
+            }
+
+            std::string expired_approval_id;
             {
                 std::lock_guard<std::mutex> lock(state_mutex_);
-                receiver_state_.tick(crypto_, clock_.monotonic_ms());
+                expired_approval_id = receiver_state_.tick(crypto_, clock_.monotonic_ms());
+            }
+            if (!expired_approval_id.empty()) {
+                auto note = std::make_shared<MainTask>();
+                note->kind = MainTask::Kind::PairRequestClosed;
+                note->request_id = std::move(expired_approval_id);
+                enqueue_main(std::move(note));
             }
 
             int idle_timeout_ms = kClientIdleTimeoutMs;
@@ -1205,7 +1386,10 @@ struct PosixCompanionService::Impl {
             // Accept new TCP connections (strictly bounded at kMaxConcurrentClients = 4).
             if (tcp_idx != static_cast<size_t>(-1) && (pfds[tcp_idx].revents & POLLIN)) {
                 for (int acc = 0; acc < 8; ++acc) {
-                    const int cfd = ::accept(tcp_listen_fd_, nullptr, nullptr);
+                    sockaddr_in peer_addr{};
+                    socklen_t peer_len = sizeof(peer_addr);
+                    const int cfd = ::accept(
+                        tcp_listen_fd_, reinterpret_cast<sockaddr *>(&peer_addr), &peer_len);
                     if (cfd < 0) break;
                     configure_accepted_socket(cfd, idle_timeout_ms);
                     if (clients.size() >= kMaxConcurrentClients) {
@@ -1217,6 +1401,10 @@ struct PosixCompanionService::Impl {
                     }
                     TcpClient c;
                     c.fd = cfd;
+                    char ip_buf[INET_ADDRSTRLEN] = {};
+                    if (::inet_ntop(AF_INET, &peer_addr.sin_addr, ip_buf, sizeof(ip_buf))) {
+                        c.peer_ip = ip_buf;
+                    }
                     c.last_activity_ms = steady_now_ms();
                     clients.push_back(std::move(c));
                 }
@@ -1567,6 +1755,11 @@ struct PosixCompanionService::Impl {
         tv.next_seq = 1;
         tv.paired_at_s = std::max<int64_t>(0, static_cast<int64_t>(clock_.unix_seconds()));
 
+        upsert_paired_tv_and_persist(tv);
+        return tv;
+    }
+
+    void upsert_paired_tv_and_persist(const PairedTv &tv) {
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             bool replaced = false;
@@ -1592,7 +1785,229 @@ struct PosixCompanionService::Impl {
             }
         }
         persist_current_state();
-        return tv;
+    }
+
+    Result<DecodedMessage> tcp_exchange_single(
+        const std::string &host, uint16_t tcp_port, const std::string &wire_line, int timeout_ms,
+        const ports::CompanionPort::CancelCheck &cancelled) {
+        if (is_cancelled(cancelled)) {
+            return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+        }
+        const int clamped_timeout = std::clamp(timeout_ms, 100, 15000);
+        const int64_t deadline = steady_now_ms() + clamped_timeout;
+        ScopedFd sock;
+        if (!connect_tcp_nonblocking(host, tcp_port, clamped_timeout, sock, cancelled)) {
+            if (is_cancelled(cancelled)) {
+                return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+            }
+            return Result<DecodedMessage>::failure({"network_error", "companion.tv_unreachable"});
+        }
+        if (!send_all_nonblocking(sock.fd, wire_line + "\n", deadline, cancelled)) {
+            if (is_cancelled(cancelled)) {
+                return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+            }
+            return Result<DecodedMessage>::failure({"network_error", "companion.send_failed"});
+        }
+        std::string inbuf;
+        std::string line;
+        if (!recv_line_nonblocking(sock.fd, inbuf, deadline, line, cancelled)) {
+            if (is_cancelled(cancelled)) {
+                return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
+            }
+            return Result<DecodedMessage>::failure({"timeout", "companion.timeout"});
+        }
+        DecodedMessage decoded;
+        if (!decode_tcp_message(line, decoded)) {
+            return Result<DecodedMessage>::failure({"invalid_message", "companion.invalid_reply"});
+        }
+        return decoded;
+    }
+
+    void send_tcp_oneway(const std::string &host, uint16_t tcp_port, const std::string &wire_line,
+                         int timeout_ms, const ports::CompanionPort::CancelCheck &abort_check) {
+        if (is_cancelled(abort_check)) return;
+        const int clamped_timeout = std::clamp(timeout_ms, 10, 500);
+        const int64_t deadline = steady_now_ms() + clamped_timeout;
+        ScopedFd sock;
+        if (!connect_tcp_nonblocking(host, tcp_port, clamped_timeout, sock, abort_check)) return;
+        (void)send_all_nonblocking(sock.fd, wire_line + "\n", deadline, abort_check);
+    }
+
+    Result<PairedTv> request_pair_approval(
+        const std::string &host, uint16_t tcp_port, const std::string &device_label,
+        const ports::CompanionPort::ApprovalPendingCallback &on_pending, int timeout_ms,
+        const ports::CompanionPort::CancelCheck &cancelled,
+        const ports::CompanionPort::CancelCheck &fast_shutdown) {
+        if (is_cancelled(cancelled) || is_cancelled(fast_shutdown)) {
+            return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+        }
+        if (!is_valid_ipv4(host) || tcp_port == 0) {
+            return Result<PairedTv>::failure({"invalid_message", "companion.invalid_pairing_input"});
+        }
+
+        std::string my_id;
+        std::string my_label;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            ensure_local_id_locked();
+            my_id = local_id_;
+            my_label = device_label.empty() ? config_.device_label : device_label;
+        }
+
+        KeyPair phone_kp{};
+        PairApprovalRequestMessage req_msg;
+        if (!build_approval_pair_request(crypto_, my_id, my_label, phone_kp, req_msg)) {
+            return Result<PairedTv>::failure({"internal_error", "companion.crypto_failed"});
+        }
+
+        auto combined_cancel = [&]() {
+            return is_cancelled(cancelled) || is_cancelled(fast_shutdown);
+        };
+
+        const std::string req_wire = encode_pair_approval_request(req_msg);
+        auto init_res = tcp_exchange_single(host, tcp_port, req_wire, 3000, combined_cancel);
+        if (!init_res) {
+            openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
+            return Result<PairedTv>::failure(init_res.error());
+        }
+        if (init_res->type == MessageType::Error) {
+            openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
+            const char *code = status_code_name(init_res->error_reply.code);
+            std::string key = std::string("companion.") + code;
+            if (init_res->error_reply.retry_after_s > 0) {
+                key += ":" + std::to_string(init_res->error_reply.retry_after_s);
+            }
+            return Result<PairedTv>::failure({code, std::move(key)});
+        }
+        if (init_res->type != MessageType::PairStatusReply ||
+            init_res->pair_status_reply.status != ApprovalStatus::Pending ||
+            init_res->pair_status_reply.request_id != req_msg.request_id) {
+            openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
+            return Result<PairedTv>::failure({"invalid_message", "companion.unexpected_reply"});
+        }
+
+        const PairStatusReplyMessage &init_reply = init_res->pair_status_reply;
+        std::string match_code;
+        std::array<uint8_t, kKeyBytes> pair_key{};
+        const bool session_ok = compute_approval_client_session(
+            crypto_, phone_kp, init_reply.tv_id, my_id, req_msg.request_id, init_reply.pk_t,
+            match_code, pair_key);
+        openssl_cleanse(phone_kp.priv.data(), phone_kp.priv.size());
+        if (!session_ok) {
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            return Result<PairedTv>::failure({"auth_failed", "companion.auth_failed"});
+        }
+
+        const std::string tv_id = init_reply.tv_id;
+        const std::string tv_label = sanitize_label(init_reply.label, "OpenXCloud TV");
+        const std::string pk_t = init_reply.pk_t;
+        int last_expires_s = init_reply.expires_in_s;
+
+        if (on_pending) {
+            on_pending({tv_id, tv_label, req_msg.request_id, match_code, last_expires_s});
+        }
+
+        auto send_best_effort_cancel = [&]() {
+            // Skip network cancel on app shutdown so teardown always finishes in <= 50 ms even
+            // against a blackholed TV IP; on UI cancel use a tight <= 120 ms connect+send only.
+            if (is_cancelled(fast_shutdown)) return;
+            PairCancelMessage cancel_msg;
+            cancel_msg.version = kProtocolVersion;
+            cancel_msg.request_id = req_msg.request_id;
+            cancel_msg.peer_id = my_id;
+            const std::string cancel_wire = encode_pair_cancel(cancel_msg);
+            send_tcp_oneway(host, tcp_port, cancel_wire, 120, fast_shutdown);
+        };
+
+        const int clamped_total = std::clamp(timeout_ms, 1000, 45000);
+        const int64_t deadline = steady_now_ms() + clamped_total;
+        PairStatusMessage poll_msg;
+        poll_msg.version = kProtocolVersion;
+        poll_msg.request_id = req_msg.request_id;
+        poll_msg.peer_id = my_id;
+        const std::string poll_wire = encode_pair_status(poll_msg);
+
+        while (true) {
+            // Sleep ~400 ms in 25 ms cancellable chunks so Back/Cancel/shutdown abort promptly.
+            for (int step = 0; step < 16; ++step) {
+                if (combined_cancel()) {
+                    send_best_effort_cancel();
+                    openssl_cleanse(pair_key.data(), pair_key.size());
+                    return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+                }
+                if (steady_now_ms() >= deadline) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            const int64_t rem_ms = deadline - steady_now_ms();
+            if (rem_ms <= 0) break;
+
+            const int rpc_timeout = static_cast<int>(std::min<int64_t>(2000, rem_ms));
+            auto st_res =
+                tcp_exchange_single(host, tcp_port, poll_wire, rpc_timeout, combined_cancel);
+            if (!st_res) {
+                if (combined_cancel()) {
+                    send_best_effort_cancel();
+                    openssl_cleanse(pair_key.data(), pair_key.size());
+                    return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+                }
+                openssl_cleanse(pair_key.data(), pair_key.size());
+                return Result<PairedTv>::failure(st_res.error());
+            }
+            if (st_res->type == MessageType::Error) {
+                openssl_cleanse(pair_key.data(), pair_key.size());
+                const char *code = status_code_name(st_res->error_reply.code);
+                return Result<PairedTv>::failure({code, std::string("companion.") + code});
+            }
+            if (st_res->type != MessageType::PairStatusReply ||
+                st_res->pair_status_reply.request_id != req_msg.request_id) {
+                openssl_cleanse(pair_key.data(), pair_key.size());
+                return Result<PairedTv>::failure({"invalid_message", "companion.unexpected_reply"});
+            }
+
+            const PairStatusReplyMessage &st = st_res->pair_status_reply;
+            if (st.status == ApprovalStatus::Pending) {
+                if (on_pending && st.expires_in_s != last_expires_s) {
+                    last_expires_s = st.expires_in_s;
+                    on_pending({tv_id, tv_label, req_msg.request_id, match_code, last_expires_s});
+                }
+                continue;
+            }
+            if (st.status == ApprovalStatus::Approved) {
+                std::string shared_secret_hex;
+                const bool verified = verify_approval_server_proof(
+                    crypto_, pair_key, tv_id, my_id, req_msg.request_id, pk_t, req_msg.pk_p,
+                    st.tv_proof, shared_secret_hex);
+                openssl_cleanse(pair_key.data(), pair_key.size());
+                if (!verified || st.tv_id != tv_id) {
+                    cleanse_string(crypto_, shared_secret_hex);
+                    return Result<PairedTv>::failure({"auth_failed", "companion.tv_proof_invalid"});
+                }
+                PairedTv tv;
+                tv.tv_id = tv_id;
+                tv.label = sanitize_label(st.label.empty() ? tv_label : st.label, "OpenXCloud TV");
+                tv.last_host = host;
+                tv.tcp_port = tcp_port;
+                tv.caps = st.caps;
+                tv.shared_secret_hex = std::move(shared_secret_hex);
+                tv.next_seq = 1;
+                tv.paired_at_s =
+                    std::max<int64_t>(0, static_cast<int64_t>(clock_.unix_seconds()));
+                upsert_paired_tv_and_persist(tv);
+                return tv;
+            }
+            openssl_cleanse(pair_key.data(), pair_key.size());
+            if (st.status == ApprovalStatus::Declined) {
+                return Result<PairedTv>::failure({"declined", "companion.declined"});
+            }
+            if (st.status == ApprovalStatus::Cancelled) {
+                return Result<PairedTv>::failure({"cancelled", "companion.cancelled"});
+            }
+            return Result<PairedTv>::failure({"expired", "companion.expired"});
+        }
+
+        send_best_effort_cancel();
+        openssl_cleanse(pair_key.data(), pair_key.size());
+        return Result<PairedTv>::failure({"expired", "companion.expired"});
     }
 
     Result<DecodedMessage> send_signed_command(
@@ -1762,6 +2177,20 @@ void PosixCompanionService::close_pairing() { impl_->close_pairing(); }
 
 PairingSessionInfo PosixCompanionService::pairing_info() const { return impl_->pairing_info(); }
 
+ApprovalPromptInfo PosixCompanionService::pending_approval_info() const {
+    return impl_->pending_approval_info();
+}
+
+bool PosixCompanionService::approve_pair_request(const std::string &request_id) {
+    return impl_->approve_pair_request(request_id);
+}
+
+bool PosixCompanionService::decline_pair_request(const std::string &request_id) {
+    return impl_->decline_pair_request(request_id);
+}
+
+void PosixCompanionService::cancel_pending_approval() { impl_->cancel_pending_approval(); }
+
 std::vector<PairedPeer> PosixCompanionService::paired_peers() const { return impl_->paired_peers(); }
 
 std::vector<PairedTv> PosixCompanionService::paired_tvs() const { return impl_->paired_tvs(); }
@@ -1786,6 +2215,15 @@ Result<PairedTv> PosixCompanionService::pair_with_tv(
     ports::CompanionPort::CancelCheck cancelled) {
     return impl_->pair_with_tv(host, tcp_port, pin, expected_fp, device_label, timeout_ms,
                                cancelled);
+}
+
+Result<PairedTv> PosixCompanionService::request_pair_approval(
+    const std::string &host, uint16_t tcp_port, const std::string &device_label,
+    ports::CompanionPort::ApprovalPendingCallback on_pending, int timeout_ms,
+    ports::CompanionPort::CancelCheck cancelled,
+    ports::CompanionPort::CancelCheck fast_shutdown) {
+    return impl_->request_pair_approval(host, tcp_port, device_label, on_pending, timeout_ms,
+                                        cancelled, fast_shutdown);
 }
 
 Result<CastReply> PosixCompanionService::send_cast_prepare(

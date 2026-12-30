@@ -447,11 +447,22 @@ struct TvCompanionPairState {
 };
 void companion_tv_pair_modal(ui::Ui &ui, const TvCompanionPairState &s, double t = 0.0);
 
+struct TvApprovalModalState {
+    bool open = false;
+    std::string request_id;
+    std::string device_name;
+    std::string match_code;  // 4 digits "0000"-"9999"
+    int expires_in_s = 30;
+    int focus = 0;           // 0 = Allow (initial focus), 1 = Decline
+};
+void companion_tv_approval_modal(ui::Ui &ui, const TvApprovalModalState &s, double t = 0.0);
+
 enum class CastModalView : uint8_t {
     Picker = 0,
     PinEntry = 1,
     ManualIp = 2,
     ReplaceConfirm = 3,
+    WaitingApproval = 4,
 };
 
 struct CastPeerRow {
@@ -485,6 +496,9 @@ struct CastModalState {
     bool editing_host = false;
     int key_focus = 0;      // 0..15 keypad index
     int replace_focus = 1;  // 0 = Replace, 1 = Cancel
+    std::string approval_code;
+    int approval_expires_in_s = 0;
+    int approval_focus = 0;  // 0 = Cancel / Back, 1 = Enter PIN instead
 };
 void companion_cast_modal(ui::Ui &ui, const CastModalState &s, double t = 0.0);
 void stream_hint(ui::Ui &ui, const std::string &text);
@@ -585,6 +599,10 @@ constexpr int kCastModalKeyBase = 500;          // + keypad index (500..515)
 constexpr int kCastModalPeerStopBase = 520;     // + paired TV index (520..527): Stop on TV
 constexpr int kCastModalPeerForgetBase = 530;   // + paired TV index (530..537): Forget TV
 constexpr int kCastModalDiscoveredBase = 540;   // + discovered TV index (540..547): Pair
+constexpr int kCastApprovalAllow = 550;         // TV 1-click approval Allow button
+constexpr int kCastApprovalDecline = 551;       // TV 1-click approval Decline button
+constexpr int kCastWaitingCancel = 552;         // Phone waiting view Cancel / Back button
+constexpr int kCastWaitingPinFallback = 553;    // Phone waiting view Enter PIN instead button
 
 static_assert(kHeaderCast < kProfileRowBase, "header cast must not alias profile rows");
 static_assert(kProfileCast < kGuideProfile, "profile cast hit must not alias guide profile");
@@ -595,7 +613,11 @@ static_assert(kCastModalFieldPin < kCastModalPeerBase && kCastModalPeerBase + 8 
                   kCastModalKeyBase + 16 <= kCastModalPeerStopBase &&
                   kCastModalPeerStopBase + 8 <= kCastModalPeerForgetBase &&
                   kCastModalPeerForgetBase + 8 <= kCastModalDiscoveredBase &&
-                  kCastModalDiscoveredBase + 8 < kTitleBase,
+                  kCastModalDiscoveredBase + 8 <= kCastApprovalAllow &&
+                  kCastApprovalAllow < kCastApprovalDecline &&
+                  kCastApprovalDecline < kCastWaitingCancel &&
+                  kCastWaitingCancel < kCastWaitingPinFallback &&
+                  kCastWaitingPinFallback < kTitleBase,
               "cast modal hit subranges must stay strictly disjoint and below title range");
 
 static_assert(kProfileAddAccount < kGuideProfile,

@@ -146,6 +146,7 @@ bool App::try_resume_target(const application::SessionTarget &requested) {
 
 void App::connect_cloud(const Game &t, bool bypass_preflight) {
     if (t.id.empty()) return;
+    cancel_tv_approval_prompt();
     if (try_resume_target({PlaySource::Cloud, t.id})) return;
     if (!t.cloud_playable) {
         const Screen back = current();
@@ -180,6 +181,7 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
 
 void App::connect_console(const Console &c, bool bypass_preflight) {
     if (c.id.empty()) return;
+    cancel_tv_approval_prompt();
     if (try_resume_target({PlaySource::Console, c.id})) return;
     const bool bypass =
         bypass_preflight || ports::should_bypass_controller_preflight(platform_.capabilities());
@@ -372,6 +374,7 @@ void App::switch_account(std::string target_id) {
             stop_startup_background();
         },
         [this] { end_background_join(); });
+    wipe_companion_state(false);
 
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -425,6 +428,7 @@ void App::start_add_account() {
             stop_startup_background();
         },
         [this] { end_background_join(); });
+    cancel_tv_approval_prompt();
 
     std::string prior_staging_id;
     std::string staging_id;
@@ -614,6 +618,15 @@ void App::job_add_account() {
         on_error_ok_ = [this] { load_home(); };
         on_error_back_ = [this] { quit_ = true; };
     }
+    // Account isolation: immediately revoke prior-account pairings off-lock and schedule
+    // UI-thread receiver wipe/rotation before publish_home_locked re-enables the receiver.
+    if (companion_) {
+        companion_->close_pairing();
+        companion_->cancel_pending_approval();
+        companion_->wipe_all();
+    }
+    companion_wipe_pending_.store(true, std::memory_order_release);
+    request_shell_event(shell_event::kCompanion);
     set_busy("Loading your profile", "Fetching consoles and cloud games");
     art_.clear_images();
     {
@@ -782,7 +795,7 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
     shell_.supports_cast = companion_sender_enabled();
     shell_.has_paired_tv =
         companion_sender_enabled() && companion_has_paired_tv_.load(std::memory_order_acquire);
-    if (initial && companion_receiver_enabled() && settings_.companion_receiver != 0) {
+    if (initial && companion_receiver_active_setting()) {
         companion_resync_pending_.store(true, std::memory_order_release);
         request_shell_event(shell_event::kCompanion);
     }
@@ -1012,6 +1025,12 @@ void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outc
             std::lock_guard<std::mutex> lock(m_);
             clear_account_state_locked();
         }
+        if (companion_) {
+            companion_->close_pairing();
+            companion_->cancel_pending_approval();
+            companion_->wipe_all();
+        }
+        companion_wipe_pending_.store(true, std::memory_order_release);
         {
             storage::StartupCacheStore store(account_storage_);
             store.clear();
@@ -1683,6 +1702,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     drawn_hud_mode_ = 0;
     // Starting a stream suspends non-game shell background refresh.
     suspend_background_work();
+    cancel_tv_approval_prompt();
     bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(m_);

@@ -21,18 +21,27 @@ inline constexpr size_t kMaxPairedDevices = 8;
 inline constexpr size_t kMaxDiscoveredTvs = 16;
 inline constexpr size_t kMaxConcurrentClients = 4;
 inline constexpr size_t kMaxLabelBytes = 32;
+inline constexpr size_t kMaxApprovalDeviceNameBytes = 48;
 inline constexpr size_t kMaxTargetIdBytes = 128;
 inline constexpr size_t kMaxPairingUriBytes = 256;
 inline constexpr size_t kIdHexLen = 16;
 inline constexpr size_t kPinLen = 6;
+inline constexpr size_t kMatchCodeLen = 4;
 inline constexpr size_t kFingerprintHexLen = 16;
 inline constexpr size_t kNonceHexLen = 32;
+inline constexpr size_t kRequestIdHexLen = 32;
 inline constexpr size_t kKeyBytes = 32;
 inline constexpr size_t kKeyHexLen = 64;
 inline constexpr size_t kNonceRingSize = 64;
 inline constexpr int64_t kPinTtlMs = 180000;
 inline constexpr int64_t kHandshakeTtlMs = 30000;
 inline constexpr int64_t kLockoutDurationMs = 30000;
+inline constexpr int64_t kApprovalPromptTtlMs = 30000;
+inline constexpr int64_t kApprovalCooldownMs = 30000;
+inline constexpr int64_t kApprovalCancelWindowMs = 60000;
+inline constexpr int kMaxApprovalCancelsBeforeCooldown = 2;
+inline constexpr int64_t kApprovalGraceMs = 10000;
+inline constexpr size_t kMaxApprovalCooldownEntries = 32;
 inline constexpr int kMaxFailedPinAttempts = 5;
 inline constexpr int64_t kTimestampSkewSeconds = 300;
 inline constexpr int64_t kMinSyncedUnixSeconds = 1700000000;
@@ -56,6 +65,11 @@ enum class MessageType : uint8_t {
     PairChallenge = 11,
     PairConfirm = 12,
     PairComplete = 13,
+    // Phone-initiated 1-click TV approval pairing (TCP, ephemeral X25519 + visual match code)
+    PairApprovalRequest = 14,
+    PairStatus = 15,
+    PairStatusReply = 16,
+    PairCancel = 17,
     // Cast-to-TV (TCP, HMAC-SHA256 authenticated)
     Status = 20,
     StatusReply = 21,
@@ -90,6 +104,45 @@ enum class StatusCode : uint8_t {
     NetworkError,
     Timeout,
     InternalError,
+    TvBusy,
+    PairBusy,
+    Disabled,
+    Cooldown,
+    Declined,
+    Expired,
+    Cancelled,
+};
+
+enum class ApprovalStatus : uint8_t {
+    Unknown = 0,
+    Pending,
+    Approved,
+    Declined,
+    Expired,
+    Cancelled,
+};
+
+struct ApprovalEligibility {
+    bool receiver_enabled = true;
+    bool signed_in = false;
+    bool tv_busy = false;
+};
+
+struct ApprovalPromptInfo {
+    bool active = false;
+    std::string request_id;
+    std::string peer_id;
+    std::string device_name;
+    std::string match_code;  // 4 digits "0000"-"9999"
+    int64_t expires_in_ms = 0;
+};
+
+struct ApprovalPendingInfo {
+    std::string tv_id;
+    std::string tv_label;
+    std::string request_id;
+    std::string match_code;
+    int expires_in_s = 0;
 };
 
 struct PairedPeer {
@@ -245,6 +298,38 @@ struct PairCompleteMessage {
     std::string tv_proof;
 };
 
+struct PairApprovalRequestMessage {
+    uint16_t version = kProtocolVersion;
+    std::string peer_id;
+    std::string device_name;
+    std::string pk_p;
+    std::string request_id;
+};
+
+struct PairStatusMessage {
+    uint16_t version = kProtocolVersion;
+    std::string request_id;
+    std::string peer_id;
+};
+
+struct PairCancelMessage {
+    uint16_t version = kProtocolVersion;
+    std::string request_id;
+    std::string peer_id;
+};
+
+struct PairStatusReplyMessage {
+    uint16_t version = kProtocolVersion;
+    ApprovalStatus status = ApprovalStatus::Unknown;
+    std::string tv_id;
+    std::string label;
+    uint32_t caps = caps::kCast;
+    std::string pk_t;
+    std::string request_id;
+    int expires_in_s = 0;
+    std::string tv_proof;
+};
+
 struct AuthEnvelope {
     uint16_t version = kProtocolVersion;
     MessageType type = MessageType::Unknown;
@@ -278,6 +363,10 @@ inline const char *message_type_name(MessageType type) {
         case MessageType::PairChallenge: return "pair_challenge";
         case MessageType::PairConfirm: return "pair_confirm";
         case MessageType::PairComplete: return "pair_complete";
+        case MessageType::PairApprovalRequest: return "pair_request";
+        case MessageType::PairStatus: return "pair_status";
+        case MessageType::PairStatusReply: return "pair_status_reply";
+        case MessageType::PairCancel: return "pair_cancel";
         case MessageType::Status: return "status";
         case MessageType::StatusReply: return "status_reply";
         case MessageType::CastPrepare: return "cast_prepare";
@@ -302,6 +391,9 @@ inline MessageType parse_message_type(std::string_view name) {
     if (name == "pair_challenge") return MessageType::PairChallenge;
     if (name == "pair_confirm") return MessageType::PairConfirm;
     if (name == "pair_complete") return MessageType::PairComplete;
+    if (name == "pair_status") return MessageType::PairStatus;
+    if (name == "pair_status_reply") return MessageType::PairStatusReply;
+    if (name == "pair_cancel") return MessageType::PairCancel;
     if (name == "status") return MessageType::Status;
     if (name == "status_reply") return MessageType::StatusReply;
     if (name == "cast_prepare") return MessageType::CastPrepare;
@@ -336,6 +428,13 @@ inline const char *status_code_name(StatusCode code) {
         case StatusCode::NetworkError: return "network_error";
         case StatusCode::Timeout: return "timeout";
         case StatusCode::InternalError: return "internal_error";
+        case StatusCode::TvBusy: return "tv_busy";
+        case StatusCode::PairBusy: return "pair_busy";
+        case StatusCode::Disabled: return "disabled";
+        case StatusCode::Cooldown: return "cooldown";
+        case StatusCode::Declined: return "declined";
+        case StatusCode::Expired: return "expired";
+        case StatusCode::Cancelled: return "cancelled";
     }
     return "internal_error";
 }
@@ -357,7 +456,35 @@ inline StatusCode parse_status_code(std::string_view name) {
     if (name == "fingerprint_mismatch") return StatusCode::FingerprintMismatch;
     if (name == "network_error") return StatusCode::NetworkError;
     if (name == "timeout") return StatusCode::Timeout;
+    if (name == "tv_busy") return StatusCode::TvBusy;
+    if (name == "pair_busy") return StatusCode::PairBusy;
+    if (name == "disabled") return StatusCode::Disabled;
+    if (name == "cooldown") return StatusCode::Cooldown;
+    if (name == "declined") return StatusCode::Declined;
+    if (name == "expired") return StatusCode::Expired;
+    if (name == "cancelled") return StatusCode::Cancelled;
     return StatusCode::InternalError;
+}
+
+inline const char *approval_status_name(ApprovalStatus status) {
+    switch (status) {
+        case ApprovalStatus::Pending: return "pending";
+        case ApprovalStatus::Approved: return "approved";
+        case ApprovalStatus::Declined: return "declined";
+        case ApprovalStatus::Expired: return "expired";
+        case ApprovalStatus::Cancelled: return "cancelled";
+        case ApprovalStatus::Unknown: break;
+    }
+    return "unknown";
+}
+
+inline ApprovalStatus parse_approval_status(std::string_view name) {
+    if (name == "pending") return ApprovalStatus::Pending;
+    if (name == "approved") return ApprovalStatus::Approved;
+    if (name == "declined") return ApprovalStatus::Declined;
+    if (name == "expired") return ApprovalStatus::Expired;
+    if (name == "cancelled") return ApprovalStatus::Cancelled;
+    return ApprovalStatus::Unknown;
 }
 
 inline const char *play_source_wire_name(PlaySource source) {

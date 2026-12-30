@@ -81,7 +81,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
             case screens::shell_focus::kHome: return "nav:home";
             case screens::shell_focus::kLibrary: return "nav:library";
             case screens::shell_focus::kSearch: return "nav:search";
-            case screens::shell_focus::kCast: return "nav:cast";
             case screens::shell_focus::kConsoles: return "nav:consoles";
             case screens::shell_focus::kControllers: return "nav:controllers";
             default: return "nav:profile";
@@ -93,7 +92,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
             case screens::shell_focus::kHome: return i18n::tr("Home");
             case screens::shell_focus::kLibrary: return i18n::tr("Library");
             case screens::shell_focus::kSearch: return i18n::tr("Search");
-            case screens::shell_focus::kCast: return i18n::tr("Cast to TV");
             case screens::shell_focus::kConsoles: return i18n::tr("Consoles");
             case screens::shell_focus::kControllers: return i18n::tr("Controllers");
             default: return i18n::tr("Profile");
@@ -108,10 +106,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kLibrary);
         add_action("nav:search", i18n::tr("Search"), "search", false,
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kSearch);
-        if (companion_sender_enabled()) {
-            add_action("nav:cast", i18n::tr("Cast to TV"), "nav", cast_modal_.open,
-                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kCast);
-        }
         add_action("nav:consoles", i18n::tr("Consoles"), "nav", screen_ == Screen::Consoles,
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kConsoles);
         add_action("nav:controllers", i18n::tr("Controllers"), "nav", false,
@@ -139,7 +133,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.modal = "companion_tv_pair";
             st.focus.kind = "dialog";
             st.focus.id = "companion_tv_pair";
-            st.focus.label = i18n::tr("Pair phone or tablet");
+            st.focus.label = i18n::tr("Pair phone controller");
             st.focus.path = prefix + "/companion_tv_pair";
             return true;
         }
@@ -147,7 +141,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.modal = "companion_cast";
             st.focus.kind = "dialog";
             st.focus.id = "companion_cast";
-            st.focus.label = i18n::tr("Cast to TV");
+            st.focus.label = i18n::tr("Phone controller");
             st.focus.path = prefix + "/companion_cast";
             return true;
         }
@@ -224,7 +218,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
         if (shell_.overlay == screens::Overlay::Profile) {
             st.modal = "profile";
             const auto rows = application::build_profile_rows(
-                shell_.other_accounts.size(), shell_.can_add_account, companion_sender_enabled());
+                shell_.other_accounts.size(), shell_.can_add_account);
             const bool has_others = !shell_.other_accounts.empty();
             const int f = rows.empty() ? 0 : std::clamp(shell_.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
             auto row_id = [](const application::ProfileRowItem &item) -> std::string {
@@ -234,7 +228,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
                     case application::ProfileRowKind::AddAccount: return "profile:add_account";
                     case application::ProfileRowKind::Consoles: return "profile:consoles";
                     case application::ProfileRowKind::Controllers: return "profile:controllers";
-                    case application::ProfileRowKind::CastToTv: return "profile:cast";
                     case application::ProfileRowKind::Settings: return "profile:settings";
                     case application::ProfileRowKind::Search: return "profile:search";
                     case application::ProfileRowKind::SignOut: return "profile:sign_out";
@@ -249,7 +242,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
                     case application::ProfileRowKind::AddAccount: return i18n::tr("Add account");
                     case application::ProfileRowKind::Consoles: return i18n::tr("My consoles");
                     case application::ProfileRowKind::Controllers: return i18n::tr("Controllers");
-                    case application::ProfileRowKind::CastToTv: return i18n::tr("Cast to TV");
                     case application::ProfileRowKind::Settings: return i18n::tr("Settings");
                     case application::ProfileRowKind::Search: return i18n::tr("Search");
                     case application::ProfileRowKind::SignOut:
@@ -483,15 +475,11 @@ ports::DiagnosticState App::build_diagnostics_state() {
         if (!add_shell_modal("game_detail")) {
             add_header_actions();
             const bool play_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kPlay;
-            const bool cast_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kCast;
             const bool fav_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kFavorite;
             const bool back_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kBack;
             add_action("detail:play",
                        i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Unavailable"),
                        "action", play_foc, play_foc);
-            if (companion_sender_enabled() && detail_game_.cloud_playable) {
-                add_action("detail:cast", i18n::tr("Cast to TV"), "action", cast_foc, cast_foc);
-            }
             add_action("detail:favorite",
                        i18n::tr(detail_.tile.favorite ? "Favorited" : "Favorite"),
                        "action", detail_.tile.favorite, fav_foc);
@@ -500,12 +488,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
             }
             if (shell_.header_focused) {
                 set_header_focus("game_detail");
-            } else if (companion_sender_enabled() && detail_game_.cloud_playable &&
-                       detail_.focus == screens::detail_focus::kCast) {
-                st.focus.kind = "action";
-                st.focus.id = "detail:cast";
-                st.focus.label = i18n::tr("Cast to TV");
-                st.focus.path = "game_detail/detail:cast";
             } else if (detail_.focus == screens::detail_focus::kFavorite) {
                 st.focus.kind = "action";
                 st.focus.id = "detail:favorite";
@@ -535,13 +517,13 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.modal = "companion_tv_pair";
             st.focus.kind = "dialog";
             st.focus.id = "companion_tv_pair";
-            st.focus.label = i18n::tr("Pair phone or tablet");
+            st.focus.label = i18n::tr("Pair phone controller");
             st.focus.path = "settings/companion_tv_pair";
         } else if (cast_modal_.open) {
             st.modal = "companion_cast";
             st.focus.kind = "dialog";
             st.focus.id = "companion_cast";
-            st.focus.label = i18n::tr("Cast to TV");
+            st.focus.label = i18n::tr("Phone controller");
             st.focus.path = "settings/companion_cast";
         } else if (diagnostics_dialog_) {
             st.modal = "diagnostics";
@@ -617,7 +599,20 @@ ports::DiagnosticState App::build_diagnostics_state() {
         st.pair_paired = pair_state_.paired.size();
         st.pair_devices = pair_state_.devices.size();
         st.pair_status = pair_state_.status;
-        if (pair_state_.confirm_unpair) {
+        if (tv_approval_modal_.open) {
+            st.modal = "companion_tv_approval";
+            st.focus.kind = "dialog";
+            st.focus.id = tv_approval_modal_.focus == 0 ? "companion_tv_approval:allow"
+                                                        : "companion_tv_approval:decline";
+            st.focus.label = i18n::tr(tv_approval_modal_.focus == 0 ? "Allow" : "Decline");
+            st.focus.path = "pair/companion_tv_approval/" + st.focus.id;
+        } else if (cast_modal_.open) {
+            st.modal = "companion_cast";
+            st.focus.kind = "dialog";
+            st.focus.id = "companion_cast";
+            st.focus.label = i18n::tr("Phone controller");
+            st.focus.path = "pair/companion_cast";
+        } else if (pair_state_.confirm_unpair) {
             st.modal = "pair_unpair";
             add_dialog("Unpair", pair_state_.confirm_focus);
         } else if (pair_state_.can_pair && platform_.capabilities().in_app_bluetooth_pairing) {
@@ -656,6 +651,13 @@ ports::DiagnosticState App::build_diagnostics_state() {
             for (const auto &a : st.actions)
                 if (a.id == st.focus.id) st.focus.label = a.label;
             st.focus.path = "pair/" + st.focus.id;
+        } else if (companion_sender_enabled()) {
+            const std::string lbl = i18n::tr("Use as TV controller");
+            add_action("pair:phone_controller", lbl, "action", true, true);
+            st.focus.kind = "action";
+            st.focus.id = "pair:phone_controller";
+            st.focus.label = lbl;
+            st.focus.path = "pair/pair:phone_controller";
         } else {
             st.focus.kind = "none";
             st.focus.path = "pair";
@@ -715,14 +717,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.focus.path = "companion_controller/disconnect";
         }
     } else if (screen_ == Screen::Streaming) {
-        if (cast_modal_.open) {
-            st.modal = "companion_cast";
-            st.stream.menu_open = true;
-            st.focus.kind = "dialog";
-            st.focus.id = "companion_cast";
-            st.focus.label = i18n::tr("Cast to TV");
-            st.focus.path = "streaming/companion_cast";
-        } else if (menu_open_) {
+        if (menu_open_) {
             st.stream.menu_open = true;
             static const char *const tab_ids[screens::guide_tab::kCount] = {
                 "menu:tab:session", "menu:tab:achievements", "menu:tab:friends"};
@@ -749,9 +744,8 @@ ports::DiagnosticState App::build_diagnostics_state() {
                     "menu:dock:power"};
                 static const char *const dock_labels[application::kStreamMenuDockCount] = {
                     "Notifications", "Controllers", "Settings", "Power"};
-                const bool supports_cast = companion_sender_enabled();
-                const int menu_count = application::stream_menu_row_count(stream_kind_cloud_, supports_cast);
-                const auto *rows = application::stream_menu_rows(stream_kind_cloud_, supports_cast);
+                const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
+                const auto *rows = application::stream_menu_rows(stream_kind_cloud_);
                 for (int i = 0; i < menu_count; i++) {
                     add_action(rows[i].diag_id, i18n::tr(rows[i].label), "menu", i == menu_focus_,
                                i == menu_focus_);

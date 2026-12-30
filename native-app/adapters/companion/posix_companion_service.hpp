@@ -66,14 +66,6 @@ public:
         ports::CompanionPort::ApprovalPendingCallback on_pending = {}, int timeout_ms = 35000,
         ports::CompanionPort::CancelCheck cancelled = {},
         ports::CompanionPort::CancelCheck fast_shutdown = {}) override;
-    Result<CastReply> send_cast_prepare(const std::string &tv_id, const CastRequest &req,
-                                        int timeout_ms = 3000,
-                                        ports::CompanionPort::CancelCheck cancelled = {}) override;
-    Result<CastReply> send_cast_launch(const std::string &tv_id, const CastRequest &req,
-                                       int timeout_ms = 3000,
-                                       ports::CompanionPort::CancelCheck cancelled = {}) override;
-    Result<CastReply> send_cast_stop(const std::string &tv_id, int timeout_ms = 3000,
-                                     ports::CompanionPort::CancelCheck cancelled = {}) override;
     Result<TvStatusSnapshot> query_status(
         const std::string &tv_id, int timeout_ms = 3000,
         ports::CompanionPort::CancelCheck cancelled = {}) override;

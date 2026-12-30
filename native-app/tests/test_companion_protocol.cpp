@@ -1,12 +1,14 @@
-// Exhaustive pure-logic & adapter unit tests for Cast-to-TV companion protocol:
+// Exhaustive pure-logic & adapter unit tests for Wireless Phone Controller companion protocol:
 //  1. Canonical signing & HMAC-SHA256 tamper rejection (every field)
 //  2. Pairing PIN lifecycle (format, 180s TTL, single-use invalidation, modal close, handshake TTL)
 //  3. Brute-force lockout (5-fail/30s lockout, PIN+key rotation, modal reopen persistence)
 //  4. Replay & timestamp defense (monotonic seq, 64-nonce ring, +/-300s clock, unsynced TV fallback)
-//  5. TV cast admission state machine (all states + replace_active + controller preflight)
-//  6. openxcloud-cast://v1 URI round-trip/validation & discovery sanitization/dedup/15s TTL
-//  7. CompanionStore (32 KiB cap, O_NOFOLLOW symlink rejection, malformed JSON, 0600 mode),
-//     OpenSSL X25519 RFC 7748 + low-order point rejection, wire framing, LAN ioctl & redaction.
+//  5. Pairing URI (openxcloud-cast://v1 & openxcloud-ctrl://v1) & discovery sanitization/dedup/15s TTL
+//  6. CompanionStore (32 KiB cap, O_NOFOLLOW symlink rejection, malformed JSON, 0600 mode),
+//     OpenSSL X25519 RFC 7748 + low-order point rejection, wire framing (incl. legacy cast_*
+//     rejection & Ack reply), LAN ioctl & redaction.
+//  7. 1-click TV approval handshake & anti-spam cooldowns.
+//  8. Wireless Phone Controller binary "OXCI" codec, key derivation, deadman & bind state machine.
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -125,20 +127,17 @@ static void test_canonical_signing_and_tamper() {
 
     AuthEnvelope env;
     env.version = kProtocolVersion;
-    env.type = MessageType::CastLaunch;
+    env.type = MessageType::ControllerUnbind;
     env.device_id = "0123456789abcdef";
     env.ts = 1798573260;
     env.seq = 42;
     env.nonce = "9f8e7d6c5b4a39281716151413121110";
-    env.target_source = PlaySource::Cloud;
-    env.target_id = "9NBLGGH4QGHW";
-    env.replace_active = false;
-    env.handoff = true;
+    env.bind_id = 0x12345678u;
 
-    CHECK_EQ(canonical_payload(env), std::string("cloud|9NBLGGH4QGHW|0|1"));
+    CHECK_EQ(canonical_payload(env), std::string("305419896"));
     CHECK_EQ(canonical_signing_input(env),
-             std::string("oxc-v1\ncast_launch\n0123456789abcdef\n1798573260\n42\n"
-                         "9f8e7d6c5b4a39281716151413121110\ncloud|9NBLGGH4QGHW|0|1"));
+             std::string("oxc-v1\ncontroller_unbind\n0123456789abcdef\n1798573260\n42\n"
+                         "9f8e7d6c5b4a39281716151413121110\n305419896"));
 
     AuthEnvelope status_env = env;
     status_env.type = MessageType::Status;
@@ -154,7 +153,7 @@ static void test_canonical_signing_and_tamper() {
     // Bit flip in EVERY single signed field MUST fail verification.
     {
         AuthEnvelope t = env;
-        t.type = MessageType::CastPrepare;
+        t.type = MessageType::ControllerBind;
         CHECK(!verify_envelope_hmac(crypto, secret, t));
     }
     {
@@ -179,22 +178,7 @@ static void test_canonical_signing_and_tamper() {
     }
     {
         AuthEnvelope t = env;
-        t.target_source = PlaySource::Console;
-        CHECK(!verify_envelope_hmac(crypto, secret, t));
-    }
-    {
-        AuthEnvelope t = env;
-        t.target_id.back() = 'X';
-        CHECK(!verify_envelope_hmac(crypto, secret, t));
-    }
-    {
-        AuthEnvelope t = env;
-        t.replace_active = true;
-        CHECK(!verify_envelope_hmac(crypto, secret, t));
-    }
-    {
-        AuthEnvelope t = env;
-        t.handoff = false;
+        t.bind_id += 1u;
         CHECK(!verify_envelope_hmac(crypto, secret, t));
     }
     {
@@ -226,7 +210,7 @@ static void test_pairing_pin_lifecycle() {
     // 180s expiry rejects late PairConfirm and PairRequest.
     {
         CompanionReceiverState rx;
-        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        rx.configure("1122334455667788", "Living Room TV", caps::kController);
         const auto info = rx.open_pairing(crypto, 1000, "192.168.1.42", kDefaultPort);
         CHECK(info.active);
         CHECK(is_valid_pin(info.pin));
@@ -254,7 +238,7 @@ static void test_pairing_pin_lifecycle() {
     // Handshake 30s TTL expires pending slot even while PIN is still alive.
     {
         CompanionReceiverState rx;
-        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        rx.configure("1122334455667788", "Living Room TV", caps::kController);
         const auto info = rx.open_pairing(crypto, 1000, "192.168.1.42", kDefaultPort);
         KeyPair phone_kp{};
         PairRequestMessage req;
@@ -275,7 +259,7 @@ static void test_pairing_pin_lifecycle() {
     // Single-use invalidation: after 1 successful pair, old PIN is immediately invalidated.
     {
         CompanionReceiverState rx;
-        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        rx.configure("1122334455667788", "Living Room TV", caps::kController);
         const auto info = rx.open_pairing(crypto, 2000, "192.168.1.42", kDefaultPort);
         std::string secret;
         StatusCode st = StatusCode::Ok;
@@ -296,7 +280,7 @@ static void test_pairing_pin_lifecycle() {
     // Closing modal immediately clears active PIN and rejects in-flight confirm.
     {
         CompanionReceiverState rx;
-        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        rx.configure("1122334455667788", "Living Room TV", caps::kController);
         const auto info = rx.open_pairing(crypto, 3000, "192.168.1.42", kDefaultPort);
         KeyPair phone_kp{};
         PairRequestMessage req;
@@ -320,7 +304,7 @@ static void test_pairing_pin_lifecycle() {
     // Explicit rotate=true ("New PIN") immediately rotates PIN and keypair, invalidating old PIN.
     {
         CompanionReceiverState rx;
-        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        rx.configure("1122334455667788", "Living Room TV", caps::kController);
         const auto first = rx.open_pairing(crypto, 4000, "192.168.1.42", kDefaultPort, false);
         const auto rotated = rx.open_pairing(crypto, 4100, "192.168.1.42", kDefaultPort, true);
         CHECK(rotated.active);
@@ -338,7 +322,7 @@ static void test_pairing_pin_lifecycle() {
     // Pairing cap (kMaxPairedDevices = 8): 9th device evicts oldest paired_at_s.
     {
         CompanionReceiverState rx;
-        rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+        rx.configure("1122334455667788", "Living Room TV", caps::kController);
         for (size_t i = 0; i < kMaxPairedDevices + 1; ++i) {
             const auto info = rx.open_pairing(crypto, 5000 + static_cast<int64_t>(i) * 100,
                                               "192.168.1.42", kDefaultPort, true);
@@ -368,7 +352,7 @@ static void test_pairing_pin_lifecycle() {
 static void test_bruteforce_lockout_and_rotation() {
     const CryptoOps crypto = openssl_crypto_ops();
     CompanionReceiverState rx;
-    rx.configure("1122334455667788", "Living Room TV", caps::kCast);
+    rx.configure("1122334455667788", "Living Room TV", caps::kController);
     const auto initial = rx.open_pairing(crypto, 10000, "192.168.1.42", kDefaultPort);
     const std::string wrong_pin = (initial.pin == "000000") ? "999999" : "000000";
 
@@ -428,7 +412,7 @@ static void test_bruteforce_lockout_and_rotation() {
 static void test_replay_and_timestamp_protection() {
     const CryptoOps crypto = openssl_crypto_ops();
     CompanionReceiverState rx;
-    rx.configure("1122334455667788", "TV", caps::kCast);
+    rx.configure("1122334455667788", "TV", caps::kController);
     const auto info = rx.open_pairing(crypto, 1000, "192.168.1.42", kDefaultPort);
     std::string secret;
     StatusCode pair_st = StatusCode::Ok;
@@ -444,10 +428,6 @@ static void test_replay_and_timestamp_protection() {
         env.ts = ts;
         env.seq = seq;
         env.nonce = nonce;
-        if (type == MessageType::CastLaunch || type == MessageType::CastPrepare) {
-            env.target_source = PlaySource::Cloud;
-            env.target_id = "9NBLGGH4QGHW";
-        }
         CHECK(sign_envelope(crypto, secret, env));
         return env;
     };
@@ -550,133 +530,7 @@ static void test_replay_and_timestamp_protection() {
               .status == StatusCode::Unauthorized);
 }
 
-// 5. Full TV cast admission state machine.
-static void test_admission_state_machine() {
-    CastRequest cloud_req{"a1b2c3d4e5f60718", PlaySource::Cloud, "9NBLGGH4QGHW", false, false};
-    CastRequest console_req{"a1b2c3d4e5f60718", PlaySource::Console, "FD0011223344", false, false};
-
-    // Receiver disabled -> Reject.
-    {
-        TvAdmissionContext ctx;
-        ctx.receiver_enabled = false;
-        ctx.signed_in = true;
-        ctx.target_available = true;
-        auto d = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(d.action == AdmissionAction::Reject);
-        CHECK(d.reply.code == StatusCode::Unauthorized);
-    }
-
-    // Not signed in -> NotSignedIn.
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = false;
-        auto d = evaluate_cast_admission(ctx, cloud_req, false);
-        CHECK(d.action == AdmissionAction::Reject);
-        CHECK(d.reply.code == StatusCode::NotSignedIn);
-    }
-
-    // Busy (boot intro / startup cold load / Screen::Busy / add_account_active_) -> Busy + retry.
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = true;
-        ctx.busy = true;
-        ctx.target_available = true;
-        auto d = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(d.action == AdmissionAction::Reject);
-        CHECK(d.reply.code == StatusCode::Busy);
-        CHECK_EQ(d.reply.retry_after_ms, 2000);
-    }
-
-    // Missing/unplayable cloud GameId -> TitleUnavailable.
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = true;
-        ctx.target_available = false;
-        auto d = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(d.action == AdmissionAction::Reject);
-        CHECK(d.reply.code == StatusCode::TitleUnavailable);
-    }
-
-    // Missing ConsoleId -> ConsoleUnavailable.
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = true;
-        ctx.target_available = false;
-        auto d = evaluate_cast_admission(ctx, console_req, true);
-        CHECK(d.action == AdmissionAction::Reject);
-        CHECK(d.reply.code == StatusCode::ConsoleUnavailable);
-    }
-
-    // Active stream same target: PiP -> ResumeExisting ("resumed"), fullscreen -> "already_playing".
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = true;
-        ctx.active_session = true;
-        ctx.active_pip = true;
-        ctx.active_source = PlaySource::Cloud;
-        ctx.active_target_id = "9NBLGGH4QGHW";
-        auto launch = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(launch.action == AdmissionAction::ResumeExisting);
-        CHECK(launch.reply.code == StatusCode::Ok);
-        CHECK_EQ(launch.reply.detail, std::string("resumed"));
-        CHECK(launch.reply.active_session);
-
-        ctx.active_pip = false;
-        auto full = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(full.action == AdmissionAction::ResumeExisting);
-        CHECK_EQ(full.reply.detail, std::string("already_playing"));
-
-        auto prep = evaluate_cast_admission(ctx, cloud_req, false);
-        CHECK(prep.action == AdmissionAction::Ready);
-        CHECK(prep.reply.code == StatusCode::Ok);
-    }
-
-    // Active stream different target: replace=false -> Busy(active_session=true); replace=true ->
-    // Launch (or TitleUnavailable if replacement target isn't playable on TV!).
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = true;
-        ctx.active_session = true;
-        ctx.active_source = PlaySource::Cloud;
-        ctx.active_target_id = "OTHER_GAME_1";
-        ctx.target_available = true;
-        ctx.has_physical_controller = true;
-
-        auto no_replace = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(no_replace.action == AdmissionAction::Reject);
-        CHECK(no_replace.reply.code == StatusCode::Busy);
-        CHECK(no_replace.reply.active_session);
-
-        CastRequest replace_req = cloud_req;
-        replace_req.replace_active = true;
-        auto do_replace = evaluate_cast_admission(ctx, replace_req, true);
-        CHECK(do_replace.action == AdmissionAction::Launch);
-        CHECK(do_replace.reply.code == StatusCode::Ok);
-        CHECK(!do_replace.reply.awaiting_controller);
-
-        ctx.target_available = false;
-        auto bad_replace = evaluate_cast_admission(ctx, replace_req, true);
-        CHECK(bad_replace.action == AdmissionAction::Reject);
-        CHECK(bad_replace.reply.code == StatusCode::TitleUnavailable);
-    }
-
-    // Idle ready TV without physical controller -> awaiting_controller = true.
-    {
-        TvAdmissionContext ctx;
-        ctx.signed_in = true;
-        ctx.target_available = true;
-        ctx.has_physical_controller = false;
-        auto prep = evaluate_cast_admission(ctx, cloud_req, false);
-        CHECK(prep.action == AdmissionAction::Ready);
-        CHECK(prep.reply.code == StatusCode::Ok);
-        CHECK(prep.reply.awaiting_controller);
-        auto launch = evaluate_cast_admission(ctx, cloud_req, true);
-        CHECK(launch.action == AdmissionAction::Launch);
-        CHECK(launch.reply.awaiting_controller);
-    }
-}
-
-// 6. openxcloud-cast://v1 URI & discovery sanitization/dedup/15s TTL.
+// 5. openxcloud-cast://v1 & openxcloud-ctrl://v1 URI & discovery sanitization/dedup/15s TTL.
 static void test_uri_and_discovery() {
     PairingUri in{"192.168.1.42", 47961, "0123456789abcdef", "482917", "deadbeef01234567"};
     const std::string encoded = encode_pairing_uri(in);
@@ -691,6 +545,18 @@ static void test_uri_and_discovery() {
     CHECK_EQ(out.tv_id, in.tv_id);
     CHECK_EQ(out.pin, in.pin);
     CHECK_EQ(out.fingerprint, in.fingerprint);
+
+    // Also accept forward-compatible openxcloud-ctrl://v1 scheme.
+    PairingUri ctrl_out;
+    CHECK(parse_pairing_uri(
+        "openxcloud-ctrl://v1?h=192.168.1.42&p=47961&id=0123456789abcdef&"
+        "pin=482917&fp=deadbeef01234567",
+        ctrl_out));
+    CHECK_EQ(ctrl_out.host, in.host);
+    CHECK_EQ(ctrl_out.port, in.port);
+    CHECK_EQ(ctrl_out.tv_id, in.tv_id);
+    CHECK_EQ(ctrl_out.pin, in.pin);
+    CHECK_EQ(ctrl_out.fingerprint, in.fingerprint);
 
     // Optional fp omitted.
     PairingUri no_fp_in{"10.0.0.5", 12345, "abcdef0123456789", "000123", ""};
@@ -747,7 +613,7 @@ static void test_uri_and_discovery() {
     r1.tv_id = "1122334455667788";
     r1.label = "  \x01Living\nRoom\x7fTV 0123456789abcdefghijklmnopqrstuvwxyz  ";
     r1.tcp_port = 47961;
-    r1.caps = caps::kCast;
+    r1.caps = caps::kController;
     r1.pairing_open = false;
 
     CHECK(table.observe(r1, "192.168.1.42", 1000));
@@ -803,7 +669,7 @@ static void test_uri_and_discovery() {
         r.tv_id = id_buf;
         r.label = "TV";
         r.tcp_port = 47961;
-        r.caps = caps::kCast;
+        r.caps = caps::kController;
         CHECK(table.observe(r, "192.168.1.42", 1000 + static_cast<int64_t>(i)));
     }
     CHECK_EQ(table.entries().size(), kMaxDiscoveredTvs);
@@ -862,7 +728,7 @@ static void test_store_crypto_wire_and_redaction() {
         data.peers.push_back(
             {"a1b2c3d4e5f60718", "My Phone", std::string(64, 'c'), 7, 1798573200});
         data.tvs.push_back({"8877665544332211", "Living Room TV", "192.168.1.42", 47961,
-                            caps::kCast, std::string(64, 'd'), 3, 1798573201});
+                            caps::kController, std::string(64, 'd'), 3, 1798573201});
         CHECK(store.save(data));
 
         const std::string path = dir + "/" + kCompanionStoreKey;
@@ -997,19 +863,32 @@ static void test_store_crypto_wire_and_redaction() {
             "{\"v\":1,\"type\":\"error\",\"code\":\"locked_out\","
             "\"retry_after_s\":18446744073709551615}",
             msg));
-        CHECK(decode_tcp_message(
-            "{\"v\":1,\"type\":\"cast_reply\",\"code\":\"busy\",\"retry_after_ms\":2147483647}",
-            msg));
-        CHECK_EQ(msg.cast_reply.retry_after_ms, 3600000);
-        CHECK(!decode_tcp_message(
-            "{\"v\":1,\"type\":\"cast_reply\",\"code\":\"busy\",\"retry_after_ms\":-5}", msg));
-        CHECK(!decode_tcp_message(
-            "{\"v\":1,\"type\":\"cast_reply\",\"code\":\"busy\","
-            "\"retry_after_ms\":18446744073709551615}",
-            msg));
+
+        // Ack reply round-trip + backwards-compatible legacy cast_reply decode as Ack.
+        AckReply ack{StatusCode::Ok, "unbound"};
+        CHECK(decode_tcp_message(encode_ack_reply(ack), msg));
+        CHECK(msg.type == MessageType::Ack);
+        CHECK(msg.ack_reply.code == StatusCode::Ok);
+        CHECK_EQ(msg.ack_reply.detail, std::string("unbound"));
+        CHECK(decode_tcp_message("{\"v\":1,\"type\":\"cast_reply\",\"code\":\"ok\",\"detail\":\"unpaired\"}",
+                                 msg));
+        CHECK(msg.type == MessageType::Ack);
+        CHECK(msg.ack_reply.code == StatusCode::Ok);
+        CHECK_EQ(msg.ack_reply.detail, std::string("unpaired"));
+
+        // Legacy cast_prepare / cast_launch / cast_stop decode cleanly as legacy_unsupported so
+        // the receiver replies StatusCode::Unsupported instead of invalid_message.
+        for (const char *legacy_type : {"cast_prepare", "cast_launch", "cast_stop"}) {
+            DecodedMessage legacy_msg;
+            const std::string raw = std::string("{\"v\":1,\"type\":\"") + legacy_type +
+                                    "\",\"device_id\":\"a1b2c3d4e5f60718\"}";
+            CHECK(decode_tcp_message(raw, legacy_msg));
+            CHECK(legacy_msg.legacy_unsupported);
+        }
+
         CHECK(!decode_udp_message(
             "{\"v\":1,\"type\":\"discover_reply\",\"tv_id\":\"1122334455667788\","
-            "\"label\":\"TV\",\"tcp_port\":18446744073709551615,\"caps\":1,"
+            "\"label\":\"TV\",\"tcp_port\":18446744073709551615,\"caps\":2,"
             "\"pairing_open\":false}",
             msg));
 
@@ -1062,68 +941,7 @@ static void test_store_crypto_wire_and_redaction() {
     }
 }
 
-// 8. TV CastLaunch screen-transition policy (ensures controller preflight is never stranded
-//    invisibly on Screen::Error, Screen::Streaming, Screen::Settings, or Screen::Pair).
-static void test_tv_cast_launch_prep_policy() {
-    // Without a physical controller: non-shell screens MUST switch to Home, and any active
-    // stream (including Screen::Streaming replace_active or PiP on Shell) MUST be stopped.
-    {
-        const auto err_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Error, false, false);
-        CHECK(err_prep.switch_to_home);
-        CHECK(!err_prep.stop_active_stream);
-
-        const auto stream_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Streaming, true, false);
-        CHECK(stream_prep.switch_to_home);
-        CHECK(stream_prep.stop_active_stream);
-
-        const auto stream_no_flag =
-            plan_tv_cast_launch_prep(TvCastLaunchScreen::Streaming, false, false);
-        CHECK(stream_no_flag.switch_to_home);
-        CHECK(stream_no_flag.stop_active_stream);
-
-        const auto settings_prep =
-            plan_tv_cast_launch_prep(TvCastLaunchScreen::Settings, false, false);
-        CHECK(settings_prep.switch_to_home);
-        CHECK(!settings_prep.stop_active_stream);
-
-        const auto pair_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Pair, false, false);
-        CHECK(pair_prep.switch_to_home);
-        CHECK(!pair_prep.stop_active_stream);
-
-        const auto pip_shell_prep =
-            plan_tv_cast_launch_prep(TvCastLaunchScreen::Shell, true, false);
-        CHECK(!pip_shell_prep.switch_to_home);
-        CHECK(pip_shell_prep.stop_active_stream);
-
-        const auto idle_shell_prep =
-            plan_tv_cast_launch_prep(TvCastLaunchScreen::Shell, false, false);
-        CHECK(!idle_shell_prep.switch_to_home);
-        CHECK(!idle_shell_prep.stop_active_stream);
-    }
-
-    // With a physical controller: connect_cloud/connect_console runs directly with stop_session=true
-    // on Streaming (no extra Home flash), while Settings/Pair/Error still close to Home cleanly.
-    {
-        const auto stream_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Streaming, true, true);
-        CHECK(!stream_prep.switch_to_home);
-        CHECK(!stream_prep.stop_active_stream);
-
-        const auto err_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Error, false, true);
-        CHECK(err_prep.switch_to_home);
-        CHECK(!err_prep.stop_active_stream);
-
-        const auto settings_prep =
-            plan_tv_cast_launch_prep(TvCastLaunchScreen::Settings, false, true);
-        CHECK(settings_prep.switch_to_home);
-        CHECK(!settings_prep.stop_active_stream);
-
-        const auto shell_prep = plan_tv_cast_launch_prep(TvCastLaunchScreen::Shell, false, true);
-        CHECK(!shell_prep.switch_to_home);
-        CHECK(!shell_prep.stop_active_stream);
-    }
-}
-
-// 9. Zero-friction 1-click TV approval handshake: X25519 match code, delayed pair_key derivation,
+// 7. Zero-friction 1-click TV approval handshake: X25519 match code, delayed pair_key derivation,
 //    HMAC proof verification, 10s grace window, anti-spam cooldown/pair_busy/tv_busy, expiry, cancel.
 static void test_approval_handshake_crypto_and_antispam() {
     const CryptoOps crypto = openssl_crypto_ops();
@@ -1159,7 +977,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     // Low-order / all-zero X25519 pk_p and pk_t MUST be rejected on both TV and Phone sides.
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
 
         const std::string zero_pk(64, '0');
@@ -1194,7 +1012,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     // while keeping newest entries enforced.
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
         KeyPair kp{};
 
@@ -1236,7 +1054,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     // pair_cancel spam loop triggers 30s cooldown on 2nd cancel within 60s (per peer_id and IP).
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
         KeyPair kp{};
 
@@ -1322,7 +1140,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     // Eligibility rejections: disabled, not signed in, tv_busy (streaming / PiP).
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         KeyPair kp{};
         PairApprovalRequestMessage req;
         CHECK(build_approval_pair_request(crypto, peer1_id, "Pixel 9", kp, req));
@@ -1345,7 +1163,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     //             10s approved grace window, wrong peer cannot read proof.
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
 
         KeyPair phone_kp{};
@@ -1422,24 +1240,22 @@ static void test_approval_handshake_crypto_and_antispam() {
             crypto, t0 + 4000 + kApprovalGraceMs, {kProtocolVersion, req.request_id, peer1_id});
         CHECK(st_late.reply.status == ApprovalStatus::Expired);
 
-        // Signed CastLaunch using derived pair_key verifies on TV!
-        AuthEnvelope launch;
-        launch.version = kProtocolVersion;
-        launch.type = MessageType::CastLaunch;
-        launch.device_id = peer1_id;
-        launch.ts = unix_s + 5;
-        launch.seq = 1;
-        launch.nonce = "0123456789abcdef0123456789abcdef";
-        launch.target_source = PlaySource::Cloud;
-        launch.target_id = "9NBLGGH4QGHW";
-        CHECK(sign_envelope(crypto, phone_secret_hex, launch));
-        CHECK(rx.verify_command(crypto, unix_s + 5, launch).status == StatusCode::Ok);
+        // Signed ControllerBind using derived pair_key verifies on TV!
+        AuthEnvelope bind_cmd;
+        bind_cmd.version = kProtocolVersion;
+        bind_cmd.type = MessageType::ControllerBind;
+        bind_cmd.device_id = peer1_id;
+        bind_cmd.ts = unix_s + 5;
+        bind_cmd.seq = 1;
+        bind_cmd.nonce = "0123456789abcdef0123456789abcdef";
+        CHECK(sign_envelope(crypto, phone_secret_hex, bind_cmd));
+        CHECK(rx.verify_command(crypto, unix_s + 5, bind_cmd).status == StatusCode::Ok);
     }
 
     // Decline arms 30s cooldown on BOTH peer_id and peer_ip.
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
 
         KeyPair kp{};
@@ -1475,7 +1291,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     // 30s TTL expiry auto-declines and arms 30s cooldown.
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
 
         KeyPair kp{};
@@ -1503,7 +1319,7 @@ static void test_approval_handshake_crypto_and_antispam() {
     // Phone pair_cancel dismisses prompt cleanly (wrong peer ignored) & wipe_all cancels prompt.
     {
         CompanionReceiverState rx;
-        rx.configure(tv_id, "Living Room TV", caps::kCast);
+        rx.configure(tv_id, "Living Room TV", caps::kController);
         ApprovalEligibility ready{true, true, false};
 
         KeyPair kp{};
@@ -1830,10 +1646,8 @@ int main() {
     test_pairing_pin_lifecycle();
     test_bruteforce_lockout_and_rotation();
     test_replay_and_timestamp_protection();
-    test_admission_state_machine();
     test_uri_and_discovery();
     test_store_crypto_wire_and_redaction();
-    test_tv_cast_launch_prep_policy();
     test_approval_handshake_crypto_and_antispam();
     test_wireless_controller_oxci_codec_and_bind_state();
     if (g_fail) {

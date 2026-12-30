@@ -224,7 +224,7 @@ CompanionStoreData parse_companion_store_text(const std::string &text, bool *val
                 (lbl != item.end() && lbl->is_string()) ? lbl->get<std::string>() : std::string(),
                 "OpenXCloud TV");
             tv.caps = static_cast<uint32_t>(
-                std::min<uint64_t>(read_u64_clamped(item, "caps", caps::kCast),
+                std::min<uint64_t>(read_u64_clamped(item, "caps", caps::kController),
                                    std::numeric_limits<uint32_t>::max()));
             tv.next_seq = std::max<uint64_t>(1, read_u64_clamped(item, "next_seq", 1));
             tv.paired_at_s = read_i64_clamped(item, "paired_at_s");

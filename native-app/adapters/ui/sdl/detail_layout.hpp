@@ -8,8 +8,7 @@ namespace xs::screens::detail_focus {
 constexpr int kPlay = 0;
 constexpr int kFavorite = 1;
 constexpr int kBack = 2;
-constexpr int kCast = 3;
-constexpr int kCount = 4;
+constexpr int kCount = 3;
 }  // namespace xs::screens::detail_focus
 
 namespace xs::screens::detail_layout {
@@ -31,7 +30,6 @@ struct Rect {
 
 struct ActionButtons {
     Rect play;
-    Rect cast;
     Rect favorite;
     Rect back;
 };
@@ -54,15 +52,6 @@ inline ActionButtons compute_buttons(int x, int y, int play_w, int favorite_w, i
     out.play = {x, y, play_w, height};
     out.favorite = {x + play_w + gap, y, favorite_w, height};
     out.back = {x + play_w + gap + favorite_w + gap, y, back_w, height};
-    return out;
-}
-
-inline ActionButtons compute_buttons_with_cast(int x, int y, int play_w, int cast_w, int favorite_w,
-                                               int height, int gap) {
-    ActionButtons out;
-    out.play = {x, y, play_w, height};
-    out.cast = {x + play_w + gap, y, cast_w, height};
-    out.favorite = {x + play_w + gap + cast_w + gap, y, favorite_w, height};
     return out;
 }
 

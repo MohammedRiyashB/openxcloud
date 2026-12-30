@@ -1540,25 +1540,25 @@ int main(int argc, char *argv[]) {
             screens::stream_hud(ui, hud);
         }});
 
-        // ---- Cast-to-TV Companion previews (TV receiver + Phone portrait/landscape sender) ---
+        // ---- Wireless Phone Controller previews (TV receiver + Phone portrait/landscape sender) ---
         auto make_tv_companion_settings_rows = [&]() {
             auto rows = settings_rows;
-            // Insert Allow Cast + Pair rows at end of kGroupStreaming (right after Startup sound).
+            // Insert Allow phone controllers + Pair phone controller in kGroupInput right after Controllers.
             size_t insert_at = rows.size();
             for (size_t i = 0; i < rows.size(); ++i) {
                 if (rows[i].group == screens::kGroupInput) {
-                    insert_at = i;
+                    insert_at = i + 1;
                     break;
                 }
             }
             rows.insert(
                 rows.begin() + static_cast<std::ptrdiff_t>(insert_at),
-                {{"Allow Cast from phones", "On",
-                  "Allow paired phones and tablets on your local network to launch games on this TV.",
-                  false, ui::Icon::Cast, screens::kGroupStreaming, -1, 0, true},
-                 {"Pair phone or tablet", i18n::tr_count("{n} paired", 2),
-                  "Show a pairing PIN and QR code to link a phone or tablet on your local network.",
-                  true, ui::Icon::Cast, screens::kGroupStreaming, -1, 0}});
+                {{"Allow phone controllers", "On",
+                  "Allow paired phones and tablets on your local network to connect as controllers on this TV.",
+                  false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
+                 {"Pair phone controller", i18n::tr_count("{n} paired", 2),
+                  "Show a pairing PIN and QR code to link a phone or tablet as a wireless controller.",
+                  true, ui::Icon::Controller, screens::kGroupInput, -1, 0}});
             return rows;
         };
         auto make_tv_pair_state = [&]() {
@@ -1580,34 +1580,40 @@ int main(int argc, char *argv[]) {
             screens::CastModalState c;
             c.open = true;
             c.view = screens::CastModalView::Picker;
-            c.pending_target_title = "Sea of Thieves";
             c.paired = {
                 {"0123456789abcdef", "OpenXCloud TV (webOS)", "192.168.1.42", 47961, true, false,
-                 false, companion::caps::kCast | companion::caps::kController},
+                 companion::caps::kController},
             };
             c.discovered = {
-                {"fedcba9876543210", "OpenXCloud TV (Android TV)", "192.168.1.58", 47961, true, false,
-                 true, companion::caps::kCast | companion::caps::kController},
+                {"fedcba9876543210", "OpenXCloud TV (Android TV)", "192.168.1.58", 47961, true,
+                 true, companion::caps::kController},
                 {"1122334455667788", "Bedroom TV (webOS)", "192.168.1.73", 47961, true, false,
-                 false, companion::caps::kCast},
+                 companion::caps::kController},
             };
             c.focus = 0;
             c.peer_subfocus = 0;
             return c;
         };
 
+        auto find_row_index = [](const std::vector<screens::SettingRow> &rows, const char *label) {
+            for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+                if (rows[static_cast<size_t>(i)].label == label) return i;
+            }
+            return 0;
+        };
+
         shots.push_back({"settings-companion-tv", [&] {
             auto rows = make_tv_companion_settings_rows();
             screens::SettingsState v;
-            v.category = screens::kGroupStreaming;
-            v.focus = 13;  // Allow Cast from phones
+            v.category = screens::kGroupInput;
+            v.focus = find_row_index(rows, "Allow phone controllers");
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"tv-companion-pair-modal", [&] {
             auto rows = make_tv_companion_settings_rows();
             screens::SettingsState v;
-            v.category = screens::kGroupStreaming;
-            v.focus = 14;
+            v.category = screens::kGroupInput;
+            v.focus = find_row_index(rows, "Pair phone controller");
             screens::settings(ui, rows, v, &base_home, &base_shell);
             screens::companion_tv_pair_modal(ui, make_tv_pair_state(), 0.2);
         }});
@@ -1615,8 +1621,8 @@ int main(int argc, char *argv[]) {
             i18n::set_language("de");
             auto rows = make_tv_companion_settings_rows();
             screens::SettingsState v;
-            v.category = screens::kGroupStreaming;
-            v.focus = 14;
+            v.category = screens::kGroupInput;
+            v.focus = find_row_index(rows, "Pair phone controller");
             screens::settings(ui, rows, v, &base_home, &base_shell);
             screens::companion_tv_pair_modal(ui, make_tv_pair_state(), 0.2);
             i18n::set_language("en");
@@ -1626,72 +1632,35 @@ int main(int argc, char *argv[]) {
             ui.set_accessibility(false, 1);
             auto rows = make_tv_companion_settings_rows();
             screens::SettingsState v;
-            v.category = screens::kGroupStreaming;
-            v.focus = 14;
+            v.category = screens::kGroupInput;
+            v.focus = find_row_index(rows, "Pair phone controller");
             screens::settings(ui, rows, v, &base_home, &base_shell);
             screens::companion_tv_pair_modal(ui, make_tv_pair_state(), 0.2);
             ui.set_accessibility(false, 0);
             i18n::set_language("en");
         }});
-        shots.push_back({"detail-cast", [&] {
-            screens::GameDetailState d;
-            d.tile = all_tiles[0];
-            d.tile.name = "Sea of Thieves";
-            d.tile.publisher = "Xbox Game Studios";
-            d.tile.genre = "Action & Adventure";
-            d.tile.age_rating = "PEGI 12";
-            d.tile.supported_language_count = 14;
-            d.tile.last_played_epoch = 1735170000 - 7200;
-            d.tile.description =
-                "Set sail in a shared-world pirate adventure filled with treasure voyages, naval battles, "
-                "and legendary tales across an expansive ocean sandbox.";
-            d.tile.badges.game_pass = true;
-            d.tile.badges.owned = true;
-            d.tile.badges.cloud_playable = true;
-            d.tile.capabilities.optimized_nextgen = true;
-            d.tile.capabilities.achievements = true;
-            d.tile.capabilities.cloud_saves = true;
-            d.total_playtime_minutes = 750;
-            d.now_epoch = 1735170000;
-            d.focus = screens::detail_focus::kCast;
-            d.supports_cast = true;
-            screens::Shell sh = base_shell;
-            sh.portable_shell = portable;
-            sh.show_back_button = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
-            screens::game_detail(ui, d, nullptr, 0.0, &sh);
+        shots.push_back({"pair-phone-controller", [&] {
+            screens::PairState p;
+            p.can_pair = false;
+            p.pad_present = true;
+            p.pad_name = "Xbox Wireless Controller";
+            p.show_back_button = portable;
+            p.supports_phone_controller = true;
+            p.phone_controller_paired_count = 1;
+            screens::pairing(ui, p, false);
         }});
         shots.push_back({"cast-modal-discovered", [&] {
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
             screens::home(ui, base_home, sh);
             screens::companion_cast_modal(ui, make_cast_modal_picker(), 0.4);
         }});
         shots.push_back({"cast-picker-controller", [&] {
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
             screens::home(ui, base_home, sh);
             screens::CastModalState c = make_cast_modal_picker();
-            c.peer_subfocus = 1;  // Highlight [Controller] in the 2x2 paired card grid.
-            screens::companion_cast_modal(ui, c, 0.4);
-        }});
-        shots.push_back({"cast-awaiting-controller", [&] {
-            screens::Shell sh = base_shell;
-            sh.portable_shell = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
-            screens::home(ui, base_home, sh);
-            screens::CastModalState c;
-            c.open = true;
-            c.view = screens::CastModalView::ControllerOffer;
-            c.target_tv_id = "0123456789abcdef";
-            c.target_label = "OpenXCloud TV (webOS)";
-            c.offer_focus = 0;
+            c.peer_subfocus = 0;  // Highlight [Use as controller] in the 2-button paired card bar.
             screens::companion_cast_modal(ui, c, 0.4);
         }});
         shots.push_back({"companion-controller-mode", [&] {
@@ -1719,14 +1688,11 @@ int main(int argc, char *argv[]) {
         shots.push_back({"cast-waiting-tv", [&] {
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
             screens::home(ui, base_home, sh);
             screens::CastModalState c;
             c.open = true;
             c.view = screens::CastModalView::WaitingApproval;
             c.busy = true;
-            c.pending_target_title = "Sea of Thieves";
             c.target_tv_id = "0123456789abcdef";
             c.target_label = "OpenXCloud TV (webOS)";
             c.host_input = "192.168.1.42:47961";
@@ -1738,8 +1704,6 @@ int main(int argc, char *argv[]) {
         shots.push_back({"cast-modal-pin-entry", [&] {
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
             screens::home(ui, base_home, sh);
             screens::CastModalState c;
             c.open = true;
@@ -1754,8 +1718,6 @@ int main(int argc, char *argv[]) {
         shots.push_back({"cast-modal-manual-ip", [&] {
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;
-            sh.supports_cast = true;
-            sh.has_paired_tv = true;
             screens::home(ui, base_home, sh);
             screens::CastModalState c;
             c.open = true;
@@ -1765,11 +1727,6 @@ int main(int argc, char *argv[]) {
             c.editing_host = true;
             c.key_focus = 1;
             screens::companion_cast_modal(ui, c, 0.4);
-        }});
-        shots.push_back({"stream-menu-cast", [&] {
-            screens::stream_menu(ui, 2, false, false, "Sea of Thieves", true, 0, 1, 2640,
-                                 screens::guide_tab::kPrimary, &base_social,
-                                 &base_social.achievements[0], 1, /*supports_cast=*/true);
         }});
         shots.push_back({"library-touch-scrolled", [&] {
             screens::LibraryState l = base_library;
@@ -1813,13 +1770,11 @@ int main(int argc, char *argv[]) {
             d.total_playtime_minutes = 750;
             d.now_epoch = 1735170000;
             d.focus = screens::detail_focus::kPlay;
-            d.supports_cast = portable;
             const auto dm = screens::detail_scroll_metrics(ui, d);
             d.scroll_px = dm.max_scroll_px > 0 ? dm.max_scroll_px : 0;
             screens::Shell sh = base_shell;
             sh.portable_shell = portable;
             sh.show_back_button = portable;
-            sh.supports_cast = portable;
             screens::game_detail(ui, d, nullptr, 0.0, &sh);
         }});
         shots.push_back({"settings-account-touch-scrolled", [&] {

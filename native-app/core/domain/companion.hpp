@@ -1,4 +1,4 @@
-// Pure domain types and constants for LAN Cast-to-TV and companion protocols.
+// Pure domain types and constants for Wireless Phone Controller and companion protocols.
 // Pure C++17: no OS, socket, OpenSSL, JSON, thread, chrono or Xbox wire headers/terms.
 #pragma once
 
@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "domain/input.hpp"
-#include "domain/session.hpp"
 
 namespace xs::companion {
 
@@ -23,7 +22,6 @@ inline constexpr size_t kMaxDiscoveredTvs = 16;
 inline constexpr size_t kMaxConcurrentClients = 4;
 inline constexpr size_t kMaxLabelBytes = 32;
 inline constexpr size_t kMaxApprovalDeviceNameBytes = 48;
-inline constexpr size_t kMaxTargetIdBytes = 128;
 inline constexpr size_t kMaxPairingUriBytes = 256;
 inline constexpr size_t kIdHexLen = 16;
 inline constexpr size_t kPinLen = 6;
@@ -65,7 +63,6 @@ inline constexpr int64_t kControllerAutoUnbindMs = 5000;
 inline constexpr int kControllerFastUnbindPackets = 3;
 
 namespace caps {
-inline constexpr uint32_t kCast = 1u << 0;        // Cast-to-TV launch/handoff/stop (v1 active)
 inline constexpr uint32_t kController = 1u << 1;  // Wireless Phone Controller (v1 active)
 inline constexpr uint32_t kCouch = 1u << 2;       // Reserved: Couch Mode multi-device join
 }  // namespace caps
@@ -85,14 +82,11 @@ enum class MessageType : uint8_t {
     PairStatus = 15,
     PairStatusReply = 16,
     PairCancel = 17,
-    // Cast-to-TV (TCP, HMAC-SHA256 authenticated)
+    // Companion status & lifecycle (TCP, HMAC-SHA256 authenticated)
     Status = 20,
     StatusReply = 21,
-    CastPrepare = 22,
-    CastLaunch = 23,
-    CastStop = 24,
     Unpair = 25,
-    CastReply = 26,
+    Ack = 26,
     Error = 29,
     // Wireless Phone Controller (TCP bind/unbind + binary UDP "OXCI")
     ControllerBind = 40,
@@ -108,8 +102,6 @@ enum class StatusCode : uint8_t {
     Ok = 0,
     NotSignedIn,
     Busy,
-    TitleUnavailable,
-    ConsoleUnavailable,
     Unauthorized,
     ReplayRejected,
     ClockSkew,
@@ -176,7 +168,7 @@ struct PairedTv {
     std::string label;              // sanitized <= 32 bytes
     std::string last_host;          // IPv4 dotted quad
     uint16_t tcp_port = kDefaultPort;
-    uint32_t caps = caps::kCast;
+    uint32_t caps = caps::kController;
     std::string shared_secret_hex;  // 64 lower-hex
     uint64_t next_seq = 1;
     int64_t paired_at_s = 0;
@@ -221,56 +213,13 @@ struct PairingSessionInfo {
     int64_t lockout_remaining_ms = 0;
 };
 
-struct CastRequest {
-    std::string device_id;
-    PlaySource source = PlaySource::Cloud;
-    std::string target_id;  // opaque GameId or ConsoleId
-    bool replace_active = false;
-    bool handoff = false;
-};
-
-struct CastReply {
-    StatusCode code = StatusCode::Ok;
-    std::string detail;
-    bool active_session = false;
-    bool awaiting_controller = false;
-    int retry_after_ms = 0;
-};
-
 struct TvStatusSnapshot {
     std::string tv_id;
     std::string label;
-    uint32_t caps = caps::kCast;
+    uint32_t caps = caps::kController;
     bool signed_in = false;
     bool busy = false;
     bool active_session = false;
-    PlaySource active_source = PlaySource::Cloud;
-    std::string active_target_id;
-    bool active_pip = false;
-};
-
-struct TvAdmissionContext {
-    bool receiver_enabled = true;
-    bool signed_in = false;
-    bool busy = false;
-    bool active_session = false;
-    bool active_pip = false;
-    PlaySource active_source = PlaySource::Cloud;
-    std::string active_target_id;
-    bool target_available = false;
-    bool has_physical_controller = false;
-};
-
-enum class AdmissionAction : uint8_t {
-    Reject = 0,
-    Ready,
-    Launch,
-    ResumeExisting,
-};
-
-struct AdmissionDecision {
-    AdmissionAction action = AdmissionAction::Reject;
-    CastReply reply;
 };
 
 struct DiscoverMessage {
@@ -282,7 +231,7 @@ struct DiscoverReplyMessage {
     std::string tv_id;
     std::string label;
     uint16_t tcp_port = kDefaultPort;
-    uint32_t caps = caps::kCast;
+    uint32_t caps = caps::kController;
     bool pairing_open = false;
 };
 
@@ -312,7 +261,7 @@ struct PairConfirmMessage {
 struct PairCompleteMessage {
     uint16_t version = kProtocolVersion;
     std::string tv_id;
-    uint32_t caps = caps::kCast;
+    uint32_t caps = caps::kController;
     std::string tv_proof;
 };
 
@@ -341,7 +290,7 @@ struct PairStatusReplyMessage {
     ApprovalStatus status = ApprovalStatus::Unknown;
     std::string tv_id;
     std::string label;
-    uint32_t caps = caps::kCast;
+    uint32_t caps = caps::kController;
     std::string pk_t;
     std::string request_id;
     int expires_in_s = 0;
@@ -382,12 +331,13 @@ struct AuthEnvelope {
     int64_t ts = 0;
     uint64_t seq = 0;
     std::string nonce;
-    PlaySource target_source = PlaySource::Cloud;
-    std::string target_id;
-    bool replace_active = false;
-    bool handoff = false;
     uint32_t bind_id = 0;
     std::string hmac;
+};
+
+struct AckReply {
+    StatusCode code = StatusCode::Ok;
+    std::string detail;
 };
 
 struct ErrorReply {
@@ -415,11 +365,8 @@ inline const char *message_type_name(MessageType type) {
         case MessageType::PairCancel: return "pair_cancel";
         case MessageType::Status: return "status";
         case MessageType::StatusReply: return "status_reply";
-        case MessageType::CastPrepare: return "cast_prepare";
-        case MessageType::CastLaunch: return "cast_launch";
-        case MessageType::CastStop: return "cast_stop";
         case MessageType::Unpair: return "unpair";
-        case MessageType::CastReply: return "cast_reply";
+        case MessageType::Ack: return "ack";
         case MessageType::Error: return "error";
         case MessageType::ControllerBind: return "controller_bind";
         case MessageType::ControllerInput: return "controller_input";
@@ -444,11 +391,8 @@ inline MessageType parse_message_type(std::string_view name) {
     if (name == "pair_cancel") return MessageType::PairCancel;
     if (name == "status") return MessageType::Status;
     if (name == "status_reply") return MessageType::StatusReply;
-    if (name == "cast_prepare") return MessageType::CastPrepare;
-    if (name == "cast_launch") return MessageType::CastLaunch;
-    if (name == "cast_stop") return MessageType::CastStop;
     if (name == "unpair") return MessageType::Unpair;
-    if (name == "cast_reply") return MessageType::CastReply;
+    if (name == "ack") return MessageType::Ack;
     if (name == "error") return MessageType::Error;
     if (name == "controller_bind") return MessageType::ControllerBind;
     if (name == "controller_input") return MessageType::ControllerInput;
@@ -464,8 +408,6 @@ inline const char *status_code_name(StatusCode code) {
         case StatusCode::Ok: return "ok";
         case StatusCode::NotSignedIn: return "not_signed_in";
         case StatusCode::Busy: return "busy";
-        case StatusCode::TitleUnavailable: return "title_unavailable";
-        case StatusCode::ConsoleUnavailable: return "console_unavailable";
         case StatusCode::Unauthorized: return "unauthorized";
         case StatusCode::ReplayRejected: return "replay_rejected";
         case StatusCode::ClockSkew: return "clock_skew";
@@ -493,8 +435,6 @@ inline StatusCode parse_status_code(std::string_view name) {
     if (name == "ok") return StatusCode::Ok;
     if (name == "not_signed_in") return StatusCode::NotSignedIn;
     if (name == "busy") return StatusCode::Busy;
-    if (name == "title_unavailable") return StatusCode::TitleUnavailable;
-    if (name == "console_unavailable") return StatusCode::ConsoleUnavailable;
     if (name == "unauthorized") return StatusCode::Unauthorized;
     if (name == "replay_rejected") return StatusCode::ReplayRejected;
     if (name == "clock_skew") return StatusCode::ClockSkew;
@@ -535,10 +475,6 @@ inline ApprovalStatus parse_approval_status(std::string_view name) {
     if (name == "expired") return ApprovalStatus::Expired;
     if (name == "cancelled") return ApprovalStatus::Cancelled;
     return ApprovalStatus::Unknown;
-}
-
-inline const char *play_source_wire_name(PlaySource source) {
-    return source == PlaySource::Console ? "console" : "cloud";
 }
 
 }  // namespace xs::companion

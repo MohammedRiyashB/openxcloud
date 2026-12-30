@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Changed
+
+- Rehomed Wireless Phone Controller cleanly under **Controllers** (`Use as TV controller` on portable devices) and **Settings -> Input** (`Allow phone controllers` and `Pair phone controller` on TVs, preserving the existing `companion_receiver` setting and `conf/companion.json` paired-device store; `Phone controller for TV` on phones and tablets), simplified paired TV cards to `[Use as controller]` + `[Forget]` while keeping 1-click TV Approval (`Allow phone controller?`), PIN+QR pairing, 44-byte `"OXCI"` UDP input, `CompositeGamepadPort`, and `Screen::CompanionController` intact across all 9 locales.
+- Gated sender-only companion UI and RPC code off LG webOS (`XC_ENABLE_COMPANION_SENDER=0`) to recover ARMv7 IPK size headroom while keeping the LG webOS Wireless Phone Controller receiver 100% functional.
+
+### Removed
+
+- Removed custom LAN Cast-to-TV (`cast_prepare`, `cast_launch`, `cast_stop`, Phone-to-TV stream handoff, `ReplaceConfirm`, `ControllerOffer`, `Stop on TV`, and LAN `Cast to TV` entry points on Game Detail, top header, Profile, and in-stream Quick Menu); receivers reject legacy `cast_prepare`/`cast_launch`/`cast_stop` requests cleanly with `StatusCode::Unsupported` (pending physical Android phone and LG webOS / Android TV hardware verification).
+
 ## [1.8.0] - 2026-12-30
 
 ### Added

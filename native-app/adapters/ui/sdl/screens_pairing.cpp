@@ -1,6 +1,7 @@
 // XDS Controllers & Pairing screen (#060709 base, subtle green wash, r=32 #1B1D20 sheets,
 // Fluent Controller icons, soft glowing white XDS focus halos).
 #include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
 
 #include <algorithm>
@@ -176,21 +177,69 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
 
     const int body_y = card_y + card_h + (is_phone_land ? 16 : scaled(24));
     const int gap = kGridGap;
-    const int avail_h = std::max(240, H - safe.bottom - 20 - body_y);
 
     if (!s.can_pair) {
+        int steps_y = body_y;
+        if (s.supports_phone_controller) {
+            const int card_h_pc = is_phone_land ? 82 : (is_portrait ? 96 : 92);
+            const bool f_pc = !modal && (s.focus == 0);
+            const bool hov_pc =
+                !modal && ui.hover(hit::kPairPhoneController, M, steps_y, cw, card_h_pc);
+            ui.rounded(M, steps_y, cw, card_h_pc, kRadiusDialog,
+                       (f_pc || hov_pc) ? kSurfaceRaised : kCard);
+            ui.rounded_outline(M, steps_y, cw, card_h_pc, kRadiusDialog, 1,
+                               (f_pc || hov_pc) ? alpha(kBrandLime, 165) : kHairline);
+
+            const int ibox = is_phone_land ? 52 : 60;
+            const int ix = M + 22;
+            const int iy = steps_y + (card_h_pc - ibox) / 2;
+            ui.rounded(ix, iy, ibox, ibox, kRadiusCard, Color{20, 56, 32, 230});
+            ui.rounded_outline(ix, iy, ibox, ibox, kRadiusCard, 1, alpha(kBrandLime, 145));
+            ui.icon(Icon::Controller, ix + ibox / 2, iy + ibox / 2, is_phone_land ? 26 : 30,
+                    kAccentHighlight);
+
+            const std::string cta_lbl = T("Open");
+            const int cta_h = is_phone_land ? 46 : 52;
+            const int cta_w =
+                std::clamp(ui.measure_raw(cta_lbl, kTypeBody, Weight::Bold) + 44, 108, 172);
+            const int cta_x = M + cw - 22 - cta_w;
+            const int cta_y = steps_y + (card_h_pc - cta_h) / 2;
+            ui.rounded(cta_x, cta_y, cta_w, cta_h, kRadiusPill,
+                       (f_pc || hov_pc) ? kAccentCtaHover : kAccentCta);
+            fit_text_raw(ui, cta_lbl, cta_x + cta_w / 2,
+                         vcenter(ui, cta_y, cta_h, kTypeBody, Weight::Bold), kTypeBody, 14,
+                         cta_w - 20, kText, Weight::Bold, Align::Center);
+
+            const int tx = ix + ibox + 18;
+            const int tw = std::max(120, cta_x - 16 - tx);
+            fit_text_raw(ui, T("Use as TV controller"), tx, steps_y + (is_phone_land ? 14 : 18),
+                         is_phone_land ? kTypeTitle : scaled(24), 16, tw, kText, Weight::Bold,
+                         Align::Left);
+            const std::string sub =
+                s.phone_controller_paired_count > 0
+                    ? (i18n::tr_count("{n} paired", s.phone_controller_paired_count) + "  " +
+                       std::string(T("Control OpenXCloud on a TV over Wi-Fi")))
+                    : std::string(T("Control OpenXCloud on a TV over Wi-Fi"));
+            fit_text_raw(ui, sub, tx, steps_y + card_h_pc - (is_phone_land ? 30 : 34),
+                         kTypeCaption, 12, tw, muted_color(ui), Weight::Regular, Align::Left);
+            if (f_pc) ds::focus_ring(ui, M, steps_y, cw, card_h_pc, kRadiusDialog, 1.0f, kFocusRing);
+            steps_y += card_h_pc + (is_phone_land ? 12 : 18);
+        }
+
+        const int steps_avail_h = std::max(220, H - safe.bottom - 20 - steps_y);
         const int target_h = s.status.empty() ? scaled(392) : scaled(456);
-        const int panel_h = is_phone_land ? std::min(target_h, avail_h) : target_h;
+        const int panel_h =
+            (is_phone_land || s.supports_phone_controller) ? std::min(target_h, steps_avail_h) : target_h;
         if (s.connected.empty()) {
-            draw_onboarding_steps(ui, M, body_y, cw, panel_h, s.status);
+            draw_onboarding_steps(ui, M, steps_y, cw, panel_h, s.status);
             return;
         }
         const int left_w = is_portrait ? cw : (cw - gap) * 56 / 100;
         const int right_x = is_portrait ? M : (M + left_w + gap);
         const int right_w = is_portrait ? cw : (right - right_x);
-        const int right_y = is_portrait ? (body_y + panel_h + 20) : body_y;
+        const int right_y = is_portrait ? (steps_y + panel_h + 20) : steps_y;
         const int right_h = is_portrait ? std::min(300, std::max(180, H - safe.bottom - 24 - right_y)) : panel_h;
-        draw_onboarding_steps(ui, M, body_y, left_w, panel_h, s.status);
+        draw_onboarding_steps(ui, M, steps_y, left_w, panel_h, s.status);
         ds::sheet_panel(ui, right_x, right_y, right_w, right_h, kRadiusDialog, kOverlay, 120, kHairline);
         const int pad = scaled(24);
         ui.text(T("Active controllers"), right_x + pad, right_y + scaled(22), kTypeCard, kTextSoft,

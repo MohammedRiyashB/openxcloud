@@ -29,6 +29,10 @@
 #include "core/application/companion_protocol.hpp"
 #include "core/ports/log_port.hpp"
 
+#ifndef XC_ENABLE_COMPANION_SENDER
+#define XC_ENABLE_COMPANION_SENDER 1
+#endif
+
 namespace xs::companion {
 namespace {
 
@@ -36,6 +40,7 @@ constexpr size_t kMaxMainQueue = 16;
 constexpr size_t kMaxClientOutbufBytes = 2u * kMaxTcpFrameBytes;
 constexpr int64_t kLanIpCacheTtlMs = 5000;
 
+#if XC_ENABLE_COMPANION_SENDER
 // Strictly 32-bit atomic 20-byte seqlock (zero 64-bit atomics for Tizen 5.5 WASM / ARMv7).
 struct AtomicCompanionPad {
     std::atomic<uint32_t> seq{0};    // odd = write in progress, even = stable
@@ -96,6 +101,7 @@ struct AtomicCompanionPad {
     }
 };
 static_assert(sizeof(AtomicCompanionPad) == 20, "AtomicCompanionPad must be 20 bytes (5x32-bit)");
+#endif
 
 int64_t steady_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -255,6 +261,7 @@ bool bind_tcp_listen_socket(const std::string &host, uint16_t preferred_port, in
     return true;
 }
 
+#if XC_ENABLE_COMPANION_SENDER
 bool is_cancelled(const ports::CompanionPort::CancelCheck &cancelled) {
     return cancelled && cancelled();
 }
@@ -356,6 +363,7 @@ bool recv_line_nonblocking(int fd, std::string &inbuf, int64_t deadline_ms, std:
         if (inbuf.size() > kMaxTcpFrameBytes + 2) return false;
     }
 }
+#endif
 
 }  // namespace
 
@@ -363,9 +371,6 @@ struct PosixCompanionService::Impl {
     struct MainTask {
         enum class Kind {
             Status,
-            CastPrepare,
-            CastLaunch,
-            CastStop,
             PeerUnpaired,
             StateChanged,
             CheckApprovalEligible,
@@ -375,7 +380,6 @@ struct PosixCompanionService::Impl {
             ControllerPresenceChanged,
         };
         Kind kind = Kind::Status;
-        CastRequest request;
         std::string device_id;
         std::string request_id;
         ApprovalPromptInfo approval_prompt;
@@ -386,19 +390,10 @@ struct PosixCompanionService::Impl {
         std::condition_variable cv;
         bool completed = false;
         bool cancelled = false;
-        CastReply cast_reply;
         TvStatusSnapshot status_reply;
         ApprovalEligibility approval_elig;
         ControllerBindEligibility controller_elig;
 
-        void finish_cast(CastReply reply) {
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                cast_reply = std::move(reply);
-                completed = true;
-            }
-            cv.notify_all();
-        }
         void finish_status(TvStatusSnapshot st) {
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -511,6 +506,7 @@ struct PosixCompanionService::Impl {
     bool pending_unbind_all_ = false;
     std::vector<std::string> pending_unbind_devices_;
 
+#if XC_ENABLE_COMPANION_SENDER
     // Sender-side wireless phone controller UDP state (off UI thread).
     std::mutex sender_lifecycle_mutex_;
     std::atomic<bool> sender_active_{false};
@@ -527,6 +523,7 @@ struct PosixCompanionService::Impl {
     int sender_keepalive_ms_ = static_cast<int>(kControllerKeepaliveMs);
     std::array<uint8_t, kKeyBytes> sender_key_{};
     std::thread sender_thread_;
+#endif
 
     Impl(ports::StoragePort &storage, ports::ClockPort &clock)
         : clock_(clock), store_(storage), crypto_(openssl_crypto_ops()) {
@@ -687,7 +684,7 @@ struct PosixCompanionService::Impl {
         ports::CompanionReceiverHandler handler_copy;
         std::string tv_id_copy;
         std::string tv_label_copy;
-        uint32_t caps_copy = caps::kCast;
+        uint32_t caps_copy = caps::kController;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             handler_copy = handler_;
@@ -707,39 +704,6 @@ struct PosixCompanionService::Impl {
                         if (st.label.empty()) st.label = tv_label_copy;
                         if (st.caps == 0) st.caps = caps_copy;
                         task->finish_status(std::move(st));
-                        break;
-                    }
-                    case MainTask::Kind::CastPrepare: {
-                        CastReply reply;
-                        if (handler_copy.on_cast_prepare) {
-                            reply = handler_copy.on_cast_prepare(task->request);
-                        } else {
-                            reply.code = StatusCode::InternalError;
-                            reply.detail = "no_handler";
-                        }
-                        task->finish_cast(std::move(reply));
-                        break;
-                    }
-                    case MainTask::Kind::CastLaunch: {
-                        CastReply reply;
-                        if (handler_copy.on_cast_launch) {
-                            reply = handler_copy.on_cast_launch(task->request);
-                        } else {
-                            reply.code = StatusCode::InternalError;
-                            reply.detail = "no_handler";
-                        }
-                        task->finish_cast(std::move(reply));
-                        break;
-                    }
-                    case MainTask::Kind::CastStop: {
-                        CastReply reply;
-                        if (handler_copy.on_cast_stop) {
-                            reply = handler_copy.on_cast_stop(task->device_id);
-                        } else {
-                            reply.code = StatusCode::Ok;
-                            reply.detail = "stopped";
-                        }
-                        task->finish_cast(std::move(reply));
                         break;
                     }
                     case MainTask::Kind::PeerUnpaired:
@@ -762,7 +726,7 @@ struct PosixCompanionService::Impl {
                             const TvStatusSnapshot st = handler_copy.get_status();
                             elig.receiver_enabled = true;
                             elig.signed_in = st.signed_in;
-                            elig.tv_busy = st.busy || st.active_session || st.active_pip;
+                            elig.tv_busy = st.busy || st.active_session;
                         }
                         task->finish_approval_elig(elig);
                         break;
@@ -1282,6 +1246,10 @@ struct PosixCompanionService::Impl {
             close_after = true;
             return encode_error_reply({StatusCode::InvalidMessage, "invalid_message", 0});
         }
+        if (msg.legacy_unsupported) {
+            close_after = true;
+            return encode_error_reply({StatusCode::Unsupported, "unsupported", 0});
+        }
 
         const int64_t now_ms = clock_.monotonic_ms();
         const int64_t now_unix_s = static_cast<int64_t>(clock_.unix_seconds());
@@ -1399,10 +1367,9 @@ struct PosixCompanionService::Impl {
         }
 
         const bool is_auth_cmd =
-            msg.type == MessageType::Status || msg.type == MessageType::CastPrepare ||
-            msg.type == MessageType::CastLaunch || msg.type == MessageType::CastStop ||
-            msg.type == MessageType::Unpair || msg.type == MessageType::ControllerBind ||
-            msg.type == MessageType::ControllerUnbind || is_reserved_future_type(msg.type);
+            msg.type == MessageType::Status || msg.type == MessageType::Unpair ||
+            msg.type == MessageType::ControllerBind || msg.type == MessageType::ControllerUnbind ||
+            is_reserved_future_type(msg.type);
         if (!is_auth_cmd) {
             close_after = true;
             return encode_error_reply({StatusCode::InvalidMessage, "unexpected_message", 0});
@@ -1430,10 +1397,7 @@ struct PosixCompanionService::Impl {
             task->kind = MainTask::Kind::PeerUnpaired;
             task->device_id = msg.auth_envelope.device_id;
             enqueue_main(std::move(task));
-            CastReply ok_reply;
-            ok_reply.code = StatusCode::Ok;
-            ok_reply.detail = "unpaired";
-            return encode_cast_reply(ok_reply);
+            return encode_ack_reply({StatusCode::Ok, "unpaired"});
         }
 
         if (msg.type == MessageType::ControllerBind) {
@@ -1499,37 +1463,19 @@ struct PosixCompanionService::Impl {
                 }
                 post_controller_presence(false, unbound_label);
             }
-            CastReply ok_reply;
-            ok_reply.code = StatusCode::Ok;
-            ok_reply.detail = "unbound";
-            return encode_cast_reply(ok_reply);
+            return encode_ack_reply({StatusCode::Ok, "unbound"});
         }
 
         auto task = std::make_shared<MainTask>();
         task->device_id = msg.auth_envelope.device_id;
-        if (msg.type == MessageType::Status) {
-            task->kind = MainTask::Kind::Status;
-        } else if (msg.type == MessageType::CastPrepare || msg.type == MessageType::CastLaunch) {
-            task->kind = msg.type == MessageType::CastLaunch ? MainTask::Kind::CastLaunch
-                                                             : MainTask::Kind::CastPrepare;
-            task->request.device_id = msg.auth_envelope.device_id;
-            task->request.source = msg.auth_envelope.target_source;
-            task->request.target_id = msg.auth_envelope.target_id;
-            task->request.replace_active = msg.auth_envelope.replace_active;
-            task->request.handoff = msg.auth_envelope.handoff;
-        } else if (msg.type == MessageType::CastStop) {
-            task->kind = MainTask::Kind::CastStop;
-        }
+        task->kind = MainTask::Kind::Status;
 
         enqueue_main(task);
         if (!wait_for_main_task(task, dispatch_timeout_ms)) {
             return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
         }
         std::lock_guard<std::mutex> lock(task->mutex);
-        if (task->kind == MainTask::Kind::Status) {
-            return encode_status_reply(task->status_reply);
-        }
-        return encode_cast_reply(task->cast_reply);
+        return encode_status_reply(task->status_reply);
     }
 
     void flush_client_output(TcpClient &client, bool &drop) {
@@ -1914,6 +1860,7 @@ struct PosixCompanionService::Impl {
         pause_cv_.notify_all();
     }
 
+#if XC_ENABLE_COMPANION_SENDER
     std::vector<DiscoveredTv> discover_tvs(int timeout_ms, const std::string &target_host,
                                            uint16_t target_udp_port,
                                            const ports::CompanionPort::CancelCheck &cancelled) {
@@ -2427,8 +2374,8 @@ struct PosixCompanionService::Impl {
     }
 
     Result<DecodedMessage> send_signed_command(
-        const std::string &tv_id, MessageType type, const CastRequest *cast_req, uint32_t bind_id,
-        int timeout_ms, const ports::CompanionPort::CancelCheck &cancelled) {
+        const std::string &tv_id, MessageType type, uint32_t bind_id, int timeout_ms,
+        const ports::CompanionPort::CancelCheck &cancelled) {
         if (is_cancelled(cancelled)) {
             return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
         }
@@ -2463,12 +2410,6 @@ struct PosixCompanionService::Impl {
         env.seq = seq;
         env.nonce = generate_random_hex(crypto_, kNonceHexLen / 2);
         env.bind_id = bind_id;
-        if (cast_req) {
-            env.target_source = cast_req->source;
-            env.target_id = cast_req->target_id;
-            env.replace_active = cast_req->replace_active;
-            env.handoff = cast_req->handoff;
-        }
         const bool signed_ok = sign_envelope(crypto_, secret_hex, env);
         cleanse_string(crypto_, secret_hex);
         if (!signed_ok) {
@@ -2511,27 +2452,9 @@ struct PosixCompanionService::Impl {
         return decoded;
     }
 
-    Result<CastReply> send_cast_rpc(const std::string &tv_id, MessageType type,
-                                    const CastRequest *req, int timeout_ms,
-                                    const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res = send_signed_command(tv_id, type, req, 0u, timeout_ms, cancelled);
-        if (!res) return Result<CastReply>::failure(res.error());
-        if (res->type == MessageType::Error) {
-            CastReply reply;
-            reply.code = res->error_reply.code;
-            reply.detail = res->error_reply.detail;
-            const int64_t clamped_s = std::clamp<int64_t>(res->error_reply.retry_after_s, 0, 3600);
-            reply.retry_after_ms = static_cast<int>(clamped_s * int64_t{1000});
-            return reply;
-        }
-        if (res->type == MessageType::CastReply) return res->cast_reply;
-        return Result<CastReply>::failure({"invalid_message", "companion.unexpected_reply"});
-    }
-
     Result<TvStatusSnapshot> query_status(const std::string &tv_id, int timeout_ms,
                                           const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res =
-            send_signed_command(tv_id, MessageType::Status, nullptr, 0u, timeout_ms, cancelled);
+        auto res = send_signed_command(tv_id, MessageType::Status, 0u, timeout_ms, cancelled);
         if (!res) return Result<TvStatusSnapshot>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
@@ -2543,8 +2466,7 @@ struct PosixCompanionService::Impl {
 
     Result<void> send_unpair(const std::string &tv_id, int timeout_ms,
                              const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res =
-            send_signed_command(tv_id, MessageType::Unpair, nullptr, 0u, timeout_ms, cancelled);
+        auto res = send_signed_command(tv_id, MessageType::Unpair, 0u, timeout_ms, cancelled);
         if (!is_cancelled(cancelled)) {
             stop_controller_sender_if_target(tv_id, !res.ok());
             forget_tv(tv_id);
@@ -2560,8 +2482,8 @@ struct PosixCompanionService::Impl {
     Result<ControllerBindReply> bind_controller(
         const std::string &tv_id, int timeout_ms,
         const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res = send_signed_command(tv_id, MessageType::ControllerBind, nullptr, 0u, timeout_ms,
-                                       cancelled);
+        auto res =
+            send_signed_command(tv_id, MessageType::ControllerBind, 0u, timeout_ms, cancelled);
         if (!res) return Result<ControllerBindReply>::failure(res.error());
         if (res->type == MessageType::Error) {
             if (res->error_reply.code == StatusCode::Busy &&
@@ -2590,8 +2512,8 @@ struct PosixCompanionService::Impl {
 
     Result<void> unbind_controller(const std::string &tv_id, uint32_t bind_id, int timeout_ms,
                                    const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res = send_signed_command(tv_id, MessageType::ControllerUnbind, nullptr, bind_id,
-                                       timeout_ms, cancelled);
+        auto res =
+            send_signed_command(tv_id, MessageType::ControllerUnbind, bind_id, timeout_ms, cancelled);
         if (!res) return Result<void>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
@@ -2809,6 +2731,10 @@ struct PosixCompanionService::Impl {
         std::lock_guard<std::mutex> lock(sender_lifecycle_mutex_);
         stop_controller_sender_locked(send_fast_unbind);
     }
+#else
+    void stop_controller_sender_if_target(const std::string &, bool) {}
+    void stop_controller_sender(bool) {}
+#endif
 };
 
 PosixCompanionService::PosixCompanionService(ports::StoragePort &storage, ports::ClockPort &clock)
@@ -2881,15 +2807,34 @@ void PosixCompanionService::wipe_all() { impl_->wipe_all(); }
 std::vector<DiscoveredTv> PosixCompanionService::discover_tvs(
     int timeout_ms, const std::string &target_host, uint16_t target_udp_port,
     ports::CompanionPort::CancelCheck cancelled) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->discover_tvs(timeout_ms, target_host, target_udp_port, cancelled);
+#else
+    (void)timeout_ms;
+    (void)target_host;
+    (void)target_udp_port;
+    (void)cancelled;
+    return {};
+#endif
 }
 
 Result<PairedTv> PosixCompanionService::pair_with_tv(
     const std::string &host, uint16_t tcp_port, const std::string &pin,
     const std::string &expected_fp, const std::string &device_label, int timeout_ms,
     ports::CompanionPort::CancelCheck cancelled) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->pair_with_tv(host, tcp_port, pin, expected_fp, device_label, timeout_ms,
                                cancelled);
+#else
+    (void)host;
+    (void)tcp_port;
+    (void)pin;
+    (void)expected_fp;
+    (void)device_label;
+    (void)timeout_ms;
+    (void)cancelled;
+    return Result<PairedTv>::failure({"unsupported", "companion.unsupported"});
+#endif
 }
 
 Result<PairedTv> PosixCompanionService::request_pair_approval(
@@ -2897,35 +2842,43 @@ Result<PairedTv> PosixCompanionService::request_pair_approval(
     ports::CompanionPort::ApprovalPendingCallback on_pending, int timeout_ms,
     ports::CompanionPort::CancelCheck cancelled,
     ports::CompanionPort::CancelCheck fast_shutdown) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->request_pair_approval(host, tcp_port, device_label, on_pending, timeout_ms,
                                         cancelled, fast_shutdown);
-}
-
-Result<CastReply> PosixCompanionService::send_cast_prepare(
-    const std::string &tv_id, const CastRequest &req, int timeout_ms,
-    ports::CompanionPort::CancelCheck cancelled) {
-    return impl_->send_cast_rpc(tv_id, MessageType::CastPrepare, &req, timeout_ms, cancelled);
-}
-
-Result<CastReply> PosixCompanionService::send_cast_launch(
-    const std::string &tv_id, const CastRequest &req, int timeout_ms,
-    ports::CompanionPort::CancelCheck cancelled) {
-    return impl_->send_cast_rpc(tv_id, MessageType::CastLaunch, &req, timeout_ms, cancelled);
-}
-
-Result<CastReply> PosixCompanionService::send_cast_stop(
-    const std::string &tv_id, int timeout_ms, ports::CompanionPort::CancelCheck cancelled) {
-    return impl_->send_cast_rpc(tv_id, MessageType::CastStop, nullptr, timeout_ms, cancelled);
+#else
+    (void)host;
+    (void)tcp_port;
+    (void)device_label;
+    (void)on_pending;
+    (void)timeout_ms;
+    (void)cancelled;
+    (void)fast_shutdown;
+    return Result<PairedTv>::failure({"unsupported", "companion.unsupported"});
+#endif
 }
 
 Result<TvStatusSnapshot> PosixCompanionService::query_status(
     const std::string &tv_id, int timeout_ms, ports::CompanionPort::CancelCheck cancelled) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->query_status(tv_id, timeout_ms, cancelled);
+#else
+    (void)tv_id;
+    (void)timeout_ms;
+    (void)cancelled;
+    return Result<TvStatusSnapshot>::failure({"unsupported", "companion.unsupported"});
+#endif
 }
 
 Result<void> PosixCompanionService::send_unpair(const std::string &tv_id, int timeout_ms,
                                                 ports::CompanionPort::CancelCheck cancelled) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->send_unpair(tv_id, timeout_ms, cancelled);
+#else
+    (void)tv_id;
+    (void)timeout_ms;
+    (void)cancelled;
+    return Result<void>::failure({"unsupported", "companion.unsupported"});
+#endif
 }
 
 void PosixCompanionService::set_controller_input_callback(
@@ -2935,22 +2888,47 @@ void PosixCompanionService::set_controller_input_callback(
 
 Result<ControllerBindReply> PosixCompanionService::bind_controller(
     const std::string &tv_id, int timeout_ms, ports::CompanionPort::CancelCheck cancelled) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->bind_controller(tv_id, timeout_ms, cancelled);
+#else
+    (void)tv_id;
+    (void)timeout_ms;
+    (void)cancelled;
+    return Result<ControllerBindReply>::failure({"unsupported", "companion.unsupported"});
+#endif
 }
 
 Result<void> PosixCompanionService::unbind_controller(
     const std::string &tv_id, uint32_t bind_id, int timeout_ms,
     ports::CompanionPort::CancelCheck cancelled) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->unbind_controller(tv_id, bind_id, timeout_ms, cancelled);
+#else
+    (void)tv_id;
+    (void)bind_id;
+    (void)timeout_ms;
+    (void)cancelled;
+    return Result<void>::failure({"unsupported", "companion.unsupported"});
+#endif
 }
 
 bool PosixCompanionService::start_controller_sender(const std::string &tv_id,
                                                     const ControllerBindReply &bind) {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->start_controller_sender(tv_id, bind);
+#else
+    (void)tv_id;
+    (void)bind;
+    return false;
+#endif
 }
 
 void PosixCompanionService::update_controller_input(const GamepadState &state) {
+#if XC_ENABLE_COMPANION_SENDER
     impl_->update_controller_input(state);
+#else
+    (void)state;
+#endif
 }
 
 void PosixCompanionService::stop_controller_sender(bool send_fast_unbind) {
@@ -2958,7 +2936,11 @@ void PosixCompanionService::stop_controller_sender(bool send_fast_unbind) {
 }
 
 bool PosixCompanionService::controller_sender_active() const {
+#if XC_ENABLE_COMPANION_SENDER
     return impl_->sender_active_.load(std::memory_order_acquire);
+#else
+    return false;
+#endif
 }
 
 }  // namespace xs::companion

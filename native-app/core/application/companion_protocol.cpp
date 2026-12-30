@@ -292,16 +292,6 @@ bool parse_manual_host_port(std::string_view input, std::string &host_out, uint1
     return true;
 }
 
-bool is_valid_target_id(std::string_view target_id) {
-    if (target_id.empty() || target_id.size() > kMaxTargetIdBytes) return false;
-    for (char ch : target_id) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        // Forbid control chars, DEL, whitespace and canonical delimiter '|'.
-        if (c <= 0x20 || c >= 0x7F || c == '|') return false;
-    }
-    return true;
-}
-
 bool has_control_or_nul(std::string_view text) {
     for (char ch : text) {
         const unsigned char c = static_cast<unsigned char>(ch);
@@ -368,18 +358,6 @@ std::string compute_pk_fingerprint(const CryptoOps &crypto,
 }
 
 std::string canonical_payload(const AuthEnvelope &env) {
-    if (env.type == MessageType::CastPrepare || env.type == MessageType::CastLaunch) {
-        std::string out;
-        out.reserve(env.target_id.size() + 16);
-        out += play_source_wire_name(env.target_source);
-        out.push_back('|');
-        out += env.target_id;
-        out.push_back('|');
-        out.push_back(env.replace_active ? '1' : '0');
-        out.push_back('|');
-        out.push_back(env.handoff ? '1' : '0');
-        return out;
-    }
     if (env.type == MessageType::ControllerUnbind) {
         return std::to_string(env.bind_id);
     }
@@ -801,9 +779,17 @@ std::string encode_pairing_uri(const PairingUri &uri) {
 bool parse_pairing_uri(std::string_view raw, PairingUri &out) {
     out = {};
     if (raw.empty() || raw.size() > kMaxPairingUriBytes || has_control_or_nul(raw)) return false;
-    constexpr std::string_view kPrefix = "openxcloud-cast://v1?";
-    if (raw.size() <= kPrefix.size() || raw.substr(0, kPrefix.size()) != kPrefix) return false;
-    std::string_view query = raw.substr(kPrefix.size());
+    constexpr std::string_view kCastPrefix = "openxcloud-cast://v1?";
+    constexpr std::string_view kCtrlPrefix = "openxcloud-ctrl://v1?";
+    std::string_view query;
+    if (raw.size() > kCastPrefix.size() && raw.substr(0, kCastPrefix.size()) == kCastPrefix) {
+        query = raw.substr(kCastPrefix.size());
+    } else if (raw.size() > kCtrlPrefix.size() &&
+               raw.substr(0, kCtrlPrefix.size()) == kCtrlPrefix) {
+        query = raw.substr(kCtrlPrefix.size());
+    } else {
+        return false;
+    }
 
     bool has_h = false, has_p = false, has_id = false, has_pin = false, has_fp = false;
     size_t pos = 0;
@@ -850,73 +836,6 @@ bool parse_pairing_uri(std::string_view raw, PairingUri &out) {
         return false;
     }
     return true;
-}
-
-AdmissionDecision evaluate_cast_admission(const TvAdmissionContext &ctx, const CastRequest &req,
-                                          bool is_launch) {
-    AdmissionDecision decision;
-    if (!ctx.receiver_enabled) {
-        decision.action = AdmissionAction::Reject;
-        decision.reply.code = StatusCode::Unauthorized;
-        decision.reply.detail = "receiver_disabled";
-        return decision;
-    }
-    if (!ctx.signed_in) {
-        decision.action = AdmissionAction::Reject;
-        decision.reply.code = StatusCode::NotSignedIn;
-        decision.reply.detail = "not_signed_in";
-        return decision;
-    }
-    if (ctx.busy) {
-        decision.action = AdmissionAction::Reject;
-        decision.reply.code = StatusCode::Busy;
-        decision.reply.detail = "tv_busy";
-        decision.reply.retry_after_ms = 2000;
-        return decision;
-    }
-    if (!is_valid_target_id(req.target_id)) {
-        decision.action = AdmissionAction::Reject;
-        decision.reply.code = StatusCode::InvalidMessage;
-        decision.reply.detail = "invalid_target";
-        return decision;
-    }
-
-    if (ctx.active_session) {
-        const bool same_target =
-            ctx.active_source == req.source && ctx.active_target_id == req.target_id;
-        if (same_target) {
-            decision.action = is_launch ? AdmissionAction::ResumeExisting : AdmissionAction::Ready;
-            decision.reply.code = StatusCode::Ok;
-            decision.reply.detail = ctx.active_pip ? "resumed" : "already_playing";
-            decision.reply.active_session = true;
-            decision.reply.awaiting_controller = false;
-            return decision;
-        }
-        if (!req.replace_active) {
-            decision.action = AdmissionAction::Reject;
-            decision.reply.code = StatusCode::Busy;
-            decision.reply.detail = "active_session";
-            decision.reply.active_session = true;
-            return decision;
-        }
-    }
-
-    if (!ctx.target_available) {
-        decision.action = AdmissionAction::Reject;
-        decision.reply.code = req.source == PlaySource::Console ? StatusCode::ConsoleUnavailable
-                                                                : StatusCode::TitleUnavailable;
-        decision.reply.detail =
-            req.source == PlaySource::Console ? "console_unavailable" : "title_unavailable";
-        decision.reply.active_session = ctx.active_session;
-        return decision;
-    }
-
-    decision.action = is_launch ? AdmissionAction::Launch : AdmissionAction::Ready;
-    decision.reply.code = StatusCode::Ok;
-    decision.reply.detail = is_launch ? "launching" : "ready";
-    decision.reply.active_session = ctx.active_session;
-    decision.reply.awaiting_controller = !ctx.has_physical_controller;
-    return decision;
 }
 
 bool DiscoveryTable::observe(const DiscoverReplyMessage &reply, std::string_view host,
@@ -1940,9 +1859,7 @@ VerifyCommandResult CompanionReceiverState::verify_command(const CryptoOps &cryp
         res.status = StatusCode::InvalidMessage;
         return res;
     }
-    const bool known_v1 = env.type == MessageType::Status || env.type == MessageType::CastPrepare ||
-                          env.type == MessageType::CastLaunch ||
-                          env.type == MessageType::CastStop || env.type == MessageType::Unpair ||
+    const bool known_v1 = env.type == MessageType::Status || env.type == MessageType::Unpair ||
                           env.type == MessageType::ControllerBind ||
                           env.type == MessageType::ControllerUnbind;
     const bool reserved = is_reserved_future_type(env.type);
@@ -1951,11 +1868,6 @@ VerifyCommandResult CompanionReceiverState::verify_command(const CryptoOps &cryp
         return res;
     }
     if (!is_valid_id(env.device_id) || !is_valid_nonce(env.nonce) || !is_valid_key_hex(env.hmac)) {
-        res.status = StatusCode::InvalidMessage;
-        return res;
-    }
-    if ((env.type == MessageType::CastPrepare || env.type == MessageType::CastLaunch) &&
-        !is_valid_target_id(env.target_id)) {
         res.status = StatusCode::InvalidMessage;
         return res;
     }
@@ -2049,20 +1961,6 @@ bool CompanionReceiverState::unpair_peer(const CryptoOps &crypto, const std::str
         }
     }
     return false;
-}
-
-TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
-                                          bool has_physical_controller) {
-    TvCastLaunchPrep prep;
-    if (!has_physical_controller) {
-        prep.stop_active_stream = active_session || screen == TvCastLaunchScreen::Streaming;
-        prep.switch_to_home = (screen != TvCastLaunchScreen::Shell);
-    } else {
-        prep.stop_active_stream = false;
-        prep.switch_to_home =
-            (screen != TvCastLaunchScreen::Shell && screen != TvCastLaunchScreen::Streaming);
-    }
-    return prep;
 }
 
 void CompanionReceiverState::wipe_all(const CryptoOps &crypto, std::string replacement_tv_id) {

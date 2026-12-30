@@ -2035,55 +2035,50 @@ static void test_portable_regression_fixes() {
         CHECK(!b.blocked());
     }
 
-    // 8. GameDetail focus navigation with supports_cast = true/false (Portrait 2D stacked
-    //    Play -> [Cast | Favorite], Landscape horizontal [Play | Cast | Favorite], TV unchanged).
+    // 8. GameDetail focus navigation across Portrait (stacked Play -> Favorite / [Favorite | Back]),
+    //    Landscape, and TV (horizontal [Play | Favorite]).
     {
-        // PhonePortrait / TabletPortrait with supports_cast = true & cloud_playable = true:
-        // Row 0: Play (0), Row 1: Cast (3) | Favorite (1).
         for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, -1, true), -1);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, 1, true), 3);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 3, true, 1, 0, true), 1);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, -1, 0, true), 3);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 3, true, 0, -1, true), 0);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 0, -1, true), 0);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 1, 0, true), 1);
-            // Non-cloud-playable hides Cast and preserves [Favorite (1) | Back (2)].
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, false, 0, 1, true), 1);
-            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, false, 1, 0, true), 2);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, -1), -1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, true, 0, 1), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 0, -1), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, true, 1, 0), 1);
+            // Non-cloud-playable preserves [Favorite (1) | Back (2)].
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 0, false, 0, 1), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 1, false, 1, 0), 2);
+            CHECK_EQ(ui::detail_step_focus_for_mode(port, 2, false, -1, 0), 1);
         }
-        // PhoneLandscape / TabletLandscape with supports_cast = true & cloud_playable = true:
-        // Single horizontal row: [Play (0) | Cast (3) | Favorite (1)].
         for (ui::LayoutMode land : {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, 1, 0, true), 3);
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, 1, 0, true), 1);
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, 1, 0, true), 1);
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, -1, 0, true), 3);
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, -1, 0, true), 0);
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, -1, 0, true), 0);
-            CHECK_EQ(ui::detail_step_focus_for_mode(land, 3, true, 0, -1, true), -1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, 1, 0), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, 1, 0), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 1, true, -1, 0), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, -1, 0), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(land, 0, true, 0, -1), -1);
         }
-        // TV (supports_cast = false): unchanged [Play (0) | Favorite (1)], never visits Cast (3).
-        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 0, true, 1, 0, false), 1);
-        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, -1, 0, false), 0);
-        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, 1, 0, false), 1);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 0, true, 1, 0), 1);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, -1, 0), 0);
+        CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, 1, 0), 1);
     }
 
-    // 9. Cast Modal Picker 2D D-pad navigation parity across Portrait (stacked list + 2-row
-    //    footer [Scan | Manual IP] / [Close]) and Landscape (2-column body + 3-button footer).
+    // 9. Phone Controller Picker 2D D-pad navigation parity across Portrait (stacked list with
+    //    2-button paired bar [0=Use as controller | 1=Forget] + 2-row footer [Scan | Manual IP] /
+    //    [Close]) and Landscape (2-column body + 3-button footer).
     {
         // Portrait: 1 Paired TV (0), 2 Nearby TVs (1, 2), Footer Scan(3) | Manual(4), Close(5).
         for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
-            // Paired row horizontal subfocus 0 -> 1 -> 2 -> 2, back 2 -> 1 -> 0 -> 0.
+            // Paired row horizontal subfocus 0 -> 1 -> 1, back 1 -> 0 -> 0.
             auto f = ui::cast_picker_step_focus(port, 1, 2, {0, 0}, 1, 0);
             CHECK_EQ(f.focus, 0);
             CHECK_EQ(f.subfocus, 1);
             f = ui::cast_picker_step_focus(port, 1, 2, f, 1, 0);
             CHECK_EQ(f.focus, 0);
-            CHECK_EQ(f.subfocus, 2);
-            f = ui::cast_picker_step_focus(port, 1, 2, f, 1, 0);
+            CHECK_EQ(f.subfocus, 1);
+            f = ui::cast_picker_step_focus(port, 1, 2, f, -1, 0);
             CHECK_EQ(f.focus, 0);
-            CHECK_EQ(f.subfocus, 2);
+            CHECK_EQ(f.subfocus, 0);
+            f = ui::cast_picker_step_focus(port, 1, 2, f, -1, 0);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 0);
 
             // Down walks stacked list -> Footer Row 1 Scan(3) -> Footer Row 2 Close(5).
             f = ui::cast_picker_step_focus(port, 1, 2, {0, 0}, 0, 1);
@@ -2117,13 +2112,13 @@ static void test_portable_regression_fixes() {
         // [Scan(4) | Manual IP(5) | Close(6)].
         for (ui::LayoutMode land :
              {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
-            // Crossing Right from Paired row 1 Forget(subfocus=2) enters Nearby row 1 (focus=3).
-            auto f = ui::cast_picker_step_focus(land, 2, 2, {1, 2}, 1, 0);
+            // Crossing Right from Paired row 1 Forget(subfocus=1) enters Nearby row 1 (focus=3).
+            auto f = ui::cast_picker_step_focus(land, 2, 2, {1, 1}, 1, 0);
             CHECK_EQ(f.focus, 3);
-            // Crossing Left from Nearby row 1 (focus=3) returns to Paired row 1 Forget(subfocus=2).
+            // Crossing Left from Nearby row 1 (focus=3) returns to Paired row 1 Forget(subfocus=1).
             f = ui::cast_picker_step_focus(land, 2, 2, {3, 0}, -1, 0);
             CHECK_EQ(f.focus, 1);
-            CHECK_EQ(f.subfocus, 2);
+            CHECK_EQ(f.subfocus, 1);
 
             // Down from Left column bottom (1) -> Scan(4); Down from Scan(4) stays on Scan(4)!
             f = ui::cast_picker_step_focus(land, 2, 2, {1, 0}, 0, 1);
@@ -2248,68 +2243,39 @@ static void test_portable_regression_fixes() {
         CHECK_EQ(ui::wrapped_block_advance_px(11, 28, 6), 374);
     }
 
-    // 11. Wireless Phone Controller PR 2: Cast Picker 2x2 action grid D-pad parity when
-    //     caps::kController is set vs 3-button fallback when absent, plus Controller Mode
-    //     top-center status bar & [Disconnect] pill hit-test isolation vs AndroidTouchGamepad.
+    // 11. Wireless Phone Controller Picker 2-button paired bar ([0=Use as controller | 1=Forget])
+    //     plus Controller Mode top-center status bar & [Disconnect] pill hit-test isolation vs
+    //     AndroidTouchGamepad.
     {
-        // 11a. Portrait 2x2 grid (paired_ctrl_mask = 0x01 for row 0, 0 for row 1):
-        //      Row 0: [0=Cast | 1=Controller] over [2=Stop | 3=Forget]
-        //      Row 1: [0=Cast | 1=Stop | 2=Forget] (legacy 3-button)
-        constexpr uint8_t kRow0Ctrl = 0x01u;
+        // 11a. Portrait multi-row paired list preserves 2-button subfocus [0, 1] and vertical stepping.
         for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
-            // Row 0 horizontal within row 1: 0 <-> 1, clamping at edges.
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 0}, 1, 0, kRow0Ctrl).subfocus, 1);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 1}, 1, 0, kRow0Ctrl).subfocus, 1);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 1}, -1, 0, kRow0Ctrl).subfocus, 0);
-            // Down from Row 0 top row (0=Cast / 1=Controller) moves to Row 0 bottom row (2=Stop / 3=Forget).
-            auto f = ui::cast_picker_step_focus(port, 2, 1, {0, 0}, 0, 1, kRow0Ctrl);
-            CHECK_EQ(f.focus, 0);
-            CHECK_EQ(f.subfocus, 2);
-            f = ui::cast_picker_step_focus(port, 2, 1, {0, 1}, 0, 1, kRow0Ctrl);
-            CHECK_EQ(f.focus, 0);
-            CHECK_EQ(f.subfocus, 3);
-            // Row 0 horizontal within row 2: 2 <-> 3, never wrapping to row 1.
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 2}, 1, 0, kRow0Ctrl).subfocus, 3);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 2}, -1, 0, kRow0Ctrl).subfocus, 2);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 3}, -1, 0, kRow0Ctrl).subfocus, 2);
-            // Up from Row 0 bottom row returns to Row 0 top row preserving column.
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 2}, 0, -1, kRow0Ctrl).subfocus, 0);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 3}, 0, -1, kRow0Ctrl).subfocus, 1);
-            // Down from Row 0 bottom row moves to Row 1 (legacy 3-button card, subfocus clamped to 0..2).
-            f = ui::cast_picker_step_focus(port, 2, 1, {0, 3}, 0, 1, kRow0Ctrl);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 0}, 1, 0).subfocus, 1);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 1}, 1, 0).subfocus, 1);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 1}, -1, 0).subfocus, 0);
+            auto f = ui::cast_picker_step_focus(port, 2, 1, {0, 1}, 0, 1);
             CHECK_EQ(f.focus, 1);
-            CHECK(f.subfocus >= 0 && f.subfocus <= 2);
-            // Row 1 without kController keeps 3-button horizontal 0 <-> 1 <-> 2.
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {1, 0}, 1, 0, kRow0Ctrl).subfocus, 1);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {1, 1}, 1, 0, kRow0Ctrl).subfocus, 2);
-            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {1, 2}, 1, 0, kRow0Ctrl).subfocus, 2);
-            // Up from Row 1 lands cleanly on Row 0 bottom row (2 or 3).
-            f = ui::cast_picker_step_focus(port, 2, 1, {1, 0}, 0, -1, kRow0Ctrl);
+            CHECK_EQ(f.subfocus, 1);  // preserves button column across stacked paired cards
+            f = ui::cast_picker_step_focus(port, 2, 1, {1, 0}, 0, -1);
             CHECK_EQ(f.focus, 0);
-            CHECK_EQ(f.subfocus, 2);
+            CHECK_EQ(f.subfocus, 0);
         }
 
-        // 11b. Landscape 2x2 paired card: crossing Right from col 1 (1 or 3) enters Nearby TV column,
-        //      and crossing Left from Nearby returns to col 1 (subfocus=1).
-        constexpr uint8_t kBothCtrl = 0x03u;
+        // 11b. Landscape 2-button paired card: crossing Right from Forget(1) enters Nearby column,
+        //      and crossing Left from Nearby returns to Forget(1); Down from bottom row -> Scan.
         for (ui::LayoutMode land : {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
-            auto f = ui::cast_picker_step_focus(land, 2, 2, {0, 0}, 1, 0, kBothCtrl);
+            auto f = ui::cast_picker_step_focus(land, 2, 2, {0, 0}, 1, 0);
             CHECK_EQ(f.focus, 0);
             CHECK_EQ(f.subfocus, 1);
-            f = ui::cast_picker_step_focus(land, 2, 2, {0, 1}, 1, 0, kBothCtrl);
+            f = ui::cast_picker_step_focus(land, 2, 2, {0, 1}, 1, 0);
             CHECK_EQ(f.focus, 2);  // Nearby row 0
-            f = ui::cast_picker_step_focus(land, 2, 2, {0, 3}, 1, 0, kBothCtrl);
-            CHECK_EQ(f.focus, 2);  // Nearby row 0 from bottom-right Forget
-            f = ui::cast_picker_step_focus(land, 2, 2, {2, 0}, -1, 0, kBothCtrl);
+            f = ui::cast_picker_step_focus(land, 2, 2, {2, 0}, -1, 0);
             CHECK_EQ(f.focus, 0);
             CHECK_EQ(f.subfocus, 1);
-            // Down from bottom row of last paired card moves to Scan footer (focus=4).
-            f = ui::cast_picker_step_focus(land, 2, 2, {1, 2}, 0, 1, kBothCtrl);
-            CHECK_EQ(f.focus, 4);
-            // Up from Scan footer returns to last paired card bottom-left (subfocus=2).
-            f = ui::cast_picker_step_focus(land, 2, 2, {4, 0}, 0, -1, kBothCtrl);
+            f = ui::cast_picker_step_focus(land, 2, 2, {1, 0}, 0, 1);
+            CHECK_EQ(f.focus, 4);  // Scan footer
+            f = ui::cast_picker_step_focus(land, 2, 2, {4, 0}, 0, -1);
             CHECK_EQ(f.focus, 1);
-            CHECK_EQ(f.subfocus, 2);
+            CHECK_EQ(f.subfocus, 0);
         }
 
         // 11c. Hit-test isolation on PhoneLandscape (1600x720, 1440x720, 1280x720):

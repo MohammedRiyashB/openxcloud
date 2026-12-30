@@ -1,5 +1,5 @@
-// Cast-to-TV modals: TV Pairing Modal (PIN + QR + LAN endpoint) and Portable Cast-to-TV
-// Modal (TV discovery/picker + touch/D-pad numeric PIN & manual IP keypad).
+// Wireless Phone Controller modals: TV Pairing Modal (PIN + QR + LAN endpoint), TV 1-click
+// approval modal, and Portable Phone Controller Picker/PIN/Controller surface.
 #include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
@@ -8,6 +8,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+
+#ifndef XC_ENABLE_COMPANION_SENDER
+#define XC_ENABLE_COMPANION_SENDER 1
+#endif
 
 namespace xs::screens {
 
@@ -90,8 +94,8 @@ void draw_tv_pair_panel(Ui &ui, const TvCompanionPairState &s, bool interactive)
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 24, kText);
 
     const int hdr_cy = close_y + close_s / 2;
-    ui.icon(Icon::Cast, x + pad + 18, hdr_cy, 34, kAccentHighlight);
-    fit_text_raw(ui, T("Pair phone or tablet"), x + pad + 48,
+    ui.icon(Icon::Controller, x + pad + 18, hdr_cy, 34, kAccentHighlight);
+    fit_text_raw(ui, T("Pair phone controller"), x + pad + 48,
                  vcenter(ui, close_y, close_s, kTypeSection, Weight::Bold), kTypeSection, 18,
                  std::max(120, close_x - (x + pad + 48) - 16), kText, Weight::Bold);
     const int div_y = close_y + close_s + 16;
@@ -201,7 +205,7 @@ void draw_tv_pair_panel(Ui &ui, const TvCompanionPairState &s, bool interactive)
     } else {
         ui.rounded(qr_x, qr_y, qr_sz, qr_sz, kRadiusTile, kCard);
         ui.rounded_outline(qr_x, qr_y, qr_sz, qr_sz, kRadiusTile, 1, kHairline);
-        ui.icon(Icon::Cast, qr_x + qr_sz / 2, qr_y + qr_sz / 2, 48, muted_color(ui));
+        ui.icon(Icon::Controller, qr_x + qr_sz / 2, qr_y + qr_sz / 2, 48, muted_color(ui));
     }
     const int cap_y = qr_y + qr_sz + 12;
     const int cap_avail = body_y + body_h - cap_y;
@@ -214,6 +218,7 @@ void draw_tv_pair_panel(Ui &ui, const TvCompanionPairState &s, bool interactive)
     }
 }
 
+#if XC_ENABLE_COMPANION_SENDER
 void draw_pin_boxes(Ui &ui, int x, int y, int w, int h, const std::string &pin, bool active) {
     const int gap = 8;
     const int mid_gap = 18;
@@ -272,14 +277,10 @@ void draw_keypad(Ui &ui, int x, int y, int w, int key_h, int gap, bool manual_ip
     }
 }
 
-int paired_card_height(const CastPeerRow &tv, bool phone_port, bool portrait, bool compact_land) {
-    const bool has_ctrl = (tv.caps & companion::caps::kController) != 0u;
-    if (portrait) {
-        if (phone_port) return has_ctrl ? 222 : 172;
-        return has_ctrl ? 174 : 142;
-    }
-    if (compact_land) return has_ctrl ? 168 : 134;
-    return has_ctrl ? 174 : 140;
+int paired_card_height(bool phone_port, bool portrait, bool compact_land) {
+    if (portrait) return phone_port ? 168 : 142;
+    if (compact_land) return 132;
+    return 138;
 }
 
 void draw_paired_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, int w, int h,
@@ -312,14 +313,16 @@ void draw_paired_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, i
     fit_text_raw(ui, ep, x + pad + 34, ep_y, kTypeCaption, 12, w - 2 * pad - 34,
                  muted_color(ui), Weight::Regular);
 
-    const bool has_ctrl = (tv.caps & companion::caps::kController) != 0u;
-    const int btn_gap = 8;
+    const int btn_gap = 10;
     const int inner_w = w - 2 * pad;
     const int fs = phone_port ? kTypeMeta : kTypeCaption;
+    const int btn_h = phone_port ? 64 : 44;
+    const int btn_y = y + h - 14 - btn_h;
+    const int ctrl_w = std::max(120, inner_w * 64 / 100);
+    const int forget_w = std::max(84, inner_w - ctrl_w - btn_gap);
 
     auto draw_clipped_action = [&](int bx, int by, int bw, int bh, int hit_id,
-                                   const std::string &lbl, bool primary, bool foc, bool danger,
-                                   bool accent_outline = false) {
+                                   const std::string &lbl, bool primary, bool foc, bool danger) {
         const ClippedRect cr = clip_hit_rect_vertical(bx, by, bw, bh, clip_top, clip_bottom);
         const bool hov = !cr.empty() && ui.hover(hit_id, cr.x, cr.y, cr.w, cr.h);
         Color bg = primary ? (foc || hov ? kAccentCtaHover : kAccentCta)
@@ -328,47 +331,19 @@ void draw_paired_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, i
         ui.rounded(bx, by, bw, bh, kRadiusTile, bg);
         if (!primary) {
             ui.rounded_outline(bx, by, bw, bh, kRadiusTile, 1,
-                               danger ? alpha(kDanger, 120)
-                                      : (accent_outline ? alpha(kBrandLime, 130) : kHairline));
+                               danger ? alpha(kDanger, 120) : kHairline);
         }
         fit_text_raw(ui, lbl, bx + bw / 2, vcenter(ui, by, bh, fs, Weight::Bold), fs, 11,
-                     bw - 12, kText, Weight::Bold, Align::Center);
+                     bw - 14, kText, Weight::Bold, Align::Center);
         if (foc) ds::focus_ring(ui, bx, by, bw, bh, kRadiusTile, 1.0f, kFocusRing);
     };
 
-    if (has_ctrl) {
-        // 2x2 grid: Row 1 [Cast] [Controller], Row 2 [Stop on TV] [Forget].
-        const int btn_h = phone_port ? 60 : 40;
-        const int row2_y = y + h - 12 - btn_h;
-        const int row1_y = row2_y - btn_gap - btn_h;
-        const int col1_w = (inner_w - btn_gap) / 2;
-        const int col2_w = inner_w - col1_w - btn_gap;
-        const int col2_x = x + pad + col1_w + btn_gap;
-        draw_clipped_action(x + pad, row1_y, col1_w, btn_h, hit::kCastModalPeerBase + idx,
-                            T("Cast"), true, row_focused && subfocus == 0, false);
-        draw_clipped_action(col2_x, row1_y, col2_w, btn_h,
-                            hit::kCastModalPeerControllerBase + idx, T("Controller"), false,
-                            row_focused && subfocus == 1, false, true);
-        draw_clipped_action(x + pad, row2_y, col1_w, btn_h, hit::kCastModalPeerStopBase + idx,
-                            T("Stop on TV"), false, row_focused && subfocus == 2, false);
-        draw_clipped_action(col2_x, row2_y, col2_w, btn_h, hit::kCastModalPeerForgetBase + idx,
-                            T("Forget"), false, row_focused && subfocus == 3, true);
-    } else {
-        // Legacy 3-button bar when TV does not advertise caps::kController.
-        const int btn_h = phone_port ? 68 : 44;
-        const int btn_y = y + h - 14 - btn_h;
-        const int cast_w = std::max(86, inner_w * 38 / 100);
-        const int stop_w = std::max(86, inner_w * 35 / 100);
-        const int forget_w = std::max(72, inner_w - cast_w - stop_w - 2 * btn_gap);
-        draw_clipped_action(x + pad, btn_y, cast_w, btn_h, hit::kCastModalPeerBase + idx,
-                            T("Cast"), true, row_focused && subfocus == 0, false);
-        draw_clipped_action(x + pad + cast_w + btn_gap, btn_y, stop_w, btn_h,
-                            hit::kCastModalPeerStopBase + idx, T("Stop on TV"), false,
-                            row_focused && subfocus == 1, false);
-        draw_clipped_action(x + pad + cast_w + btn_gap + stop_w + btn_gap, btn_y, forget_w, btn_h,
-                            hit::kCastModalPeerForgetBase + idx, T("Forget"), false,
-                            row_focused && subfocus == 2, true);
-    }
+    // Clean 2-button bar: [Use as controller] (primary) + [Forget] (danger).
+    draw_clipped_action(x + pad, btn_y, ctrl_w, btn_h, hit::kCastModalPeerControllerBase + idx,
+                        T("Use as controller"), true, row_focused && subfocus == 0, false);
+    draw_clipped_action(x + pad + ctrl_w + btn_gap, btn_y, forget_w, btn_h,
+                        hit::kCastModalPeerForgetBase + idx, T("Forget"), false,
+                        row_focused && subfocus == 1, true);
 }
 
 void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, int w, int h,
@@ -385,7 +360,7 @@ void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int 
     const int btn_y = y + (h - btn_h) / 2;
 
     const int text_w = std::max(80, btn_x - (x + pad + 34) - 12);
-    ui.icon(Icon::Cast, x + pad + 14, y + h / 2, 24, kAccentHighlight);
+    ui.icon(Icon::Controller, x + pad + 14, y + h / 2, 24, kAccentHighlight);
     fit_text_raw(ui, tv.label.empty() ? std::string("OpenXCloud TV") : tv.label, x + pad + 34, y + 14,
                  kTypeBody, 14, text_w, kText, Weight::Bold);
     const std::string sub = format_endpoint(tv.host, tv.tcp_port) + "  " +
@@ -401,6 +376,7 @@ void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int 
                  Align::Center);
     if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusCard, 1.0f, kFocusRing);
 }
+#endif
 
 }  // namespace
 
@@ -413,7 +389,7 @@ void companion_tv_pair_modal(Ui &ui, const TvCompanionPairState &s, double t) {
         ui.set_hover_enabled(true);
         draw_confirm_modal(
             ui, "Unpair all devices?",
-            "All paired phones and tablets will need a new PIN to cast to this TV.", "Unpair",
+            "All paired phones and tablets will need a new PIN to connect to this TV.", "Unpair",
             s.confirm_focus, Icon::Warning, true);
         return;
     }
@@ -441,13 +417,13 @@ void companion_tv_approval_modal(Ui &ui, const TvApprovalModalState &s, double t
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kElevation2Translucent, 246, kGlassBorderBright);
     ui.hover(hit::kCastModalPanel, x, y, w, h);
 
-    // Header: Cast badge + title.
+    // Header: Controller badge + title.
     const int hdr_y = y + 32;
     const int badge_s = 50;
     ui.rounded(inner_x, hdr_y, badge_s, badge_s, kRadiusPill, Color{20, 56, 32, 230});
     ui.rounded_outline(inner_x, hdr_y, badge_s, badge_s, kRadiusPill, 1, alpha(kBrandLime, 150));
-    ui.icon(Icon::Cast, inner_x + badge_s / 2, hdr_y + badge_s / 2, 26, kAccentHighlight);
-    fit_text_raw(ui, T("Allow phone to cast?"), inner_x + badge_s + 18,
+    ui.icon(Icon::Controller, inner_x + badge_s / 2, hdr_y + badge_s / 2, 26, kAccentHighlight);
+    fit_text_raw(ui, T("Allow phone controller?"), inner_x + badge_s + 18,
                  vcenter(ui, hdr_y, badge_s, kTypeSection, Weight::Bold), kTypeSection, 20,
                  std::max(120, inner_w - badge_s - 18), kText, Weight::Bold);
 
@@ -465,10 +441,10 @@ void companion_tv_approval_modal(Ui &ui, const TvApprovalModalState &s, double t
              hit::kCastApprovalDecline, T("Decline"), false, s.focus == 1, false, Icon::Close,
              false, kTypeTitle);
 
-    // Body: "[Phone Name] wants to cast to this TV." + subtle 4-digit match code pill & countdown.
+    // Body: "[Phone Name] wants to connect as a controller on this TV." + 4-digit match code pill.
     const std::string dev_name = s.device_name.empty() ? std::string("Phone") : s.device_name;
-    const std::string body_msg =
-        i18n::tr_replace("{device} wants to cast to this TV.", "{device}", dev_name);
+    const std::string body_msg = i18n::tr_replace(
+        "{device} wants to connect as a controller on this TV.", "{device}", dev_name);
     const int body_y = div_y + 24;
     const int pill_h = 54;
     const int max_pill_y = btn_y - 24 - pill_h;
@@ -507,29 +483,13 @@ void companion_tv_approval_modal(Ui &ui, const TvApprovalModalState &s, double t
 }
 
 void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
+#if !XC_ENABLE_COMPANION_SENDER
+    (void)ui;
+    (void)s;
+    (void)t;
+    return;
+#else
     if (!s.open) return;
-    if (s.view == CastModalView::ReplaceConfirm) {
-        draw_confirm_modal(ui, "Cast to TV", "TV is playing another game. Replace it?", "Replace",
-                           s.replace_focus, Icon::Cast, false);
-        return;
-    }
-    if (s.view == CastModalView::ControllerOffer) {
-        const std::string tv_name =
-            s.target_label.empty() ? std::string("OpenXCloud TV") : s.target_label;
-        ModalDialogSpec spec;
-        spec.title = T("No controller on TV");
-        spec.body = i18n::tr_replace("Use this phone as a wireless controller for {tv}?", "{tv}",
-                                     tv_name);
-        if (!s.error.empty()) spec.body += "\n" + s.error;
-        spec.primary = T(s.busy ? "Connecting controller..." : "Use as controller");
-        spec.secondary = T("Not now");
-        spec.icon = Icon::Controller;
-        spec.icon_color = kAccentHighlight;
-        spec.primary_danger = false;
-        spec.spinner = s.busy;
-        draw_modal_dialog(ui, spec, s.offer_focus, t);
-        return;
-    }
 
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
@@ -576,9 +536,9 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
     const char *hdr_title =
         s.view == CastModalView::PinEntry
             ? "Pair with TV"
-            : (s.view == CastModalView::ManualIp ? "Enter IP manually" : "Cast to TV");
+            : (s.view == CastModalView::ManualIp ? "Enter IP manually" : "Phone controller");
     const int hdr_cy = close_y + close_s / 2;
-    ui.icon(Icon::Cast, inner_x + 16, hdr_cy, 30, kAccentHighlight);
+    ui.icon(Icon::Controller, inner_x + 16, hdr_cy, 30, kAccentHighlight);
     int title_max_w = std::max(120, close_x - (inner_x + 44) - 16);
     if (s.scanning || s.busy) {
         ui.spinner(close_x - 24, hdr_cy, 14, t, kAccentHighlight);
@@ -589,11 +549,6 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                  compact_land ? kTypeTitle : kTypeSection, 18, title_max_w, kText, Weight::Bold);
 
     int cur_y = close_y + close_s + (compact_land ? 10 : 14);
-    if (!s.pending_target_title.empty() && s.view == CastModalView::Picker) {
-        fit_text_raw(ui, s.pending_target_title, inner_x, cur_y, kTypeCaption, 13, inner_w,
-                     kAccentHighlight, Weight::Bold);
-        cur_y += ui.line_height(kTypeCaption, Weight::Bold) + 8;
-    }
     ui.fill(inner_x, cur_y, inner_w, 1, kHairline);
     cur_y += compact_land ? 10 : 16;
 
@@ -647,8 +602,8 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                    s.busy ? Color{20, 56, 32, 230} : kCard);
         ui.rounded_outline(cx - ring_s / 2, cy, ring_s, ring_s, kRadiusPill, 1,
                            s.busy ? alpha(kBrandLime, 150) : kHairline);
-        ui.icon(s.busy ? Icon::Cast : Icon::Warning, cx, cy + ring_s / 2, phone_port ? 34 : 28,
-                s.busy ? kAccentHighlight : kWarning);
+        ui.icon(s.busy ? Icon::Controller : Icon::Warning, cx, cy + ring_s / 2,
+                phone_port ? 34 : 28, s.busy ? kAccentHighlight : kWarning);
         cy += ring_s + (compact_land ? 14 : 20);
 
         const std::string target_name =
@@ -764,8 +719,7 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                     int focus_y = 0;
                     int focus_h = 0;
                     for (int i = 0; i < paired_n && i < 8; ++i) {
-                        const int ch = paired_card_height(s.paired[static_cast<size_t>(i)], false,
-                                                          false, compact_land);
+                        const int ch = paired_card_height(false, false, compact_land);
                         if (s.focus == i) {
                             focus_y = total_h;
                             focus_h = ch;
@@ -779,8 +733,7 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                     }
                     int py = list_top - scroll_y;
                     for (int i = 0; i < paired_n && i < 8; ++i) {
-                        const int ch = paired_card_height(s.paired[static_cast<size_t>(i)], false,
-                                                          false, compact_land);
+                        const int ch = paired_card_height(false, false, compact_land);
                         if (py + ch > list_top && py < body_bottom) {
                             draw_paired_tv_card(ui, s.paired[static_cast<size_t>(i)], i, left_x, py,
                                                 col_w, ch, s.focus == i, s.peer_subfocus, false,
@@ -800,7 +753,7 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                     if (!s.scanning) {
                         draw_wrapped(
                             ui,
-                            T("Enable 'Allow Cast from phones' in Settings on your TV, or enter its IP manually."),
+                            T("Enable 'Allow phone controllers' in Settings on your TV, or enter its IP manually."),
                             right_x + col_w / 2, list_top + 66, kTypeCaption, col_w - 36, 4,
                             muted_color(ui), Weight::Regular, Align::Center, 3);
                     }
@@ -835,8 +788,7 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
             if (!s.paired.empty()) {
                 total_h += sec_h;
                 for (int i = 0; i < paired_n && i < 8; ++i) {
-                    const int ch = paired_card_height(s.paired[static_cast<size_t>(i)], phone_port,
-                                                      true, false);
+                    const int ch = paired_card_height(phone_port, true, false);
                     if (s.focus == i) {
                         focus_y = total_h;
                         focus_h = ch;
@@ -868,8 +820,7 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                              Weight::Bold);
                 py += sec_h;
                 for (int i = 0; i < paired_n && i < 8; ++i) {
-                    const int ch = paired_card_height(s.paired[static_cast<size_t>(i)], phone_port,
-                                                      true, false);
+                    const int ch = paired_card_height(phone_port, true, false);
                     if (py + ch > body_top && py < body_bottom) {
                         draw_paired_tv_card(ui, s.paired[static_cast<size_t>(i)], i, inner_x, py,
                                             inner_w, ch, s.focus == i, s.peer_subfocus, phone_port,
@@ -889,7 +840,7 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
                 if (!s.scanning) {
                     draw_wrapped(
                         ui,
-                        T("Enable 'Allow Cast from phones' in Settings on your TV, or enter its IP manually."),
+                        T("Enable 'Allow phone controllers' in Settings on your TV, or enter its IP manually."),
                         inner_x + inner_w / 2, py + 68, kTypeCaption, inner_w - 40, 4, muted_color(ui),
                         Weight::Regular, Align::Center, 3);
                 }
@@ -1046,9 +997,15 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
         const int key_h = std::clamp((keypad_avail - (rows - 1) * k_gap) / rows, 48, 72);
         draw_keypad(ui, right_x, cur_y, right_w, key_h, k_gap, manual, s.key_focus);
     }
+#endif
 }
 
 void companion_controller_surface(Ui &ui, const CompanionControllerView &s) {
+#if !XC_ENABLE_COMPANION_SENDER
+    (void)ui;
+    (void)s;
+    return;
+#else
     const int W = ui.width(), H = ui.height();
     ui.clear(kBase);
 
@@ -1081,9 +1038,15 @@ void companion_controller_surface(Ui &ui, const CompanionControllerView &s) {
     fit_text_raw(ui, T("Disconnect"), lay.disconnect_x + lay.disconnect_w / 2,
                  vcenter(ui, lay.disconnect_y, lay.disconnect_h, kTypeCaption, Weight::Bold),
                  kTypeCaption, 12, lay.disconnect_w - 16, kText, Weight::Bold, Align::Center);
+#endif
 }
 
 void companion_controller_confirm_modal(Ui &ui, const CompanionControllerView &s) {
+#if !XC_ENABLE_COMPANION_SENDER
+    (void)ui;
+    (void)s;
+    return;
+#else
     if (!s.confirm_open) return;
     const std::string tv_name =
         s.tv_label.empty() ? std::string("OpenXCloud TV") : s.tv_label;
@@ -1096,6 +1059,7 @@ void companion_controller_confirm_modal(Ui &ui, const CompanionControllerView &s
     spec.icon_color = kDanger;
     spec.primary_danger = true;
     draw_modal_dialog(ui, spec, s.confirm_focus, 0.0);
+#endif
 }
 
 }  // namespace xs::screens

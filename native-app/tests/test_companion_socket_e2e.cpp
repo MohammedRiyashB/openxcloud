@@ -1,14 +1,14 @@
-// Exhaustive real POSIX loopback (127.0.0.1:0) + real OpenSSL E2E tests for Cast-to-TV:
+// Exhaustive real POSIX loopback (127.0.0.1:0) + real OpenSSL E2E tests for Wireless Phone Controller:
 //   1. Discovery E2E (UDP Discover -> unicast DiscoverReply, zero PII)
 //   2. Full X25519 + PIN Pairing E2E (incl. QR fp MITM abort + 0600 mode check)
 //   3. Brute-Force Lockout E2E over real TCP (5 bad PINs -> LockedOut -> +31s clock -> rotated PIN)
-//   4. Tampered HMAC & tampered payload rejection E2E over real TCP
-//   5. Replay rejection E2E over real TCP (exact raw frame replay)
+//   4. Tampered HMAC & tampered payload rejection + legacy cast_* -> Unsupported E2E over real TCP
+//   5. Replay rejection E2E over real TCP (exact raw frame replay + reboot persistence)
 //   6. Oversized (5000 B no newline), embedded NUL & invalid JSON DoS resilience E2E
 //   7. Slowloris concurrent client resilience & idle timeout E2E
-//   8. Stream Handoff ordering E2E (SessionTeardown 150ms DELETE <= TV CastLaunch + NotSignedIn safe)
-//   9. Background Pause/Resume, /proc/self/fd leak check & < 100 ms stop E2E
-//  10. Unpair / Sign-Out wipe E2E (conf/companion.json deleted + immediate Unauthorized)
+//   8. Background Pause/Resume, /proc/self/fd leak check & < 100 ms stop E2E
+//   9. Unpair / Sign-Out wipe E2E (conf/companion.json deleted + immediate Unauthorized)
+//  10. 1-click TV approval, anti-spam, fast shutdown & Wireless Phone Controller "OXCI" UDP E2E
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <netinet/in.h>
@@ -33,7 +33,6 @@
 #include "adapters/companion/companion_wire.hpp"
 #include "adapters/companion/posix_companion_service.hpp"
 #include "adapters/storage/file/file_storage.hpp"
-#include "adapters/transport/webrtc/session_teardown.hpp"
 #include "core/application/companion_protocol.hpp"
 #include "core/ports/clock_port.hpp"
 
@@ -191,41 +190,21 @@ ports::CompanionConfig loopback_config(const std::string &label = "OpenXCloud TV
     cfg.tcp_port = 0;
     cfg.tv_label = label;
     cfg.device_label = "Android Phone";
-    cfg.capabilities = caps::kCast;
+    cfg.capabilities = caps::kController;
     cfg.client_idle_timeout_ms = 3000;
     cfg.main_dispatch_timeout_ms = 1500;
     return cfg;
 }
 
-ports::CompanionReceiverHandler default_ready_handler(std::atomic<int> *launch_count = nullptr,
-                                                      std::atomic<int> *prepare_count = nullptr) {
+ports::CompanionReceiverHandler default_ready_handler(std::atomic<int> *status_count = nullptr) {
     ports::CompanionReceiverHandler h;
-    h.get_status = []() {
+    h.get_status = [status_count]() {
+        if (status_count) status_count->fetch_add(1, std::memory_order_relaxed);
         TvStatusSnapshot st;
         st.signed_in = true;
         st.busy = false;
         st.active_session = false;
         return st;
-    };
-    h.on_cast_prepare = [prepare_count](const CastRequest &) {
-        if (prepare_count) prepare_count->fetch_add(1, std::memory_order_relaxed);
-        CastReply r;
-        r.code = StatusCode::Ok;
-        r.detail = "ready";
-        return r;
-    };
-    h.on_cast_launch = [launch_count](const CastRequest &) {
-        if (launch_count) launch_count->fetch_add(1, std::memory_order_relaxed);
-        CastReply r;
-        r.code = StatusCode::Ok;
-        r.detail = "launching";
-        return r;
-    };
-    h.on_cast_stop = [](const std::string &) {
-        CastReply r;
-        r.code = StatusCode::Ok;
-        r.detail = "stopped";
-        return r;
     };
     return h;
 }
@@ -254,7 +233,7 @@ static void test_e2e_discovery() {
         CHECK_EQ(found[0].label, std::string("OpenXCloud TV (webOS)"));
         CHECK_EQ(found[0].host, std::string("127.0.0.1"));
         CHECK_EQ(found[0].tcp_port, rx.bound_tcp_port());
-        CHECK_EQ(found[0].caps, caps::kCast);
+        CHECK_EQ(found[0].caps, caps::kController);
         CHECK(!found[0].pairing_open);
     }
 
@@ -408,16 +387,16 @@ static void test_e2e_bruteforce_lockout() {
     rx.stop();
 }
 
-// 4 & 5. Tampered HMAC rejection E2E + Replay rejection E2E over real TCP.
+// 4 & 5. Tampered HMAC rejection + legacy cast_* -> Unsupported + Replay rejection E2E over real TCP.
 static void test_e2e_tamper_and_replay() {
     TempDir rx_dir("tamper-rx"), tx_dir("tamper-tx");
     storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
     MockClock clk(40000, 1798573260);
-    std::atomic<int> launch_count{0};
+    std::atomic<int> status_count{0};
 
     PosixCompanionService rx(rx_fs, clk);
     PosixCompanionService tx(tx_fs, clk);
-    CHECK(rx.start_receiver(loopback_config(), default_ready_handler(&launch_count)));
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler(&status_count)));
     MainPump pump(rx);
 
     const auto info = rx.open_pairing();
@@ -429,17 +408,15 @@ static void test_e2e_tamper_and_replay() {
     const CryptoOps crypto = openssl_crypto_ops();
     AuthEnvelope valid_env;
     valid_env.version = kProtocolVersion;
-    valid_env.type = MessageType::CastLaunch;
+    valid_env.type = MessageType::Status;
     valid_env.device_id = peers[0].device_id;
     valid_env.ts = 1798573260;
     valid_env.seq = 1;
     valid_env.nonce = "0102030405060708090a0b0c0d0e0f10";
-    valid_env.target_source = PlaySource::Cloud;
-    valid_env.target_id = "9NBLGGH4QGHW";
     CHECK(sign_envelope(crypto, paired->shared_secret_hex, valid_env));
     const std::string valid_wire = encode_auth_envelope(valid_env) + "\n";
 
-    // 4a. Flip 1 hex char in hmac -> Unauthorized, launch_count stays 0.
+    // 4a. Flip 1 hex char in hmac -> Unauthorized, status_count stays 0.
     {
         AuthEnvelope bad_hmac = valid_env;
         bad_hmac.hmac[0] = (bad_hmac.hmac[0] == 'a') ? 'b' : 'a';
@@ -454,14 +431,17 @@ static void test_e2e_tamper_and_replay() {
         CHECK(decode_tcp_message(resp, dec));
         CHECK(dec.type == MessageType::Error);
         CHECK(dec.error_reply.code == StatusCode::Unauthorized);
-        CHECK_EQ(launch_count.load(), 0);
+        CHECK_EQ(status_count.load(), 0);
     }
 
-    // 4b. Flip 1 char in target_id (keeping original hmac) -> Unauthorized, launch_count stays 0.
+    // 4b. Flip 1 char in bind_id on ControllerUnbind (keeping original hmac) -> Unauthorized.
     {
-        AuthEnvelope bad_target = valid_env;
-        bad_target.target_id = "9NBLGGH4QGHZ";
-        const std::string wire = encode_auth_envelope(bad_target) + "\n";
+        AuthEnvelope unb = valid_env;
+        unb.type = MessageType::ControllerUnbind;
+        unb.bind_id = 42u;
+        CHECK(sign_envelope(crypto, paired->shared_secret_hex, unb));
+        unb.bind_id = 43u;  // tamper payload after signing
+        const std::string wire = encode_auth_envelope(unb) + "\n";
         int fd = connect_loopback(rx.bound_tcp_port());
         CHECK(fd >= 0);
         CHECK(send_raw(fd, wire.data(), wire.size()));
@@ -472,10 +452,31 @@ static void test_e2e_tamper_and_replay() {
         CHECK(decode_tcp_message(resp, dec));
         CHECK(dec.type == MessageType::Error);
         CHECK(dec.error_reply.code == StatusCode::Unauthorized);
-        CHECK_EQ(launch_count.load(), 0);
+        CHECK_EQ(status_count.load(), 0);
     }
 
-    // 5a. Send valid raw CastLaunch -> Ok, launch_count == 1.
+    // 4c. Legacy LAN Cast-to-TV commands (cast_prepare, cast_launch, cast_stop) from older clients
+    //     return StatusCode::Unsupported cleanly without crashing or advancing replay state.
+    for (const char *legacy_type : {"cast_prepare", "cast_launch", "cast_stop"}) {
+        const std::string wire =
+            std::string("{\"v\":1,\"type\":\"") + legacy_type +
+            "\",\"device_id\":\"" + peers[0].device_id +
+            "\",\"ts\":1798573260,\"seq\":1,\"nonce\":\"0102030405060708090a0b0c0d0e0f10\","
+            "\"payload\":{\"source\":\"cloud\",\"target_id\":\"9NBLGGH4QGHW\"},"
+            "\"hmac\":\"" + std::string(64, 'a') + "\"}\n";
+        int fd = connect_loopback(rx.bound_tcp_port());
+        CHECK(fd >= 0);
+        CHECK(send_raw(fd, wire.data(), wire.size()));
+        std::string resp;
+        CHECK(recv_line_timeout(fd, 2000, resp));
+        ::close(fd);
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(resp, dec));
+        CHECK(dec.type == MessageType::Error);
+        CHECK(dec.error_reply.code == StatusCode::Unsupported);
+    }
+
+    // 5a. Send valid raw Status -> StatusReply, status_count == 1.
     {
         int fd = connect_loopback(rx.bound_tcp_port());
         CHECK(fd >= 0);
@@ -485,9 +486,9 @@ static void test_e2e_tamper_and_replay() {
         ::close(fd);
         DecodedMessage dec;
         CHECK(decode_tcp_message(resp, dec));
-        CHECK(dec.type == MessageType::CastReply);
-        CHECK(dec.cast_reply.code == StatusCode::Ok);
-        CHECK_EQ(launch_count.load(), 1);
+        CHECK(dec.type == MessageType::StatusReply);
+        CHECK(dec.status_reply.signed_in);
+        CHECK_EQ(status_count.load(), 1);
     }
 
     // 5b. Replay EXACT same raw wire bytes on fresh TCP connection -> ReplayRejected, count stays 1!
@@ -502,7 +503,7 @@ static void test_e2e_tamper_and_replay() {
         CHECK(decode_tcp_message(resp, dec));
         CHECK(dec.type == MessageType::Error);
         CHECK(dec.error_reply.code == StatusCode::ReplayRejected);
-        CHECK_EQ(launch_count.load(), 1);
+        CHECK_EQ(status_count.load(), 1);
     }
 
     // 5c. Reboot persistence: restart receiver from conf/companion.json -> replaying seq=1 is STILL
@@ -510,7 +511,7 @@ static void test_e2e_tamper_and_replay() {
     rx.stop();
     {
         PosixCompanionService rx2(rx_fs, clk);
-        CHECK(rx2.start_receiver(loopback_config(), default_ready_handler(&launch_count)));
+        CHECK(rx2.start_receiver(loopback_config(), default_ready_handler(&status_count)));
         MainPump pump2(rx2);
         CHECK_EQ(rx2.paired_peers().size(), size_t{1});
         CHECK_EQ(rx2.paired_peers()[0].last_seq, uint64_t{1});
@@ -525,7 +526,7 @@ static void test_e2e_tamper_and_replay() {
         CHECK(decode_tcp_message(resp, dec));
         CHECK(dec.type == MessageType::Error);
         CHECK(dec.error_reply.code == StatusCode::ReplayRejected);
-        CHECK_EQ(launch_count.load(), 1);
+        CHECK_EQ(status_count.load(), 1);
 
         // Fresh seq=2 succeeds after restart.
         AuthEnvelope seq2 = valid_env;
@@ -539,9 +540,9 @@ static void test_e2e_tamper_and_replay() {
         CHECK(recv_line_timeout(fd2, 2000, resp));
         ::close(fd2);
         CHECK(decode_tcp_message(resp, dec));
-        CHECK(dec.type == MessageType::CastReply);
-        CHECK(dec.cast_reply.code == StatusCode::Ok);
-        CHECK_EQ(launch_count.load(), 2);
+        CHECK(dec.type == MessageType::StatusReply);
+        CHECK(dec.status_reply.signed_in);
+        CHECK_EQ(status_count.load(), 2);
 
         // Reserved v2 command with valid HMAC returns Unsupported over real TCP.
         AuthEnvelope v2 = valid_env;
@@ -752,14 +753,6 @@ static void test_e2e_remote_retry_after_overflow_clamped() {
     const uint16_t fake_port = ntohs(sin.sin_port);
     CHECK(fake_port != 0);
 
-    // Pre-seed paired TV entry in sender store pointing at fake_port.
-    CompanionStore store(tx_fs);
-    CompanionStoreData seed;
-    seed.local_id = "0123456789abcdef";
-    seed.tvs.push_back({"1122334455667788", "Malicious TV", "127.0.0.1", fake_port, caps::kCast,
-                        std::string(64, 'c'), 1, 1798573200});
-    CHECK(store.save(seed));
-
     std::thread server([lfd]() {
         int cfd = ::accept(lfd, nullptr, nullptr);
         if (cfd >= 0) {
@@ -775,14 +768,11 @@ static void test_e2e_remote_retry_after_overflow_clamped() {
     });
 
     PosixCompanionService tx(tx_fs, clk);
-    CastRequest req{"", PlaySource::Cloud, "9NBLGGH4QGHW", false, false};
-    auto res = tx.send_cast_launch("1122334455667788", req, 2000);
+    auto res = tx.request_pair_approval("127.0.0.1", fake_port, "Phone", {}, 2000);
     server.join();
-    CHECK(res.ok());
-    if (res.ok()) {
-        CHECK(res->code == StatusCode::LockedOut);
-        CHECK_EQ(res->retry_after_ms, 3600000);
-    }
+    CHECK(!res.ok());
+    CHECK_EQ(res.error().code, std::string("locked_out"));
+    CHECK_EQ(res.error().message_key, std::string("companion.locked_out:3600"));
 }
 
 // 7. Slowloris concurrent client resilience & idle timeout E2E.
@@ -848,89 +838,7 @@ static void test_e2e_slowloris_resilience() {
     rx.stop();
 }
 
-// 8. Stream Handoff ordering E2E (SessionTeardown 150ms DELETE finishes BEFORE TV CastLaunch,
-//    and failed CastPrepare leaves phone stream running untouched).
-static void test_e2e_stream_handoff_ordering() {
-    TempDir rx_dir("handoff-rx"), tx_dir("handoff-tx");
-    storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
-    MockClock clk(70000, 1798573260);
-
-    std::atomic<bool> tv_signed_in{true};
-    std::atomic<int> launch_count{0};
-    std::atomic<int> delete_count{0};
-    std::mutex ts_mutex;
-    std::chrono::steady_clock::time_point t_delete_finished{};
-    std::chrono::steady_clock::time_point t_tv_received_cast_launch{};
-
-    ports::CompanionReceiverHandler h;
-    h.on_cast_prepare = [&](const CastRequest &req) {
-        TvAdmissionContext ctx;
-        ctx.signed_in = tv_signed_in.load(std::memory_order_acquire);
-        ctx.target_available = true;
-        return evaluate_cast_admission(ctx, req, false).reply;
-    };
-    h.on_cast_launch = [&](const CastRequest &req) {
-        {
-            std::lock_guard<std::mutex> lock(ts_mutex);
-            t_tv_received_cast_launch = std::chrono::steady_clock::now();
-        }
-        launch_count.fetch_add(1, std::memory_order_relaxed);
-        TvAdmissionContext ctx;
-        ctx.signed_in = tv_signed_in.load(std::memory_order_acquire);
-        ctx.target_available = true;
-        return evaluate_cast_admission(ctx, req, true).reply;
-    };
-
-    PosixCompanionService rx(rx_fs, clk);
-    PosixCompanionService tx(tx_fs, clk);
-    CHECK(rx.start_receiver(loopback_config(), std::move(h)));
-    MainPump pump(rx);
-
-    const auto info = rx.open_pairing();
-    auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info.pin, info.fingerprint);
-    CHECK(paired.ok());
-
-    SessionTeardown teardown([&](const SessionDeleteRequest &, const SessionTeardown::CancelCheck &) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        {
-            std::lock_guard<std::mutex> lock(ts_mutex);
-            t_delete_finished = std::chrono::steady_clock::now();
-        }
-        delete_count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    auto run_handoff = [&](const CastRequest &req) -> bool {
-        auto prep = tx.send_cast_prepare(info.tv_id, req);
-        if (!prep.ok() || prep->code != StatusCode::Ok) return false;
-        // Stop phone stream and strictly quiesce Xbox session DELETE before CastLaunch!
-        teardown.enqueue({"https://xbox.local/v5/sessions/cloud/1", {}, false, false, {}});
-        teardown.quiesce();
-        auto launch = tx.send_cast_launch(info.tv_id, req);
-        return launch.ok() && launch->code == StatusCode::Ok;
-    };
-
-    // Case A: TV signed out -> CastPrepare returns NotSignedIn -> phone stream is NOT stopped!
-    tv_signed_in.store(false, std::memory_order_release);
-    CastRequest req{"", PlaySource::Cloud, "9NBLGGH4QGHW", false, true};
-    CHECK(!run_handoff(req));
-    CHECK_EQ(delete_count.load(), 0);
-    CHECK_EQ(launch_count.load(), 0);
-
-    // Case B: TV signed in -> CastPrepare Ready -> DELETE completes (150 ms) BEFORE CastLaunch!
-    tv_signed_in.store(true, std::memory_order_release);
-    CHECK(run_handoff(req));
-    CHECK_EQ(delete_count.load(), 1);
-    CHECK_EQ(launch_count.load(), 1);
-    {
-        std::lock_guard<std::mutex> lock(ts_mutex);
-        CHECK(t_delete_finished <= t_tv_received_cast_launch);
-    }
-
-    teardown.shutdown();
-    rx.stop();
-}
-
-// 9. Background Pause/Resume, /proc/self/fd leak check & < 100 ms stop E2E.
+// 8. Background Pause/Resume, /proc/self/fd leak check & < 100 ms stop E2E.
 static void test_e2e_pause_resume_and_fd_hygiene() {
     TempDir rx_dir("pause-rx"), tx_dir("pause-tx");
     storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
@@ -987,16 +895,16 @@ static void test_e2e_pause_resume_and_fd_hygiene() {
     CHECK_EQ(after_fds, baseline_fds);
 }
 
-// 10. Unpair / Sign-Out Wipe E2E: deletes conf/companion.json & rejects subsequent HMAC commands.
+// 9. Unpair / Sign-Out Wipe E2E: deletes conf/companion.json & rejects subsequent HMAC commands.
 static void test_e2e_wipe_immediate_rejection() {
     TempDir rx_dir("wipe-rx"), tx_dir("wipe-tx");
     storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
     MockClock clk(90000, 1798573260);
-    std::atomic<int> launch_count{0};
+    std::atomic<int> status_count{0};
 
     PosixCompanionService rx(rx_fs, clk);
     PosixCompanionService tx(tx_fs, clk);
-    CHECK(rx.start_receiver(loopback_config(), default_ready_handler(&launch_count)));
+    CHECK(rx.start_receiver(loopback_config(), default_ready_handler(&status_count)));
     MainPump pump(rx);
 
     const auto info = rx.open_pairing();
@@ -1007,31 +915,31 @@ static void test_e2e_wipe_immediate_rejection() {
     CHECK_EQ(::access(store_file.c_str(), F_OK), 0);
 
     // Valid command succeeds before wipe.
-    CastRequest req{"", PlaySource::Cloud, "9NBLGGH4QGHW", false, false};
-    auto ok_reply = tx.send_cast_launch(info.tv_id, req);
+    auto ok_reply = tx.query_status(info.tv_id);
     CHECK(ok_reply.ok());
-    CHECK(ok_reply->code == StatusCode::Ok);
-    CHECK_EQ(launch_count.load(), 1);
+    CHECK(ok_reply->signed_in);
+    CHECK_EQ(status_count.load(), 1);
 
     // Wipe deletes conf/companion.json and immediately invalidates previously paired client!
     rx.wipe_all();
     CHECK(::access(store_file.c_str(), F_OK) != 0);
     CHECK(rx.paired_peers().empty());
 
-    auto rejected = tx.send_cast_launch(info.tv_id, req);
-    CHECK(rejected.ok());
-    CHECK(rejected->code == StatusCode::Unauthorized);
-    CHECK_EQ(launch_count.load(), 1);
+    auto rejected = tx.query_status(info.tv_id);
+    CHECK(!rejected.ok());
+    CHECK_EQ(rejected.error().code, std::string("unauthorized"));
+    CHECK_EQ(status_count.load(), 1);
 
-    // Re-pair (wipe_all rotated tv_id), test CastStop and authenticated send_unpair RPC end-to-end.
+    // Re-pair (wipe_all rotated tv_id), test controller bind/unbind and authenticated send_unpair RPC end-to-end.
     const auto info2 = rx.open_pairing();
     CHECK(info2.tv_id != info.tv_id);
     CHECK(tx.forget_tv(info.tv_id));
     auto paired2 = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), info2.pin, info2.fingerprint);
     CHECK(paired2.ok());
-    auto stop_reply = tx.send_cast_stop(info2.tv_id);
-    CHECK(stop_reply.ok());
-    CHECK(stop_reply->code == StatusCode::Ok);
+    auto bind_res = tx.bind_controller(info2.tv_id);
+    CHECK(bind_res.ok());
+    auto unbind_res = tx.unbind_controller(info2.tv_id, bind_res->bind_id);
+    CHECK(unbind_res.ok());
     auto unpair_res = tx.send_unpair(info2.tv_id);
     CHECK(unpair_res.ok());
     CHECK(rx.paired_peers().empty());
@@ -1207,9 +1115,9 @@ static void test_e2e_outbound_rpc_cancellation() {
     }
 }
 
-// 13. Full loopback E2E: Phone pair_request -> TV pending (matching 4-digit code) -> TV Allow ->
-//     Phone pair_status approved + HMAC proof verified -> Phone immediately sends signed CastLaunch!
-static void test_e2e_approval_full_flow_and_auto_cast() {
+// 12. Full loopback E2E: Phone pair_request -> TV pending (matching 4-digit code) -> TV Allow ->
+//     Phone pair_status approved + HMAC proof verified -> Phone immediately sends signed ControllerBind!
+static void test_e2e_approval_full_flow_and_controller_bind() {
     TempDir rx_dir("appr-rx"), tx_dir("appr-tx");
     storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
     MockClock clk(100000, 1798573260);
@@ -1217,12 +1125,11 @@ static void test_e2e_approval_full_flow_and_auto_cast() {
     PosixCompanionService rx(rx_fs, clk);
     PosixCompanionService tx(tx_fs, clk);
 
-    std::atomic<int> launch_count{0};
     std::mutex prompt_mu;
     ApprovalPromptInfo tv_prompt;
     std::atomic<bool> prompt_received{false};
 
-    auto h = default_ready_handler(&launch_count);
+    auto h = default_ready_handler();
     h.on_incoming_pair_request = [&](const ApprovalPromptInfo &info) {
         std::lock_guard<std::mutex> lock(prompt_mu);
         tv_prompt = info;
@@ -1281,17 +1188,11 @@ static void test_e2e_approval_full_flow_and_auto_cast() {
     CHECK_EQ(rx.paired_peers().size(), size_t{1});
     CHECK_EQ(tx.paired_tvs().size(), size_t{1});
 
-    // Phone immediately sends signed CastPrepare + CastLaunch -> TV accepts!
-    CastRequest cast_req;
-    cast_req.source = PlaySource::Cloud;
-    cast_req.target_id = "9NBLGGH4QGHW";
-    auto prep = tx.send_cast_prepare((*pair_result)->tv_id, cast_req, 3000);
-    CHECK(prep.ok());
-    CHECK(prep->code == StatusCode::Ok);
-    auto launch = tx.send_cast_launch((*pair_result)->tv_id, cast_req, 3000);
-    CHECK(launch.ok());
-    CHECK(launch->code == StatusCode::Ok);
-    CHECK_EQ(launch_count.load(std::memory_order_acquire), 1);
+    // Phone immediately sends signed ControllerBind -> TV accepts!
+    auto bind_res = tx.bind_controller((*pair_result)->tv_id, 3000);
+    CHECK(bind_res.ok());
+    CHECK(bind_res->bind_id != 0u);
+    CHECK(tx.unbind_controller((*pair_result)->tv_id, bind_res->bind_id, 3000).ok());
 
     rx.stop();
 }
@@ -1667,7 +1568,7 @@ static void test_e2e_wireless_controller_udp_and_deadman() {
         });
 
     auto cfg = loopback_config("Controller TV");
-    cfg.capabilities = caps::kCast | caps::kController;
+    cfg.capabilities = caps::kController;
     auto h = default_ready_handler();
     h.check_controller_bind_eligible = []() { return ControllerBindEligibility{true, true, true}; };
     h.on_controller_presence_changed = [&](bool connected, const std::string &) {
@@ -1683,7 +1584,7 @@ static void test_e2e_wireless_controller_udp_and_deadman() {
     auto paired1 = tx1.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin1.pin, pin1.fingerprint,
                                     "Phone One");
     CHECK(paired1.ok());
-    CHECK_EQ(paired1->caps, caps::kCast | caps::kController);
+    CHECK_EQ(paired1->caps, caps::kController);
 
     auto pin2 = rx.open_pairing(true);
     auto paired2 = tx2.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin2.pin, pin2.fingerprint,
@@ -1893,7 +1794,7 @@ static void test_e2e_wireless_controller_review_regressions() {
             });
 
         auto cfg = loopback_config("Stall TV");
-        cfg.capabilities = caps::kCast | caps::kController;
+        cfg.capabilities = caps::kController;
         cfg.main_dispatch_timeout_ms = 1200;
         CHECK(rx.start_receiver(cfg, default_ready_handler()));
 
@@ -1984,7 +1885,7 @@ static void test_e2e_wireless_controller_review_regressions() {
             });
 
         auto cfg = loopback_config("Expiry TV");
-        cfg.capabilities = caps::kCast | caps::kController;
+        cfg.capabilities = caps::kController;
         auto h = default_ready_handler();
         h.check_controller_bind_eligible = [&]() {
             if (trigger_expiry_on_check.load(std::memory_order_acquire)) {
@@ -2044,7 +1945,7 @@ static void test_e2e_wireless_controller_review_regressions() {
             });
 
         auto cfg = loopback_config("Forget TV");
-        cfg.capabilities = caps::kCast | caps::kController;
+        cfg.capabilities = caps::kController;
         CHECK(rx.start_receiver(cfg, default_ready_handler()));
         MainPump pump(rx);
 
@@ -2081,7 +1982,7 @@ static void test_e2e_wireless_controller_review_regressions() {
         PosixCompanionService tx(tx_fs, clk);
 
         auto cfg = loopback_config("Full Slots TV");
-        cfg.capabilities = caps::kCast | caps::kController;
+        cfg.capabilities = caps::kController;
         auto handler = default_ready_handler();
         handler.check_controller_bind_eligible = [] {
             ControllerBindEligibility e;
@@ -2114,13 +2015,12 @@ int main() {
     test_e2e_tamper_and_replay();
     test_e2e_dos_malformed_frames();
     test_e2e_slowloris_resilience();
-    test_e2e_stream_handoff_ordering();
     test_e2e_pause_resume_and_fd_hygiene();
     test_e2e_wipe_immediate_rejection();
     test_e2e_remote_retry_after_overflow_clamped();
     test_e2e_discovery_refreshes_paired_tv_endpoint();
     test_e2e_outbound_rpc_cancellation();
-    test_e2e_approval_full_flow_and_auto_cast();
+    test_e2e_approval_full_flow_and_controller_bind();
     test_e2e_approval_security_antispam_and_cancel();
     test_e2e_approval_fast_shutdown_and_wipe_persist();
     test_e2e_wireless_controller_udp_and_deadman();

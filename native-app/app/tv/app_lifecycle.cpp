@@ -741,15 +741,9 @@ bool App::process_streaming_frame(double t) {
         events != 0 || stream_dirty_.load(std::memory_order_acquire) || toast_due;
     if (need_toast_sync) sync_stream_toasts(true);
     if (!stream_shell_active()) return true;
-    const bool cast_open = cast_modal_open_atomic_.load(std::memory_order_acquire);
-    if (menu_open_ || cast_open) {
-        bool cast_anim = false;
-        if (cast_open) {
-            std::lock_guard<std::mutex> lock(m_);
-            cast_anim = cast_modal_.scanning || cast_modal_.busy;
-        }
-        const bool dirty = stream_dirty_.exchange(false, std::memory_order_acq_rel) || cast_anim ||
-                           (drawn_stream_cast_modal_ != cast_open) || pending_ui_screenshot_;
+    if (menu_open_) {
+        const bool dirty = stream_dirty_.exchange(false, std::memory_order_acq_rel) ||
+                           pending_ui_screenshot_;
         if (dirty) {
             stream_shell_draws_++;
             draw(Screen::Streaming, t);
@@ -1898,9 +1892,8 @@ void App::on_key(UiAction k) {
                 }
                 break;
             }
-            const bool supports_cast = companion_sender_enabled();
-            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_, supports_cast);
-            const auto *menu_rows = application::stream_menu_rows(stream_kind_cloud_, supports_cast);
+            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
+            const auto *menu_rows = application::stream_menu_rows(stream_kind_cloud_);
             const int dock_base = menu_count;
             const int dock_last = dock_base + application::kStreamMenuDockCount - 1;
             if (k == UiAction::PageUp || k == UiAction::PageDown) {
@@ -2024,9 +2017,6 @@ void App::on_key(UiAction k) {
                         }
                         case StreamMenuAction::RestartStream:
                             restart_stream();
-                            break;
-                        case StreamMenuAction::CastToTv:
-                            open_cast_modal_for_active_stream();
                             break;
                         case StreamMenuAction::EndSession:
                             stream_confirm_ = 1;

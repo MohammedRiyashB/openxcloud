@@ -1,4 +1,4 @@
-// Companion LAN service port: receiver and sender contracts for Cast-to-TV.
+// Companion LAN service port: receiver and sender contracts for Wireless Phone Controller.
 // Pure C++17: no OS, socket, OpenSSL, JSON, thread or chrono headers.
 #pragma once
 
@@ -15,9 +15,6 @@ namespace xs::ports {
 struct CompanionReceiverHandler {
     // Invoked on the main UI thread via CompanionPort::poll_main().
     std::function<companion::TvStatusSnapshot()> get_status;
-    std::function<companion::CastReply(const companion::CastRequest &)> on_cast_prepare;
-    std::function<companion::CastReply(const companion::CastRequest &)> on_cast_launch;
-    std::function<companion::CastReply(const std::string &device_id)> on_cast_stop;
     std::function<void(const std::string &device_id)> on_peer_unpaired;
     std::function<void()> on_state_changed;
     std::function<companion::ApprovalEligibility()> check_approval_eligible;
@@ -34,7 +31,7 @@ struct CompanionConfig {
     uint16_t tcp_port = companion::kDefaultPort;
     std::string tv_label = "OpenXCloud TV";
     std::string device_label = "OpenXCloud";
-    uint32_t capabilities = companion::caps::kCast;
+    uint32_t capabilities = companion::caps::kController;
     int client_idle_timeout_ms = companion::kClientIdleTimeoutMs;
     int main_dispatch_timeout_ms = 1500;
 };
@@ -89,17 +86,6 @@ public:
         const std::string &host, uint16_t tcp_port, const std::string &device_label = {},
         ApprovalPendingCallback on_pending = {}, int timeout_ms = 35000,
         CancelCheck cancelled = {}, CancelCheck fast_shutdown = {}) = 0;
-    virtual Result<companion::CastReply> send_cast_prepare(const std::string &tv_id,
-                                                           const companion::CastRequest &req,
-                                                           int timeout_ms = 3000,
-                                                           CancelCheck cancelled = {}) = 0;
-    virtual Result<companion::CastReply> send_cast_launch(const std::string &tv_id,
-                                                          const companion::CastRequest &req,
-                                                          int timeout_ms = 3000,
-                                                          CancelCheck cancelled = {}) = 0;
-    virtual Result<companion::CastReply> send_cast_stop(const std::string &tv_id,
-                                                        int timeout_ms = 3000,
-                                                        CancelCheck cancelled = {}) = 0;
     virtual Result<companion::TvStatusSnapshot> query_status(const std::string &tv_id,
                                                              int timeout_ms = 3000,
                                                              CancelCheck cancelled = {}) = 0;

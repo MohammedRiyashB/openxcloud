@@ -271,10 +271,6 @@ void App::dispatch_pointer(int hit_id) {
         }
         return;
     }
-    if (hit_id == kHeaderCast && companion_sender_enabled()) {
-        open_cast_modal(true);
-        return;
-    }
     if (hit_id >= kHeaderGuide && hit_id <= kHeaderSearch) {
         if (hit_id == kHeaderSearch) {
             std::unique_lock<std::mutex> lock(m_);
@@ -393,11 +389,10 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         if (shell_.overlay == screens::Overlay::Profile) {
-            const bool supports_cast = companion_sender_enabled();
             if (const auto item = screens::profile_item_for_hit(hit_id, shell_.other_accounts.size(),
-                                                                shell_.can_add_account, supports_cast)) {
+                                                                shell_.can_add_account)) {
                 const auto rows = application::build_profile_rows(
-                    shell_.other_accounts.size(), shell_.can_add_account, supports_cast);
+                    shell_.other_accounts.size(), shell_.can_add_account);
                 const int idx = application::find_profile_row_index(rows, item->kind, item->account_index);
                 if (idx >= 0) shell_.overlay_focus = idx;
                 activate_profile_item_locked(*item, lock);
@@ -416,13 +411,6 @@ void App::dispatch_pointer(int hit_id) {
                     lock.unlock();
                     connect_cloud(t);
                 }
-            } else if (hit_id == kDetailCast && detail_game_.cloud_playable &&
-                       companion_sender_enabled()) {
-                shell_.header_focused = false;
-                detail_.focus = screens::detail_focus::kCast;
-                Game t = detail_game_;
-                lock.unlock();
-                trigger_direct_cast_for_game(t);
             } else if (hit_id == kDetailFavorite) {
                 shell_.header_focused = false;
                 detail_.focus = screens::detail_focus::kFavorite;
@@ -653,6 +641,10 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         case Screen::Pair: {
+            if (hit_id == kPairPhoneController && companion_sender_enabled()) {
+                open_cast_modal(true);
+                return;
+            }
             std::unique_lock<std::mutex> lock(m_);
             if (!platform_.capabilities().in_app_bluetooth_pairing || !pair_state_.can_pair) return;
             if (pair_state_.confirm_unpair) {
@@ -736,8 +728,7 @@ void App::dispatch_pointer(int hit_id) {
                 mark_stream_dirty();
                 return;
             }
-            const int menu_count =
-                application::stream_menu_row_count(stream_kind_cloud_, companion_sender_enabled());
+            const int menu_count = application::stream_menu_row_count(stream_kind_cloud_);
             if (hit_id >= kStreamDockBase && hit_id < kStreamDockBase + application::kStreamMenuDockCount) {
                 stream_menu_tab_ = screens::guide_tab::kPrimary;
                 menu_focus_ = menu_count + (hit_id - kStreamDockBase);

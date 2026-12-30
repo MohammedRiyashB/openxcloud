@@ -102,6 +102,11 @@ void App::job_scan_bt() {
 void App::pair_key(UiAction k) {
     std::unique_lock<std::mutex> lock(m_);
     if (!platform_.capabilities().in_app_bluetooth_pairing || !pair_state_.can_pair) {
+        if (k == UiAction::Confirm && companion_sender_enabled()) {
+            lock.unlock();
+            open_cast_modal(true);
+            return;
+        }
         if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu) {
             lock.unlock();
             return_to_settings();

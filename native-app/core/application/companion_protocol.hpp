@@ -1,5 +1,5 @@
 // Pure C++17 companion protocol state machine, canonical HMAC signing, pairing PIN/lockout
-// lifecycle, replay defense, URI/discovery sanitization and TV cast admission policy.
+// lifecycle, replay defense, URI/discovery sanitization and Wireless Phone Controller policy.
 // No OS, socket, OpenSSL, JSON, thread, mutex, atomic or chrono headers.
 #pragma once
 
@@ -52,7 +52,6 @@ bool is_valid_key_hex(std::string_view hex);
 bool is_valid_fingerprint(std::string_view fp);
 bool is_valid_ipv4(std::string_view host);
 bool parse_manual_host_port(std::string_view input, std::string &host_out, uint16_t &port_out);
-bool is_valid_target_id(std::string_view target_id);
 bool has_control_or_nul(std::string_view text);
 std::string sanitize_label(std::string_view raw, std::string_view fallback);
 std::string sanitize_approval_device_name(std::string_view raw, std::string_view fallback);
@@ -158,33 +157,9 @@ private:
     std::array<uint8_t, kKeyBytes> session_input_key_{};
 };
 
-// Pairing URI (openxcloud-cast://v1?h=...&p=...&id=...&pin=...[&fp=...]).
+// Pairing URI (openxcloud-cast://v1?... or openxcloud-ctrl://v1?... accepted on parse).
 std::string encode_pairing_uri(const PairingUri &uri);
 bool parse_pairing_uri(std::string_view raw, PairingUri &out);
-
-// Pure TV cast admission state machine.
-AdmissionDecision evaluate_cast_admission(const TvAdmissionContext &ctx, const CastRequest &req,
-                                          bool is_launch);
-
-// Pure TV launch preparation policy: ensures an incoming CastLaunch without a physical
-// controller stops any replaced stream and leaves non-shell screens (Settings, Pair, Error,
-// Streaming) so the controller preflight modal is always visible and interactive on Home.
-enum class TvCastLaunchScreen : uint8_t {
-    Shell,      // Home, Library, Consoles, GameDetail
-    Settings,
-    Pair,
-    Error,
-    Streaming,
-    Other
-};
-
-struct TvCastLaunchPrep {
-    bool stop_active_stream = false;
-    bool switch_to_home = false;
-};
-
-TvCastLaunchPrep plan_tv_cast_launch_prep(TvCastLaunchScreen screen, bool active_session,
-                                          bool has_physical_controller);
 
 // Pure TV 1-click approval eligibility policy shared by check_approval_eligible and
 // on_incoming_pair_request so blocking dialogs, Error, Busy, SignIn, PiP, and Streaming
@@ -224,9 +199,6 @@ enum class CompanionRpcOp : uint8_t {
     Discover = 0,
     Pair = 1,
     ApprovalPair = 2,
-    CastPrepare = 3,
-    DirectLaunch = 4,
-    StopTv = 5,
     ForgetTv = 6,
     ControllerBind = 7,
     ControllerUnbind = 8,
@@ -234,8 +206,7 @@ enum class CompanionRpcOp : uint8_t {
 
 inline bool rpc_is_modal_owned(CompanionRpcOp op) {
     return op == CompanionRpcOp::Discover || op == CompanionRpcOp::ApprovalPair ||
-           op == CompanionRpcOp::Pair || op == CompanionRpcOp::CastPrepare ||
-           op == CompanionRpcOp::ControllerBind;
+           op == CompanionRpcOp::Pair || op == CompanionRpcOp::ControllerBind;
 }
 
 struct CompanionRpcCancelPlan {
@@ -258,8 +229,9 @@ inline CompanionRpcCancelPlan plan_cancel_approval_wait(bool rpc_running, Compan
     return plan;
 }
 
-inline CompanionRpcCancelPlan plan_close_cast_modal(bool rpc_running, CompanionRpcOp active_op,
-                                                    bool has_queued_result) {
+inline CompanionRpcCancelPlan plan_close_phone_controller_modal(bool rpc_running,
+                                                                CompanionRpcOp active_op,
+                                                                bool has_queued_result) {
     CompanionRpcCancelPlan plan;
     plan.bump_generation = true;
     plan.set_cancel_flag = rpc_running && rpc_is_modal_owned(active_op);
@@ -310,19 +282,14 @@ inline const char *controller_bind_error_message_key(std::string_view error_code
     switch (parse_status_code(error_code)) {
         case StatusCode::Busy: return "Controller already in use on TV";
         case StatusCode::NotSignedIn: return "Sign in on your TV first";
-        case StatusCode::Disabled: return "Casting is disabled on this TV";
+        case StatusCode::Disabled: return "Phone controllers are disabled on this TV";
         case StatusCode::NetworkError:
         case StatusCode::Timeout: return "TV unreachable";
         default: return "Couldn't connect controller";
     }
 }
 
-// Pure post-cast offer & phone controller surface lifecycle policy (shared by App and host tests).
-inline bool should_offer_phone_controller(const CastReply &reply, uint32_t tv_caps) {
-    return reply.code == StatusCode::Ok && reply.awaiting_controller &&
-           (tv_caps & caps::kController) != 0u;
-}
-
+// Pure phone controller bind result guard (shared by App and host tests).
 inline bool should_apply_controller_bind_result(uint32_t result_gen, uint32_t current_gen,
                                                 bool app_backgrounded, bool modal_open) {
     return result_gen == current_gen && !app_backgrounded && modal_open;
@@ -614,7 +581,7 @@ private:
         std::string request_id;
         std::string peer_id;
         std::string tv_proof_hex;
-        uint32_t caps = caps::kCast;
+        uint32_t caps = caps::kController;
         int64_t grace_until_ms = 0;
     };
 
@@ -645,7 +612,7 @@ private:
 
     std::string tv_id_;
     std::string label_ = "OpenXCloud TV";
-    uint32_t caps_ = caps::kCast;
+    uint32_t caps_ = caps::kController;
     std::vector<PeerSlot> peers_;
 
     bool pairing_open_ = false;

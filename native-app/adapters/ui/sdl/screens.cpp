@@ -225,8 +225,6 @@ void hash_shell_header(uint64_t &h, const Shell &sh) {
     hash_mix(h, sh.header_focused ? 1u : 0u);
     hash_mix(h, static_cast<uint64_t>(static_cast<int64_t>(sh.header_cursor)));
     hash_mix(h, sh.pad_present ? 1u : 0u);
-    hash_mix(h, sh.supports_cast ? 1u : 0u);
-    hash_mix(h, sh.has_paired_tv ? 1u : 0u);
     hash_mix(h, static_cast<uint64_t>(static_cast<int>(sh.overlay)));
     hash_text(h, sh.gamertag);
     hash_mix(h, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sh.avatar)));

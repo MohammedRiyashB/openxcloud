@@ -138,8 +138,7 @@ public:
     // Re-syncs renderer state and live PiP display rect after viewport size or safe-inset changes.
     void on_viewport_changed();
     bool stream_menu_open() const {
-        return menu_open_atomic_.load(std::memory_order_acquire) ||
-               cast_modal_open_atomic_.load(std::memory_order_acquire);
+        return menu_open_atomic_.load(std::memory_order_acquire);
     }
     bool stream_post_menu_frame_presented() const {
         return stream_non_menu_present_seq_.load(std::memory_order_acquire) !=
@@ -332,7 +331,11 @@ private:
     void restore_defaults();
     void apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &lock);
     bool companion_sender_enabled() const {
+#if defined(XC_ENABLE_COMPANION_SENDER) && !XC_ENABLE_COMPANION_SENDER
+        return false;
+#else
         return companion_ != nullptr && platform_.capabilities().supports_companion_sender;
+#endif
     }
     bool companion_receiver_enabled() const {
         return companion_ != nullptr && platform_.capabilities().supports_companion_receiver;
@@ -361,38 +364,23 @@ private:
     bool tv_approval_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool tv_approval_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
     void open_cast_modal(bool auto_scan = true);
-    void open_cast_modal_for_game(const Game &g);
-    void open_cast_modal_for_active_stream();
     void close_cast_modal_locked();
     void sync_cast_modal_anim_atomic_locked();
     void start_cast_discover();
     void start_cast_pair(const std::string &host, uint16_t port, const std::string &pin);
     void start_cast_approval_pair(const std::string &tv_id, const std::string &tv_label,
                                   const std::string &host, uint16_t port);
-    void start_cast_to_tv(const std::string &tv_id, bool replace_active);
-    void start_cast_stop_tv(const std::string &tv_id);
     void start_cast_forget_tv(const std::string &tv_id);
     void start_controller_bind(const std::string &tv_id, const std::string &tv_label);
     void start_controller_unbind_async(const std::string &tv_id, uint32_t bind_id);
     void exit_companion_controller(bool send_tcp_unbind, bool return_to_home = true);
     void companion_controller_key(UiAction k);
     bool companion_controller_pointer(int hit_id);
-    uint32_t companion_tv_caps_locked(const std::string &tv_id) const;
-    void open_controller_offer_locked(const std::string &tv_id, const std::string &tv_label);
-    void trigger_direct_cast_for_game(const Game &g);
-    void start_stream_handoff(std::string tv_id, std::string tv_label, uint32_t tv_caps,
-                              companion::CastRequest req, Game fallback_game,
-                              Console fallback_console);
-    void start_stream_handoff_retry(std::string tv_id, std::string tv_label, uint32_t tv_caps,
-                                    companion::CastRequest req, Game fallback_game,
-                                    Console fallback_console);
     bool cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool cast_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
     bool handle_cast_modal_text_key(const SDL_KeyboardEvent &k);
     void sync_cast_modal_peers_locked();
     companion::TvStatusSnapshot companion_build_status();
-    companion::CastReply companion_handle_cast(const companion::CastRequest &req, bool is_launch);
-    companion::CastReply companion_handle_stop(const std::string &device_id);
     std::string companion_tv_label() const;
     std::string companion_device_label() const;
     static const char *update_dialog_name(int kind);
@@ -615,20 +603,8 @@ private:
     screens::CastModalState cast_modal_;
     std::atomic<bool> cast_modal_open_atomic_{false};
     std::atomic<bool> cast_modal_animating_atomic_{false};
-    std::atomic<bool> companion_has_paired_tv_{false};
     std::atomic<bool> companion_resync_pending_{false};
     std::atomic<bool> companion_wipe_pending_{false};
-    struct PendingCastTarget {
-        bool active = false;
-        PlaySource source = PlaySource::Cloud;
-        std::string target_id;
-        std::string title;
-        bool is_handoff = false;
-        Game game;
-        Console console;
-    };
-    PendingCastTarget pending_cast_;
-    std::string pending_replace_tv_id_;
     int tv_pair_last_shown_s_ = -1;
     int tv_approval_last_shown_s_ = -1;
     int64_t tv_approval_opened_ms_ = 0;
@@ -642,18 +618,12 @@ private:
         uint32_t gen = 0;
         std::string tv_id;
         std::string tv_label;
-        uint32_t tv_caps = 0;
         std::vector<companion::DiscoveredTv> discovered;
         std::optional<companion::PairedTv> paired_tv;
-        companion::CastReply cast_reply;
         companion::ControllerBindReply controller_bind_reply;
         bool transport_ok = true;
-        bool direct_from_detail = false;
         std::string error_code;
         int retry_after_s = 0;
-        companion::CastRequest req;
-        Game fallback_game;
-        Console fallback_console;
     };
     companion::CompanionControllerUiState companion_ctrl_;
     std::atomic<bool> companion_controller_active_{false};
@@ -673,7 +643,6 @@ private:
     std::optional<companion::ApprovalPendingInfo> companion_approval_pending_;
     uint32_t companion_approval_pending_gen_ = 0;
     std::function<void()> pending_companion_rpc_;
-    bool drawn_stream_cast_modal_ = false;
     Screen settings_return_screen_ = Screen::Home;
     Screen pair_return_screen_ = Screen::Home;
     int settings_category_ = 0;

@@ -12,7 +12,6 @@ using nlohmann::json;
 
 constexpr int kMaxJsonNestingDepth = 8;
 constexpr int kMaxRetryAfterSeconds = 3600;
-constexpr int kMaxRetryAfterMs = 3600000;
 
 bool exceeds_json_nesting_depth(std::string_view raw, int max_depth) {
     int depth = 0;
@@ -155,18 +154,6 @@ bool read_string_opt(const json &j, const char *key, std::string &out, size_t ma
     return true;
 }
 
-bool parse_play_source(std::string_view s, PlaySource &out) {
-    if (s == "cloud") {
-        out = PlaySource::Cloud;
-        return true;
-    }
-    if (s == "console") {
-        out = PlaySource::Console;
-        return true;
-    }
-    return false;
-}
-
 std::string dump_bounded(const json &j, size_t max_bytes) {
     std::string s = j.dump();
     if (s.size() > max_bytes || has_control_or_nul(s)) return {};
@@ -184,7 +171,16 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
     if (!read_u16(j, "v", version) || version != kProtocolVersion) return false;
     std::string type_str;
     if (!read_string(j, "type", type_str, 32)) return false;
-    const MessageType type = parse_message_type(type_str);
+    if (!udp && (type_str == "cast_prepare" || type_str == "cast_launch" ||
+                 type_str == "cast_stop")) {
+        out.type = MessageType::Unknown;
+        out.legacy_unsupported = true;
+        return true;
+    }
+    MessageType type = parse_message_type(type_str);
+    if (!udp && type == MessageType::Unknown && type_str == "cast_reply") {
+        type = MessageType::Ack;
+    }
     if (type == MessageType::Unknown) return false;
 
     out.type = type;
@@ -335,9 +331,6 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
             return true;
         }
         case MessageType::Status:
-        case MessageType::CastPrepare:
-        case MessageType::CastLaunch:
-        case MessageType::CastStop:
         case MessageType::Unpair:
         case MessageType::ControllerBind:
         case MessageType::ControllerInput:
@@ -356,19 +349,7 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
                 return false;
             if (!read_string(j, "hmac", env.hmac, kKeyHexLen) || !is_valid_key_hex(env.hmac))
                 return false;
-            if (type == MessageType::CastPrepare || type == MessageType::CastLaunch) {
-                auto pit = j.find("payload");
-                if (pit == j.end() || !pit->is_object()) return false;
-                std::string kind;
-                if (!read_string(*pit, "target_kind", kind, 16) ||
-                    !parse_play_source(kind, env.target_source))
-                    return false;
-                if (!read_string(*pit, "target_id", env.target_id, kMaxTargetIdBytes) ||
-                    !is_valid_target_id(env.target_id))
-                    return false;
-                if (!read_bool_opt(*pit, "replace_active", env.replace_active, false)) return false;
-                if (!read_bool_opt(*pit, "handoff", env.handoff, false)) return false;
-            } else if (type == MessageType::ControllerUnbind) {
+            if (type == MessageType::ControllerUnbind) {
                 auto pit = j.find("payload");
                 if (pit != j.end()) {
                     if (!pit->is_object()) return false;
@@ -407,16 +388,12 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
             if (!read_bool_opt(j, "rumble_supported", r.rumble_supported, false)) return false;
             return true;
         }
-        case MessageType::CastReply: {
-            auto &r = out.cast_reply;
+        case MessageType::Ack: {
+            auto &r = out.ack_reply;
             std::string code_str;
             if (!read_string(j, "code", code_str, 32)) return false;
             r.code = parse_status_code(code_str);
             if (!read_string_opt(j, "detail", r.detail, 64)) return false;
-            if (!read_bool_opt(j, "active_session", r.active_session, false)) return false;
-            if (!read_bool_opt(j, "awaiting_controller", r.awaiting_controller, false)) return false;
-            if (!read_int_opt(j, "retry_after_ms", r.retry_after_ms, 0, kMaxRetryAfterMs))
-                return false;
             return true;
         }
         case MessageType::StatusReply: {
@@ -430,12 +407,6 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
             if (!read_bool(j, "signed_in", st.signed_in)) return false;
             if (!read_bool(j, "busy", st.busy)) return false;
             if (!read_bool(j, "active_session", st.active_session)) return false;
-            std::string src;
-            if (!read_string_opt(j, "active_source", src, 16)) return false;
-            if (!src.empty() && !parse_play_source(src, st.active_source)) return false;
-            if (!read_string_opt(j, "active_target_id", st.active_target_id, kMaxTargetIdBytes))
-                return false;
-            if (!read_bool_opt(j, "active_pip", st.active_pip, false)) return false;
             return true;
         }
         case MessageType::Error: {
@@ -592,12 +563,7 @@ std::string encode_pair_status_reply(const PairStatusReplyMessage &msg) {
 
 std::string encode_auth_envelope(const AuthEnvelope &env) {
     json payload = json::object();
-    if (env.type == MessageType::CastPrepare || env.type == MessageType::CastLaunch) {
-        payload = json{{"target_kind", play_source_wire_name(env.target_source)},
-                       {"target_id", env.target_id},
-                       {"replace_active", env.replace_active},
-                       {"handoff", env.handoff}};
-    } else if (env.type == MessageType::ControllerUnbind) {
+    if (env.type == MessageType::ControllerUnbind) {
         payload = json{{"bind_id", env.bind_id}};
     }
     return dump_bounded(
@@ -612,15 +578,12 @@ std::string encode_auth_envelope(const AuthEnvelope &env) {
         kMaxTcpFrameBytes);
 }
 
-std::string encode_cast_reply(const CastReply &reply) {
+std::string encode_ack_reply(const AckReply &reply) {
     return dump_bounded(
         json{{"v", kProtocolVersion},
-             {"type", "cast_reply"},
+             {"type", "ack"},
              {"code", status_code_name(reply.code)},
-             {"detail", reply.detail},
-             {"active_session", reply.active_session},
-             {"awaiting_controller", reply.awaiting_controller},
-             {"retry_after_ms", reply.retry_after_ms}},
+             {"detail", reply.detail}},
         kMaxTcpFrameBytes);
 }
 
@@ -649,10 +612,7 @@ std::string encode_status_reply(const TvStatusSnapshot &status) {
              {"caps", status.caps},
              {"signed_in", status.signed_in},
              {"busy", status.busy},
-             {"active_session", status.active_session},
-             {"active_source", play_source_wire_name(status.active_source)},
-             {"active_target_id", status.active_target_id},
-             {"active_pip", status.active_pip}},
+             {"active_session", status.active_session}},
         kMaxTcpFrameBytes);
 }
 

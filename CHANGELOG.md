@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-30
+
 ### Added
 
 - `Google Cast (Experimental)` opt-in Settings toggle (off by default on portable devices via `FeatureFlags` / `settings.json`, persisted cleanly across sessions) gating portable Google Cast entry points and discovery until explicitly enabled.
@@ -1214,7 +1216,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/batjeciftci/openxcloud/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/batjeciftci/openxcloud/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/batjeciftci/openxcloud/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/batjeciftci/openxcloud/compare/v1.5.2...v1.6.0

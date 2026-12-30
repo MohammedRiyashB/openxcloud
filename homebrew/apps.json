@@ -8,20 +8,20 @@
       "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png",
       "manifest": {
         "id": "io.github.batjeciftci.openxcloud",
-        "version": "1.7.0",
+        "version": "1.8.0",
         "type": "native",
         "title": "OpenXCloud",
         "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
         "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png",
         "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.7.0/io.github.batjeciftci.openxcloud_1.7.0_arm.ipk",
+        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.8.0/io.github.batjeciftci.openxcloud_1.8.0_arm.ipk",
         "ipkHash": {
-          "sha256": "2b6859b71389868d7bc1ecf1d4e9e3268962c915807c1a848066d3ddb16e84ef"
+          "sha256": "b16bf711cf79f66b1752ac7599c7d967fa0dc50e14a782bc3d634e79ff4b1eee"
         },
-        "ipkSize": 4940952,
-        "installedSize": 11223461,
+        "ipkSize": 4951412,
+        "installedSize": 11223533,
         "rootRequired": false,
-        "releaseNotes": "- Cross-platform WebRTC transport hardening (libdatachannel + libjuice shared vendor patches): defaulted outgoing DTLS/SCTP/SRTP/SRTCP DSCP markings to CS0 (0) to prevent Wi-Fi WMM AC_BK background-queue starvation of..."
+        "releaseNotes": "- Wireless Phone Controller Mode UI and post-cast auto-offer: added a [Controller] action on paired TV cards advertising caps::kController in the Cast Picker (arranged in a 2x2 grid on PhonePortrait with full 2D D-pad..."
       }
     }
   ]

@@ -23,7 +23,10 @@ void App::set_pointer_logical(int lx, int ly) {
     if (!was_active || old_hit != new_hit || visibility_changed) {
         pointer_revision_++;
         if (streaming_screen_.load(std::memory_order_acquire)) {
-            if (menu_open_ || stream_pad_lost_overlay_.load(std::memory_order_acquire)) mark_stream_dirty();
+            if (menu_open_ || stream_pad_lost_overlay_.load(std::memory_order_acquire) ||
+                platform_.external_display_active()) {
+                mark_stream_dirty();
+            }
         } else {
             mark_ui_dirty();
         }
@@ -166,7 +169,8 @@ void App::dispatch_virtual_input(const ports::InputEvent &ev) {
     using Kind = ports::InputEvent::Kind;
     if (ev.kind == Kind::PointerMove || ev.kind == Kind::PointerClick) {
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
-            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
+            !stream_external_bar_visible())
             return;
     }
     if (ev.kind == Kind::PointerMove) {
@@ -207,7 +211,10 @@ void App::clear_pointer_hover() {
     pointer_revision_++;
     ui_.set_pointer(pointer_x_, pointer_y_, false);
     if (streaming_screen_.load(std::memory_order_acquire)) {
-        if (menu_open_ || stream_pad_lost_overlay_.load(std::memory_order_acquire)) mark_stream_dirty();
+        if (menu_open_ || stream_pad_lost_overlay_.load(std::memory_order_acquire) ||
+            platform_.external_display_active()) {
+            mark_stream_dirty();
+        }
     } else {
         mark_ui_dirty();
     }
@@ -698,11 +705,24 @@ void App::dispatch_pointer(int hit_id) {
                 hit_id == kStreamPadLostContinue) {
                 std::lock_guard<std::mutex> lock(m_);
                 if (stream_pad_watch_.dismiss()) {
+                    stream_menu_closed_at_seq_.store(
+                        stream_non_menu_present_seq_.load(std::memory_order_acquire),
+                        std::memory_order_release);
                     stream_pad_lost_overlay_.store(false, std::memory_order_release);
                     if (!menu_open_) clear_pointer_hover();
                     mark_stream_dirty();
                 }
                 return;
+            }
+            if (stream_external_bar_visible()) {
+                if (hit_id == kExternalDisplayMenu) {
+                    open_stream_menu();
+                    return;
+                }
+                if (hit_id == kExternalDisplayEnd) {
+                    open_stream_menu_end_confirm();
+                    return;
+                }
             }
             if (!menu_open_) return;
             std::unique_lock<std::mutex> lock(m_);

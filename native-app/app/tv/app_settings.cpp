@@ -11,7 +11,8 @@ void App::refresh_settings_rows() {
     else if (tx) paired_count = static_cast<int>(companion_->paired_tvs().size());
     settings_rows_ = settings_.rows(caps.modern_decoder, caps.in_app_bluetooth_pairing,
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
-                                    caps.supports_fluid_motion, rx, tx, paired_count);
+                                    caps.supports_fluid_motion, rx, tx, paired_count,
+                                    caps.supports_external_display_settings);
     sync_settings_selection_locked();
 }
 
@@ -368,6 +369,16 @@ void App::activate_settings_action_locked(std::unique_lock<std::mutex> &lock) {
     if (label == "Phone controller for TV") {
         lock.unlock();
         open_cast_modal(true);
+        return;
+    }
+    if (label == "External display / Cast screen") {
+        lock.unlock();
+        if (!platform_.open_system_cast_settings()) {
+            std::lock_guard<std::mutex> relock(m_);
+            toasts_.push("ext_display_settings", i18n::tr("Couldn't open display settings"),
+                         clock_.monotonic_ms(), 4000);
+            mark_ui_dirty();
+        }
         return;
     }
     if (label == "Check for updates") {

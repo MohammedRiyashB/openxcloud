@@ -75,6 +75,7 @@ static void test_platform_info() {
     CHECK(c21.form_factor == ports::FormFactor::Tv);
     CHECK(c21.supports_companion_receiver);
     CHECK(!c21.supports_companion_sender);
+    CHECK(!c21.supports_external_display_settings);
     CHECK(!c21.has_touchscreen);
     CHECK_EQ(format_android_release(tv21), std::string("Android TV API 21"));
 
@@ -93,6 +94,7 @@ static void test_platform_info() {
     const AndroidDeviceInfo tv_touch_box{34, true, true, 960};
     const auto c_tv_touch = android_capabilities(tv_touch_box);
     CHECK(c_tv_touch.form_factor == ports::FormFactor::Tv);
+    CHECK(!c_tv_touch.supports_external_display_settings);
     CHECK(c_tv_touch.has_touchscreen);
     CHECK(!ports::should_bypass_controller_preflight(c_tv_touch));
 
@@ -106,6 +108,7 @@ static void test_platform_info() {
     CHECK(c36.form_factor == ports::FormFactor::Phone);
     CHECK(!c36.supports_companion_receiver);
     CHECK(c36.supports_companion_sender);
+    CHECK(c36.supports_external_display_settings);
     CHECK(c36.has_touchscreen);
     CHECK(ports::should_bypass_controller_preflight(c36));
     CHECK_EQ(format_android_release(phone36), std::string("Android API 36"));
@@ -115,12 +118,14 @@ static void test_platform_info() {
     CHECK(c_tab.form_factor == ports::FormFactor::Tablet);
     CHECK(!c_tab.supports_companion_receiver);
     CHECK(c_tab.supports_companion_sender);
+    CHECK(c_tab.supports_external_display_settings);
     CHECK(c_tab.has_touchscreen);
     CHECK(ports::should_bypass_controller_preflight(c_tab));
 
     const AndroidDeviceInfo nontouch_phone{34, false, false, 412};
     const auto c_nt = android_capabilities(nontouch_phone);
     CHECK(c_nt.form_factor == ports::FormFactor::Phone);
+    CHECK(c_nt.supports_external_display_settings);
     CHECK(!c_nt.has_touchscreen);
     CHECK(!ports::should_bypass_controller_preflight(c_nt));
 
@@ -132,6 +137,7 @@ static void test_platform_info() {
     CHECK(!c19.supports_browser_open);
     CHECK(!c19.supports_companion_receiver);
     CHECK(!c19.supports_companion_sender);
+    CHECK(!c19.supports_external_display_settings);
     CHECK(c19.form_factor == ports::FormFactor::Tv);
 }
 
@@ -2376,6 +2382,133 @@ static void test_portable_regression_fixes() {
             pad.finger_down(4, hide_ctrl->cx, hide_ctrl->cy);
             pad.finger_up(4, hide_ctrl->cx, hide_ctrl->cy);
             CHECK(pad.visibility() == TouchVisibility::Collapsed);
+        }
+
+        // 12a. External display streaming bar clearance & button isolation across landscape sizes:
+        //      Top status bar, [Menu], and [End] MUST NOT overlap any AndroidTouchGamepad control
+        //      (including 1.12x hit padding) and tapping [Menu]/[End] must trigger zero pad state.
+        {
+            const ModeCase ext_cases[] = {
+                {1600, 720, {0, 48, 0, 48}},
+                {1440, 720, {0, 36, 0, 36}},
+                {1280, 720, {0, 0, 0, 0}},
+                {1920, 1080, {0, 0, 0, 0}},
+            };
+            for (const auto &mc : ext_cases) {
+                const ui::ExternalDisplayBarLayout bar =
+                    ui::compute_external_display_bar(mc.w, mc.h, mc.safe);
+                CHECK(bar.bar_w > 0 && bar.bar_h > 0);
+                CHECK(bar.menu_w >= 96 && bar.menu_h >= 40);
+                CHECK(bar.end_w >= 96 && bar.end_h >= 40);
+                CHECK(bar.menu_x >= bar.bar_x);
+                CHECK(bar.menu_x + bar.menu_w < bar.end_x);
+                CHECK(bar.end_x + bar.end_w <= bar.bar_x + bar.bar_w);
+                CHECK(bar.menu_contains(bar.menu_x + bar.menu_w / 2, bar.menu_y + bar.menu_h / 2));
+                CHECK(!bar.end_contains(bar.menu_x + bar.menu_w / 2, bar.menu_y + bar.menu_h / 2));
+                CHECK(bar.end_contains(bar.end_x + bar.end_w / 2, bar.end_y + bar.end_h / 2));
+                CHECK(!bar.menu_contains(bar.end_x + bar.end_w / 2, bar.end_y + bar.end_h / 2));
+                CHECK(bar.any_button_contains(bar.menu_x + 4, bar.menu_y + 4));
+                CHECK(bar.any_button_contains(bar.end_x + 4, bar.end_y + 4));
+                CHECK(!bar.any_button_contains(bar.bar_x + 8, bar.bar_y + bar.bar_h / 2));
+
+                AndroidTouchGamepad pad(static_cast<float>(mc.w) / static_cast<float>(mc.h));
+                pad.set_visibility(TouchVisibility::Visible);
+                for (const auto &ctrl : pad.controls()) {
+                    TouchControlSpec padded = ctrl;
+                    padded.rx *= 1.12f;
+                    padded.ry *= 1.12f;
+                    const TouchPixelRect cr = control_to_pixel_rect(padded, mc.w, mc.h);
+                    CHECK(!rects_overlap(bar.bar_x, bar.bar_y, bar.bar_w, bar.bar_h,
+                                         cr.x, cr.y, cr.w, cr.h));
+                    CHECK(!rects_overlap(bar.menu_x, bar.menu_y, bar.menu_w, bar.menu_h,
+                                         cr.x, cr.y, cr.w, cr.h));
+                    CHECK(!rects_overlap(bar.end_x, bar.end_y, bar.end_w, bar.end_h,
+                                         cr.x, cr.y, cr.w, cr.h));
+                }
+                const float mcx = (bar.menu_x + bar.menu_w * 0.5f) / static_cast<float>(mc.w);
+                const float mcy = (bar.menu_y + bar.menu_h * 0.5f) / static_cast<float>(mc.h);
+                pad.finger_down(81, mcx, mcy);
+                CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+                CHECK_EQ(pad.current_state().lt, uint16_t{0});
+                CHECK_EQ(pad.current_state().rt, uint16_t{0});
+                pad.finger_up(81, mcx, mcy);
+
+                const float ecx = (bar.end_x + bar.end_w * 0.5f) / static_cast<float>(mc.w);
+                const float ecy = (bar.end_y + bar.end_h * 0.5f) / static_cast<float>(mc.h);
+                pad.finger_down(82, ecx, ecy);
+                CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+                CHECK_EQ(pad.current_state().lt, uint16_t{0});
+                CHECK_EQ(pad.current_state().rt, uint16_t{0});
+                pad.finger_up(82, ecx, ecy);
+            }
+        }
+
+        // 12b. External display phone touch-controller lock & collapse restore policy.
+        {
+            AndroidTouchGamepad pad(16.0f / 9.0f);
+            CHECK(pad.collapse_enabled());
+            CHECK(pad.visibility() == TouchVisibility::Hidden);
+
+            // External display connects during streaming with no physical pad: force Visible and lock collapse off.
+            CHECK(sync_external_display_touch_mode(pad, true, true, false, false));
+            CHECK(!pad.collapse_enabled());
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+            pad.set_visibility(TouchVisibility::Collapsed);
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+
+            // External display disconnects mid-stream: restore collapse_enabled(true).
+            CHECK(sync_external_display_touch_mode(pad, true, false, false, false));
+            CHECK(pad.collapse_enabled());
+            pad.set_visibility(TouchVisibility::Collapsed);
+            CHECK(pad.visibility() == TouchVisibility::Collapsed);
+
+            // Re-plugging external display while Collapsed restores Visible immediately.
+            CHECK(sync_external_display_touch_mode(pad, true, true, false, false));
+            CHECK(!pad.collapse_enabled());
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+
+            // Stream ends while external display is still attached: restore collapse_enabled(true).
+            CHECK(sync_external_display_touch_mode(pad, false, true, false, false));
+            CHECK(pad.collapse_enabled());
+
+            // Physical pad attached during external display stream: lock collapse off, keep Hidden.
+            pad.set_visibility(TouchVisibility::Hidden);
+            CHECK(sync_external_display_touch_mode(pad, true, true, true, false));
+            CHECK(!pad.collapse_enabled());
+            CHECK(pad.visibility() == TouchVisibility::Hidden);
+
+            // CompanionController active keeps collapse locked off even when streaming is inactive.
+            pad.set_collapse_enabled(false);
+            CHECK(!sync_external_display_touch_mode(pad, false, false, false, true));
+            CHECK(!pad.collapse_enabled());
+        }
+
+        // 12c. Streaming touch routing with controller-lost overlay, idle warning, and narrow multi-window bar.
+        {
+            const StreamTouchRoute normal_ext = resolve_stream_touch_route(false, false, false, true);
+            CHECK(!normal_ext.shell_modal && normal_ext.external_bar && normal_ext.touch_gamepad);
+
+            const StreamTouchRoute normal_phone = resolve_stream_touch_route(false, false, false, false);
+            CHECK(!normal_phone.shell_modal && !normal_phone.external_bar && normal_phone.touch_gamepad);
+
+            // Controller-disconnected overlay must route touches to shell modal so [Continue anyway]
+            // is tappable and neither touch_gamepad nor hidden ext_bar steals taps.
+            const StreamTouchRoute pad_lost_ext = resolve_stream_touch_route(false, true, false, true);
+            CHECK(pad_lost_ext.shell_modal && !pad_lost_ext.external_bar && !pad_lost_ext.touch_gamepad);
+
+            const StreamTouchRoute menu_ext = resolve_stream_touch_route(true, false, false, true);
+            CHECK(menu_ext.shell_modal && !menu_ext.external_bar && !menu_ext.touch_gamepad);
+
+            // Idle warning suppresses invisible ext_bar hit-testing while keeping touch input active.
+            const StreamTouchRoute idle_ext = resolve_stream_touch_route(false, false, true, true);
+            CHECK(!idle_ext.shell_modal && !idle_ext.external_bar && idle_ext.touch_gamepad);
+
+            // Narrow split-screen/freeform multi-window layout keeps [Menu] and [End] inside bar bounds.
+            const ui::ExternalDisplayBarLayout narrow = ui::compute_external_display_bar(480, 720, {});
+            CHECK(narrow.bar_w >= 240);
+            CHECK(narrow.menu_x >= narrow.bar_x);
+            CHECK(narrow.menu_x + narrow.menu_w < narrow.end_x);
+            CHECK(narrow.end_x + narrow.end_w <= narrow.bar_x + narrow.bar_w);
         }
     }
 }

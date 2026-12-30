@@ -64,6 +64,15 @@ enum class DequeueInputResult : uint8_t {
 // Classifies AMediaCodec_dequeueInputBuffer() returns (only TRY_AGAIN_LATER is transient).
 DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_again_later_code = -1);
 
+enum class SurfaceSwapAction : uint8_t {
+    HotSwapped,
+    Reconfigure,
+};
+
+// libmediandk.so only exports AMediaCodec_setOutputSurface starting at API 24.
+// Hot-swap succeeds only when api_level >= 24, dlsym resolved the symbol, and the call returned AMEDIA_OK.
+SurfaceSwapAction surface_swap_action(int api_level, bool has_fn, bool hot_swap_ok);
+
 enum class AudioQueueDecision : uint8_t {
     Queue,
     DropIncoming,
@@ -168,11 +177,16 @@ public:
     void set_video_info(int width, int height, int fps);
     void set_surface_ready(bool ready);
     void note_surface_replaced();
+    // Surface hot-swapped in place via API 24+ AMediaCodec_setOutputSurface: keeps decoder active
+    // without dropping deltas while gently arming a PLI keyframe request for clean display sync.
+    void note_surface_hot_swapped();
 
     void note_decoder_configured(const H264Csd &csd);
     void note_decoder_unconfigured();
     // Commit keyframe gate clearance and fed count only after queueInputBuffer succeeds.
-    void note_video_fed();
+    // Clears need_keyframe_ only when a keyframe actually commits so delta frames never wipe
+    // a pending post-hot-swap PLI request before WebRTC polls take_keyframe_request().
+    void note_video_fed(bool keyframe = true);
     // Record a dropped input frame (TRY_AGAIN_LATER or undersized buffer) and re-arm keyframe recovery.
     void note_video_input_dropped();
     void note_video_success();

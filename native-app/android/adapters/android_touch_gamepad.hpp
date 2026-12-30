@@ -111,6 +111,27 @@ bool map_touch_to_logical(float nx, float ny, int out_w, int out_h, int logical_
 bool is_physical_gamepad_active(const GamepadState &raw);
 GamepadState merge_gamepad_state(const GamepadState &physical, const GamepadState &touch);
 
+class AndroidTouchGamepad;
+// Syncs touch gamepad collapse-lock and visibility for external display streaming:
+// - While streaming && external_display_active: disables HideToggle collapse and forces
+//   TouchVisibility::Visible when no physical controller is attached.
+// - Otherwise (unless companion_controller_active): restores collapse_enabled(true).
+// Returns true when visibility or collapse state changed.
+bool sync_external_display_touch_mode(AndroidTouchGamepad &pad, bool streaming_active,
+                                      bool external_display_active,
+                                      bool physical_pad_attached,
+                                      bool companion_controller_active = false);
+
+struct StreamTouchRoute {
+    bool shell_modal = false;   // Route touches to shell tap handler (stream menu or controller-lost overlay).
+    bool external_bar = false;  // Hit-test external display [Menu] / [End] bar before touch gamepad.
+    bool touch_gamepad = false; // Forward remaining touches to AndroidTouchGamepad.
+};
+
+// Pure streaming touch-routing decision shared between Android touch dispatch and host tests.
+StreamTouchRoute resolve_stream_touch_route(bool menu_open, bool pad_lost_open,
+                                            bool idle_warning, bool external_display_active);
+
 class AndroidTouchGamepad {
 public:
     static constexpr size_t kMaxFingers = 10;

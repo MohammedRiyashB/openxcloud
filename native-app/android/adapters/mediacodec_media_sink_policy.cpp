@@ -157,6 +157,13 @@ DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_agai
     return DequeueInputResult::Error;
 }
 
+SurfaceSwapAction surface_swap_action(int api_level, bool has_fn, bool hot_swap_ok) {
+    if (api_level >= 24 && has_fn && hot_swap_ok) {
+        return SurfaceSwapAction::HotSwapped;
+    }
+    return SurfaceSwapAction::Reconfigure;
+}
+
 int clamp_audio_target_ms(int target_ms) {
     return std::clamp(target_ms, MediaCodecSinkPolicy::kMinAudioTargetMs,
                       MediaCodecSinkPolicy::kMaxAudioTargetMs);
@@ -386,6 +393,11 @@ void MediaCodecSinkPolicy::note_surface_replaced() {
     arm_keyframe_request();
 }
 
+void MediaCodecSinkPolicy::note_surface_hot_swapped() {
+    surface_ready_ = true;
+    arm_keyframe_request();
+}
+
 void MediaCodecSinkPolicy::note_decoder_configured(const H264Csd &csd) {
     decoder_configured_ = true;
     active_csd_ = csd;
@@ -396,9 +408,11 @@ void MediaCodecSinkPolicy::note_decoder_unconfigured() {
     await_keyframe_ = true;
 }
 
-void MediaCodecSinkPolicy::note_video_fed() {
-    await_keyframe_ = false;
-    need_keyframe_ = false;
+void MediaCodecSinkPolicy::note_video_fed(bool keyframe) {
+    if (keyframe) {
+        await_keyframe_ = false;
+        need_keyframe_ = false;
+    }
     add_bounded(video_fed_, 1);
 }
 

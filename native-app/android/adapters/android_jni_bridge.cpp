@@ -32,6 +32,11 @@ std::atomic<int> g_inset_bottom{0};
 std::atomic<int> g_inset_left{0};
 std::atomic<uint64_t> g_inset_gen{0};
 
+std::atomic<bool> g_external_display_active{false};
+std::atomic<int> g_external_display_w{0};
+std::atomic<int> g_external_display_h{0};
+std::atomic<uint32_t> g_external_display_gen{0};
+
 class ScopedJniEnv {
 public:
     ScopedJniEnv() {
@@ -293,6 +298,24 @@ void set_companion_multicast_lock(bool active) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+bool external_display_active() {
+    return g_external_display_active.load(std::memory_order_acquire);
+}
+
+ExternalDisplaySize external_display_size() {
+    if (!g_external_display_active.load(std::memory_order_acquire)) return {};
+    return {
+        g_external_display_w.load(std::memory_order_acquire),
+        g_external_display_h.load(std::memory_order_acquire),
+    };
+}
+
+uint32_t external_display_generation() {
+    return g_external_display_gen.load(std::memory_order_acquire);
+}
+
+bool open_system_cast_settings() { return call_static_bool("openSystemCastSettings", false); }
+
 SafeInsetsPx get_safe_insets_px() {
     return {
         g_inset_top.load(std::memory_order_acquire),
@@ -444,6 +467,29 @@ Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets(JNI
     xs::android::jni::g_inset_bottom.store(b, std::memory_order_release);
     xs::android::jni::g_inset_left.store(l, std::memory_order_release);
     if (changed) xs::android::jni::g_inset_gen.fetch_add(1, std::memory_order_acq_rel);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetExternalDisplayState(
+    JNIEnv *, jclass, jboolean active, jint width, jint height) {
+    const bool act = active != JNI_FALSE;
+    const int w = (act && width > 0) ? static_cast<int>(width) : 0;
+    const int h = (act && height > 0) ? static_cast<int>(height) : 0;
+    const bool prev_act = xs::android::jni::g_external_display_active.load(std::memory_order_relaxed);
+    const int prev_w = xs::android::jni::g_external_display_w.load(std::memory_order_relaxed);
+    const int prev_h = xs::android::jni::g_external_display_h.load(std::memory_order_relaxed);
+    xs::android::jni::g_external_display_w.store(w, std::memory_order_release);
+    xs::android::jni::g_external_display_h.store(h, std::memory_order_release);
+    xs::android::jni::g_external_display_active.store(act, std::memory_order_release);
+    if (act != prev_act || w != prev_w || h != prev_h) {
+        xs::android::jni::g_external_display_gen.fetch_add(1, std::memory_order_acq_rel);
+        LOGI("video", "Android external display %s (%dx%d)", act ? "active" : "inactive", w, h);
+        if (SDL_WasInit(SDL_INIT_EVENTS) != 0) {
+            SDL_Event wake{};
+            wake.type = SDL_USEREVENT;
+            SDL_PushEvent(&wake);
+        }
+    }
 }
 
 #endif  // defined(__ANDROID__)

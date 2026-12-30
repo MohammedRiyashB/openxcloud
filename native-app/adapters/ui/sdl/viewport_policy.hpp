@@ -740,4 +740,71 @@ inline CompanionControllerBarLayout compute_companion_controller_bar(int logical
     return out;
 }
 
+// Single-source geometry for the top-center External Display status bar with [Menu] and [End]
+// buttons during streaming on a secondary display. Strictly positioned in the open horizontal
+// center band [27%..73%] and below the touch gamepad's top-center utility bar (y <= 11.2%) so no
+// shoulder or utility button overlaps it.
+struct ExternalDisplayBarLayout {
+    int bar_x = 0;
+    int bar_y = 0;
+    int bar_w = 0;
+    int bar_h = 0;
+    int menu_x = 0;
+    int menu_y = 0;
+    int menu_w = 0;
+    int menu_h = 0;
+    int end_x = 0;
+    int end_y = 0;
+    int end_w = 0;
+    int end_h = 0;
+
+    bool menu_contains(int lx, int ly) const {
+        return menu_w > 0 && menu_h > 0 &&
+               lx >= menu_x && lx < menu_x + menu_w &&
+               ly >= menu_y && ly < menu_y + menu_h;
+    }
+
+    bool end_contains(int lx, int ly) const {
+        return end_w > 0 && end_h > 0 &&
+               lx >= end_x && lx < end_x + end_w &&
+               ly >= end_y && ly < end_y + end_h;
+    }
+
+    bool any_button_contains(int lx, int ly) const {
+        return menu_contains(lx, ly) || end_contains(lx, ly);
+    }
+};
+
+inline ExternalDisplayBarLayout compute_external_display_bar(int logical_w, int logical_h,
+                                                             SafeInsets safe = {}) {
+    ExternalDisplayBarLayout out;
+    if (logical_w <= 0 || logical_h <= 0) return out;
+    const int usable_w = std::max(240, logical_w - safe.left - safe.right);
+    const int max_center_w = std::max(240, (logical_w * 46) / 100);
+    out.bar_w = std::min({580, max_center_w, usable_w - 24});
+    out.bar_h = (logical_h <= 760) ? 58 : 62;
+    out.bar_x = (logical_w - out.bar_w) / 2;
+    const int min_y = std::max(safe.top + 8, (logical_h * 155) / 1000);
+    out.bar_y = std::min(min_y, std::max(safe.top + 8, logical_h - safe.bottom - out.bar_h - 16));
+
+    const int pad = 6;
+    const int gap = 8;
+    const int btn_h = out.bar_h - 2 * pad;
+    if (out.bar_w < 340) {
+        const int avail = std::max(80, out.bar_w - 2 * pad - gap);
+        out.end_w = std::max(40, (avail * 46) / 100);
+        out.menu_w = std::max(40, avail - out.end_w);
+    } else {
+        out.end_w = std::clamp((out.bar_w * 20) / 100, 96, 128);
+        out.menu_w = std::clamp((out.bar_w * 22) / 100, 104, 136);
+    }
+    out.end_h = btn_h;
+    out.menu_h = btn_h;
+    out.end_x = out.bar_x + out.bar_w - pad - out.end_w;
+    out.end_y = out.bar_y + pad;
+    out.menu_x = out.end_x - gap - out.menu_w;
+    out.menu_y = out.bar_y + pad;
+    return out;
+}
+
 }  // namespace xs::ui

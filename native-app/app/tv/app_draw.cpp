@@ -169,24 +169,33 @@ void App::draw(App::Screen screen, double t) {
             drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
             drew_stream_hint_ = pad_draw.next_drew_stream_hint;
         }
+        const bool ext_display = platform_.external_display_active();
         const auto now = std::chrono::steady_clock::now();
         const int64_t now_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-        const bool active_hint = !have_toasts && !stream_hint_suppressed() &&
+        const bool active_hint = !ext_display && !have_toasts && !stream_hint_suppressed() &&
                                  stream_started_.time_since_epoch().count() != 0 &&
                                  now - stream_started_ < std::chrono::seconds(6);
         const int hud_mode = std::clamp(settings_.hud, 0, Settings::kHudModeCount - 1);
         const bool hud_refresh_due =
             hud_mode > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0;
         const bool overlay_dirty = stream_overlay_dirty_.exchange(false, std::memory_order_acq_rel);
+        const bool ext_pointer_changed = ext_display && (drawn_ext_pointer_revision_ != pointer_revision_);
         const bool need_draw = !drew_transparent_ || clearing_pad_lost || toast_changed ||
+                               (ext_display != drew_external_display_) || ext_pointer_changed ||
                                (active_hint != drew_stream_hint_) || (hud_mode != drawn_hud_mode_) ||
                                hud_refresh_due || overlay_dirty || pending_ui_screenshot_;
         if (need_draw) {
             ui_.begin_frame();
-            ui_.clear({0, 0, 0, 0});
-            if (active_hint) {
-                screens::stream_hint(ui_, "Hold View + Menu for Guide");
+            if (ext_display) {
+                screens::ExternalDisplayControllerView ev;
+                ev.title = stream_desc_;
+                screens::external_display_controller_surface(ui_, ev);
+            } else {
+                ui_.clear({0, 0, 0, 0});
+                if (active_hint) {
+                    screens::stream_hint(ui_, "Hold View + Menu for Guide");
+                }
             }
             if (hud_mode > 0) {
                 StreamStats stats = stream_adapter_.stats_snapshot();
@@ -213,6 +222,8 @@ void App::draw(App::Screen screen, double t) {
             SDL_RenderPresent(ui_.renderer());
             stream_non_menu_present_seq_.fetch_add(1, std::memory_order_acq_rel);
             drew_transparent_ = true;
+            drew_external_display_ = ext_display;
+            drawn_ext_pointer_revision_ = pointer_revision_;
             drew_stream_hint_ = active_hint;
             drawn_hud_mode_ = hud_mode;
             drawn_toast_lines_ = toast_messages;
@@ -220,6 +231,7 @@ void App::draw(App::Screen screen, double t) {
         return;
     }
     drew_transparent_ = false;
+    drew_external_display_ = false;
     drawn_hud_mode_ = 0;
     last_hud_draw_ms_ = 0;
     ui_.begin_frame();

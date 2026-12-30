@@ -177,6 +177,46 @@ def check_resources_and_activity():
         java,
         re.DOTALL,
     ), "onResume must re-acquire foreground MulticastLock when wanted"
+    assert "DISPLAY_CATEGORY_PRESENTATION" in java, "DisplayManager presentation category required"
+    assert "ExternalVideoPresentation extends Presentation" in java, "ExternalVideoPresentation required"
+    assert "FLAG_NOT_FOCUSABLE" in java, "ExternalVideoPresentation must stay non-focusable"
+    assert "nativeSetExternalDisplayState(" in java, "nativeSetExternalDisplayState JNI bridge required"
+    assert "openSystemCastSettings(" in java, "openSystemCastSettings helper required"
+    assert "ACTION_CAST_SETTINGS" in java and "ACTION_DISPLAY_SETTINGS" in java
+    assert re.search(
+        r"protected void onPause\(\).*?dismissExternalPresentation\(\)",
+        java,
+        re.DOTALL,
+    ), "onPause must dismiss ExternalVideoPresentation to avoid WindowLeaked"
+    assert re.search(
+        r"protected void onDestroy\(\).*?unregisterExternalDisplayListener\(\).*?dismissExternalPresentation\(\)",
+        java,
+        re.DOTALL,
+    ), "onDestroy must unregister DisplayListener and dismiss ExternalVideoPresentation"
+    assert re.search(
+        r"protected void onResume\(\).*?refreshExternalDisplay\(\).*?updateExternalPresentation\(\).*?pushActiveVideoSurface\(\)",
+        java,
+        re.DOTALL,
+    ), "onResume must refresh, restore ExternalVideoPresentation, and push active video surface"
+    assert "setOnDismissListener(" in java, "ExternalVideoPresentation must attach OnDismissListener for config-change recovery"
+    assert re.search(
+        r"mExternalPresentation\s*=\s*pres;.*?pres\.show\(\);",
+        java,
+        re.DOTALL,
+    ), "mExternalPresentation must be assigned before pres.show()"
+    assert re.search(
+        r"private void pushActiveVideoSurface\(\).*?if \(!mInForeground\)",
+        java,
+        re.DOTALL,
+    ), "pushActiveVideoSurface must guard against unhiding mVideoSurface while !mInForeground"
+
+    build_sh = (NATIVE_APP / "tools" / "build-android.sh").read_text(encoding="utf-8")
+    assert 'llvm-nm" -D -u "$out_abi/libmain.so"' in build_sh, (
+        "build-android.sh must pass -D -u to llvm-nm on stripped libmain.so"
+    )
+    assert 'if [[ -z $undef ]]; then' in build_sh, (
+        "build-android.sh must fail closed when dynamic undefined symbol scan is empty"
+    )
 
 
 def check_sdl2_java_patch():
@@ -276,6 +316,64 @@ def elf_dt_needed(data):
     return needed
 
 
+def elf_dynsym_symbols(data):
+    """Parse defined and undefined dynamic symbol names from a 32-bit or 64-bit little-endian ELF."""
+    assert data[:4] == b"\x7fELF", "not an ELF binary"
+    ei_class = data[4]
+    ei_data = data[5]
+    assert ei_data == 1, f"expected little-endian ELF, got ei_data={ei_data}"
+    if ei_class == 1:
+        e_shoff, = struct.unpack_from("<I", data, 32)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 46)
+        sh_fmt = "<IIIIIIIIII"
+        sym_fmt = "<IIIBBH"
+        sym_size = 16
+        shndx_idx = 5
+    elif ei_class == 2:
+        e_shoff, = struct.unpack_from("<Q", data, 40)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+        sh_fmt = "<IIQQQQIIQQ"
+        sym_fmt = "<IBBHQQ"
+        sym_size = 24
+        shndx_idx = 3
+    else:
+        raise AssertionError(f"unsupported ELF class {ei_class}")
+
+    sections = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        sections.append(struct.unpack_from(sh_fmt, data, off))
+
+    defined = set()
+    undefined = set()
+    for sec in sections:
+        sh_type = sec[1]
+        if sh_type != 11:  # SHT_DYNSYM
+            continue
+        sh_offset = sec[4]
+        sh_size = sec[5]
+        sh_link = sec[6]
+        strtab = sections[sh_link]
+        str_off = strtab[4]
+        str_size = strtab[5]
+        str_bytes = data[str_off : str_off + str_size]
+        for pos in range(sh_offset, sh_offset + sh_size, sym_size):
+            fields = struct.unpack_from(sym_fmt, data, pos)
+            st_name = fields[0]
+            st_shndx = fields[shndx_idx]
+            if st_name == 0:
+                continue
+            end = str_bytes.find(b"\x00", st_name)
+            name = str_bytes[st_name : (end if end != -1 else len(str_bytes))].decode("utf-8", "replace")
+            if not name:
+                continue
+            if st_shndx == 0:
+                undefined.add(name)
+            else:
+                defined.add(name)
+    return defined, undefined
+
+
 def check_no_static_aaudio_linkage():
     android_cmake = (NATIVE_APP / "android" / "CMakeLists.txt").read_text(encoding="utf-8")
     assert "adapters/android_aaudio_sink.cpp" in android_cmake, (
@@ -309,7 +407,13 @@ def check_built_apks():
             assert "assets/fonts/DejaVuSans-Bold.ttf" in entries, f"{name}: missing bundled DejaVuSans-Bold.ttf"
             assert "assets/logo.png" in entries, f"{name}: missing bundled logo.png"
             dex_bytes = zf.read("classes.dex")
-            for marker in (b"setVideoVisible", b"reportStartupFailure", b"AudioTrack init failed: "):
+            for marker in (
+                b"setVideoVisible",
+                b"reportStartupFailure",
+                b"AudioTrack init failed: ",
+                b"nativeSetExternalDisplayState",
+                b"openSystemCastSettings",
+            ):
                 assert marker in dex_bytes, f"{name}: classes.dex missing patched symbol {marker!r}"
             assert any(k.endswith("tv_banner.png") for k in entries), f"{name}: missing tv_banner.png"
             assert any(k.startswith("META-INF/") and k.endswith(".SF") for k in entries), (
@@ -323,11 +427,26 @@ def check_built_apks():
                         f"{name}: {rel} must be stored uncompressed for page alignment"
                     )
                     if so == "libmain.so":
-                        needed = elf_dt_needed(zf.read(rel))
+                        elf_bytes = zf.read(rel)
+                        needed = elf_dt_needed(elf_bytes)
                         assert "liblog.so" in needed, f"{name}: {rel} unexpected DT_NEEDED={needed}"
                         assert "libaaudio.so" not in needed, (
                             f"{name}: {rel} must never carry DT_NEEDED libaaudio.so (breaks minSdk 21)"
                         )
+                        defined_syms, undef_syms = elf_dynsym_symbols(elf_bytes)
+                        assert "AMediaCodec_setOutputSurface" not in undef_syms, (
+                            f"{name}: {rel} must never carry a direct undefined AMediaCodec_setOutputSurface "
+                            "reference (absent in API 21-23 libmediandk.so; must use runtime dlsym)"
+                        )
+                        for req_sym in (
+                            "SDL_main",
+                            "Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface",
+                            "Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets",
+                            "Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetExternalDisplayState",
+                        ):
+                            assert req_sym in defined_syms, (
+                                f"{name}: {rel} missing required exported symbol {req_sym}"
+                            )
 
 
 def check_android_openssl_version():

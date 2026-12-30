@@ -10,8 +10,10 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "adapters/input/controller/composite_gamepad_port.hpp"
 #include "adapters/input/controller/controller_input_router.hpp"
 #include "webos/adapters/evdev/evdev_frame_policy.hpp"
 #include "webos/adapters/evdev/evdev_mapping.hpp"
@@ -4272,6 +4274,245 @@ static void test_backpressure_reset_clears_stale_state() {
     }
 }
 
+static void test_composite_gamepad_port() {
+    struct FakePrimaryGamepad : public ports::GamepadBackendPort {
+        std::mutex rumble_mu;
+        EventCallback cb;
+        int deadzone = -1;
+        int poll_count = 0;
+        int rumble_calls = 0;
+        int last_rumble_slot = -1;
+        RumbleState last_rumble{};
+        bool virtual_slot[4] = {false, false, false, false};
+
+        void start(EventCallback c) override { cb = std::move(c); }
+        void stop() override { cb = {}; }
+        void set_deadzone(int percent) override { deadzone = percent; }
+        void set_rumble(int index, const RumbleState &r) override {
+            std::lock_guard<std::mutex> lock(rumble_mu);
+            ++rumble_calls;
+            last_rumble_slot = index;
+            last_rumble = r;
+        }
+        void poll() override { ++poll_count; }
+        bool is_virtual_pad(int index) const override {
+            return (index >= 0 && index < 4) ? virtual_slot[index] : false;
+        }
+        void emit(int idx, const GamepadState &s, bool present, const std::string &name,
+                  bool ps = false) {
+            if (cb) cb(idx, s, present, name, ps);
+        }
+    };
+
+    struct RecordedEvent {
+        int slot;
+        GamepadState state;
+        bool present;
+        std::string name;
+        bool ps;
+        bool is_virtual;
+    };
+
+    FakePrimaryGamepad primary;
+    CompositeGamepadPort comp(primary);
+    std::vector<RecordedEvent> events;
+
+    // Callback re-enters is_virtual_pad() and has_free_companion_slot() (verifies zero deadlock!).
+    comp.start([&](int idx, const GamepadState &s, bool present, const std::string &name, bool ps) {
+        const bool virt = comp.is_virtual_pad(idx);
+        (void)comp.has_free_companion_slot();
+        events.push_back({idx, s, present, name, ps, virt});
+    });
+
+    // 1. Deadzone and poll forward cleanly to primary.
+    comp.set_deadzone(8);
+    comp.poll();
+    CHECK_EQ(primary.deadzone, 8);
+    CHECK_EQ(primary.poll_count, 1);
+
+    // 2. No physical pad: companion binds to slot 0 with is_virtual_pad == false.
+    GamepadState phone_s = pad_with_buttons(GamepadButton::kA);
+    phone_s.lx = 12000;
+    comp.on_companion_input(phone_s, true, "Pixel Phone");
+    CHECK_EQ(comp.companion_slot(), 0);
+    CHECK(!comp.is_virtual_pad(0));
+    CHECK(comp.has_free_companion_slot());
+    CHECK_EQ(events.size(), size_t{1});
+    CHECK_EQ(events.back().slot, 0);
+    CHECK(events.back().present);
+    CHECK(!events.back().is_virtual);
+    CHECK_EQ(events.back().state.buttons, GamepadButton::kA);
+
+    // Rumble on companion slot 0 is a no-op (never sent to physical primary!).
+    RumbleState rumble{};
+    rumble.left_motor = 80;
+    comp.set_rumble(0, rumble);
+    CHECK_EQ(primary.rumble_calls, 0);
+
+    // 3. Physical Xbox pad hotplugs on slot 0: takes slot 0 immediately AND shifts companion to slot 1!
+    GamepadState xbox_s = pad_with_buttons(GamepadButton::kX);
+    primary.emit(0, xbox_s, true, "Xbox Wireless Controller", false);
+    CHECK_EQ(comp.companion_slot(), 1);
+    CHECK(!comp.is_virtual_pad(0));
+    CHECK(!comp.is_virtual_pad(1));
+    CHECK_EQ(events.size(), size_t{3});
+    CHECK_EQ(events[1].slot, 0);
+    CHECK_EQ(events[1].name, std::string("Xbox Wireless Controller"));
+    CHECK_EQ(events[1].state.buttons, GamepadButton::kX);
+    CHECK_EQ(events[2].slot, 1);
+    CHECK_EQ(events[2].name, std::string("Pixel Phone"));
+    CHECK_EQ(events[2].state.buttons, GamepadButton::kA);
+    CHECK_EQ(events[2].state.lx, int16_t{12000});
+
+    // Rumble on physical slot 0 forwards to primary; companion slot 1 stays no-op!
+    comp.set_rumble(0, rumble);
+    CHECK_EQ(primary.rumble_calls, 1);
+    CHECK_EQ(primary.last_rumble_slot, 0);
+    comp.set_rumble(1, rumble);
+    CHECK_EQ(primary.rumble_calls, 1);
+
+    // 4. Physical pad disconnects on slot 0: companion stays on slot 1 (no mid-game slot churn).
+    primary.emit(0, GamepadState{}, false, "Xbox Wireless Controller", false);
+    CHECK_EQ(comp.companion_slot(), 1);
+    GamepadState phone_s2 = pad_with_buttons(GamepadButton::kB);
+    comp.on_companion_input(phone_s2, true, "Pixel Phone");
+    CHECK_EQ(events.back().slot, 1);
+    CHECK_EQ(events.back().state.buttons, GamepadButton::kB);
+
+    // 5. Companion disconnects cleanly.
+    comp.on_companion_input(GamepadState{}, false, "Pixel Phone");
+    CHECK_EQ(comp.companion_slot(), -1);
+    CHECK_EQ(events.back().slot, 1);
+    CHECK(!events.back().present);
+
+    // 6. All 4 slots occupied by physical pads -> companion connect rejected, physical untouched.
+    for (int i = 0; i < 4; ++i) {
+        primary.emit(i, pad_with_buttons(GamepadButton::kY), true, "Physical Pad", false);
+    }
+    CHECK(!comp.has_free_companion_slot());
+    const size_t before_full = events.size();
+    comp.on_companion_input(pad_with_buttons(GamepadButton::kA), true, "Phone");
+    CHECK_EQ(comp.companion_slot(), -1);
+    CHECK_EQ(events.size(), before_full);
+
+    // 7. 3 physical pads (0,1,2) + companion on slot 3 -> 4th physical hotplug releases companion.
+    primary.emit(3, GamepadState{}, false, "Physical Pad", false);
+    CHECK(comp.has_free_companion_slot());
+    comp.on_companion_input(pad_with_buttons(GamepadButton::kA), true, "Phone");
+    CHECK_EQ(comp.companion_slot(), 3);
+    primary.emit(3, pad_with_buttons(GamepadButton::kMenu), true, "Pad 4", false);
+    CHECK_EQ(comp.companion_slot(), -1);
+    CHECK(!comp.has_free_companion_slot());
+    CHECK_EQ(events.back().slot, 3);
+    CHECK_EQ(events.back().name, std::string("Pad 4"));
+
+    comp.stop();
+
+    // 8. Spurious idempotent primary disconnect on companion-owned slot 0 must NOT kill live companion.
+    {
+        FakePrimaryGamepad spur_primary;
+        CompositeGamepadPort spur_comp(spur_primary);
+        std::vector<RecordedEvent> spur_events;
+        spur_comp.start([&](int idx, const GamepadState &s, bool present, const std::string &name,
+                            bool ps) {
+            spur_events.push_back({idx, s, present, name, ps, spur_comp.is_virtual_pad(idx)});
+        });
+        spur_comp.on_companion_input(pad_with_buttons(GamepadButton::kA), true, "Phone");
+        CHECK_EQ(spur_comp.companion_slot(), 0);
+        const size_t before_spur = spur_events.size();
+        spur_primary.emit(0, GamepadState{}, false, "");
+        CHECK_EQ(spur_events.size(), before_spur);
+        CHECK_EQ(spur_comp.companion_slot(), 0);
+        spur_comp.stop();
+    }
+
+    // 9. Falsifying Blocker 1 regression: slot-0 physical Xbox takeover cannot be clobbered by a
+    //    delayed companion callback on slot 0 (emit_mutex_ serializes state + delivery in FIFO order).
+    {
+        FakePrimaryGamepad race_primary;
+        CompositeGamepadPort race_comp(race_primary);
+        std::mutex ev_mu;
+        std::vector<RecordedEvent> race_events;
+        std::atomic<bool> block_next_cb{false};
+        std::atomic<bool> entered_cb{false};
+        std::atomic<bool> release_cb{false};
+
+        race_comp.start([&](int idx, const GamepadState &s, bool present, const std::string &name,
+                            bool ps) {
+            if (block_next_cb.exchange(false, std::memory_order_acq_rel)) {
+                entered_cb.store(true, std::memory_order_release);
+                while (!release_cb.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            const bool virt = race_comp.is_virtual_pad(idx);
+            (void)race_comp.has_free_companion_slot();
+            std::lock_guard<std::mutex> lock(ev_mu);
+            race_events.push_back({idx, s, present, name, ps, virt});
+        });
+
+        // Companion claims slot 0, then a second companion update enters callback and pauses.
+        race_comp.on_companion_input(pad_with_buttons(GamepadButton::kA), true, "Phone");
+        CHECK_EQ(race_comp.companion_slot(), 0);
+        block_next_cb.store(true, std::memory_order_release);
+
+        std::thread t_comp([&] {
+            race_comp.on_companion_input(GamepadState{}, false, "Phone");
+        });
+        while (!entered_cb.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        // Physical Xbox attaches on slot 0 while companion disconnect callback is still running.
+        std::thread t_phys([&] {
+            race_primary.emit(0, pad_with_buttons(GamepadButton::kX), true, "Xbox", false);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        release_cb.store(true, std::memory_order_release);
+        t_comp.join();
+        t_phys.join();
+
+        // Final delivery on slot 0 MUST be Xbox present=true (never clobbered to present=false!).
+        CHECK_EQ(race_events.size(), size_t{3});
+        CHECK_EQ(race_events[1].slot, 0);
+        CHECK(!race_events[1].present);
+        CHECK_EQ(race_events[1].name, std::string("Phone"));
+        CHECK_EQ(race_events[2].slot, 0);
+        CHECK(race_events[2].present);
+        CHECK_EQ(race_events[2].name, std::string("Xbox"));
+        CHECK_EQ(race_events[2].state.buttons, GamepadButton::kX);
+        race_comp.stop();
+    }
+
+    // 10. Concurrent multithreaded stress (TSan check: primary + companion + rumble + stop).
+    {
+        FakePrimaryGamepad stress_primary;
+        CompositeGamepadPort stress_comp(stress_primary);
+        std::atomic<int> cb_count{0};
+        stress_comp.start([&](int idx, const GamepadState &, bool, const std::string &, bool) {
+            (void)stress_comp.is_virtual_pad(idx);
+            cb_count.fetch_add(1, std::memory_order_relaxed);
+        });
+        std::thread t_phys([&] {
+            for (int i = 0; i < 100; ++i) {
+                stress_primary.emit(0, pad_with_buttons(GamepadButton::kA), (i & 1) == 0, "Xbox");
+                stress_comp.set_rumble(0, rumble);
+            }
+        });
+        std::thread t_comp([&] {
+            for (int i = 0; i < 100; ++i) {
+                stress_comp.on_companion_input(pad_with_buttons(GamepadButton::kB), (i % 10) != 9,
+                                               "Phone");
+                stress_comp.set_rumble(1, rumble);
+            }
+        });
+        t_phys.join();
+        t_comp.join();
+        stress_comp.stop();
+        CHECK(cb_count.load() > 0);
+    }
+}
+
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
@@ -4308,6 +4549,7 @@ int main() {
     test_evdev_frame_and_slot_policy();
     test_evdev_scan_cache_and_input_port_sink();
     test_evdev_hotplug_revalidation_and_backstop();
+    test_composite_gamepad_port();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

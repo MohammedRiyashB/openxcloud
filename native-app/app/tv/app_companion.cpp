@@ -133,6 +133,7 @@ void App::shutdown_companion(bool &detached) {
     }
     platform_.set_companion_multicast_lock(false);
     if (companion_) {
+        companion_->stop_controller_sender(true);
         companion_->set_wake_callback({});
         companion_->cancel_pending_approval();
         companion_->stop();
@@ -169,7 +170,7 @@ void App::sync_companion_receiver_state() {
         cfg.tcp_port = companion::kDefaultPort;
         cfg.tv_label = companion_tv_label();
         cfg.device_label = companion_device_label();
-        cfg.capabilities = companion::caps::kCast;
+        cfg.capabilities = companion::caps::kCast | companion::caps::kController;
 
         ports::CompanionReceiverHandler handler;
         handler.get_status = [this] { return companion_build_status(); };
@@ -249,6 +250,25 @@ void App::sync_companion_receiver_state() {
                 (request_id.empty() || tv_approval_modal_.request_id == request_id)) {
                 (void)close_tv_approval_modal_locked();
             }
+        };
+        handler.check_controller_bind_eligible = [this]() {
+            companion::ControllerBindEligibility elig;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                elig.receiver_enabled = companion_receiver_active_setting();
+                elig.signed_in = sign_in_.has_session() && screen_ != Screen::SignIn;
+            }
+            elig.has_free_slot = gamepads_.has_free_companion_slot();
+            return elig;
+        };
+        handler.on_controller_presence_changed = [this](bool connected, const std::string &) {
+            std::lock_guard<std::mutex> lock(m_);
+            toasts_.push("companion_controller",
+                         connected ? i18n::tr("Phone controller connected")
+                                   : i18n::tr("Phone controller disconnected"),
+                         clock_.monotonic_ms(), 3000);
+            mark_ui_dirty();
+            mark_stream_dirty();
         };
 
         std::string err;
@@ -383,7 +403,7 @@ void App::service_companion_events() {
 companion::TvStatusSnapshot App::companion_build_status() {
     companion::TvStatusSnapshot snap;
     snap.label = companion_tv_label();
-    snap.caps = companion::caps::kCast;
+    snap.caps = companion::caps::kCast | companion::caps::kController;
     std::lock_guard<std::mutex> lock(m_);
     snap.signed_in = sign_in_.has_session() && screen_ != Screen::SignIn;
     snap.busy = screen_ == Screen::BootIntro || screen_ == Screen::Busy ||

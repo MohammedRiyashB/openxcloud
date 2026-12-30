@@ -32,9 +32,70 @@
 namespace xs::companion {
 namespace {
 
-constexpr size_t kMaxMainQueue = 8;
+constexpr size_t kMaxMainQueue = 16;
 constexpr size_t kMaxClientOutbufBytes = 2u * kMaxTcpFrameBytes;
 constexpr int64_t kLanIpCacheTtlMs = 5000;
+
+// Strictly 32-bit atomic 20-byte seqlock (zero 64-bit atomics for Tizen 5.5 WASM / ARMv7).
+struct AtomicCompanionPad {
+    std::atomic<uint32_t> seq{0};    // odd = write in progress, even = stable
+    std::atomic<uint32_t> word0{0};  // (buttons << 16) | (lt_u8 << 8) | rt_u8
+    std::atomic<uint32_t> word1{0};  // (uint16_t(lx) << 16) | uint16_t(ly)
+    std::atomic<uint32_t> word2{0};  // (uint16_t(rx) << 16) | uint16_t(ry)
+    std::atomic<uint32_t> meta{0};   // bit 0: present, bits 1..31: generation
+
+    void reset() { store(GamepadState{}, false); }
+
+    void store(const GamepadState &s, bool present) {
+        uint32_t cur = seq.load(std::memory_order_relaxed);
+        while ((cur & 1u) != 0u ||
+               !seq.compare_exchange_weak(cur, cur + 1u, std::memory_order_acq_rel,
+                                          std::memory_order_relaxed)) {
+            cur &= ~1u;
+        }
+        const uint32_t lt_u8 = compress_controller_trigger_u8(s.lt);
+        const uint32_t rt_u8 = compress_controller_trigger_u8(s.rt);
+        const uint32_t w0 = (static_cast<uint32_t>(s.buttons & ~uint16_t{0x0001u}) << 16) |
+                            (lt_u8 << 8) | rt_u8;
+        const uint32_t w1 =
+            (static_cast<uint32_t>(static_cast<uint16_t>(clamp_controller_axis(s.lx))) << 16) |
+            static_cast<uint32_t>(static_cast<uint16_t>(clamp_controller_axis(s.ly)));
+        const uint32_t w2 =
+            (static_cast<uint32_t>(static_cast<uint16_t>(clamp_controller_axis(s.rx))) << 16) |
+            static_cast<uint32_t>(static_cast<uint16_t>(clamp_controller_axis(s.ry)));
+        const uint32_t next_gen = ((meta.load(std::memory_order_relaxed) >> 1) + 1u) & 0x7FFFFFFFu;
+        word0.store(w0, std::memory_order_release);
+        word1.store(w1, std::memory_order_release);
+        word2.store(w2, std::memory_order_release);
+        meta.store((next_gen << 1) | (present ? 1u : 0u), std::memory_order_release);
+        seq.store(cur + 2u, std::memory_order_release);
+    }
+
+    void load(GamepadState &out, bool &present_out, uint32_t &rev_out) const {
+        for (;;) {
+            const uint32_t s1 = seq.load(std::memory_order_acquire);
+            if ((s1 & 1u) != 0u) continue;
+            const uint32_t w0 = word0.load(std::memory_order_acquire);
+            const uint32_t w1 = word1.load(std::memory_order_acquire);
+            const uint32_t w2 = word2.load(std::memory_order_acquire);
+            const uint32_t m = meta.load(std::memory_order_acquire);
+            const uint32_t s2 = seq.load(std::memory_order_acquire);
+            if (s1 == s2) {
+                out.buttons = static_cast<uint16_t>(w0 >> 16);
+                out.lt = expand_controller_trigger_u16(static_cast<uint8_t>((w0 >> 8) & 0xFFu));
+                out.rt = expand_controller_trigger_u16(static_cast<uint8_t>(w0 & 0xFFu));
+                out.lx = static_cast<int16_t>(static_cast<uint16_t>(w1 >> 16));
+                out.ly = static_cast<int16_t>(static_cast<uint16_t>(w1 & 0xFFFFu));
+                out.rx = static_cast<int16_t>(static_cast<uint16_t>(w2 >> 16));
+                out.ry = static_cast<int16_t>(static_cast<uint16_t>(w2 & 0xFFFFu));
+                present_out = (m & 1u) != 0u;
+                rev_out = s1 >> 1;
+                return;
+            }
+        }
+    }
+};
+static_assert(sizeof(AtomicCompanionPad) == 20, "AtomicCompanionPad must be 20 bytes (5x32-bit)");
 
 int64_t steady_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -310,12 +371,16 @@ struct PosixCompanionService::Impl {
             CheckApprovalEligible,
             IncomingPairRequest,
             PairRequestClosed,
+            ControllerBindCheck,
+            ControllerPresenceChanged,
         };
         Kind kind = Kind::Status;
         CastRequest request;
         std::string device_id;
         std::string request_id;
         ApprovalPromptInfo approval_prompt;
+        bool controller_connected = false;
+        std::string controller_label;
 
         std::mutex mutex;
         std::condition_variable cv;
@@ -324,6 +389,7 @@ struct PosixCompanionService::Impl {
         CastReply cast_reply;
         TvStatusSnapshot status_reply;
         ApprovalEligibility approval_elig;
+        ControllerBindEligibility controller_elig;
 
         void finish_cast(CastReply reply) {
             {
@@ -349,6 +415,14 @@ struct PosixCompanionService::Impl {
             }
             cv.notify_all();
         }
+        void finish_controller_elig(ControllerBindEligibility elig) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                controller_elig = elig;
+                completed = true;
+            }
+            cv.notify_all();
+        }
         void finish_void() {
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -363,24 +437,6 @@ struct PosixCompanionService::Impl {
                 completed = true;
             }
             cv.notify_all();
-        }
-        bool wait_for(int timeout_ms, const std::atomic<bool> &stopping,
-                      const std::atomic<bool> &paused) {
-            const auto deadline =
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, timeout_ms));
-            std::unique_lock<std::mutex> lock(mutex);
-            while (!completed) {
-                if (stopping.load(std::memory_order_acquire) ||
-                    paused.load(std::memory_order_acquire)) {
-                    return false;
-                }
-                const auto now = std::chrono::steady_clock::now();
-                if (now >= deadline) return false;
-                const auto remain =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-                cv.wait_for(lock, std::min(remain, std::chrono::milliseconds(25)));
-            }
-            return completed && !cancelled;
         }
     };
 
@@ -438,13 +494,53 @@ struct PosixCompanionService::Impl {
     int tcp_listen_fd_ = -1;
     std::thread worker_;
 
+    // Receiver-side wireless phone controller state (worker-owned when worker_active_ == true,
+    // so the 60-100 Hz UDP verification hot path takes zero mutex locks and zero heap allocations).
+    CompanionControllerBindState controller_bind_;
+    ports::CompanionPort::ControllerInputCallback worker_controller_cb_;
+    std::mutex active_wait_mutex_;
+    std::weak_ptr<MainTask> active_wait_task_;
+    std::mutex ctrl_op_mutex_;
+    std::condition_variable ctrl_op_cv_;
+    std::atomic<bool> ctrl_op_pending_{false};
+    bool worker_active_ = false;
+    uint32_t ctrl_op_req_seq_ = 0;
+    uint32_t ctrl_op_done_seq_ = 0;
+    bool pending_cb_update_ = false;
+    ports::CompanionPort::ControllerInputCallback pending_controller_cb_;
+    bool pending_unbind_all_ = false;
+    std::vector<std::string> pending_unbind_devices_;
+
+    // Sender-side wireless phone controller UDP state (off UI thread).
+    std::mutex sender_lifecycle_mutex_;
+    std::atomic<bool> sender_active_{false};
+    std::atomic<bool> sender_stopping_{false};
+    std::atomic<bool> sender_fast_unbind_{true};
+    std::atomic<uint32_t> sender_wake_users_{0x80000000u};
+    AtomicCompanionPad tx_pad_;
+    int sender_udp_fd_ = -1;
+    int sender_wake_fd_ = -1;
+    sockaddr_in sender_wake_addr_{};
+    sockaddr_in sender_target_addr_{};
+    std::string sender_tv_id_;
+    uint32_t sender_bind_id_ = 0;
+    int sender_keepalive_ms_ = static_cast<int>(kControllerKeepaliveMs);
+    std::array<uint8_t, kKeyBytes> sender_key_{};
+    std::thread sender_thread_;
+
     Impl(ports::StoragePort &storage, ports::ClockPort &clock)
         : clock_(clock), store_(storage), crypto_(openssl_crypto_ops()) {
         load_persisted_state_locked();
     }
 
     ~Impl() {
+        stop_controller_sender(true);
         stop();
+        {
+            std::lock_guard<std::mutex> lock(ctrl_op_mutex_);
+            (void)controller_bind_.clear(crypto_);
+            worker_controller_cb_ = {};
+        }
         std::lock_guard<std::mutex> lock(state_mutex_);
         for (auto &tv : tvs_) cleanse_string(crypto_, tv.shared_secret_hex);
         tvs_.clear();
@@ -683,6 +779,26 @@ struct PosixCompanionService::Impl {
                         }
                         task->finish_void();
                         break;
+                    case MainTask::Kind::ControllerBindCheck: {
+                        ControllerBindEligibility elig;
+                        if (handler_copy.check_controller_bind_eligible) {
+                            elig = handler_copy.check_controller_bind_eligible();
+                        } else if (handler_copy.get_status) {
+                            const TvStatusSnapshot st = handler_copy.get_status();
+                            elig.receiver_enabled = true;
+                            elig.signed_in = st.signed_in;
+                            elig.has_free_slot = true;
+                        }
+                        task->finish_controller_elig(elig);
+                        break;
+                    }
+                    case MainTask::Kind::ControllerPresenceChanged:
+                        if (handler_copy.on_controller_presence_changed) {
+                            handler_copy.on_controller_presence_changed(task->controller_connected,
+                                                                        task->controller_label);
+                        }
+                        task->finish_void();
+                        break;
                 }
             } catch (...) {
                 task->cancel();
@@ -748,6 +864,177 @@ struct PosixCompanionService::Impl {
         return true;
     }
 
+    void notify_active_wait_task() {
+        std::shared_ptr<MainTask> task;
+        {
+            std::lock_guard<std::mutex> lock(active_wait_mutex_);
+            task = active_wait_task_.lock();
+        }
+        if (task) {
+            {
+                std::lock_guard<std::mutex> tlock(task->mutex);
+            }
+            task->cv.notify_all();
+        }
+    }
+
+    // Waits on a main-thread task while still servicing controller control ops promptly so main-
+    // thread unpair_peer() / set_controller_input_callback() / wipe_all() never stall 1500 ms.
+    bool wait_for_main_task(const std::shared_ptr<MainTask> &task, int timeout_ms) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, timeout_ms));
+        {
+            std::lock_guard<std::mutex> lock(active_wait_mutex_);
+            active_wait_task_ = task;
+        }
+        bool ok = false;
+        while (true) {
+            if (ctrl_op_pending_.exchange(false, std::memory_order_acq_rel)) {
+                service_controller_control_ops();
+            }
+            std::unique_lock<std::mutex> lock(task->mutex);
+            if (task->completed) {
+                ok = !task->cancelled;
+                break;
+            }
+            if (stopping_.load(std::memory_order_acquire) ||
+                paused_.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (ctrl_op_pending_.load(std::memory_order_acquire)) {
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            const auto remain =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            task->cv.wait_for(lock, std::min(remain, std::chrono::milliseconds(25)));
+        }
+        {
+            std::lock_guard<std::mutex> lock(active_wait_mutex_);
+            active_wait_task_.reset();
+        }
+        return ok;
+    }
+
+    void post_controller_presence(bool connected, const std::string &label) {
+        auto note = std::make_shared<MainTask>();
+        note->kind = MainTask::Kind::ControllerPresenceChanged;
+        note->controller_connected = connected;
+        note->controller_label = label;
+        enqueue_main(std::move(note));
+    }
+
+    void tick_controller_bind_at(int64_t now_ms) {
+        if (!controller_bind_.active()) return;
+        const ControllerTickResult ctrl_tick = controller_bind_.tick(crypto_, now_ms);
+        if (ctrl_tick.action == ControllerTickAction::DeadmanNeutralize) {
+            if (worker_controller_cb_) {
+                worker_controller_cb_(GamepadState{}, true, controller_bind_.device_label());
+            }
+        } else if (ctrl_tick.action == ControllerTickAction::AutoUnbind) {
+            if (worker_controller_cb_) {
+                worker_controller_cb_(GamepadState{}, false, ctrl_tick.device_label);
+            }
+            post_controller_presence(false, ctrl_tick.device_label);
+        }
+    }
+
+    void clear_active_controller_bind(bool notify_presence) {
+        std::string label;
+        if (controller_bind_.clear(crypto_, &label)) {
+            if (worker_controller_cb_) {
+                worker_controller_cb_(GamepadState{}, false, label);
+            }
+            if (notify_presence) {
+                post_controller_presence(false, label);
+            }
+        }
+    }
+
+    void service_controller_control_ops() {
+        bool do_cb = false;
+        ports::CompanionPort::ControllerInputCallback next_cb;
+        bool do_unbind_all = false;
+        std::vector<std::string> unbind_devices;
+        uint32_t batch_seq = 0;
+        {
+            std::lock_guard<std::mutex> lock(ctrl_op_mutex_);
+            batch_seq = ctrl_op_req_seq_;
+            do_cb = pending_cb_update_;
+            if (do_cb) {
+                next_cb = std::move(pending_controller_cb_);
+                pending_cb_update_ = false;
+            }
+            do_unbind_all = pending_unbind_all_;
+            pending_unbind_all_ = false;
+            unbind_devices.swap(pending_unbind_devices_);
+        }
+        if (do_unbind_all) {
+            clear_active_controller_bind(true);
+        } else if (!unbind_devices.empty() && controller_bind_.active()) {
+            for (const auto &dev : unbind_devices) {
+                if (controller_bind_.device_id() == dev) {
+                    clear_active_controller_bind(true);
+                    break;
+                }
+            }
+        }
+        if (do_cb) {
+            worker_controller_cb_ = std::move(next_cb);
+        }
+        {
+            std::lock_guard<std::mutex> lock(ctrl_op_mutex_);
+            ctrl_op_done_seq_ = batch_seq;
+        }
+        ctrl_op_cv_.notify_all();
+    }
+
+    void set_controller_input_callback(ports::CompanionPort::ControllerInputCallback cb) {
+        std::unique_lock<std::mutex> lock(ctrl_op_mutex_);
+        if (!worker_active_) {
+            worker_controller_cb_ = std::move(cb);
+            return;
+        }
+        pending_cb_update_ = true;
+        pending_controller_cb_ = std::move(cb);
+        const uint32_t target = ++ctrl_op_req_seq_;
+        ctrl_op_pending_.store(true, std::memory_order_release);
+        lock.unlock();
+        wake_worker();
+        notify_active_wait_task();
+        lock.lock();
+        ctrl_op_cv_.wait(lock, [this, target] {
+            return !worker_active_ || ctrl_op_done_seq_ >= target;
+        });
+    }
+
+    void request_controller_unbind_sync(bool all, const std::string &device_id = {}) {
+        std::unique_lock<std::mutex> lock(ctrl_op_mutex_);
+        if (!worker_active_) {
+            if (all) {
+                (void)controller_bind_.clear(crypto_);
+            } else if (!device_id.empty() && controller_bind_.device_id() == device_id) {
+                (void)controller_bind_.clear(crypto_);
+            }
+            return;
+        }
+        if (all) {
+            pending_unbind_all_ = true;
+        } else if (!device_id.empty()) {
+            pending_unbind_devices_.push_back(device_id);
+        }
+        const uint32_t target = ++ctrl_op_req_seq_;
+        ctrl_op_pending_.store(true, std::memory_order_release);
+        lock.unlock();
+        wake_worker();
+        notify_active_wait_task();
+        lock.lock();
+        ctrl_op_cv_.wait(lock, [this, target] {
+            return !worker_active_ || ctrl_op_done_seq_ >= target;
+        });
+    }
+
     bool start_receiver(const ports::CompanionConfig &config,
                         ports::CompanionReceiverHandler handler, std::string *error) {
         if (running_.load(std::memory_order_acquire)) stop();
@@ -796,10 +1083,19 @@ struct PosixCompanionService::Impl {
         paused_.store(false, std::memory_order_release);
         stopping_.store(false, std::memory_order_release);
         running_.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(ctrl_op_mutex_);
+            worker_active_ = true;
+        }
 
         try {
             worker_ = std::thread([this] { worker_loop(); });
         } catch (const std::exception &e) {
+            {
+                std::lock_guard<std::mutex> lock(ctrl_op_mutex_);
+                worker_active_ = false;
+            }
+            ctrl_op_cv_.notify_all();
             running_.store(false, std::memory_order_release);
             std::vector<TcpClient> empty;
             close_listener_sockets(empty);
@@ -933,11 +1229,13 @@ struct PosixCompanionService::Impl {
             std::lock_guard<std::mutex> lock(state_mutex_);
             if (!receiver_state_.unpair_peer(crypto_, device_id)) return false;
         }
+        request_controller_unbind_sync(false, device_id);
         persist_current_state();
         return true;
     }
 
     bool forget_tv(const std::string &tv_id) {
+        stop_controller_sender_if_target(tv_id, true);
         bool removed = false;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
@@ -955,6 +1253,9 @@ struct PosixCompanionService::Impl {
     }
 
     void wipe_all() {
+        stop_controller_sender(true);
+        cancel_all_main_tasks();
+        request_controller_unbind_sync(true);
         {
             std::lock_guard<std::mutex> store_lock(store_mutex_);
             persist_pending_.store(false, std::memory_order_release);
@@ -1003,7 +1304,7 @@ struct PosixCompanionService::Impl {
             auto elig_task = std::make_shared<MainTask>();
             elig_task->kind = MainTask::Kind::CheckApprovalEligible;
             enqueue_main(elig_task);
-            if (!elig_task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+            if (!wait_for_main_task(elig_task, dispatch_timeout_ms)) {
                 return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
             }
             ApprovalEligibility elig;
@@ -1100,7 +1401,8 @@ struct PosixCompanionService::Impl {
         const bool is_auth_cmd =
             msg.type == MessageType::Status || msg.type == MessageType::CastPrepare ||
             msg.type == MessageType::CastLaunch || msg.type == MessageType::CastStop ||
-            msg.type == MessageType::Unpair || is_reserved_future_type(msg.type);
+            msg.type == MessageType::Unpair || msg.type == MessageType::ControllerBind ||
+            msg.type == MessageType::ControllerUnbind || is_reserved_future_type(msg.type);
         if (!is_auth_cmd) {
             close_after = true;
             return encode_error_reply({StatusCode::InvalidMessage, "unexpected_message", 0});
@@ -1120,6 +1422,10 @@ struct PosixCompanionService::Impl {
         }
 
         if (msg.type == MessageType::Unpair) {
+            if (controller_bind_.active() &&
+                controller_bind_.device_id() == msg.auth_envelope.device_id) {
+                clear_active_controller_bind(true);
+            }
             auto task = std::make_shared<MainTask>();
             task->kind = MainTask::Kind::PeerUnpaired;
             task->device_id = msg.auth_envelope.device_id;
@@ -1127,6 +1433,75 @@ struct PosixCompanionService::Impl {
             CastReply ok_reply;
             ok_reply.code = StatusCode::Ok;
             ok_reply.detail = "unpaired";
+            return encode_cast_reply(ok_reply);
+        }
+
+        if (msg.type == MessageType::ControllerBind) {
+            auto elig_task = std::make_shared<MainTask>();
+            elig_task->kind = MainTask::Kind::ControllerBindCheck;
+            enqueue_main(elig_task);
+            if (!wait_for_main_task(elig_task, dispatch_timeout_ms)) {
+                return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
+            }
+            ControllerBindEligibility elig;
+            {
+                std::lock_guard<std::mutex> lock(elig_task->mutex);
+                elig = elig_task->controller_elig;
+            }
+            std::string tv_id;
+            std::string tv_label;
+            std::string peer_label;
+            std::string peer_secret;
+            bool peer_found = false;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                tv_id = receiver_state_.tv_id();
+                tv_label = receiver_state_.label();
+                peer_found = receiver_state_.get_peer_credentials(msg.auth_envelope.device_id,
+                                                                  peer_label, peer_secret);
+            }
+            if (!peer_found) {
+                cleanse_string(crypto_, peer_secret);
+                close_after = true;
+                return encode_error_reply({StatusCode::Unauthorized, "unauthorized", 0});
+            }
+            const int64_t bind_now_ms = clock_.monotonic_ms();
+            // Emit 5000 ms auto-unbind side effects before bind() eligibility checks so a
+            // rejected bind after expiry never leaves a stuck present=true slot.
+            tick_controller_bind_at(bind_now_ms);
+            const uint16_t udp_port = bound_udp_port_.load(std::memory_order_acquire);
+            const ControllerBindResult bind_res = controller_bind_.bind(
+                crypto_, bind_now_ms, tv_id, tv_label, udp_port,
+                msg.auth_envelope.device_id, peer_label, peer_secret, elig);
+            cleanse_string(crypto_, peer_secret);
+            if (bind_res.status != StatusCode::Ok) {
+                close_after = true;
+                const std::string detail = bind_res.reply.detail.empty()
+                                               ? std::string(status_code_name(bind_res.status))
+                                               : bind_res.reply.detail;
+                return encode_error_reply({bind_res.status, detail, 0});
+            }
+            if (worker_controller_cb_) {
+                worker_controller_cb_(GamepadState{}, true, controller_bind_.device_label());
+            }
+            if (bind_res.newly_connected) {
+                post_controller_presence(true, bind_res.device_label);
+            }
+            return encode_controller_bind_reply(bind_res.reply);
+        }
+
+        if (msg.type == MessageType::ControllerUnbind) {
+            std::string unbound_label;
+            if (controller_bind_.unbind(crypto_, msg.auth_envelope.device_id,
+                                        msg.auth_envelope.bind_id, &unbound_label)) {
+                if (worker_controller_cb_) {
+                    worker_controller_cb_(GamepadState{}, false, unbound_label);
+                }
+                post_controller_presence(false, unbound_label);
+            }
+            CastReply ok_reply;
+            ok_reply.code = StatusCode::Ok;
+            ok_reply.detail = "unbound";
             return encode_cast_reply(ok_reply);
         }
 
@@ -1147,7 +1522,7 @@ struct PosixCompanionService::Impl {
         }
 
         enqueue_main(task);
-        if (!task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+        if (!wait_for_main_task(task, dispatch_timeout_ms)) {
             return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
         }
         std::lock_guard<std::mutex> lock(task->mutex);
@@ -1242,6 +1617,7 @@ struct PosixCompanionService::Impl {
                     applied = pause_applied_;
                 }
                 if (want_pause && !applied) {
+                    clear_active_controller_bind(true);
                     close_listener_sockets(clients);
                     bound_tcp_port_.store(0, std::memory_order_release);
                     bound_udp_port_.store(0, std::memory_order_release);
@@ -1268,9 +1644,15 @@ struct PosixCompanionService::Impl {
                 }
             }
 
+            if (ctrl_op_pending_.exchange(false, std::memory_order_acq_rel)) {
+                service_controller_control_ops();
+            }
+
             if (persist_pending_.exchange(false, std::memory_order_acq_rel)) {
                 persist_current_state();
             }
+
+            tick_controller_bind_at(clock_.monotonic_ms());
 
             std::string expired_approval_id;
             {
@@ -1291,7 +1673,7 @@ struct PosixCompanionService::Impl {
             }
 
             const int64_t wall_now = steady_now_ms();
-            int poll_timeout_ms = 250;
+            int poll_timeout_ms = controller_bind_.active() ? 50 : 250;
             for (auto it = clients.begin(); it != clients.end();) {
                 const size_t pending_out = it->outbuf.size() - it->out_off;
                 const int64_t elapsed = wall_now - it->last_activity_ms;
@@ -1338,9 +1720,10 @@ struct PosixCompanionService::Impl {
 
             if (pfds[0].revents & POLLIN) drain_wake_socket();
 
-            // UDP discovery responder with 10 replies/s token bucket.
+            // UDP demux: 44-byte binary "OXCI" input hot path (zero allocs, zero mutex locks)
+            // alongside rate-limited JSON discovery responder.
             if (udp_idx != static_cast<size_t>(-1) && (pfds[udp_idx].revents & POLLIN)) {
-                for (int burst = 0; burst < 16; ++burst) {
+                for (int burst = 0; burst < 32; ++burst) {
                     char buf[kMaxUdpDatagramBytes + 1];
                     sockaddr_in src{};
                     socklen_t src_len = sizeof(src);
@@ -1348,6 +1731,26 @@ struct PosixCompanionService::Impl {
                                                  reinterpret_cast<sockaddr *>(&src), &src_len);
                     if (n <= 0) break;
                     if (static_cast<size_t>(n) > kMaxUdpDatagramBytes) continue;
+
+                    const auto *bytes = reinterpret_cast<const uint8_t *>(buf);
+                    if (is_controller_udp_packet(bytes, static_cast<size_t>(n))) {
+                        std::string unbind_label;
+                        const ControllerPacketResult pkt_res = controller_bind_.handle_udp_packet(
+                            crypto_, clock_.monotonic_ms(), bytes, static_cast<size_t>(n),
+                            &unbind_label);
+                        if (pkt_res.action == ControllerPacketAction::Input) {
+                            if (worker_controller_cb_) {
+                                worker_controller_cb_(pkt_res.state, true,
+                                                      controller_bind_.device_label());
+                            }
+                        } else if (pkt_res.action == ControllerPacketAction::Unbind) {
+                            if (worker_controller_cb_) {
+                                worker_controller_cb_(GamepadState{}, false, unbind_label);
+                            }
+                            post_controller_presence(false, unbind_label);
+                        }
+                        continue;
+                    }
 
                     DecodedMessage msg;
                     if (!decode_udp_message(std::string_view(buf, static_cast<size_t>(n)), msg) ||
@@ -1488,7 +1891,20 @@ struct PosixCompanionService::Impl {
             }
         }
 
+        clear_active_controller_bind(false);
         close_listener_sockets(clients);
+        {
+            std::lock_guard<std::mutex> lock(ctrl_op_mutex_);
+            if (pending_cb_update_) {
+                worker_controller_cb_ = std::move(pending_controller_cb_);
+                pending_cb_update_ = false;
+            }
+            pending_unbind_all_ = false;
+            pending_unbind_devices_.clear();
+            worker_active_ = false;
+            ctrl_op_done_seq_ = ctrl_op_req_seq_;
+        }
+        ctrl_op_cv_.notify_all();
         {
             std::lock_guard<std::mutex> lock(pause_mutex_);
             running_.store(false, std::memory_order_release);
@@ -2011,8 +2427,8 @@ struct PosixCompanionService::Impl {
     }
 
     Result<DecodedMessage> send_signed_command(
-        const std::string &tv_id, MessageType type, const CastRequest *cast_req, int timeout_ms,
-        const ports::CompanionPort::CancelCheck &cancelled) {
+        const std::string &tv_id, MessageType type, const CastRequest *cast_req, uint32_t bind_id,
+        int timeout_ms, const ports::CompanionPort::CancelCheck &cancelled) {
         if (is_cancelled(cancelled)) {
             return Result<DecodedMessage>::failure({"cancelled", "companion.cancelled"});
         }
@@ -2046,6 +2462,7 @@ struct PosixCompanionService::Impl {
         env.ts = static_cast<int64_t>(clock_.unix_seconds());
         env.seq = seq;
         env.nonce = generate_random_hex(crypto_, kNonceHexLen / 2);
+        env.bind_id = bind_id;
         if (cast_req) {
             env.target_source = cast_req->source;
             env.target_id = cast_req->target_id;
@@ -2097,7 +2514,7 @@ struct PosixCompanionService::Impl {
     Result<CastReply> send_cast_rpc(const std::string &tv_id, MessageType type,
                                     const CastRequest *req, int timeout_ms,
                                     const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res = send_signed_command(tv_id, type, req, timeout_ms, cancelled);
+        auto res = send_signed_command(tv_id, type, req, 0u, timeout_ms, cancelled);
         if (!res) return Result<CastReply>::failure(res.error());
         if (res->type == MessageType::Error) {
             CastReply reply;
@@ -2113,7 +2530,8 @@ struct PosixCompanionService::Impl {
 
     Result<TvStatusSnapshot> query_status(const std::string &tv_id, int timeout_ms,
                                           const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res = send_signed_command(tv_id, MessageType::Status, nullptr, timeout_ms, cancelled);
+        auto res =
+            send_signed_command(tv_id, MessageType::Status, nullptr, 0u, timeout_ms, cancelled);
         if (!res) return Result<TvStatusSnapshot>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
@@ -2125,14 +2543,262 @@ struct PosixCompanionService::Impl {
 
     Result<void> send_unpair(const std::string &tv_id, int timeout_ms,
                              const ports::CompanionPort::CancelCheck &cancelled) {
-        auto res = send_signed_command(tv_id, MessageType::Unpair, nullptr, timeout_ms, cancelled);
-        if (!is_cancelled(cancelled)) forget_tv(tv_id);
+        auto res =
+            send_signed_command(tv_id, MessageType::Unpair, nullptr, 0u, timeout_ms, cancelled);
+        if (!is_cancelled(cancelled)) {
+            stop_controller_sender_if_target(tv_id, !res.ok());
+            forget_tv(tv_id);
+        }
         if (!res) return Result<void>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
             return Result<void>::failure({code, std::string("companion.") + code});
         }
         return Result<void>{};
+    }
+
+    Result<ControllerBindReply> bind_controller(
+        const std::string &tv_id, int timeout_ms,
+        const ports::CompanionPort::CancelCheck &cancelled) {
+        auto res = send_signed_command(tv_id, MessageType::ControllerBind, nullptr, 0u, timeout_ms,
+                                       cancelled);
+        if (!res) return Result<ControllerBindReply>::failure(res.error());
+        if (res->type == MessageType::Error) {
+            const char *code = status_code_name(res->error_reply.code);
+            return Result<ControllerBindReply>::failure({code, std::string("companion.") + code});
+        }
+        if (res->type == MessageType::ControllerBindReply) {
+            if (res->controller_bind_reply.code != StatusCode::Ok) {
+                const char *code = status_code_name(res->controller_bind_reply.code);
+                return Result<ControllerBindReply>::failure(
+                    {code, std::string("companion.") + code});
+            }
+            return res->controller_bind_reply;
+        }
+        return Result<ControllerBindReply>::failure(
+            {"invalid_message", "companion.unexpected_reply"});
+    }
+
+    Result<void> unbind_controller(const std::string &tv_id, uint32_t bind_id, int timeout_ms,
+                                   const ports::CompanionPort::CancelCheck &cancelled) {
+        auto res = send_signed_command(tv_id, MessageType::ControllerUnbind, nullptr, bind_id,
+                                       timeout_ms, cancelled);
+        if (!res) return Result<void>::failure(res.error());
+        if (res->type == MessageType::Error) {
+            const char *code = status_code_name(res->error_reply.code);
+            return Result<void>::failure({code, std::string("companion.") + code});
+        }
+        return Result<void>{};
+    }
+
+    void sender_loop() {
+        uint32_t tx_seq = 0;
+        uint32_t last_sent_rev = 0;
+        int64_t last_send_ms = 0;
+        std::array<uint8_t, kControllerPacketBytes> pkt_buf{};
+
+        auto send_packet = [&](const GamepadState &state, uint8_t flags) {
+            ControllerInputPacket pkt;
+            pkt.version = kControllerWireVersion;
+            pkt.flags = flags;
+            pkt.reserved = 0;
+            pkt.bind_id = sender_bind_id_;
+            pkt.seq = ++tx_seq;
+            pkt.state = state;
+            if (pack_controller_packet(crypto_, sender_key_, pkt, pkt_buf)) {
+                (void)::sendto(sender_udp_fd_, pkt_buf.data(), pkt_buf.size(), send_flags(),
+                               reinterpret_cast<const sockaddr *>(&sender_target_addr_),
+                               sizeof(sender_target_addr_));
+            }
+        };
+
+        while (!sender_stopping_.load(std::memory_order_acquire)) {
+            GamepadState current{};
+            bool present = false;
+            uint32_t rev = 0;
+            tx_pad_.load(current, present, rev);
+            const int64_t now_ms = steady_now_ms();
+            if (last_send_ms == 0 || rev != last_sent_rev) {
+                send_packet(current, 0u);
+                last_sent_rev = rev;
+                last_send_ms = now_ms;
+            } else if (now_ms - last_send_ms >= sender_keepalive_ms_) {
+                send_packet(current, kControllerFlagKeepalive);
+                last_send_ms = now_ms;
+            }
+
+            if (sender_stopping_.load(std::memory_order_acquire)) break;
+            const int64_t elapsed = steady_now_ms() - last_send_ms;
+            const int wait_ms = static_cast<int>(
+                std::clamp<int64_t>(sender_keepalive_ms_ - elapsed, 1, sender_keepalive_ms_));
+            pollfd pfd{sender_wake_fd_, POLLIN, 0};
+            const int pr = ::poll(&pfd, 1, wait_ms);
+            if (pr > 0 && (pfd.revents & POLLIN)) {
+                uint8_t drain_buf[64];
+                while (::recvfrom(sender_wake_fd_, drain_buf, sizeof(drain_buf), 0, nullptr,
+                                  nullptr) > 0) {
+                }
+            }
+        }
+
+        if (sender_fast_unbind_.load(std::memory_order_acquire) && sender_udp_fd_ >= 0) {
+            for (int i = 0; i < kControllerFastUnbindPackets; ++i) {
+                send_packet(GamepadState{}, kControllerFlagUnbind);
+            }
+        }
+        openssl_cleanse(pkt_buf.data(), pkt_buf.size());
+        openssl_cleanse(sender_key_.data(), sender_key_.size());
+        sender_key_.fill(0);
+    }
+
+    void stop_controller_sender_locked(bool send_fast_unbind) {
+        sender_fast_unbind_.store(send_fast_unbind, std::memory_order_release);
+        sender_stopping_.store(true, std::memory_order_release);
+        sender_wake_users_.fetch_or(0x80000000u, std::memory_order_acq_rel);
+        while ((sender_wake_users_.load(std::memory_order_acquire) & 0x7FFFFFFFu) != 0u) {
+            std::this_thread::yield();
+        }
+        if (sender_wake_fd_ >= 0) {
+            const uint8_t b = 1;
+            (void)::sendto(sender_wake_fd_, &b, 1, send_flags(),
+                           reinterpret_cast<const sockaddr *>(&sender_wake_addr_),
+                           sizeof(sender_wake_addr_));
+        }
+        if (sender_thread_.joinable()) {
+            sender_thread_.join();
+        }
+        openssl_cleanse(sender_key_.data(), sender_key_.size());
+        sender_key_.fill(0);
+        if (sender_udp_fd_ >= 0) {
+            ::close(sender_udp_fd_);
+            sender_udp_fd_ = -1;
+        }
+        if (sender_wake_fd_ >= 0) {
+            ::close(sender_wake_fd_);
+            sender_wake_fd_ = -1;
+        }
+        sender_tv_id_.clear();
+        sender_bind_id_ = 0;
+        sender_active_.store(false, std::memory_order_release);
+    }
+
+    void stop_controller_sender_if_target(const std::string &tv_id, bool send_fast_unbind) {
+        std::lock_guard<std::mutex> lock(sender_lifecycle_mutex_);
+        if ((sender_active_.load(std::memory_order_acquire) || sender_thread_.joinable()) &&
+            sender_tv_id_ == tv_id) {
+            stop_controller_sender_locked(send_fast_unbind);
+        }
+    }
+
+    bool start_controller_sender(const std::string &tv_id, const ControllerBindReply &bind) {
+        std::lock_guard<std::mutex> lock(sender_lifecycle_mutex_);
+        if (sender_active_.load(std::memory_order_acquire) || sender_thread_.joinable()) {
+            stop_controller_sender_locked(false);
+        }
+        if (bind.code != StatusCode::Ok || bind.bind_id == 0u || !is_valid_nonce(bind.bind_nonce) ||
+            bind.udp_port == 0u) {
+            return false;
+        }
+
+        std::string host;
+        std::string secret_hex;
+        std::string my_id;
+        {
+            std::lock_guard<std::mutex> slock(state_mutex_);
+            ensure_local_id_locked();
+            my_id = local_id_;
+            auto it = std::find_if(tvs_.begin(), tvs_.end(),
+                                   [&](const PairedTv &t) { return t.tv_id == tv_id; });
+            if (it == tvs_.end()) return false;
+            host = it->last_host;
+            secret_hex = it->shared_secret_hex;
+        }
+        if (!is_valid_ipv4(host)) {
+            cleanse_string(crypto_, secret_hex);
+            return false;
+        }
+        std::array<uint8_t, kKeyBytes> derived_key{};
+        const bool key_ok = derive_controller_input_key(crypto_, secret_hex, tv_id, my_id,
+                                                        bind.bind_id, bind.bind_nonce, derived_key);
+        cleanse_string(crypto_, secret_hex);
+        if (!key_ok) {
+            openssl_cleanse(derived_key.data(), derived_key.size());
+            return false;
+        }
+
+        sockaddr_in target{};
+        target.sin_family = AF_INET;
+        target.sin_port = htons(bind.udp_port);
+        if (::inet_pton(AF_INET, host.c_str(), &target.sin_addr) != 1) {
+            openssl_cleanse(derived_key.data(), derived_key.size());
+            return false;
+        }
+
+        ScopedFd udp_sock(create_nonblocking_socket(SOCK_DGRAM, IPPROTO_UDP));
+        if (!udp_sock.valid()) {
+            openssl_cleanse(derived_key.data(), derived_key.size());
+            return false;
+        }
+        int wake_raw = -1;
+        uint16_t wake_port = 0;
+        if (!bind_udp_socket("127.0.0.1", 0, false, wake_raw, wake_port, nullptr)) {
+            openssl_cleanse(derived_key.data(), derived_key.size());
+            return false;
+        }
+        ScopedFd wake_sock(wake_raw);
+
+        sender_target_addr_ = target;
+        sender_wake_addr_ = {};
+        sender_wake_addr_.sin_family = AF_INET;
+        sender_wake_addr_.sin_port = htons(wake_port);
+        ::inet_pton(AF_INET, "127.0.0.1", &sender_wake_addr_.sin_addr);
+        sender_tv_id_ = tv_id;
+        sender_bind_id_ = bind.bind_id;
+        sender_keepalive_ms_ =
+            std::clamp(bind.keepalive_ms > 0 ? bind.keepalive_ms
+                                             : static_cast<int>(kControllerKeepaliveMs),
+                       25, 1000);
+        sender_key_ = derived_key;
+        openssl_cleanse(derived_key.data(), derived_key.size());
+        sender_udp_fd_ = udp_sock.release();
+        sender_wake_fd_ = wake_sock.release();
+
+        tx_pad_.reset();
+        sender_fast_unbind_.store(true, std::memory_order_release);
+        sender_stopping_.store(false, std::memory_order_release);
+        sender_active_.store(true, std::memory_order_release);
+        sender_wake_users_.store(0u, std::memory_order_release);
+
+        try {
+            sender_thread_ = std::thread([this] { sender_loop(); });
+        } catch (...) {
+            stop_controller_sender_locked(false);
+            return false;
+        }
+        return true;
+    }
+
+    void update_controller_input(const GamepadState &state) {
+        tx_pad_.store(state, true);
+        uint32_t cur = sender_wake_users_.load(std::memory_order_acquire);
+        while ((cur & 0x80000000u) == 0u) {
+            if (sender_wake_users_.compare_exchange_weak(cur, cur + 1u, std::memory_order_acq_rel,
+                                                         std::memory_order_acquire)) {
+                if (sender_active_.load(std::memory_order_acquire) && sender_wake_fd_ >= 0) {
+                    const uint8_t b = 1;
+                    (void)::sendto(sender_wake_fd_, &b, 1, send_flags(),
+                                   reinterpret_cast<const sockaddr *>(&sender_wake_addr_),
+                                   sizeof(sender_wake_addr_));
+                }
+                sender_wake_users_.fetch_sub(1u, std::memory_order_release);
+                break;
+            }
+        }
+    }
+
+    void stop_controller_sender(bool send_fast_unbind) {
+        std::lock_guard<std::mutex> lock(sender_lifecycle_mutex_);
+        stop_controller_sender_locked(send_fast_unbind);
     }
 };
 
@@ -2251,6 +2917,39 @@ Result<TvStatusSnapshot> PosixCompanionService::query_status(
 Result<void> PosixCompanionService::send_unpair(const std::string &tv_id, int timeout_ms,
                                                 ports::CompanionPort::CancelCheck cancelled) {
     return impl_->send_unpair(tv_id, timeout_ms, cancelled);
+}
+
+void PosixCompanionService::set_controller_input_callback(
+    ports::CompanionPort::ControllerInputCallback cb) {
+    impl_->set_controller_input_callback(std::move(cb));
+}
+
+Result<ControllerBindReply> PosixCompanionService::bind_controller(
+    const std::string &tv_id, int timeout_ms, ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->bind_controller(tv_id, timeout_ms, cancelled);
+}
+
+Result<void> PosixCompanionService::unbind_controller(
+    const std::string &tv_id, uint32_t bind_id, int timeout_ms,
+    ports::CompanionPort::CancelCheck cancelled) {
+    return impl_->unbind_controller(tv_id, bind_id, timeout_ms, cancelled);
+}
+
+bool PosixCompanionService::start_controller_sender(const std::string &tv_id,
+                                                    const ControllerBindReply &bind) {
+    return impl_->start_controller_sender(tv_id, bind);
+}
+
+void PosixCompanionService::update_controller_input(const GamepadState &state) {
+    impl_->update_controller_input(state);
+}
+
+void PosixCompanionService::stop_controller_sender(bool send_fast_unbind) {
+    impl_->stop_controller_sender(send_fast_unbind);
+}
+
+bool PosixCompanionService::controller_sender_active() const {
+    return impl_->sender_active_.load(std::memory_order_acquire);
 }
 
 }  // namespace xs::companion

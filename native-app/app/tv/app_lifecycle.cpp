@@ -1281,22 +1281,29 @@ void App::start_gamepads() {
         const bool ps = phys_present && playstation;
         const auto update = update_pad_input(index, raw, present, name, ps);
         const uint8_t bit = static_cast<uint8_t>(1u << index);
-        const uint8_t old_pads = physical_pads_mask_.load(std::memory_order_acquire);
+        const uint8_t old_pads =
+            phys_present
+                ? physical_pads_mask_.fetch_or(bit, std::memory_order_acq_rel)
+                : physical_pads_mask_.fetch_and(static_cast<uint8_t>(~bit),
+                                                std::memory_order_acq_rel);
         const uint8_t new_pads = phys_present ? static_cast<uint8_t>(old_pads | bit)
                                               : static_cast<uint8_t>(old_pads & ~bit);
-        physical_pads_mask_.store(new_pads, std::memory_order_release);
-        const uint8_t old_guide = physical_guide_mask_.load(std::memory_order_acquire);
         const bool guide = present && (raw.buttons & GamepadButton::kGuide) != 0;
+        const uint8_t old_guide =
+            guide ? physical_guide_mask_.fetch_or(bit, std::memory_order_acq_rel)
+                  : physical_guide_mask_.fetch_and(static_cast<uint8_t>(~bit),
+                                                   std::memory_order_acq_rel);
         const uint8_t new_guide = guide ? static_cast<uint8_t>(old_guide | bit)
                                         : static_cast<uint8_t>(old_guide & ~bit);
-        const uint8_t old_chord = physical_chord_mask_.load(std::memory_order_acquire);
         const bool chord = present && (raw.buttons & GamepadButton::kView) != 0 &&
                            (raw.buttons & GamepadButton::kMenu) != 0;
+        const uint8_t old_chord =
+            chord ? physical_chord_mask_.fetch_or(bit, std::memory_order_acq_rel)
+                  : physical_chord_mask_.fetch_and(static_cast<uint8_t>(~bit),
+                                                   std::memory_order_acq_rel);
         const uint8_t new_chord = chord ? static_cast<uint8_t>(old_chord | bit)
                                         : static_cast<uint8_t>(old_chord & ~bit);
         if (new_guide != old_guide || new_chord != old_chord) {
-            physical_guide_mask_.store(new_guide, std::memory_order_release);
-            physical_chord_mask_.store(new_chord, std::memory_order_release);
             note_guide_hold_input();
         }
         if (update.presence_changed || new_pads != old_pads) {

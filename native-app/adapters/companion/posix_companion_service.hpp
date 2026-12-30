@@ -80,6 +80,20 @@ public:
     Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000,
                              ports::CompanionPort::CancelCheck cancelled = {}) override;
 
+    void set_controller_input_callback(
+        ports::CompanionPort::ControllerInputCallback cb) override;
+    Result<ControllerBindReply> bind_controller(
+        const std::string &tv_id, int timeout_ms = 3000,
+        ports::CompanionPort::CancelCheck cancelled = {}) override;
+    Result<void> unbind_controller(
+        const std::string &tv_id, uint32_t bind_id, int timeout_ms = 1500,
+        ports::CompanionPort::CancelCheck cancelled = {}) override;
+    bool start_controller_sender(const std::string &tv_id,
+                                 const ControllerBindReply &bind) override;
+    void update_controller_input(const GamepadState &state) override;
+    void stop_controller_sender(bool send_fast_unbind = true) override;
+    bool controller_sender_active() const override;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

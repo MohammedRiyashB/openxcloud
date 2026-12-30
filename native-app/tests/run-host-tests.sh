@@ -103,6 +103,16 @@ compile companion-socket-e2e -I . -I core -pthread \
     adapters/storage/file/atomic_file.cpp \
     adapters/storage/file/file_storage.cpp \
     -lcrypto
+compile mdns-parser -I . -I core \
+    tests/test_mdns_parser.cpp \
+    adapters/cast/mdns_parser.cpp
+compile castv2-proto -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_castv2_proto.cpp \
+    adapters/cast/castv2_proto.cpp \
+    adapters/cast/castv2_client.cpp \
+    adapters/cast/google_cast_input_wire.cpp \
+    -lssl -lcrypto
 compile ui-shape -I . -isystem third_party/stb \
     tests/test_ui_shape.cpp
 compile ui-cache -I . \
@@ -243,6 +253,8 @@ run_test update
 run_test diagnostics
 run_test companion-protocol
 run_test companion-socket-e2e
+run_test mdns-parser
+run_test castv2-proto
 run_test ui-shape
 run_test ui-cache
 run_test log-queue
@@ -270,4 +282,5 @@ if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_tizen_packaging.py
     python3 tests/test_android_packaging.py
     python3 tests/test_release_tools.py
+    python3 tests/test_cast_receiver_e2e.py
 fi

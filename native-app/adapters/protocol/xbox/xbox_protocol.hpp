@@ -38,6 +38,10 @@ std::string queue_detail(const nlohmann::json &state);
 std::string describe_session_failure(const nlohmann::json &state, const std::string &raw);
 // Cloud /play HTTP failure -> user-facing text (DeviceTypeNotAllowed gets an explicit explanation).
 std::string describe_cloud_failure(long http_status, const nlohmann::json &body, const std::string &raw);
+// True when a 1440p cloud /play 4xx failure should retry once at 1080p; DeviceTypeNotAllowed is a
+// server device-entitlement refusal and never succeeds on a 1080p retry.
+bool should_retry_cloud_play_1080p(bool modern_web_profile, long http_status, const nlohmann::json &body,
+                                   const std::string &raw);
 std::string describe_console_disconnect(const std::string &raw);
 
 // Xbox auth (XSTS) failure classification. Wire XErr values and HTTP/transport errors map to
@@ -70,17 +74,20 @@ std::string make_modern_client_session_id();
 std::string make_user_requested_resolution_update_message(const std::string &resolution_alias);
 
 // Samsung TV web client identity (official play.xbox.com auth service minimum native app
-// version). Activated only on a real Samsung Tizen TV runtime; inactive elsewhere.
+// version). Activated only on a real Samsung Tizen TV runtime or when the user supplies a valid
+// BYO Samsung mTLS client certificate; inactive elsewhere.
 inline constexpr const char *kSamsungTvNativeAppVersion = "4.55.962";
+inline constexpr const char *kSamsungTvDefaultOsVersion = "6.5";
 inline constexpr const char *kSamsungTvUserAgent =
     "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
     "85.0.4183.93/6.5 TV Safari/537.36";
 struct SamsungTvIdentity {
     bool active = false;
-    std::string duid;  // empty when webapis.productinfo.getDuid() is unavailable
+    std::string duid;        // empty when webapis.productinfo.getDuid() is unavailable
+    std::string os_version;  // Tizen OS version (e.g. "5.5", "6.5", "8.0"); defaults to "6.5"
 };
 SamsungTvIdentity samsung_tv_identity();
-void set_samsung_tv_identity(bool active, std::string duid);
+void set_samsung_tv_identity(bool active, std::string duid, std::string os_version = {});
 
 // GSSV cloud request headers for the preferred platform transport plus the existing native
 // curl headers (never Samsung identity additions) for fallback.
@@ -90,7 +97,10 @@ struct GssvCloudHeaders {
     bool prefer_system_tls = false;
     void apply(http::RequestOptions &options) const {
         options.prefer_system_tls = prefer_system_tls;
-        if (prefer_system_tls) options.fallback_headers = native_headers;
+        if (prefer_system_tls) {
+            options.allow_native_fallback = false;
+            options.fallback_headers = native_headers;
+        }
     }
 };
 // Cloud offering /v2/login/user headers: Samsung nativeAppVersion for Samsung/Tizen WebView requests.

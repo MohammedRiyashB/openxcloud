@@ -721,8 +721,8 @@ void set_http_debug_proxy_allowed(bool allowed) {
     http::g_debug_proxy_allowed.store(allowed, std::memory_order_release);
 }
 
-void configure_samsung_tv_identity(bool active, std::string duid) {
-    set_samsung_tv_identity(active, std::move(duid));
+void configure_samsung_tv_identity(bool active, std::string duid, std::string os_version) {
+    set_samsung_tv_identity(active, std::move(duid), std::move(os_version));
 }
 
 bool native_sockets_available_here() { return http::detect_native_tizen_sockets(); }

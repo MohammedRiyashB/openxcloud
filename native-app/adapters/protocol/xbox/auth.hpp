@@ -140,6 +140,8 @@ private:
     std::string xbl_user_token(const std::string &msa_access_token);
     std::string gssv_xsts_token(const std::string &xbl_user_token);
     double current_time() const;
+    void reconcile_samsung_cloud_tokens_locked();
+    bool needs_byo_mtls_refresh_locked() const;
     bool cloud_valid_locked(double now_ts) const;
     void prune_expired_cloud_locked(double now_ts);
     bool cloud_denial_active_locked(double now_ts) const;
@@ -183,6 +185,7 @@ private:
     bool last_cloud_denied_ = false;
     std::string last_cloud_error_;
     int active_sessions_ = 0;           // live streams pinning cloud_
+    bool byo_mtls_refresh_attempted_ = false;  // one-shot refresh when BYO cert is added after sign-in
     // Lock order: refresh_mutex_ -> mutex_. mutex_ is never held across network I/O;
     // refresh_mutex_ is only acquired by worker-side token refreshes, never by UI getters/setters.
     mutable std::mutex mutex_;

@@ -3460,6 +3460,44 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         CHECK_EQ(s.region_bypass, def.region_bypass);
     }
 
+    // 2b. Manual 30 Mbit/s and 25 Mbit/s bitrate caps round-trip cleanly and migrate saved settings.
+    {
+        CHECK_EQ(SettingsState::kBitrateCount, 11);
+        CHECK_EQ(SettingsState::kBitrates[0], 0u);
+        CHECK_EQ(SettingsState::kBitrates[1], 30000u);
+        CHECK_EQ(SettingsState::kBitrates[2], 25000u);
+        CHECK_EQ(SettingsState::kBitrates[3], 20000u);
+        CHECK_EQ(SettingsState::kBitrates[4], 15000u);
+        CHECK_EQ(SettingsState::kBitrates[10], 1000u);
+
+        auto format_bitrate = [](int idx) -> std::string {
+            const unsigned kbps = SettingsState::kBitrates[idx];
+            return kbps ? std::to_string(kbps / 1000) + " Mbit/s" : std::string("Auto");
+        };
+        CHECK_EQ(format_bitrate(1), std::string("30 Mbit/s"));
+        CHECK_EQ(format_bitrate(2), std::string("25 Mbit/s"));
+
+        for (unsigned kbps : {0u, 30000u, 25000u, 20000u, 15000u, 1000u}) {
+            SettingsState out;
+            for (int i = 0; i < SettingsState::kBitrateCount; ++i) {
+                if (SettingsState::kBitrates[i] == kbps) out.bitrate = i;
+            }
+            const std::string saved = storage::save_settings_text(out);
+            SettingsState loaded;
+            loaded.bitrate = 5;  // non-zero initial state must not survive load
+            storage::load_settings_text(saved, loaded);
+            CHECK_EQ(SettingsState::kBitrates[loaded.bitrate], kbps);
+        }
+        // Legacy settings.json saved before 25/30 Mbit/s were added migrates by kbps value.
+        SettingsState migrated;
+        storage::load_settings_text(R"({"max_kbps": 20000})", migrated);
+        CHECK_EQ(migrated.bitrate, 3);
+        CHECK_EQ(SettingsState::kBitrates[migrated.bitrate], 20000u);
+        storage::load_settings_text(R"({"max_kbps": 15000})", migrated);
+        CHECK_EQ(migrated.bitrate, 4);
+        CHECK_EQ(SettingsState::kBitrates[migrated.bitrate], 15000u);
+    }
+
     // 3. Fixed Releases rollback URL validation + all 9 locales with zero U+2014 em dashes.
     CHECK(application::is_releases_list_url("https://github.com/batjeciftci/openxcloud/releases"));
     CHECK(!application::is_releases_list_url("http://github.com/batjeciftci/openxcloud/releases"));

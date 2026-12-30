@@ -465,6 +465,17 @@ static void test_failure() {
     CHECK(play_denied.find("certified Samsung TVs") != std::string::npos);
     CHECK(play_denied.find("Remote Play from your own Xbox") != std::string::npos);
     CHECK(play_denied.find("(DeviceTypeNotAllowed") != std::string::npos);
+    // 1440p cloud /play must skip the wasted 1080p retry on 400 DeviceTypeNotAllowed,
+    // while still retrying other 4xx profile rejections.
+    CHECK(!should_retry_cloud_play_1080p(
+        true, 400, json{{"code", "DeviceTypeNotAllowed"}, {"message", "title restricted"}}, ""));
+    CHECK(!should_retry_cloud_play_1080p(
+        true, 400, json{{"errorDetails", {{"code", "DeviceTypeNotAllowed"}, {"message", "restricted"}}}}, ""));
+    CHECK(!should_retry_cloud_play_1080p(true, 400, json{}, "DeviceTypeNotAllowed"));
+    CHECK(should_retry_cloud_play_1080p(true, 400, json{{"code", "InvalidResolution"}}, ""));
+    CHECK(should_retry_cloud_play_1080p(true, 400, json::object(), ""));
+    CHECK(!should_retry_cloud_play_1080p(false, 400, json{{"code", "InvalidResolution"}}, ""));
+    CHECK(!should_retry_cloud_play_1080p(true, 500, json::object(), ""));
     auto play_other = describe_cloud_failure(500, json{{"code", "InternalError"}, {"message", "boom"}}, "");
     CHECK(play_other.find("Cloud session start failed (500)") != std::string::npos);
     CHECK(play_other.find("InternalError") != std::string::npos);
@@ -487,7 +498,8 @@ static void test_device_info_and_play_body() {
     CHECK_EQ(d["appInfo"]["env"]["clientAppId"].get<std::string>(), std::string("www.xbox.com"));
     CHECK_EQ(d["appInfo"]["env"]["clientAppType"].get<std::string>(), std::string("browser"));
     CHECK_EQ(d["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("8.5.3"));
-    CHECK_EQ(d["dev"]["hw"]["sdktype"].get<std::string>(), std::string("web"));
+    CHECK_EQ(d["dev"]["hw"]["sdkType"].get<std::string>(), std::string("web"));
+    CHECK(!d["dev"]["hw"].contains("sdktype"));
     CHECK_EQ(d["dev"]["os"]["name"].get<std::string>(), std::string("android"));
     CHECK_EQ(d["dev"]["browser"]["browserName"].get<std::string>(), std::string("chrome"));
     CHECK_EQ(d["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 1280);
@@ -1576,10 +1588,24 @@ static void test_samsung_tv_cloud_headers() {
     {
         auto login = make_gssv_cloud_login_headers();
         CHECK(login.prefer_system_tls);
+        http::RequestOptions login_opts;
+        login.apply(login_opts);
+        CHECK(login_opts.prefer_system_tls);
+        CHECK(!login_opts.allow_native_fallback);
         const json info = json::parse(login.headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK(info.is_object());
+        CHECK_EQ(info["appInfo"]["env"]["clientAppId"].get<std::string>(), std::string("www.xbox.com"));
+        CHECK_EQ(info["appInfo"]["env"]["clientAppType"].get<std::string>(), std::string("browser"));
+        CHECK_EQ(info["appInfo"]["env"]["clientAppVersion"].get<std::string>(), std::string("29.19.17"));
+        CHECK_EQ(info["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("10.6.57"));
         CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
-        CHECK(!info.contains("dev"));
+        CHECK_EQ(info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK_EQ(info["dev"]["os"]["ver"].get<std::string>(), std::string("6.5"));
+        CHECK_EQ(info["dev"]["os"]["platform"].get<std::string>(), std::string("tizen"));
+        CHECK_EQ(info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
+        CHECK_EQ(info["dev"]["hw"]["platformType"].get<std::string>(), std::string("tv"));
+        CHECK_EQ(info["dev"]["hw"]["sdkType"].get<std::string>(), std::string("web"));
+        CHECK(!info["dev"]["hw"].contains("id"));
         CHECK(login.native_headers.count("X-MS-Device-Info") == 0);
         CHECK_EQ(login.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
         CHECK(login.native_headers.count("User-Agent") == 0);
@@ -1588,9 +1614,15 @@ static void test_samsung_tv_cloud_headers() {
         CHECK(web_headers.count("X-MS-Device-Info") == 1);
         auto api = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true, true);
         CHECK(api.prefer_system_tls);
+        http::RequestOptions api_opts;
+        api.apply(api_opts);
+        CHECK(api_opts.prefer_system_tls);
+        CHECK(!api_opts.allow_native_fallback);
         CHECK_EQ(api.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
         CHECK(api.native_headers.count("User-Agent") == 0);
         const json api_info = json::parse(api.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(api_info["appInfo"]["env"]["clientAppVersion"].get<std::string>(), std::string("29.19.17"));
+        CHECK_EQ(api_info["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("10.6.57"));
         CHECK_EQ(api_info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
         CHECK_EQ(api_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
         CHECK_EQ(api_info["dev"]["os"]["platform"].get<std::string>(), std::string("tizen"));
@@ -1601,29 +1633,35 @@ static void test_samsung_tv_cloud_headers() {
         CHECK(!api_info["dev"]["hw"].contains("id"));
         CHECK_EQ(api.native_headers, make_api_headers("tok", "windows", 1920, 1080, false));
     }
-    set_samsung_tv_identity(true, "DUID-TEST-1234");
+    set_samsung_tv_identity(true, "DUID-TEST-1234", "8.0");
     {
+        CHECK_EQ(samsung_tv_identity().os_version, std::string("8.0"));
         auto login = make_gssv_cloud_login_headers();
         CHECK(login.prefer_system_tls);
         const json info = json::parse(login.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(info["appInfo"]["env"]["clientAppVersion"].get<std::string>(), std::string("29.19.17"));
+        CHECK_EQ(info["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("10.6.57"));
         CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
-        CHECK(!info.contains("dev"));
-        CHECK_EQ(info.size(), size_t{1});
+        CHECK_EQ(info["dev"]["os"]["ver"].get<std::string>(), std::string("8.0"));
+        CHECK_EQ(info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
+        CHECK(!info["dev"]["hw"].contains("id"));
+        CHECK(login.headers.at("X-MS-Device-Info").find("DUID-TEST-1234") == std::string::npos);
         CHECK(login.native_headers.count("X-MS-Device-Info") == 0);
         CHECK_EQ(login.native_headers.at("x-gssv-client"), std::string("XboxComBrowser"));
         CHECK_EQ(login.native_headers.at("Cache-Control"), std::string("no-store"));
-        CHECK_EQ(login.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
+        CHECK(login.headers.at("User-Agent").find("Tizen 8.0") != std::string::npos);
+        CHECK(login.headers.at("User-Agent").find("85.0.4183.93/8.0") != std::string::npos);
         CHECK(login.native_headers.count("User-Agent") == 0);
 
         auto play = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true, true);
         CHECK(play.prefer_system_tls);
-        CHECK_EQ(play.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
+        CHECK(play.headers.at("User-Agent").find("Tizen 8.0") != std::string::npos);
         CHECK(play.native_headers.count("User-Agent") == 0);
         const json play_info = json::parse(play.headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK_EQ(play_info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
         CHECK_EQ(play_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
         CHECK_EQ(play_info["dev"]["os"]["platform"].get<std::string>(), std::string("tizen"));
-        CHECK_EQ(play_info["dev"]["os"]["ver"].get<std::string>(), std::string("6.5"));
+        CHECK_EQ(play_info["dev"]["os"]["ver"].get<std::string>(), std::string("8.0"));
         CHECK_EQ(play_info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
         CHECK_EQ(play_info["dev"]["hw"]["platformType"].get<std::string>(), std::string("tv"));
         CHECK_EQ(play_info["dev"]["hw"]["sdkType"].get<std::string>(), std::string("web"));
@@ -1635,19 +1673,23 @@ static void test_samsung_tv_cloud_headers() {
         auto state = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, false, true);
         const json state_info = json::parse(state.headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK_EQ(state_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK_EQ(state_info["dev"]["os"]["ver"].get<std::string>(), std::string("8.0"));
         CHECK(!state_info["dev"]["hw"].contains("id"));
         CHECK_EQ(state.native_headers, make_api_headers("tok", "windows", 1920, 1080, false));
 
         auto modern = make_gssv_cloud_api_headers("tok", "macOS", 2560, 1440, true, true, true);
         const json modern_info = json::parse(modern.headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(modern_info["appInfo"]["env"]["clientAppVersion"].get<std::string>(), std::string("29.19.17"));
+        CHECK_EQ(modern_info["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("10.6.57"));
         CHECK_EQ(modern_info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
         CHECK_EQ(modern_info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
         CHECK_EQ(modern_info["dev"]["os"]["platform"].get<std::string>(), std::string("tizen"));
-        CHECK_EQ(modern_info["dev"]["os"]["ver"].get<std::string>(), std::string("6.5"));
+        CHECK_EQ(modern_info["dev"]["os"]["ver"].get<std::string>(), std::string("8.0"));
         CHECK_EQ(modern_info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
         CHECK_EQ(modern_info["dev"]["hw"]["platformType"].get<std::string>(), std::string("tv"));
         CHECK_EQ(modern_info["dev"]["hw"]["id"].get<std::string>(), std::string("DUID-TEST-1234"));
         CHECK_EQ(modern_info["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 2560);
+        CHECK_EQ(modern_info["dev"]["displayInfo"]["dimensions"]["heightInPixels"].get<int>(), 1440);
         const std::string modern_dump = modern.headers.at("X-MS-Device-Info");
         CHECK(modern_dump.find("Apple") == std::string::npos);
         CHECK(modern_dump.find("desktop") == std::string::npos);
@@ -1660,12 +1702,20 @@ static void test_samsung_tv_cloud_headers() {
         // headers or prefer the WebView system TLS stack against standard GSSV hosts.
         auto clean = make_gssv_cloud_api_headers("tok", "windows", 1920, 1080, false, true, false);
         CHECK(!clean.prefer_system_tls);
+        http::RequestOptions clean_opts;
+        clean.apply(clean_opts);
+        CHECK(!clean_opts.prefer_system_tls);
+        CHECK(clean_opts.allow_native_fallback);
         CHECK_EQ(clean.headers, make_api_headers("tok", "windows", 1920, 1080, false));
         CHECK_EQ(clean.headers, clean.native_headers);
         CHECK(clean.headers.count("User-Agent") == 0);
         CHECK(clean.headers.at("X-MS-Device-Info").find("4.55.962") == std::string::npos);
         CHECK(clean.headers.at("X-MS-Device-Info").find("DUID-TEST-1234") == std::string::npos);
     }
+    // Invalid / header-injection OS version strings fall back cleanly to default "6.5".
+    set_samsung_tv_identity(true, "", "8.0\r\nX-Injected: 1");
+    CHECK_EQ(samsung_tv_identity().os_version, std::string("6.5"));
+    CHECK_EQ(make_gssv_cloud_login_headers().headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
     set_samsung_tv_identity(false, "");
 }
 
@@ -1868,13 +1918,34 @@ static void test_h264_access_unit_inspection() {
     }
 
     // parse_h264_info and SDP offer ordering for High/Main/Baseline across modern & legacy hardware.
+    CHECK_EQ(parse_h264_info("a=fmtp:109 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640033"),
+             std::string("H.264 High L5.1"));
+    CHECK_EQ(parse_h264_info("a=fmtp:107 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d0033"),
+             std::string("H.264 Main L5.1"));
     CHECK_EQ(parse_h264_info("a=fmtp:105 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a"),
              std::string("H.264 High L4.2"));
     CHECK_EQ(parse_h264_info("a=fmtp:105 profile-level-id=64001F"), std::string("H.264 High L3.1"));
     CHECK_EQ(parse_h264_info("a=fmtp:103 profile-level-id=4D002A"), std::string("H.264 Main L4.2"));
     CHECK_EQ(parse_h264_info("a=fmtp:101 profile-level-id=42e01f"), std::string("H.264 Baseline L3.1"));
 
-    // Modern 60fps Auto: High L4.2 first, then Main, Baseline 42e, Baseline 420.
+    // Modern 1440p60 Auto: prepends High L5.1 (640033) and Main L5.1 (4d0033) ahead of L4.2 and Baseline.
+    {
+        const auto offers = select_h264_offers(true, 0, 60, 2560, 1440);
+        CHECK_EQ(offers.size(), 6u);
+        CHECK_EQ(offers[0].pt, 109);
+        CHECK_EQ(offers[0].rtx, 110);
+        CHECK(std::string(offers[0].fmtp).find("profile-level-id=640033") != std::string::npos);
+        CHECK_EQ(offers[1].pt, 107);
+        CHECK_EQ(offers[1].rtx, 108);
+        CHECK(std::string(offers[1].fmtp).find("profile-level-id=4d0033") != std::string::npos);
+        CHECK_EQ(offers[2].pt, 105);
+        CHECK(std::string(offers[2].fmtp).find("profile-level-id=64002a") != std::string::npos);
+        CHECK_EQ(offers[3].pt, 103);
+        CHECK(std::string(offers[3].fmtp).find("profile-level-id=4d002a") != std::string::npos);
+        CHECK_EQ(offers[4].pt, 101);
+        CHECK_EQ(offers[5].pt, 99);
+    }
+    // Modern 1080p60 Auto: keeps L4.2 first with no L5.1 offers.
     {
         const auto offers = select_h264_offers(true, 0, 60, 1920, 1080);
         CHECK_EQ(offers.size(), 4u);
@@ -1884,6 +1955,7 @@ static void test_h264_access_unit_inspection() {
         CHECK_EQ(offers[1].pt, 103);
         CHECK_EQ(offers[2].pt, 101);
         CHECK_EQ(offers[3].pt, 99);
+        for (const auto &o : offers) CHECK(o.pt != 107 && o.pt != 109);
     }
     // Modern Higher quality (even at 30fps): High L4.2 first.
     {
@@ -1938,11 +2010,14 @@ static void test_h264_access_unit_inspection() {
         CHECK_EQ(offers30[0].pt, 99);
         CHECK_EQ(offers30[1].pt, 101);
     }
-    // Legacy webOS 4 (!capable_1080p60): NEVER offers High profile, even on Auto or Higher quality.
+    // Legacy webOS 4 (!capable_1080p60): NEVER offers High profile or L5.1, even on Auto, Higher quality, or 1440p dims.
     for (int profile : {0, 2}) {
         const auto offers = select_h264_offers(false, profile, 30);
         CHECK_EQ(offers.size(), 3u);
-        for (const auto &o : offers) CHECK(o.pt != 105);
+        for (const auto &o : offers) CHECK(o.pt != 105 && o.pt != 107 && o.pt != 109);
+        const auto offers_1440 = select_h264_offers(false, profile, 30, 2560, 1440);
+        CHECK_EQ(offers_1440.size(), 3u);
+        for (const auto &o : offers_1440) CHECK(o.pt != 105 && o.pt != 107 && o.pt != 109);
     }
 }
 

@@ -74,7 +74,23 @@ bool has_pem_certificate_marker(const std::string &content) {
                                    "-----END CERTIFICATE-----");
 }
 
+bool is_encrypted_pem_private_key(const std::string &content) {
+    if (content.find("-----BEGIN ENCRYPTED PRIVATE KEY-----") != std::string::npos) return true;
+    if (content.find("Proc-Type: 4,ENCRYPTED") != std::string::npos) return true;
+    size_t pos = 0;
+    while ((pos = content.find("Proc-Type:", pos)) != std::string::npos) {
+        const size_t line_end = content.find('\n', pos);
+        const std::string_view line(content.data() + pos,
+                                    (line_end == std::string::npos ? content.size() : line_end) - pos);
+        if (line.find("ENCRYPTED") != std::string_view::npos) return true;
+        if (line_end == std::string::npos) break;
+        pos = line_end + 1;
+    }
+    return false;
+}
+
 bool has_pem_private_key_marker(const std::string &content) {
+    if (is_encrypted_pem_private_key(content)) return false;
     const size_t begin = content.find("-----BEGIN ");
     if (begin == std::string::npos) return false;
     const size_t begin_key = content.find("PRIVATE KEY-----", begin + 11);

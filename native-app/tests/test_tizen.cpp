@@ -1061,6 +1061,21 @@ static void test_client_cert_loader() {
     write_text_file(key_path, "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n");
     CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
 
+    // Encrypted PEM private keys are rejected immediately as Invalid so startup warns cleanly.
+    write_text_file(key_path,
+                    "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIE\n-----END ENCRYPTED PRIVATE KEY-----\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(key_path,
+                    "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
+                    "DEK-Info: AES-128-CBC,00112233\n\nMIIE\n-----END RSA PRIVATE KEY-----\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    write_text_file(key_path,
+                    "-----BEGIN EC PRIVATE KEY-----\nProc-Type:4,ENCRYPTED\nMIIE\n-----END EC PRIVATE KEY-----\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Invalid);
+    // Unencrypted RSA / EC private keys remain accepted.
+    write_text_file(key_path, "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n");
+    CHECK(http::load_client_cert_from_dir(dir).status == http::ClientCertStatus::Valid);
+
     // Truncated PEM without a matching END marker is rejected for cert and key.
     write_text_file(cert_path, "-----BEGIN CERTIFICATE-----\nMIIB\n");
     write_text_file(key_path, valid_key);

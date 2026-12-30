@@ -6,7 +6,7 @@
 namespace xs {
 
 struct SettingsState {
-    static constexpr unsigned kBitrates[] = {0, 20000, 15000, 10000, 8000, 5000, 3000, 2000, 1000};  // kbit/s; 0 = Auto
+    static constexpr unsigned kBitrates[] = {0, 30000, 25000, 20000, 15000, 10000, 8000, 5000, 3000, 2000, 1000};  // kbit/s; 0 = Auto
     static constexpr int kAudio[] = {20, 40, 60, 80, 100};                         // ms
     static constexpr const char *kResolutions[] = {"Auto", "720p", "1080p", "1080p HQ", "1440p"};
     static constexpr const char *kResolutionCodes[] = {"auto", "720p", "1080p", "1080p-hq", "1440p"};
@@ -42,7 +42,7 @@ struct SettingsState {
     static constexpr const char *kRegionBypassLabels[] = {"Off", "Brazil", "Japan", "Korea", "Poland", "United States"};
     static constexpr const char *kRegionBypassCodes[] = {"off", "br", "jp", "kr", "pl", "us"};
     static constexpr int kResolutionCount = 5;
-    static constexpr int kBitrateCount = 9;
+    static constexpr int kBitrateCount = static_cast<int>(sizeof(kBitrates) / sizeof(kBitrates[0]));
     static constexpr int kAudioCount = 5;
     static constexpr int kUiAnimationCount = 4;
     static constexpr int kTextScaleCount = 3;

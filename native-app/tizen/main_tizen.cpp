@@ -308,15 +308,21 @@ void initialize_samsung_tv_identity() {
         return;
     }
     char duid[256] = {0};
+    char os_ver[32] = {0};
     EM_ASM({
         var duid = "";
         if (typeof window.xcGetSamsungTvDuid === "function") duid = window.xcGetSamsungTvDuid();
         stringToUTF8(String(duid || ""), $0, $1);
-    }, duid, static_cast<int>(sizeof duid));
+        var ver = "";
+        if (typeof window.xcGetTizenVersion === "function") ver = window.xcGetTizenVersion();
+        stringToUTF8(String(ver || ""), $2, $3);
+    }, duid, static_cast<int>(sizeof duid), os_ver, static_cast<int>(sizeof os_ver));
     const std::string duid_value = duid[0] ? std::string(duid) : std::string();
-    tizen::configure_samsung_tv_identity(true, duid_value);
-    LOGI("main", "Samsung TV cloud identity active (%s)",
-         duid_value.empty() ? "DUID unavailable" : "DUID available");
+    const std::string os_version = os_ver[0] ? std::string(os_ver) : std::string();
+    tizen::configure_samsung_tv_identity(true, duid_value, os_version);
+    LOGI("main", "Samsung TV cloud identity active (%s, Tizen %s)",
+         duid_value.empty() ? "DUID unavailable" : "DUID available",
+         samsung_tv_identity().os_version.c_str());
 }
 
 bool debug_mode_requested() {
@@ -477,7 +483,8 @@ void initialize_runtime(Runtime *rt) {
         if (cert.status == http::ClientCertStatus::Valid) {
             http::set_client_cert(cert.config);
             const SamsungTvIdentity identity = samsung_tv_identity();
-            set_samsung_tv_identity(true, identity.active ? identity.duid : std::string());
+            set_samsung_tv_identity(true, identity.active ? identity.duid : std::string(),
+                                    identity.active ? identity.os_version : std::string());
             LOGI("main", "Samsung BYO mTLS client certificate configured");
         } else if (cert.status != http::ClientCertStatus::Absent) {
             LOGW("main", "Samsung BYO mTLS client certificate incomplete or invalid; BYO mTLS disabled");

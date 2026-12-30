@@ -643,6 +643,41 @@ def parse_wm_size(output):
     return None
 
 
+def parse_dumpsys_overlay_display(output):
+    """Return True if `dumpsys display` lists an active simulated overlay presentation display."""
+    text = output or ""
+    if "OverlayDisplayAdapter" in text and re.search(r"Overlay #\d+|FLAG_PRESENTATION", text):
+        return True
+    return bool(re.search(r"DisplayDeviceInfo\{\"Overlay #\d+\"", text))
+
+
+def verify_overlay_presentation_display(adb):
+    """Toggle simulated 1280x720 overlay presentation display and confirm zero activity crash."""
+    overlay_seen = False
+    alive_during = False
+    alive_after = False
+    try:
+        adb.shell("settings", "put", "global", "overlay_display_devices", "1280x720/213",
+                  timeout=10.0, check=False)
+        time.sleep(1.5)
+        dumpsys = adb.shell("dumpsys", "display", timeout=15.0, check=False).stdout
+        overlay_seen = parse_dumpsys_overlay_display(dumpsys)
+        pid_during = adb.shell("pidof", APP_ID, timeout=10.0, check=False).stdout.strip()
+        alive_during = bool(pid_during)
+    finally:
+        adb.shell("settings", "delete", "global", "overlay_display_devices",
+                  timeout=10.0, check=False)
+        time.sleep(1.0)
+    pid_after = adb.shell("pidof", APP_ID, timeout=10.0, check=False).stdout.strip()
+    alive_after = bool(pid_after)
+    return {
+        "ok": alive_during and alive_after,
+        "overlay_seen": overlay_seen,
+        "alive_during": alive_during,
+        "alive_after": alive_after,
+    }
+
+
 class AdbClient:
     """Thin adb subprocess wrapper scoped to one emulator serial."""
 
@@ -1054,6 +1089,13 @@ def run_release_case(emu, apk_path, diag_port, out_dir, save_screenshots):
         "release_screenshot_non_blank_1080p",
         stats["non_blank"] and stats["width"] == TV_WIDTH and stats["height"] == TV_HEIGHT,
         f"{stats['width']}x{stats['height']} distinct={stats['distinct_colors']} std={stats['luma_std']}",
+    )
+
+    overlay_res = verify_overlay_presentation_display(emu.adb)
+    record(
+        "release_overlay_presentation_display_safe",
+        overlay_res["ok"],
+        f"overlay_seen={overlay_res['overlay_seen']} alive_during={overlay_res['alive_during']} alive_after={overlay_res['alive_after']}",
     )
 
     logcat_out = emu.adb.shell("logcat", "-d", "-v", "brief", timeout=20.0, check=False).stdout

@@ -157,6 +157,13 @@ DequeueInputResult classify_dequeue_input_result(int64_t index, int64_t try_agai
     return DequeueInputResult::Error;
 }
 
+SurfaceSwapAction surface_swap_action(int api_level, bool has_fn, bool hot_swap_ok) {
+    if (api_level >= 24 && has_fn && hot_swap_ok) {
+        return SurfaceSwapAction::HotSwapped;
+    }
+    return SurfaceSwapAction::Reconfigure;
+}
+
 int clamp_audio_target_ms(int target_ms) {
     return std::clamp(target_ms, MediaCodecSinkPolicy::kMinAudioTargetMs,
                       MediaCodecSinkPolicy::kMaxAudioTargetMs);
@@ -383,6 +390,11 @@ void MediaCodecSinkPolicy::note_surface_replaced() {
     surface_ready_ = true;
     decoder_configured_ = false;
     await_keyframe_ = true;
+    arm_keyframe_request();
+}
+
+void MediaCodecSinkPolicy::note_surface_hot_swapped() {
+    surface_ready_ = true;
     arm_keyframe_request();
 }
 

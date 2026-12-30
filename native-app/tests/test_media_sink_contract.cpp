@@ -23,6 +23,7 @@ using xs::android::DequeueInputResult;
 using xs::android::H264Csd;
 using xs::android::MediaCodecSinkPolicy;
 using xs::android::MediaCodecVideoDecision;
+using xs::android::SurfaceSwapAction;
 using xs::android::VideoAspectMode;
 using xs::android::audio_drift_shed_frames;
 using xs::android::audio_drop_escalation_min_ms;
@@ -34,6 +35,7 @@ using xs::android::classify_audio_queue;
 using xs::android::classify_dequeue_input_result;
 using xs::android::decimate_pcm_linear;
 using xs::android::mediacodec_configure_attempts;
+using xs::android::surface_swap_action;
 using xs::tizen::EmssAudioDecision;
 using xs::tizen::EmssCloseRetry;
 using xs::tizen::EmssMediaSinkPolicy;
@@ -546,6 +548,51 @@ void test_aspect_close_retry_and_teardown_parity() {
     CHECK_EQ(classify_dequeue_input_result(0, -1), DequeueInputResult::BufferReady);
     CHECK_EQ(classify_dequeue_input_result(-1, -1), DequeueInputResult::TryAgainLater);
     CHECK_EQ(classify_dequeue_input_result(-2, -1), DequeueInputResult::Error);
+
+    // Android AMediaCodec_setOutputSurface hot-swap policy (API 24+ dlsym vs API 21-23 / error reconfigure).
+    CHECK_EQ(surface_swap_action(21, true, true), SurfaceSwapAction::Reconfigure);
+    CHECK_EQ(surface_swap_action(22, true, true), SurfaceSwapAction::Reconfigure);
+    CHECK_EQ(surface_swap_action(23, true, true), SurfaceSwapAction::Reconfigure);
+    CHECK_EQ(surface_swap_action(24, false, true), SurfaceSwapAction::Reconfigure);
+    CHECK_EQ(surface_swap_action(24, true, false), SurfaceSwapAction::Reconfigure);
+    CHECK_EQ(surface_swap_action(24, true, true), SurfaceSwapAction::HotSwapped);
+    CHECK_EQ(surface_swap_action(36, true, true), SurfaceSwapAction::HotSwapped);
+    CHECK_EQ(surface_swap_action(36, true, false), SurfaceSwapAction::Reconfigure);
+    CHECK_EQ(surface_swap_action(36, false, false), SurfaceSwapAction::Reconfigure);
+
+    // Hot-swap keeps decoder configured & decoding deltas seamlessly while gently arming PLI;
+    // fallback surface replacement tears down decoder and gates on IDR+CSD reconfigure.
+    {
+        const H264Csd csd = make_csd(0x42, 0xCE);
+        MediaCodecSinkPolicy swap_pol;
+        swap_pol.set_surface_ready(true);
+        CHECK(swap_pol.take_keyframe_request());
+        CHECK_EQ(swap_pol.offer_video(0, true, 1000, csd).decision, MediaCodecVideoDecision::NeedConfigure);
+        swap_pol.note_decoder_configured(csd);
+        swap_pol.note_video_fed();
+        CHECK(swap_pol.decoder_configured());
+        CHECK(!swap_pol.awaiting_keyframe());
+        CHECK(!swap_pol.take_keyframe_request());
+
+        swap_pol.note_surface_hot_swapped();
+        CHECK(swap_pol.surface_ready());
+        CHECK(swap_pol.decoder_configured());
+        CHECK(!swap_pol.awaiting_keyframe());
+        CHECK(swap_pol.take_keyframe_request());
+        CHECK(!swap_pol.take_keyframe_request());
+        // Delta P-frame passes without waiting for IDR or reconfiguring decoder.
+        CHECK_EQ(swap_pol.offer_video(0, false, 2500, {}).decision, MediaCodecVideoDecision::Accept);
+        swap_pol.note_video_fed();
+
+        // Fallback path on API 21-23 or non-AMEDIA_OK: must unconfigure and gate until IDR+CSD.
+        swap_pol.note_surface_replaced();
+        CHECK(swap_pol.surface_ready());
+        CHECK(!swap_pol.decoder_configured());
+        CHECK(swap_pol.awaiting_keyframe());
+        CHECK(swap_pol.take_keyframe_request());
+        CHECK_EQ(swap_pol.offer_video(0, false, 4000, {}).decision, MediaCodecVideoDecision::DropGate);
+        CHECK_EQ(swap_pol.offer_video(0, true, 5500, csd).decision, MediaCodecVideoDecision::NeedConfigure);
+    }
 
     // Shared webOS NDL v2 audio-wait fallback & resolution capability gate.
     CHECK_EQ(audio_wait_step(1499, false, false, false), AudioWaitAction::Wait);

@@ -1674,6 +1674,17 @@ int main(int argc, char *argv[]) {
             android::AndroidTouchOverlay overlay;
             overlay.render(ren, pad);
         }});
+        shots.push_back({"external-display-controller", [&] {
+            screens::ExternalDisplayControllerView ev;
+            ev.title = "Halo Infinite";
+            ev.physical_pad_active = false;
+            screens::external_display_controller_surface(ui, ev);
+            android::AndroidTouchGamepad pad(static_cast<float>(out_w) / static_cast<float>(out_h));
+            pad.set_collapse_enabled(false);
+            pad.set_visibility(android::TouchVisibility::Visible);
+            android::AndroidTouchOverlay overlay;
+            overlay.render(ren, pad);
+        }});
         shots.push_back({"cast-allow-popup", [&] {
             screens::home(ui, base_home, base_shell);
             screens::TvApprovalModalState a;

@@ -37,4 +37,5 @@ target_link_options(main PRIVATE
     -Wl,--gc-sections
     -Wl,-u,Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface
     -Wl,-u,Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets
+    -Wl,-u,Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetExternalDisplayState
     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map)

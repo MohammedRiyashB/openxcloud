@@ -174,12 +174,17 @@ for abi in "${abis[@]}"; do
     "$strip_bin" --strip-all "$out_abi/libmain.so"
     "$strip_bin" --strip-unneeded "$out_abi/libSDL2.so" "$out_abi/libc++_shared.so"
     dynsym=$("$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$out_abi/libmain.so")
-    for sym in SDL_main Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets; do
+    for sym in SDL_main Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetExternalDisplayState; do
         if ! grep -qw "$sym" <<< "$dynsym"; then
             echo "ERROR: $out_abi/libmain.so is missing required exported symbol $sym" >&2
             exit 1
         fi
     done
+    undef=$("$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -u "$out_abi/libmain.so")
+    if grep -qw "AMediaCodec_setOutputSurface" <<< "$undef"; then
+        echo "ERROR: $out_abi/libmain.so carries a direct undefined reference to AMediaCodec_setOutputSurface (breaks minSdk 21; load via dlsym)" >&2
+        exit 1
+    fi
 done
 
 ks=${XC_ANDROID_KEYSTORE:-${XC_ANDROID_DEV_KEYSTORE:-/opt/openxcloud-keys/dev.keystore}}

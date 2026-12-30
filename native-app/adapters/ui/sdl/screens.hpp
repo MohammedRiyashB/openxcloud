@@ -502,6 +502,12 @@ struct CompanionControllerView {
 };
 void companion_controller_surface(ui::Ui &ui, const CompanionControllerView &s);
 void companion_controller_confirm_modal(ui::Ui &ui, const CompanionControllerView &s);
+
+struct ExternalDisplayControllerView {
+    std::string title;
+    bool physical_pad_active = false;
+};
+void external_display_controller_surface(ui::Ui &ui, const ExternalDisplayControllerView &s);
 void stream_hint(ui::Ui &ui, const std::string &text);
 void stream_hud(ui::Ui &ui, const application::StreamHudView &hud);
 
@@ -602,6 +608,8 @@ constexpr int kCastWaitingCancel = 552;         // Phone waiting view Cancel / B
 constexpr int kCastWaitingPinFallback = 553;    // Phone waiting view Enter PIN instead button
 constexpr int kCastModalPeerControllerBase = 554;  // + paired TV index (554..561): Use as controller
 constexpr int kCompanionControllerDisconnect = 564;  // Top-center [Disconnect] pill on Controller surface
+constexpr int kExternalDisplayMenu = 565;            // Top-center [Menu] pill during external display stream
+constexpr int kExternalDisplayEnd = 566;             // Top-center [End] pill during external display stream
 
 static_assert(kPairPhoneController > kPairScan && kPairPhoneController < kKeyboardBase,
               "pair phone controller hit must stay between kPairScan and kKeyboardBase");
@@ -616,7 +624,9 @@ static_assert(kCastModalFieldPin < kCastModalKeyBase &&
                   kCastWaitingCancel < kCastWaitingPinFallback &&
                   kCastWaitingPinFallback < kCastModalPeerControllerBase &&
                   kCastModalPeerControllerBase + 8 <= kCompanionControllerDisconnect &&
-                  kCompanionControllerDisconnect < kTitleBase,
+                  kCompanionControllerDisconnect < kExternalDisplayMenu &&
+                  kExternalDisplayMenu < kExternalDisplayEnd &&
+                  kExternalDisplayEnd < kTitleBase,
               "companion modal hit subranges must stay strictly disjoint and below title range");
 
 static_assert(kProfileAddAccount < kGuideProfile,

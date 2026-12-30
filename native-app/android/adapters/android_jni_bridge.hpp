@@ -27,6 +27,11 @@ struct SafeInsetsPx {
     int left = 0;
 };
 
+struct ExternalDisplaySize {
+    int width = 0;
+    int height = 0;
+};
+
 void set_video_surface_callback(std::function<void(bool ready, uint64_t generation)> cb);
 void set_video_visible(bool visible);
 void set_video_rect(int x, int y, int w, int h);
@@ -35,6 +40,10 @@ void set_video_aspect_mode(int mode);
 void set_streaming_orientation(bool streaming);
 void set_streaming_wifi_lock(bool active);
 void set_companion_multicast_lock(bool active);
+bool external_display_active();
+ExternalDisplaySize external_display_size();
+uint32_t external_display_generation();
+bool open_system_cast_settings();
 SafeInsetsPx get_safe_insets_px();
 uint64_t safe_insets_generation();
 void report_startup_failure(const std::string &reason);

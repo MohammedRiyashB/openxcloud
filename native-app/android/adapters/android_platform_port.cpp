@@ -33,6 +33,15 @@ void AndroidPlatformPort::set_companion_multicast_lock(bool active) {
     jni::set_companion_multicast_lock(active);
 }
 
+bool AndroidPlatformPort::external_display_active() const {
+    return jni::external_display_active();
+}
+
+bool AndroidPlatformPort::open_system_cast_settings() {
+    if (!capabilities_.supports_external_display_settings) return false;
+    return jni::open_system_cast_settings();
+}
+
 UiAction AndroidPlatformPort::map_key(int scancode, int keycode) const {
     return android::map_key(scancode, keycode);
 }

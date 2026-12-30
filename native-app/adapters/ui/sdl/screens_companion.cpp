@@ -1062,4 +1062,50 @@ void companion_controller_confirm_modal(Ui &ui, const CompanionControllerView &s
 #endif
 }
 
+void external_display_controller_surface(Ui &ui, const ExternalDisplayControllerView &s) {
+    const int W = ui.width(), H = ui.height();
+    ui.clear(kBase);
+
+    // Subtle low-contrast center display mark and optional game title on the matte OLED stage.
+    const int icon_cy = (H * 54) / 100;
+    const int icon_sz = std::min(72, H / 10);
+    ui.icon(Icon::Display, W / 2, icon_cy, icon_sz, Color{255, 255, 255, 20});
+    if (!s.title.empty()) {
+        const int max_title_w = std::max(160, (W * 28) / 100);
+        fit_text_raw(ui, s.title, W / 2, icon_cy + icon_sz / 2 + 12, kTypeCaption, 12,
+                     max_title_w, Color{255, 255, 255, 84}, Weight::Regular, Align::Center);
+    }
+
+    const ExternalDisplayBarLayout lay = compute_external_display_bar(W, H, ui.safe_insets());
+    ui.rounded(lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, kRadiusPill, Color{24, 27, 34, 232});
+    ui.rounded_outline(lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, kRadiusPill, 1, kGlassBorderBright);
+
+    const int cy = lay.bar_y + lay.bar_h / 2;
+    status_dot(ui, kAccentBright, lay.bar_x + 22, cy, 5);
+    const int text_x = lay.bar_x + 36;
+    const int text_max_w = std::max(80, lay.menu_x - text_x - 10);
+    fit_text_raw(ui, T("External display"), text_x,
+                 vcenter(ui, lay.bar_y, lay.bar_h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 12, text_max_w, kText, Weight::Bold);
+
+    const bool hov_menu = ui.hover(hit::kExternalDisplayMenu, lay.menu_x, lay.menu_y,
+                                   lay.menu_w, lay.menu_h);
+    ui.rounded(lay.menu_x, lay.menu_y, lay.menu_w, lay.menu_h, kRadiusPill,
+               hov_menu ? kGlassButtonHover : kGlassButton);
+    ui.rounded_outline(lay.menu_x, lay.menu_y, lay.menu_w, lay.menu_h, kRadiusPill, 1, kHairline);
+    fit_text_raw(ui, T("Menu"), lay.menu_x + lay.menu_w / 2,
+                 vcenter(ui, lay.menu_y, lay.menu_h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 12, lay.menu_w - 14, kText, Weight::Bold, Align::Center);
+
+    const bool hov_end = ui.hover(hit::kExternalDisplayEnd, lay.end_x, lay.end_y,
+                                  lay.end_w, lay.end_h);
+    ui.rounded(lay.end_x, lay.end_y, lay.end_w, lay.end_h, kRadiusPill,
+               hov_end ? Color{176, 34, 40, 240} : Color{110, 28, 34, 220});
+    ui.rounded_outline(lay.end_x, lay.end_y, lay.end_w, lay.end_h, kRadiusPill, 1,
+                       alpha(kDanger, 150));
+    fit_text_raw(ui, T("End"), lay.end_x + lay.end_w / 2,
+                 vcenter(ui, lay.end_y, lay.end_h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 12, lay.end_w - 14, kText, Weight::Bold, Align::Center);
+}
+
 }  // namespace xs::screens

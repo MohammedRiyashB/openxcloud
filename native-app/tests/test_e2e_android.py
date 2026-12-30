@@ -350,6 +350,14 @@ def main():
         assert e2e_android.parse_wm_size("Physical size: 1280x720\nOverride size: 1920x1080\n") == (1920, 1080)
         assert e2e_android.parse_wm_size("no size here") is None
 
+        # Overlay presentation display dumpsys parser.
+        assert e2e_android.parse_dumpsys_overlay_display(
+            'OverlayDisplayAdapter:\n  DisplayDeviceInfo{"Overlay #1": 1280 x 720, FLAG_PRESENTATION}\n'
+        ) is True
+        assert e2e_android.parse_dumpsys_overlay_display(
+            'LocalDisplayAdapter:\n  DisplayDeviceInfo{"Built-in Screen": 1920 x 1080}\n'
+        ) is False
+
         # Release-gating DiagnosticsClient probe: refused port passes, live JSON server fails.
         sock_probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock_probe.bind(("127.0.0.1", 0))

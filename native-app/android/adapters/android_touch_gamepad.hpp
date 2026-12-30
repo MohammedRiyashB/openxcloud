@@ -111,6 +111,17 @@ bool map_touch_to_logical(float nx, float ny, int out_w, int out_h, int logical_
 bool is_physical_gamepad_active(const GamepadState &raw);
 GamepadState merge_gamepad_state(const GamepadState &physical, const GamepadState &touch);
 
+class AndroidTouchGamepad;
+// Syncs touch gamepad collapse-lock and visibility for external display streaming:
+// - While streaming && external_display_active: disables HideToggle collapse and forces
+//   TouchVisibility::Visible when no physical controller is attached.
+// - Otherwise (unless companion_controller_active): restores collapse_enabled(true).
+// Returns true when visibility or collapse state changed.
+bool sync_external_display_touch_mode(AndroidTouchGamepad &pad, bool streaming_active,
+                                      bool external_display_active,
+                                      bool physical_pad_attached,
+                                      bool companion_controller_active = false);
+
 class AndroidTouchGamepad {
 public:
     static constexpr size_t kMaxFingers = 10;

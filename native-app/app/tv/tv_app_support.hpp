@@ -87,7 +87,8 @@ struct Settings : SettingsState {
                                           bool supports_fluid_motion = true,
                                           bool supports_companion_receiver = false,
                                           bool supports_companion_sender = false,
-                                          int companion_paired_count = 0) const {
+                                          int companion_paired_count = 0,
+                                          bool supports_external_display_settings = false) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -127,6 +128,11 @@ struct Settings : SettingsState {
              "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Startup sound", startup_sound ? "On" : "Off",
              "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true}};
+        if (supports_external_display_settings) {
+            out.push_back({"External display / Cast screen", "Open",
+                           "Open Android system cast or display settings to mirror or extend to an external TV or monitor.",
+                           true, ui::Icon::Display, screens::kGroupStreaming, -1, 0});
+        }
         out.push_back({"Controllers", "Manage",
                        bluetooth_pairing
                            ? "Scan and pair Bluetooth controllers directly from this app."

@@ -3,6 +3,7 @@
 #if defined(__ANDROID__)
 
 #include <android/native_window.h>
+#include <dlfcn.h>
 #include <media/NdkMediaFormat.h>
 
 #include <algorithm>
@@ -30,6 +31,24 @@ int64_t steady_now_us() {
         .count();
 }
 
+using SetOutputSurfaceFn = media_status_t (*)(AMediaCodec *, ANativeWindow *);
+
+// libmediandk.so only exports AMediaCodec_setOutputSurface starting at API 24 despite the header
+// comment; resolve via process-lifetime dlsym (never dlclose) to preserve minSdk 21 linkage.
+SetOutputSurfaceFn load_set_output_surface_fn(int api_level) {
+    if (api_level < 24) return nullptr;
+    static const SetOutputSurfaceFn kFn = []() -> SetOutputSurfaceFn {
+        if (void *sym = dlsym(RTLD_DEFAULT, "AMediaCodec_setOutputSurface")) {
+            return reinterpret_cast<SetOutputSurfaceFn>(sym);
+        }
+        void *h = dlopen("libmediandk.so", RTLD_NOLOAD | RTLD_NOW);
+        if (!h) h = dlopen("libmediandk.so", RTLD_NOW);
+        return h ? reinterpret_cast<SetOutputSurfaceFn>(dlsym(h, "AMediaCodec_setOutputSurface"))
+                 : nullptr;
+    }();
+    return kFn;
+}
+
 }  // namespace
 
 MediaCodecMediaSink::MediaCodecMediaSink(ports::AudioDecoderPort &audio, int api_level)
@@ -54,7 +73,34 @@ void MediaCodecMediaSink::on_surface_changed(bool ready, uint64_t generation) {
     std::lock_guard<std::mutex> codec_lock(codec_mutex_);
     const bool replaced = (codec_ != nullptr && generation != configured_surface_gen_);
     if (replaced) {
-        LOGI("video", "Android video surface replaced while running; rebinding MediaCodec");
+        bool hot_swapped = false;
+        const SetOutputSurfaceFn fn = load_set_output_surface_fn(api_level_);
+        if (fn != nullptr) {
+            uint64_t actual_gen = 0;
+            ANativeWindow *next_win = jni::acquire_video_window(&actual_gen);
+            if (next_win != nullptr) {
+                const media_status_t st = fn(codec_, next_win);
+                ANativeWindow_release(next_win);
+                if (surface_swap_action(api_level_, true, st == AMEDIA_OK) ==
+                    SurfaceSwapAction::HotSwapped) {
+                    configured_surface_gen_ = actual_gen;
+                    hot_swapped = true;
+                    LOGI("video", "AMediaCodec output surface hot-swapped (gen=%llu)",
+                         static_cast<unsigned long long>(actual_gen));
+                } else {
+                    LOGW("video",
+                         "AMediaCodec_setOutputSurface failed (%d); falling back to decoder reconfigure",
+                         static_cast<int>(st));
+                }
+            }
+        }
+        if (hot_swapped) {
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            policy_.note_surface_hot_swapped();
+            return;
+        }
+        LOGI("video", "Android video surface replaced while running; rebinding MediaCodec (api=%d)",
+             api_level_);
         stop_decoder_locked();
     }
     std::lock_guard<std::mutex> policy_lock(policy_mutex_);

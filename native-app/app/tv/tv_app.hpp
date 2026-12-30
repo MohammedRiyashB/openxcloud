@@ -238,6 +238,7 @@ private:
     bool stop_guide_timer();
     void set_menu_open(bool open);
     void open_stream_menu();
+    void open_stream_menu_end_confirm();
     void start_social_worker_locked();
     bool stop_social_worker();
     void maybe_fetch_achievements_locked();
@@ -712,6 +713,8 @@ private:
     application::InputCoopNotice active_coop_notice_ = application::InputCoopNotice::None;
     std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
     bool drew_transparent_ = false;
+    bool drew_external_display_ = false;
+    uint32_t drawn_ext_pointer_revision_ = 0;
     int drew_idle_ = 0;
     application::StreamHudSampler hud_sampler_;
     int64_t last_hud_draw_ms_ = 0;

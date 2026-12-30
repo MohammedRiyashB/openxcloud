@@ -3,6 +3,7 @@
         SDL_main;
         Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetVideoSurface;
         Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetSafeInsets;
+        Java_io_github_batjeciftci_openxcloud_OpenXCloudActivity_nativeSetExternalDisplayState;
     local:
         *;
 };

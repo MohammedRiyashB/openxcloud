@@ -669,4 +669,21 @@ int StreamMenuTouchBarrier::active_finger_count() const {
     return count;
 }
 
+bool sync_external_display_touch_mode(AndroidTouchGamepad &pad, bool streaming_active,
+                                      bool external_display_active,
+                                      bool physical_pad_attached,
+                                      bool companion_controller_active) {
+    const uint64_t rev_before = pad.revision();
+    const bool collapse_before = pad.collapse_enabled();
+    if (streaming_active && external_display_active) {
+        pad.set_collapse_enabled(false);
+        if (!physical_pad_attached && pad.visibility() != TouchVisibility::Visible) {
+            pad.set_visibility(TouchVisibility::Visible);
+        }
+    } else if (!companion_controller_active) {
+        pad.set_collapse_enabled(true);
+    }
+    return pad.revision() != rev_before || pad.collapse_enabled() != collapse_before;
+}
+
 }  // namespace xs::android

@@ -268,6 +268,17 @@ void App::open_stream_menu() {
     LOGI("input", "Stream menu opened");
 }
 
+void App::open_stream_menu_end_confirm() {
+    open_stream_menu();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        stream_confirm_ = 1;
+        stream_dialog_focus_ = 1;
+    }
+    mark_stream_dirty();
+    mark_ui_dirty();
+}
+
 void App::set_boot_chime_hooks(std::function<void()> prepare, std::function<bool()> try_play,
                                std::function<void()> stop) {
     boot_chime_prepare_ = std::move(prepare);

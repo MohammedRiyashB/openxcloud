@@ -28,6 +28,7 @@ struct PlatformCapabilities {
     bool supports_rumble = false;           // controller haptic/rumble output backend
     bool supports_companion_receiver = false;  // TV Wireless Phone Controller receiver capability
     bool supports_companion_sender = false;    // portable Wireless Phone Controller sender capability
+    bool supports_external_display_settings = false;  // portable system Cast / external display settings
     FormFactor form_factor = FormFactor::Tv;
     bool has_touchscreen = false;
 };
@@ -70,6 +71,10 @@ public:
     virtual bool open_update_store() { return false; }
     // Acquires or releases foreground multicast/broadcast lock (Android TV companion receiver).
     virtual void set_companion_multicast_lock(bool active) { (void)active; }
+    // True when an external presentation display currently owns the active video surface.
+    virtual bool external_display_active() const { return false; }
+    // Opens the platform's system Cast / external display settings screen when supported.
+    virtual bool open_system_cast_settings() { return false; }
     // Platform-native full-screen capture bytes; width/height may be filled or 0.
     virtual bool capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) {
         rgba.clear();

@@ -1,6 +1,7 @@
 package io.github.batjeciftci.openxcloud;
 
 import android.app.AlertDialog;
+import android.app.Presentation;
 import android.app.UiModeManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -15,6 +16,7 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -23,9 +25,14 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.DisplayCutout;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -36,6 +43,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.RelativeLayout;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -138,9 +146,23 @@ public class OpenXCloudActivity extends SDLActivity {
     private WifiManager.MulticastLock mMulticastLock = null;
     private boolean mCompanionMulticastWanted = false;
     private boolean mInForeground = false;
+    private DisplayManager mDisplayManager = null;
+    private DisplayManager.DisplayListener mDisplayListener = null;
+    private Display mExternalDisplay = null;
+    private ExternalVideoPresentation mExternalPresentation = null;
+    private Surface mPhoneVideoSurface = null;
+    private Surface mExternalVideoSurface = null;
+    private int mExternalDisplayW = 0;
+    private int mExternalDisplayH = 0;
+    private boolean mStreamingActive = false;
+    private boolean mVideoWantedVisible = false;
+    private boolean mLastExternalActive = false;
+    private int mLastExternalW = 0;
+    private int mLastExternalH = 0;
 
     private static native void nativeSetVideoSurface(Surface surface);
     private static native void nativeSetSafeInsets(int top, int right, int bottom, int left);
+    private static native void nativeSetExternalDisplayState(boolean active, int width, int height);
 
     @Override
     protected String[] getLibraries() {
@@ -199,19 +221,26 @@ public class OpenXCloudActivity extends SDLActivity {
         mVideoSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
-                nativeSetVideoSurface(holder.getSurface());
+                mPhoneVideoSurface = holder.getSurface();
+                pushActiveVideoSurface();
             }
 
             @Override
             public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                nativeSetVideoSurface(holder.getSurface());
+                mPhoneVideoSurface = holder.getSurface();
+                pushActiveVideoSurface();
             }
 
             @Override
             public void surfaceDestroyed(SurfaceHolder holder) {
-                nativeSetVideoSurface(null);
+                mPhoneVideoSurface = null;
+                pushActiveVideoSurface();
             }
         });
+
+        if (!isTv()) {
+            registerExternalDisplayListener();
+        }
 
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -258,11 +287,16 @@ public class OpenXCloudActivity extends SDLActivity {
         applyKeepScreenOn();
         updateStreamingWifiLock();
         updateCompanionMulticastLock();
+        if (!isTv()) {
+            refreshExternalDisplay();
+            updateExternalPresentation();
+        }
     }
 
     @Override
     protected void onPause() {
         mInForeground = false;
+        dismissExternalPresentation();
         releaseStreamingWifiLock();
         releaseCompanionMulticastLock();
         super.onPause();
@@ -376,7 +410,11 @@ public class OpenXCloudActivity extends SDLActivity {
     protected void onDestroy() {
         mStreamingWifiLockWanted = false;
         mCompanionMulticastWanted = false;
+        mStreamingActive = false;
+        mVideoWantedVisible = false;
         mInForeground = false;
+        unregisterExternalDisplayListener();
+        dismissExternalPresentation();
         releaseStreamingWifiLock();
         releaseCompanionMulticastLock();
         mWifiLock = null;
@@ -404,6 +442,10 @@ public class OpenXCloudActivity extends SDLActivity {
             }
         }
         if (!mBrokenLibraries) {
+            try {
+                nativeSetExternalDisplayState(false, 0, 0);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
             try {
                 nativeSetVideoSurface(null);
             } catch (UnsatisfiedLinkError ignored) {
@@ -930,14 +972,13 @@ public class OpenXCloudActivity extends SDLActivity {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (act.mVideoSurface == null) return;
-                int target = visible ? View.VISIBLE : View.GONE;
-                if (act.mVideoSurface.getVisibility() != target) {
-                    act.mVideoSurface.setVisibility(target);
+                act.mVideoWantedVisible = visible;
+                act.mStreamingActive = visible;
+                if (!isTv()) {
+                    act.refreshExternalDisplay();
+                    act.updateExternalPresentation();
                 }
-                if (visible) {
-                    act.applyVideoSurfaceLayout();
-                }
+                act.pushActiveVideoSurface();
             }
         });
     }
@@ -951,8 +992,352 @@ public class OpenXCloudActivity extends SDLActivity {
             public void run() {
                 act.mVideoAspectMode = clamped;
                 act.applyVideoSurfaceLayout();
+                if (act.mExternalPresentation != null) {
+                    act.mExternalPresentation.updateAspectMode(clamped);
+                }
             }
         });
+    }
+
+    public static boolean openSystemCastSettings() {
+        OpenXCloudActivity act = sInstance;
+        if (act == null) return false;
+        try {
+            Intent intent = new Intent(Settings.ACTION_CAST_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            act.startActivity(intent);
+            return true;
+        } catch (RuntimeException e) {
+            // ActivityNotFoundException (subclass of RuntimeException) or OEM restriction: fall back to Display settings.
+            try {
+                Intent fallback = new Intent(Settings.ACTION_DISPLAY_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                act.startActivity(fallback);
+                return true;
+            } catch (RuntimeException e2) {
+                Log.w(TAG, "openSystemCastSettings failed: " + e2.getMessage());
+                return false;
+            }
+        }
+    }
+
+    private void registerExternalDisplayListener() {
+        if (mDisplayListener != null) return;
+        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        if (dm == null) return;
+        mDisplayManager = dm;
+        mDisplayListener = new DisplayManager.DisplayListener() {
+            @Override
+            public void onDisplayAdded(int displayId) {
+                refreshExternalDisplay();
+                updateExternalPresentation();
+            }
+
+            @Override
+            public void onDisplayChanged(int displayId) {
+                refreshExternalDisplay();
+                if (mExternalPresentation != null && mExternalDisplay != null
+                        && mExternalDisplay.getDisplayId() == displayId) {
+                    mExternalPresentation.applySurfaceLayout();
+                }
+                updateExternalPresentation();
+            }
+
+            @Override
+            public void onDisplayRemoved(int displayId) {
+                refreshExternalDisplay();
+                updateExternalPresentation();
+            }
+        };
+        try {
+            dm.registerDisplayListener(mDisplayListener, new Handler(Looper.getMainLooper()));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to register DisplayListener: " + e.getMessage());
+            mDisplayListener = null;
+        }
+        refreshExternalDisplay();
+    }
+
+    private void unregisterExternalDisplayListener() {
+        if (mDisplayManager != null && mDisplayListener != null) {
+            try {
+                mDisplayManager.unregisterDisplayListener(mDisplayListener);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        mDisplayListener = null;
+        mDisplayManager = null;
+        mExternalDisplay = null;
+    }
+
+    private void refreshExternalDisplay() {
+        if (isTv()) {
+            mExternalDisplay = null;
+            return;
+        }
+        DisplayManager dm = mDisplayManager;
+        if (dm == null) {
+            dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            mDisplayManager = dm;
+        }
+        if (dm == null) {
+            mExternalDisplay = null;
+            return;
+        }
+        Display selected = null;
+        try {
+            Display[] displays = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+            if (displays != null) {
+                for (Display d : displays) {
+                    if (d != null && d.isValid() && d.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                        selected = d;
+                        break;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "getDisplays(PRESENTATION) failed: " + e.getMessage());
+        }
+        mExternalDisplay = selected;
+    }
+
+    private void updateExternalPresentation() {
+        if (isTv() || !mInForeground || !mStreamingActive || isFinishing() || isDestroyed()
+                || mExternalDisplay == null || !mExternalDisplay.isValid()) {
+            dismissExternalPresentation();
+            return;
+        }
+        if (mExternalPresentation != null) {
+            Display current = mExternalPresentation.getDisplay();
+            if (current != null && current.isValid()
+                    && current.getDisplayId() == mExternalDisplay.getDisplayId()
+                    && mExternalPresentation.isShowing()) {
+                mExternalPresentation.updateAspectMode(mVideoAspectMode);
+                return;
+            }
+            dismissExternalPresentation();
+        }
+        try {
+            ExternalVideoPresentation pres =
+                    new ExternalVideoPresentation(this, mExternalDisplay, mVideoAspectMode);
+            pres.show();
+            mExternalPresentation = pres;
+            Log.i(TAG, "ExternalVideoPresentation shown on displayId=" + mExternalDisplay.getDisplayId());
+        } catch (RuntimeException e) {
+            // Includes WindowManager.InvalidDisplayException if the external display disconnects mid-show.
+            Log.w(TAG, "ExternalVideoPresentation failed to show; falling back to phone surface: "
+                    + e.getMessage());
+            mExternalPresentation = null;
+            mExternalVideoSurface = null;
+            mExternalDisplayW = 0;
+            mExternalDisplayH = 0;
+            pushActiveVideoSurface();
+        }
+    }
+
+    private void dismissExternalPresentation() {
+        ExternalVideoPresentation pres = mExternalPresentation;
+        mExternalPresentation = null;
+        mExternalVideoSurface = null;
+        mExternalDisplayW = 0;
+        mExternalDisplayH = 0;
+        if (pres != null) {
+            try {
+                if (pres.isShowing()) {
+                    pres.dismiss();
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "ExternalVideoPresentation dismiss failed: " + e.getMessage());
+            }
+        }
+        pushActiveVideoSurface();
+    }
+
+    private void notifyExternalDisplayState(boolean active, int width, int height) {
+        if (mBrokenLibraries) return;
+        int w = (active && width > 0) ? width : 0;
+        int h = (active && height > 0) ? height : 0;
+        if (active == mLastExternalActive && w == mLastExternalW && h == mLastExternalH) {
+            return;
+        }
+        mLastExternalActive = active;
+        mLastExternalW = w;
+        mLastExternalH = h;
+        try {
+            nativeSetExternalDisplayState(active, w, h);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void pushActiveVideoSurface() {
+        if (mBrokenLibraries) return;
+        boolean extReady = mStreamingActive
+                && mInForeground
+                && mExternalPresentation != null
+                && mExternalPresentation.isShowing()
+                && mExternalVideoSurface != null
+                && mExternalVideoSurface.isValid();
+        if (extReady) {
+            try {
+                nativeSetVideoSurface(mExternalVideoSurface);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+            notifyExternalDisplayState(true, mExternalDisplayW, mExternalDisplayH);
+            if (mVideoSurface != null && mVideoSurface.getVisibility() != View.GONE) {
+                mVideoSurface.setVisibility(View.GONE);
+            }
+            return;
+        }
+        notifyExternalDisplayState(false, 0, 0);
+        if (mVideoSurface != null) {
+            int targetVis = mVideoWantedVisible ? View.VISIBLE : View.GONE;
+            if (mVideoSurface.getVisibility() != targetVis) {
+                mVideoSurface.setVisibility(targetVis);
+            }
+            if (mVideoWantedVisible) {
+                applyVideoSurfaceLayout();
+            }
+        }
+        Surface phoneSurf = (mVideoWantedVisible && mPhoneVideoSurface != null
+                && mPhoneVideoSurface.isValid()) ? mPhoneVideoSurface : null;
+        try {
+            nativeSetVideoSurface(phoneSurf);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private final class ExternalVideoPresentation extends Presentation {
+        private FrameLayout mRoot = null;
+        private SurfaceView mSurfaceView = null;
+        private int mAspectMode;
+
+        ExternalVideoPresentation(Context outerContext, Display display, int aspectMode) {
+            super(outerContext, display);
+            mAspectMode = aspectMode;
+        }
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            Window window = getWindow();
+            if (window != null) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            }
+            mRoot = new FrameLayout(getContext());
+            mRoot.setBackgroundColor(Color.BLACK);
+            mRoot.setKeepScreenOn(true);
+
+            mSurfaceView = new SurfaceView(getContext());
+            mSurfaceView.setFocusable(false);
+            mSurfaceView.setFocusableInTouchMode(false);
+            mSurfaceView.setKeepScreenOn(true);
+            mSurfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override
+                public void surfaceCreated(SurfaceHolder holder) {
+                    if (mExternalPresentation != ExternalVideoPresentation.this) return;
+                    mExternalVideoSurface = holder.getSurface();
+                    updateExternalDimensions(0, 0);
+                    pushActiveVideoSurface();
+                }
+
+                @Override
+                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                    if (mExternalPresentation != ExternalVideoPresentation.this) return;
+                    mExternalVideoSurface = holder.getSurface();
+                    updateExternalDimensions(width, height);
+                    pushActiveVideoSurface();
+                }
+
+                @Override
+                public void surfaceDestroyed(SurfaceHolder holder) {
+                    if (mExternalPresentation != ExternalVideoPresentation.this) return;
+                    mExternalVideoSurface = null;
+                    mExternalDisplayW = 0;
+                    mExternalDisplayH = 0;
+                    pushActiveVideoSurface();
+                }
+            });
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER);
+            mRoot.addView(mSurfaceView, lp);
+            mRoot.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                           int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                    if ((right - left) != (oldRight - oldLeft)
+                            || (bottom - top) != (oldBottom - oldTop)) {
+                        applySurfaceLayout();
+                    }
+                }
+            });
+            setContentView(mRoot);
+            applySurfaceLayout();
+        }
+
+        void updateAspectMode(int mode) {
+            int clamped = (mode == 1) ? 1 : 0;
+            if (mAspectMode == clamped) return;
+            mAspectMode = clamped;
+            applySurfaceLayout();
+        }
+
+        @SuppressWarnings("deprecation")
+        private void readDisplayBounds(int[] out) {
+            int w = (mRoot != null) ? mRoot.getWidth() : 0;
+            int h = (mRoot != null) ? mRoot.getHeight() : 0;
+            if (w <= 0 || h <= 0) {
+                Display d = getDisplay();
+                if (d != null) {
+                    DisplayMetrics dm = new DisplayMetrics();
+                    d.getRealMetrics(dm);
+                    w = dm.widthPixels;
+                    h = dm.heightPixels;
+                }
+            }
+            out[0] = Math.max(0, w);
+            out[1] = Math.max(0, h);
+        }
+
+        private void updateExternalDimensions(int surfW, int surfH) {
+            int[] bounds = new int[2];
+            readDisplayBounds(bounds);
+            mExternalDisplayW = bounds[0] > 0 ? bounds[0] : Math.max(0, surfW);
+            mExternalDisplayH = bounds[1] > 0 ? bounds[1] : Math.max(0, surfH);
+        }
+
+        void applySurfaceLayout() {
+            if (mSurfaceView == null) return;
+            int[] bounds = new int[2];
+            readDisplayBounds(bounds);
+            int containerW = bounds[0];
+            int containerH = bounds[1];
+            if (containerW <= 0 || containerH <= 0) return;
+
+            int targetW;
+            int targetH;
+            if (mAspectMode == 1) {
+                targetW = ViewGroup.LayoutParams.MATCH_PARENT;
+                targetH = ViewGroup.LayoutParams.MATCH_PARENT;
+            } else {
+                double scale = Math.min((double) containerW / 1920.0, (double) containerH / 1080.0);
+                targetW = clamp((int) Math.round(1920.0 * scale), 1, containerW);
+                targetH = clamp((int) Math.round(1080.0 * scale), 1, containerH);
+            }
+
+            ViewGroup.LayoutParams existing = mSurfaceView.getLayoutParams();
+            if (existing instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams cur = (FrameLayout.LayoutParams) existing;
+                if (cur.width == targetW && cur.height == targetH && cur.gravity == Gravity.CENTER) {
+                    return;
+                }
+            }
+            mSurfaceView.setLayoutParams(new FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER));
+        }
     }
 
     public static void setVideoRect(final int logicalX, final int logicalY,

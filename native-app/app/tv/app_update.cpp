@@ -135,6 +135,7 @@ void App::start_manual_update_check() {
         gate.active_session = application::session_is_active(session_activity_locked());
         gate.streaming_or_busy = screen_ == Screen::Streaming ||
                                  screen_ == Screen::CompanionController ||
+                                 screen_ == Screen::GoogleCastController ||
                                  screen_ == Screen::Busy;
         gate.app_backgrounded = app_backgrounded_;
         if (application::update_check_blocked_during_session(gate)) {
@@ -242,6 +243,7 @@ void App::maybe_auto_update_check() {
             shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
         gate.streaming_or_busy = screen_ == Screen::Streaming ||
                                  screen_ == Screen::CompanionController ||
+                                 screen_ == Screen::GoogleCastController ||
                                  screen_ == Screen::Busy ||
                                  screen_ == Screen::Pair || screen_ == Screen::Error ||
                                  screen_ == Screen::BootIntro;

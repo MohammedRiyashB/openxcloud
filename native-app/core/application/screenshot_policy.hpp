@@ -12,6 +12,7 @@ struct ScreenshotRefusalInput {
     bool companion_tv_pair_open = false;
     bool companion_tv_approval_open = false;
     bool companion_cast_open = false;
+    bool google_cast_open = false;
 };
 
 // Returns a non-null refusal message when capture must be blocked, or nullptr when allowed.
@@ -29,6 +30,10 @@ inline const char *screenshot_refusal_reason(const ScreenshotRefusalInput &in, b
     }
     if (in.companion_cast_open) {
         return "cast modal shows LAN IP addresses and pairing controls and is not capturable; "
+               "use sanitized state/logs";
+    }
+    if (in.google_cast_open) {
+        return "Google Cast picker shows LAN IP addresses of nearby devices and is not capturable; "
                "use sanitized state/logs";
     }
     if (in.is_pair) {

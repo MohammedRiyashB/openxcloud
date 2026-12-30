@@ -159,6 +159,21 @@ def check_resources_and_activity():
     assert "setReferenceCounted(false)" in java, "WifiLock must be non-reference-counted"
     assert "protected void onPause()" in java, "onPause must release foreground WifiLock"
     assert "setCompanionMulticastLock(" in java, "companion MulticastLock JNI bridge required"
+    assert "setCastDiscoveryMulticastLock(" in java, "Google Cast discovery MulticastLock JNI bridge required"
+    assert "mCastDiscoveryMulticastWanted" in java, "Google Cast multicast bit required"
+    assert "mCompanionMulticastWanted || mCastDiscoveryMulticastWanted" in java, (
+        "two-bit MulticastLock mask required"
+    )
+    assert re.search(
+        r"protected void onPause\(\).*?mCastDiscoveryMulticastWanted\s*=\s*false;",
+        java,
+        re.DOTALL,
+    ), "onPause must clear mCastDiscoveryMulticastWanted"
+    assert re.search(
+        r"protected void onDestroy\(\).*?mCastDiscoveryMulticastWanted\s*=\s*false;",
+        java,
+        re.DOTALL,
+    ), "onDestroy must clear mCastDiscoveryMulticastWanted"
     assert "createMulticastLock(" in java, "WifiManager.createMulticastLock required"
     assert "mMulticastLock.setReferenceCounted(false)" in java, "MulticastLock must be non-reference-counted"
     assert "releaseCompanionMulticastLock()" in java, "MulticastLock release helper required"
@@ -216,6 +231,9 @@ def check_resources_and_activity():
     )
     assert 'if [[ -z $undef ]]; then' in build_sh, (
         "build-android.sh must fail closed when dynamic undefined symbol scan is empty"
+    )
+    assert "XC_GOOGLE_CAST_APP_ID" in build_sh, (
+        "build-android.sh must forward XC_GOOGLE_CAST_APP_ID into CMake and container env"
     )
 
 

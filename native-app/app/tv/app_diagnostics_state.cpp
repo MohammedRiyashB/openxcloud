@@ -19,6 +19,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             case Screen::Pair: return "pair";
             case Screen::Streaming: return "streaming";
             case Screen::CompanionController: return "companion_controller";
+            case Screen::GoogleCastController: return "google_cast_controller";
             case Screen::Error: return "error";
         }
         return "unknown";
@@ -143,6 +144,14 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.focus.id = "companion_cast";
             st.focus.label = i18n::tr("Phone controller");
             st.focus.path = prefix + "/companion_cast";
+            return true;
+        }
+        if (google_cast_modal_.open) {
+            st.modal = "google_cast_picker";
+            st.focus.kind = "dialog";
+            st.focus.id = "google_cast_picker";
+            st.focus.label = i18n::tr("Cast to device");
+            st.focus.path = prefix + "/google_cast_picker";
             return true;
         }
         if (shell_.confirm != screens::kConfirmNone) {
@@ -477,17 +486,27 @@ ports::DiagnosticState App::build_diagnostics_state() {
             const bool play_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kPlay;
             const bool fav_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kFavorite;
             const bool back_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kBack;
+            const bool cast_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kCast;
             add_action("detail:play",
                        i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Unavailable"),
                        "action", play_foc, play_foc);
             add_action("detail:favorite",
                        i18n::tr(detail_.tile.favorite ? "Favorited" : "Favorite"),
                        "action", detail_.tile.favorite, fav_foc);
+            if (detail_game_.cloud_playable && google_cast_enabled()) {
+                add_action("detail:cast", i18n::tr("Cast"), "action", cast_foc, cast_foc);
+            }
             if (!detail_game_.cloud_playable) {
                 add_action("detail:back", i18n::tr("Back"), "action", back_foc, back_foc);
             }
             if (shell_.header_focused) {
                 set_header_focus("game_detail");
+            } else if (detail_.focus == screens::detail_focus::kCast &&
+                       detail_game_.cloud_playable && google_cast_enabled()) {
+                st.focus.kind = "action";
+                st.focus.id = "detail:cast";
+                st.focus.label = i18n::tr("Cast");
+                st.focus.path = "game_detail/detail:cast";
             } else if (detail_.focus == screens::detail_focus::kFavorite) {
                 st.focus.kind = "action";
                 st.focus.id = "detail:favorite";
@@ -715,6 +734,27 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.focus.id = "companion_controller:disconnect";
             st.focus.label = disc;
             st.focus.path = "companion_controller/disconnect";
+        }
+    } else if (screen_ == Screen::GoogleCastController) {
+        if (google_cast_ctrl_.confirm_open) {
+            st.modal = "google_cast_stop";
+            const std::string stop = i18n::tr("Stop");
+            const std::string keep = i18n::tr("Keep playing");
+            add_action("dialog:confirm", stop, "dialog", google_cast_ctrl_.confirm_focus == 0,
+                       google_cast_ctrl_.confirm_focus == 0);
+            add_action("dialog:cancel", keep, "dialog", google_cast_ctrl_.confirm_focus == 1,
+                       google_cast_ctrl_.confirm_focus == 1);
+            st.focus.kind = "dialog";
+            st.focus.id = google_cast_ctrl_.confirm_focus == 0 ? "dialog:confirm" : "dialog:cancel";
+            st.focus.label = google_cast_ctrl_.confirm_focus == 0 ? stop : keep;
+            st.focus.path = "google_cast_controller/dialog/" + st.focus.id;
+        } else {
+            const std::string stop = i18n::tr("Stop");
+            add_action("google_cast:stop", stop, "action", false, true);
+            st.focus.kind = "action";
+            st.focus.id = "google_cast:stop";
+            st.focus.label = stop;
+            st.focus.path = "google_cast_controller/stop";
         }
     } else if (screen_ == Screen::Streaming) {
         if (menu_open_) {

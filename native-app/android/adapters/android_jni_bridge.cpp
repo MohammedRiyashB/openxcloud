@@ -298,6 +298,20 @@ void set_companion_multicast_lock(bool active) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+void set_cast_discovery_multicast_lock(bool active) {
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = env->GetStaticMethodID(cls, "setCastDiscoveryMulticastLock", "(Z)V");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    env->CallStaticVoidMethod(cls, mid, active ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
 bool external_display_active() {
     return g_external_display_active.load(std::memory_order_acquire);
 }

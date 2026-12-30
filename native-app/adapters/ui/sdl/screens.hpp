@@ -17,6 +17,7 @@
 #include "core/domain/catalog.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/game.hpp"
+#include "core/domain/google_cast.hpp"
 #include "core/domain/social.hpp"
 
 namespace xs::screens {
@@ -96,11 +97,12 @@ struct TitleTile {
 
 struct GameDetailState {
     TitleTile tile;
-    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Favorite, 2 = Back
+    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Favorite, 2 = Back, 3 = Cast
     bool pad_present = false;
     std::string pad_name;
     bool hint_pad = false;
     bool suppress_hints = false;
+    bool supports_google_cast = false;
     int total_playtime_minutes = 0;
     int64_t now_epoch = 0;
     int scroll_px = 0;  // continuous vertical scroll offset on portable layouts (0 on TV)
@@ -291,6 +293,8 @@ struct ConsolesState {
     int scroll_px = 0;   // continuous pixel scroll offset on responsive portable layouts (0 on TV)
     bool touch_scroll_active = false;
     bool loading = false;
+    bool supports_google_cast = false;
+    bool cast_subfocus = false;  // when true on a focused console card, Confirm launches Cast picker
 };
 struct ConsolesScrollMetrics {
     bool responsive = false;
@@ -507,6 +511,35 @@ struct ExternalDisplayControllerView {
     std::string title;
 };
 void external_display_controller_surface(ui::Ui &ui, const ExternalDisplayControllerView &s);
+
+// ---- Native Google Cast Picker Modal & Cast Controller Surface (Phone/Tablet + Host) ---------
+
+struct GoogleCastModalState {
+    bool open = false;
+    bool scanning = false;
+    bool connecting = false;
+    bool app_id_configured = false;
+    bool show_unconfigured_banner = false;
+    bool supports_external_display_settings = false;
+    std::string target_title;
+    bool target_home_mode = false;
+    std::string busy_message;
+    std::string error;
+    std::vector<cast::CastDevice> devices;
+    int focus = 0;
+};
+void google_cast_picker_modal(ui::Ui &ui, const GoogleCastModalState &s, double t = 0.0);
+
+struct GoogleCastControllerView {
+    std::string device_name;
+    std::string title;
+    cast::CastInputRoute input_route = cast::CastInputRoute::LocalUdp;
+    int idle_warning_seconds = 0;
+    bool confirm_open = false;
+    int confirm_focus = 1;  // 0 = Stop, 1 = Keep playing (safe default)
+};
+void google_cast_controller_surface(ui::Ui &ui, const GoogleCastControllerView &s);
+void google_cast_controller_confirm_modal(ui::Ui &ui, const GoogleCastControllerView &s);
 void stream_hint(ui::Ui &ui, const std::string &text);
 void stream_hud(ui::Ui &ui, const application::StreamHudView &hud);
 
@@ -531,6 +564,8 @@ constexpr int kTitleBase = 10000;         // + absolute title index (Home/Librar
 constexpr int kTitleCapacity = 10000;     // reserved title indices: 10000..19999
 constexpr int kConsoleCardBase = 200000;  // + console/lower tile index
 constexpr int kConsoleCardCapacity = 1024;
+constexpr int kConsoleCastBase = 202000;  // + console index Cast pill button (Phone/Tablet only)
+constexpr int kConsoleCastCapacity = 1024;
 constexpr int kDialogConfirm = 150;
 constexpr int kDialogCancel = 151;
 constexpr int kSettingRowBase = 160;      // + global setting row index
@@ -573,6 +608,7 @@ constexpr int kErrorAlt = 391;            // error screen secondary button
 constexpr int kDetailPlay = 400;          // game detail Play button
 constexpr int kDetailBack = 401;          // game detail Back button
 constexpr int kDetailFavorite = 402;      // game detail Favorite toggle button
+constexpr int kDetailCast = 403;          // game detail Google Cast button (Phone/Tablet only)
 constexpr int kPreflightConnect = 410;    // controller pre-flight Connect controller button
 constexpr int kPreflightContinue = 411;   // controller pre-flight Continue anyway button
 constexpr int kPreflightClose = 412;      // controller pre-flight top-right close button
@@ -609,6 +645,22 @@ constexpr int kCastModalPeerControllerBase = 554;  // + paired TV index (554..56
 constexpr int kCompanionControllerDisconnect = 564;  // Top-center [Disconnect] pill on Controller surface
 constexpr int kExternalDisplayMenu = 565;            // Top-center [Menu] pill during external display stream
 constexpr int kExternalDisplayEnd = 566;             // Top-center [End] pill during external display stream
+// Native Google Cast Picker & Controller hit targets (strictly disjoint from Companion & titles).
+constexpr int kGoogleCastModalDismiss = 570;
+constexpr int kGoogleCastModalPanel = 571;
+constexpr int kGoogleCastModalClose = 572;
+constexpr int kGoogleCastModalScan = 573;
+constexpr int kGoogleCastModalExternalDisplay = 574;
+constexpr int kGoogleCastModalDeviceBase = 580;      // + discovered Cast device index (580..595)
+constexpr int kGoogleCastControllerStop = 600;       // Top-center [Stop] pill on Cast Controller surface
+
+static_assert(kGoogleCastModalDismiss > kExternalDisplayEnd &&
+                  kGoogleCastModalExternalDisplay < kGoogleCastModalDeviceBase &&
+                  kGoogleCastModalDeviceBase + 16 <= kGoogleCastControllerStop &&
+                  kGoogleCastControllerStop < kTitleBase,
+              "Google Cast hit subranges must stay strictly disjoint and below title range");
+static_assert(kConsoleCastBase >= kConsoleCardBase + kConsoleCardCapacity,
+              "console cast hit range must not alias console card hit range");
 
 static_assert(kPairPhoneController > kPairScan && kPairPhoneController < kKeyboardBase,
               "pair phone controller hit must stay between kPairScan and kKeyboardBase");
@@ -676,7 +728,7 @@ static_assert(kProfileDismiss > kSearchClear && kProfileClose < kTitleBase,
               "profile overlay ids must not alias earlier screen targets");
 static_assert(kLibrarySort < kDialogConfirm,
               "library filter/sort hit range must stay below dialog targets");
-static_assert(kDetailFavorite < kPreflightConnect,
+static_assert(kDetailCast < kPreflightConnect,
               "game detail hit range must stay below preflight targets");
 }  // namespace hit
 

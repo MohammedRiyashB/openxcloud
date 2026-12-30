@@ -49,6 +49,9 @@ fi
 # self-contained and may use shared adapters only through their explicit edges.
 allowed_edges='adapters/transport/webrtc:adapters/protocol/xbox
 adapters/protocol/update:adapters/protocol/xbox
+adapters/cast:adapters/protocol/xbox
+adapters/cast:adapters/transport/webrtc
+adapters/cast:adapters/companion
 adapters/transport/webrtc:adapters/media/timing
 webos/adapters:adapters/media/timing
 tizen/adapters:adapters/media/timing
@@ -62,6 +65,7 @@ tizen/adapters:adapters/platform/atomic64.hpp'
 adapter_module() {
     case "$1" in
         adapters/companion/*) printf '%s' "adapters/companion" ;;
+        adapters/cast/*) printf '%s' "adapters/cast" ;;
         adapters/*) printf '%s' "$1" | cut -d/ -f1-3 ;;
         webos/adapters/*) printf '%s' "webos/adapters" ;;
         tizen/adapters/*) printf '%s' "tizen/adapters" ;;

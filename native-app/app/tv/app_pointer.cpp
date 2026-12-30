@@ -240,6 +240,10 @@ void App::dispatch_pointer(int hit_id) {
             cast_modal_pointer_locked(hit_id, lock);
             return;
         }
+        if (google_cast_modal_.open) {
+            google_cast_modal_pointer_locked(hit_id, lock);
+            return;
+        }
     }
     if (hit_id == kPip && session_overlay_ && stream_) {
         resume_session();
@@ -422,6 +426,13 @@ void App::dispatch_pointer(int hit_id) {
                 shell_.header_focused = false;
                 detail_.focus = screens::detail_focus::kFavorite;
                 toggle_favorite_locked(detail_game_.id);
+            } else if (hit_id == kDetailCast && detail_game_.cloud_playable &&
+                       google_cast_enabled()) {
+                shell_.header_focused = false;
+                detail_.focus = screens::detail_focus::kCast;
+                Game t = detail_game_;
+                lock.unlock();
+                open_google_cast_modal_for_game(t);
             } else if (hit_id == kDetailBack) {
                 shell_.header_focused = false;
                 detail_.focus = screens::detail_focus::kBack;
@@ -531,6 +542,20 @@ void App::dispatch_pointer(int hit_id) {
                 }
                 lock.unlock();
                 request_refresh();
+                return;
+            }
+            if (hit_id >= kConsoleCastBase &&
+                hit_id < kConsoleCastBase + screens::hit::kConsoleCastCapacity &&
+                google_cast_enabled()) {
+                const int i = hit_id - kConsoleCastBase;
+                if (i >= 0 && i < static_cast<int>(consoles_.size())) {
+                    consoles_view_.focus = i;
+                    consoles_view_.saved_focus = i;
+                    consoles_view_.cast_subfocus = false;
+                    Console c = consoles_[static_cast<size_t>(i)];
+                    lock.unlock();
+                    open_google_cast_modal_for_console(c);
+                }
                 return;
             }
             if (hit_id >= kConsoleCardBase &&
@@ -698,6 +723,10 @@ void App::dispatch_pointer(int hit_id) {
         }
         case Screen::CompanionController: {
             companion_controller_pointer(hit_id);
+            return;
+        }
+        case Screen::GoogleCastController: {
+            google_cast_controller_pointer(hit_id);
             return;
         }
         case Screen::Streaming: {

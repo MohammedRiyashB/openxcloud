@@ -38,6 +38,9 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.supports_external_display_settings =
         supported && (caps.form_factor == ports::FormFactor::Phone ||
                       caps.form_factor == ports::FormFactor::Tablet);
+    caps.supports_google_cast =
+        supported && (caps.form_factor == ports::FormFactor::Phone ||
+                      caps.form_factor == ports::FormFactor::Tablet);
     caps.has_touchscreen = info.has_touchscreen;
     return caps;
 }

@@ -121,7 +121,7 @@ jobs:
         if: needs.changes.outputs.host == 'true'
       - name: Toolchain (host)
         if: needs.changes.outputs.host == 'true'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libopus-dev libssl-dev zlib1g-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev
       - name: Fetch third-party sources (host deps)
         if: needs.changes.outputs.host == 'true'
         run: tools/fetch-deps.sh

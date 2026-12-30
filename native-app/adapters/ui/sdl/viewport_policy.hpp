@@ -285,12 +285,35 @@ inline int responsive_scroll_row_for_focus(int current_scroll_row, int focus_ite
     return std::clamp(s, 0, max_scroll);
 }
 
-// GameDetail focus step matching stacked portrait buttons (Play over Favorite / [Favorite | Back])
+// GameDetail focus step matching stacked portrait buttons (Play over [Favorite | Cast/Back])
 // vs horizontal TV/landscape row. Returns -1 when moving Up to header.
-// Focus IDs match detail_focus: 0 = Play, 1 = Favorite, 2 = Back.
+// Focus IDs match detail_focus: 0 = Play, 1 = Favorite, 2 = Back, 3 = Cast.
 inline int detail_step_focus_for_mode(LayoutMode mode, int current, bool cloud_playable,
-                                      int dx, int dy) {
+                                      int dx, int dy, bool can_cast = false) {
     const bool stacked = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const bool show_cast = cloud_playable && can_cast && (mode != LayoutMode::Tv);
+    if (show_cast) {
+        const int cur = (current == 0 || current == 1 || current == 3) ? current : 0;
+        if (!stacked) {
+            // Horizontal row: [Play (0) | Favorite (1) | Cast (3)].
+            if (dy < 0) return -1;
+            if (dx < 0) {
+                if (cur == 3) return 1;
+                return 0;
+            }
+            if (dx > 0) {
+                if (cur == 0) return 1;
+                return 3;
+            }
+            return cur;
+        }
+        // Stacked: row 0 = Play (0), row 1 = [Favorite (1) | Cast (3)].
+        if (dy < 0) return cur == 0 ? -1 : 0;
+        if (dy > 0) return cur == 0 ? 1 : cur;
+        if (cur == 1 && dx > 0) return 3;
+        if (cur == 3 && dx < 0) return 1;
+        return cur;
+    }
     const int max_focus = cloud_playable ? 1 : 2;
     const int cur = std::clamp(current, 0, max_focus);
     if (!stacked) {
@@ -804,6 +827,135 @@ inline ExternalDisplayBarLayout compute_external_display_bar(int logical_w, int 
     out.end_y = out.bar_y + pad;
     out.menu_x = out.end_x - gap - out.menu_w;
     out.menu_y = out.bar_y + pad;
+    return out;
+}
+
+// Pure 2D D-pad focus stepping for the Google Cast Picker modal.
+// Focus slots:
+//   [0..device_n-1]: discovered video-capable Cast receivers
+//   scan_slot = device_n: [Scan again]
+//   ext_slot = device_n + 1 (when has_external_shortcut): [External display / Cast screen]
+//   close_slot = device_n + (has_external_shortcut ? 2 : 1): [Close]
+inline int google_cast_picker_step_focus(LayoutMode mode, int device_n,
+                                         bool has_external_shortcut, int current, int dx, int dy) {
+    device_n = std::max(0, device_n);
+    const int scan_slot = device_n;
+    const int ext_slot = has_external_shortcut ? (device_n + 1) : -1;
+    const int close_slot = device_n + (has_external_shortcut ? 2 : 1);
+    const int cur = std::clamp(current, 0, close_slot);
+
+    const bool portrait =
+        (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    if (portrait) {
+        // Portrait visual stack:
+        //   Devices 0..device_n-1
+        //   Full-width [External display / Cast screen] (ext_slot, if present)
+        //   Horizontal row: [Scan again (scan_slot) | Close (close_slot)]
+        if (cur < device_n) {
+            if (dy < 0) return std::max(0, cur - 1);
+            if (dy > 0) {
+                if (cur + 1 < device_n) return cur + 1;
+                return has_external_shortcut ? ext_slot : scan_slot;
+            }
+            return cur;
+        }
+        if (has_external_shortcut && cur == ext_slot) {
+            if (dy < 0) return device_n > 0 ? (device_n - 1) : ext_slot;
+            if (dy > 0) return scan_slot;
+            return cur;
+        }
+        if (cur == scan_slot) {
+            if (dx > 0) return close_slot;
+            if (dy < 0) {
+                if (has_external_shortcut) return ext_slot;
+                return device_n > 0 ? (device_n - 1) : scan_slot;
+            }
+            return cur;
+        }
+        if (cur == close_slot) {
+            if (dx < 0) return scan_slot;
+            if (dy < 0) {
+                if (has_external_shortcut) return ext_slot;
+                return device_n > 0 ? (device_n - 1) : close_slot;
+            }
+            return cur;
+        }
+        return cur;
+    }
+
+    // Landscape visual layout:
+    //   Devices 0..device_n-1 (vertical list)
+    //   Horizontal footer row: [Scan again (scan_slot) | External display (ext_slot) | Close (close_slot)]
+    if (cur < device_n) {
+        if (dy < 0) return std::max(0, cur - 1);
+        if (dy > 0) {
+            if (cur + 1 < device_n) return cur + 1;
+            return scan_slot;
+        }
+        return cur;
+    }
+    if (dy < 0 && device_n > 0) return device_n - 1;
+    if (dx < 0) {
+        if (cur == close_slot) return has_external_shortcut ? ext_slot : scan_slot;
+        if (has_external_shortcut && cur == ext_slot) return scan_slot;
+        return cur;
+    }
+    if (dx > 0) {
+        if (cur == scan_slot) return has_external_shortcut ? ext_slot : close_slot;
+        if (has_external_shortcut && cur == ext_slot) return close_slot;
+        return cur;
+    }
+    return cur;
+}
+
+// Single-source geometry for the top-center Google Cast Controller status bar and [Stop] pill.
+// Positioned strictly inside the open horizontal center band [27%..73%] and below the touch
+// gamepad's top-center utility bar (y <= 11.2%) so no shoulder or utility button overlaps it.
+struct GoogleCastControllerBarLayout {
+    int bar_x = 0;
+    int bar_y = 0;
+    int bar_w = 0;
+    int bar_h = 0;
+    int route_x = 0;
+    int route_y = 0;
+    int route_w = 0;
+    int route_h = 0;
+    int stop_x = 0;
+    int stop_y = 0;
+    int stop_w = 0;
+    int stop_h = 0;
+
+    bool stop_contains(int lx, int ly) const {
+        return stop_w > 0 && stop_h > 0 &&
+               lx >= stop_x && lx < stop_x + stop_w &&
+               ly >= stop_y && ly < stop_y + stop_h;
+    }
+};
+
+inline GoogleCastControllerBarLayout compute_google_cast_controller_bar(int logical_w,
+                                                                        int logical_h,
+                                                                        SafeInsets safe = {}) {
+    GoogleCastControllerBarLayout out;
+    if (logical_w <= 0 || logical_h <= 0) return out;
+    const int usable_w = std::max(240, logical_w - safe.left - safe.right);
+    const int max_center_w = std::max(240, (logical_w * 46) / 100);
+    out.bar_w = std::min({600, max_center_w, usable_w - 24});
+    out.bar_h = (logical_h <= 760) ? 58 : 62;
+    out.bar_x = (logical_w - out.bar_w) / 2;
+    const int min_y = std::max(safe.top + 8, (logical_h * 155) / 1000);
+    out.bar_y = std::min(min_y, std::max(safe.top + 8, logical_h - safe.bottom - out.bar_h - 16));
+
+    const int pad = 6;
+    const int gap = 8;
+    out.stop_h = out.bar_h - 2 * pad;
+    out.stop_w = std::clamp((out.bar_w * 20) / 100, 92, 128);
+    out.stop_x = out.bar_x + out.bar_w - pad - out.stop_w;
+    out.stop_y = out.bar_y + pad;
+
+    out.route_h = out.bar_h - 2 * (pad + 4);
+    out.route_w = std::clamp((out.bar_w * 14) / 100, 60, 78);
+    out.route_x = out.stop_x - gap - out.route_w;
+    out.route_y = out.bar_y + (out.bar_h - out.route_h) / 2;
     return out;
 }
 

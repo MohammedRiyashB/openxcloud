@@ -157,19 +157,4 @@ bool decode_cast_input_json(std::string_view payload, CastInputPacket &out) {
     return true;
 }
 
-bool read_optional_flag_field(const json &obj, const char *key, bool &out_set) {
-    out_set = false;
-    const auto it = obj.find(key);
-    if (it == obj.end()) return true;
-    if (it->is_boolean()) {
-        out_set = it->get<bool>();
-        return true;
-    }
-    if (it->is_number_integer()) {
-        out_set = (it->get<int64_t>() != 0);
-        return true;
-    }
-    return false;
-}
-
 }  // namespace xs::cast

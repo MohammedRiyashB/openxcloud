@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "adapters/cast/cast_config.hpp"
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/storage/file/settings_store.hpp"
 #include "adapters/ui/sdl/boot_intro.hpp"
@@ -25,6 +26,7 @@
 #include "core/application/controller_input.hpp"
 #include "core/application/diagnostic_card.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/google_cast_policy.hpp"
 #include "core/application/guide_chord.hpp"
 #include "core/application/stream_menu.hpp"
 #include "core/application/stream_hud.hpp"
@@ -4145,9 +4147,165 @@ static void test_companion_wireless_controller_ui_lifecycle() {
     i18n::set_language("en");
 }
 
+void test_google_cast_settings_and_ui_policy() {
+    // 1. cast_app_id settings.json persistence: valid 8-hex saved & reloaded, empty omitted, invalid rejected.
+    {
+        SettingsState st;
+        st.cast_app_id = "";
+        const std::string empty_json = storage::save_settings_text(st);
+        CHECK(empty_json.find("cast_app_id") == std::string::npos);
+
+        st.cast_app_id = "A1B2C3D4";
+        const std::string saved_json = storage::save_settings_text(st);
+        CHECK(saved_json.find("\"cast_app_id\": \"A1B2C3D4\"") != std::string::npos);
+
+        SettingsState loaded;
+        storage::load_settings_text(saved_json, loaded);
+        CHECK_EQ(loaded.cast_app_id, std::string("A1B2C3D4"));
+
+        // Invalid values rejected on load AND save.
+        for (const char *bad : {"a1b2c3d4", "1234567", "123456789", "GGGGGGGG", "A1B2C3D!"}) {
+            SettingsState bad_st;
+            bad_st.cast_app_id = bad;
+            CHECK(storage::save_settings_text(bad_st).find("cast_app_id") == std::string::npos);
+
+            SettingsState bad_loaded;
+            bad_loaded.cast_app_id = "DEADBEEF";
+            storage::load_settings_text(std::string(R"({"cast_app_id":")") + bad + "\"}", bad_loaded);
+            CHECK(bad_loaded.cast_app_id.empty());
+        }
+    }
+
+    // 2. App ID resolution precedence.
+    CHECK_EQ(cast::resolve_cast_app_id("CAFEBABE", "12345678"), std::string("CAFEBABE"));
+    CHECK_EQ(cast::resolve_cast_app_id("", "12345678"), std::string("12345678"));
+    CHECK_EQ(cast::resolve_cast_app_id("bad", "12345678"), std::string("12345678"));
+    CHECK(cast::resolve_cast_app_id("", "").empty());
+
+    // 3. Google Cast Picker RPC cancellation & stale result suppression.
+    {
+        const auto close_plan = application::plan_close_google_cast_modal(true, true);
+        CHECK(close_plan.bump_generation);
+        CHECK(close_plan.set_cancel_flag);
+        CHECK(close_plan.clear_queued_result);
+        CHECK(close_plan.clear_pending_launch);
+
+        const auto close_idle = application::plan_close_google_cast_modal(false, false);
+        CHECK(close_idle.bump_generation);
+        CHECK(!close_idle.set_cancel_flag);
+        CHECK(!close_idle.clear_queued_result);
+        CHECK(close_idle.clear_pending_launch);
+
+        const auto bg_disc = application::plan_background_google_cast_cancel(
+            true, application::GoogleCastRpcOp::Discover, true);
+        CHECK(bg_disc.bump_generation);
+        CHECK(bg_disc.set_cancel_flag);
+        CHECK(bg_disc.clear_queued_result);
+        CHECK(bg_disc.clear_pending_launch);
+
+        const auto bg_idle = application::plan_background_google_cast_cancel(
+            false, application::GoogleCastRpcOp::None, false);
+        CHECK(!bg_idle.bump_generation);
+        CHECK(!bg_idle.set_cancel_flag);
+        CHECK(bg_idle.clear_pending_launch);
+
+        CHECK(application::should_apply_google_cast_result(5u, 5u, false, true));
+        CHECK(!application::should_apply_google_cast_result(4u, 5u, false, true));
+        CHECK(!application::should_apply_google_cast_result(5u, 5u, true, true));
+        CHECK(!application::should_apply_google_cast_result(5u, 5u, false, false));
+    }
+
+    // 4. GoogleCastControllerUiState lifecycle (enter, Back/Stop confirm, route fallback, exit).
+    {
+        application::GoogleCastControllerUiState st;
+        CHECK(!st.active);
+        st.enter("Nest Hub", "Halo Infinite", cast::CastInputRoute::LocalUdp);
+        CHECK(st.active);
+        CHECK(!st.confirm_open);
+        CHECK_EQ(st.confirm_focus, 1);
+
+        CHECK(st.handle_action(UiAction::Back) == application::GoogleCastControllerAction::OpenConfirm);
+        CHECK(st.confirm_open);
+        CHECK_EQ(st.confirm_focus, 1);  // Safe default: Keep playing
+
+        // Confirm on Keep playing closes confirm cleanly.
+        CHECK(st.handle_action(UiAction::Confirm) ==
+              application::GoogleCastControllerAction::CloseConfirm);
+        CHECK(!st.confirm_open);
+
+        // Open confirm via Stop button -> move Left/Up to Stop -> Confirm returns StopConfirmed.
+        CHECK(st.open_confirm() == application::GoogleCastControllerAction::OpenConfirm);
+        CHECK(st.confirm_open);
+        CHECK(st.handle_action(UiAction::Up) == application::GoogleCastControllerAction::None);
+        CHECK_EQ(st.confirm_focus, 0);
+        CHECK(st.handle_action(UiAction::Confirm) ==
+              application::GoogleCastControllerAction::StopConfirmed);
+
+        // Status updates propagate route switch & idle warning; Error/Idle signals remote end.
+        cast::CastSessionStatus live;
+        live.state = cast::CastSessionState::Streaming;
+        live.input_route = cast::CastInputRoute::CastFallback;
+        live.idle_warning_seconds = 60;
+        CHECK(!st.apply_status(live));
+        CHECK(st.input_route == cast::CastInputRoute::CastFallback);
+        CHECK_EQ(st.idle_warning_seconds, 60);
+
+        live.state = cast::CastSessionState::Error;
+        CHECK(st.apply_status(live));
+
+        CHECK(st.exit());
+        CHECK(!st.active);
+        CHECK(!st.exit());
+    }
+
+    // 5. Shared orientation & WifiLock ownership across all 3 modes (Streaming / Companion / GoogleCast).
+    CHECK(!companion::should_hold_streaming_session_locks(false, false, false));
+    CHECK(companion::should_hold_streaming_session_locks(true, false, false));
+    CHECK(companion::should_hold_streaming_session_locks(false, true, false));
+    CHECK(companion::should_hold_streaming_session_locks(false, false, true));
+    CHECK(companion::should_hold_streaming_session_locks(false, true, true));
+
+    // 6. Screenshot refusal blocks capture while Google Cast picker is open (displays LAN IPs).
+    {
+        application::ScreenshotRefusalInput in;
+        in.google_cast_open = true;
+        CHECK(application::screenshot_refusal_reason(in, false) != nullptr);
+        CHECK(application::screenshot_refusal_reason(in, true) != nullptr);
+    }
+
+    // 7. All new Google Cast UI strings exist across all 9 locales without U+2014 em dashes.
+    static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+    static const char *const kKeys[] = {
+        "Cast",
+        "Cast to device",
+        "Nearby Cast displays",
+        "Scanning for Cast devices...",
+        "No Cast displays found on your network",
+        "Set a Google Cast App ID in conf/settings.json to start casting",
+        "Casting to {device}",
+        "Connecting to {device}...",
+        "Stop",
+        "Stop casting?",
+        "Stop casting to {device} and end the Xbox session?",
+        "Cast session ended",
+        "Cast failed",
+    };
+    for (const char *loc : kLocales) {
+        i18n::set_language(loc);
+        for (const char *key : kKeys) {
+            const std::string translated = i18n::tr(key);
+            CHECK(!translated.empty());
+            CHECK(translated != std::string(key));
+            CHECK(translated.find("\xE2\x80\x94") == std::string::npos);
+        }
+    }
+    i18n::set_language("en");
+}
+
 int main() {
     test_companion_cast_ui_policies_and_settings();
     test_companion_wireless_controller_ui_lifecycle();
+    test_google_cast_settings_and_ui_policy();
     test_library_back_filter_shortcut();
     test_boot_chime_bounce_rollback_and_defaults();
     test_form_factor_signin_and_preflight_policy();

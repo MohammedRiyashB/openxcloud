@@ -27,10 +27,45 @@ void console_card_backdrop(Ui &ui, const ConsoleTile &c, int x, int y, int w, in
 
 namespace {
 
+void draw_console_cast_pill(Ui &ui, int idx, int x, int y, int w, int h, bool focused,
+                            int clip_top, int clip_bottom) {
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+    const bool hov = (clip_bottom > clip_top)
+                         ? hover_clipped(ui, hit::kConsoleCastBase + idx, x, y, w, h, clip_top, clip_bottom)
+                         : ui.hover(hit::kConsoleCastBase + idx, x, y, w, h);
+    ui.rounded(x, y, w, h, kRadiusPill,
+               (focused || hov) ? kGlassButtonHover : Color{36, 40, 48, 224});
+    ui.rounded_outline(x, y, w, h, kRadiusPill, 1, focused ? kFocusRing : kGlassBorderBright);
+    const int icon_sz = 18;
+    const std::string lbl = T("Cast");
+    const int text_w = ui.measure_raw(lbl, kTypeCaption, Weight::Bold);
+    const int content_w = std::min(w - 16, icon_sz + 8 + text_w);
+    const int sx = x + (w - content_w) / 2;
+    ui.icon(Icon::Cast, sx + icon_sz / 2, y + h / 2, icon_sz, kText);
+    fit_text_raw(ui, lbl, sx + icon_sz + 8, vcenter(ui, y, h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 12, std::max(24, w - (sx + icon_sz + 8 - x) - 8), kText,
+                 Weight::Bold);
+    if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusPill, 1.0f, kFocusRing);
+#else
+    (void)ui;
+    (void)idx;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)focused;
+    (void)clip_top;
+    (void)clip_bottom;
+#endif
+}
+
 void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
-                  Color base_bg, MotionState *motion, double time_s) {
+                  Color base_bg, MotionState *motion, double time_s, int idx = -1,
+                  bool show_cast = false, bool cast_focused = false, int clip_top = 0,
+                  int clip_bottom = 0) {
+    const bool card_focused = focused && !cast_focused;
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = card_focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kRadiusWide, fp, kFocusRing, fluid, hovered, base_bg, false);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -62,7 +97,13 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
                  Align::Left, 2);
 
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (card_focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (show_cast && idx >= 0) {
+        const int pw = std::clamp(cw * 40 / 100, 96, 126);
+        const int ph = 38;
+        draw_console_cast_pill(ui, idx, cx + 14, cy + 14, pw, ph, cast_focused, clip_top,
+                               clip_bottom);
+    }
 }
 
 void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool hovered,
@@ -139,6 +180,11 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
     const int avail_w = std::max(320, W - m_l - cm.margin_x - safe.right);
     const bool responsive = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait ||
                              mode == LayoutMode::PhoneLandscape);
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+    const bool show_cast = c.supports_google_cast && (mode != LayoutMode::Tv);
+#else
+    const bool show_cast = false;
+#endif
     constexpr int kBaseGridW = kConsolesPerPage * kConsolesCardW + (kConsolesPerPage - 1) * kConsolesGap;
     const int M = (!responsive && avail_w > kBaseGridW) ? (m_l + (avail_w - kBaseGridW) / 2) : m_l;
     const int cw = responsive ? avail_w : std::min(avail_w, kBaseGridW);
@@ -242,7 +288,9 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                                                    sm.top_y, bottom_lim);
                     if (mode == LayoutMode::PhonePortrait) {
                         const auto &con = c.consoles[static_cast<size_t>(idx)];
-                        ui.rounded(x, y, card_w, card_h, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
+                        const bool cast_foc = show_cast && focused && c.cast_subfocus;
+                        const bool card_foc = focused && !cast_foc;
+                        ui.rounded(x, y, card_w, card_h, kRadiusCard, card_foc || hov ? kSurfaceRaised : kCard);
                         const Color sheen = (con.status == ConsoleStatus::Unavailable)
                                                 ? Color{90, 96, 108, 42}
                                                 : Color{0, 135, 70, 56};
@@ -253,15 +301,24 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                                                 ? kAccentHighlight
                                                 : ((con.status == ConsoleStatus::Standby) ? kAccentBright : kDividerSubtle);
                         ui.rounded(x + card_w - 30, y + 22, 12, 12, 6, dot_c);
+                        const int cast_pw = show_cast ? 132 : 0;
+                        const int text_w = card_w - 196 - (show_cast ? (cast_pw + 14) : 0);
                         fit_optional(ui, con.name, "Xbox console", x + 148, y + 40, kTypeSection, 20,
-                                     card_w - 196, kText, Weight::Bold);
+                                     std::max(120, text_w), kText, Weight::Bold);
                         const PowerInfo pi = pretty_power(ui, con.status);
-                        fit_text_raw(ui, pi.label, x + 148, y + 84, kTypeBody, 16, card_w - 180,
-                                     muted_color(ui), Weight::Regular);
-                        if (focused) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+                        fit_text_raw(ui, pi.label, x + 148, y + 84, kTypeBody, 16,
+                                     std::max(120, text_w), muted_color(ui), Weight::Regular);
+                        if (card_foc) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+                        if (show_cast) {
+                            const int ph = 52;
+                            draw_console_cast_pill(ui, idx, x + card_w - 22 - cast_pw,
+                                                   y + (card_h - ph) / 2 + 8, cast_pw, ph, cast_foc,
+                                                   sm.top_y, bottom_lim);
+                        }
                     } else {
+                        const bool cast_foc = show_cast && focused && c.cast_subfocus;
                         console_card(ui, c.consoles[static_cast<size_t>(idx)], x, y, card_w, card_h, focused, hov,
-                                     kStage, motion, t);
+                                     kStage, motion, t, idx, show_cast, cast_foc, sm.top_y, bottom_lim);
                     }
                 } else {
                     const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
@@ -305,7 +362,7 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
             }
             const bool hov = ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
             console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, false, hov, kStage,
-                         motion, t);
+                         motion, t, i, show_cast, false);
         }
 
         // Draw Connect a console card (unfocused first, or focused on top)
@@ -322,7 +379,7 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
             const int x = M + focus_local * (card_w + kConsolesGap);
             ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
             console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kStage,
-                         motion, t);
+                         motion, t, i, show_cast, show_cast && c.cast_subfocus);
         } else if (focused_add) {
             const int ax = M + win.shown * (card_w + kConsolesGap);
             ui.hover(hit::kConsolesRefresh, ax, top, card_w, card_h);
@@ -338,6 +395,8 @@ uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) 
     hash_shell_header(k, sh);
     const int n = static_cast<int>(c.consoles.size());
     hash_mix(k, c.loading ? 1u : 0u);
+    hash_mix(k, c.supports_google_cast ? 1u : 0u);
+    hash_mix(k, c.cast_subfocus ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.saved_focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.scroll_row)));

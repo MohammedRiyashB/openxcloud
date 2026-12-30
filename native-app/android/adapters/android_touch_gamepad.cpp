@@ -686,6 +686,18 @@ bool sync_external_display_touch_mode(AndroidTouchGamepad &pad, bool streaming_a
     return pad.revision() != rev_before || pad.collapse_enabled() != collapse_before;
 }
 
+void sync_google_cast_controller_touch_mode(AndroidTouchGamepad &pad, bool gcast_active,
+                                            bool physical_pad_attached,
+                                            bool companion_controller_active) {
+    if (gcast_active) {
+        pad.set_collapse_enabled(false);
+        pad.set_visibility(physical_pad_attached ? TouchVisibility::Hidden
+                                                 : TouchVisibility::Visible);
+    } else if (!companion_controller_active) {
+        pad.set_collapse_enabled(true);
+    }
+}
+
 StreamTouchRoute resolve_stream_touch_route(bool menu_open, bool pad_lost_open,
                                             bool idle_warning, bool external_display_active) {
     if (menu_open || pad_lost_open) {

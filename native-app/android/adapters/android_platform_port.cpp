@@ -33,6 +33,11 @@ void AndroidPlatformPort::set_companion_multicast_lock(bool active) {
     jni::set_companion_multicast_lock(active);
 }
 
+void AndroidPlatformPort::set_cast_discovery_multicast_lock(bool active) {
+    if (!capabilities_.supports_google_cast) return;
+    jni::set_cast_discovery_multicast_lock(active);
+}
+
 bool AndroidPlatformPort::external_display_active() const {
     return jni::external_display_active();
 }

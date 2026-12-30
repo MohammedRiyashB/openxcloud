@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include "domain/google_cast.hpp"
+
 namespace xs {
 
 struct SettingsState {
@@ -71,6 +73,7 @@ struct SettingsState {
     int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first
     std::string region;     // preferred xCloud region name, empty = Auto
     std::string region_bypass = "off";  // stable code into kRegionBypassCodes
+    std::string cast_app_id;            // optional Google Cast Custom Receiver App ID (8 uppercase hex chars)
 
     void defaults() { *this = SettingsState{}; }
 

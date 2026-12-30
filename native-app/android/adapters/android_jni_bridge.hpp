@@ -40,6 +40,7 @@ void set_video_aspect_mode(int mode);
 void set_streaming_orientation(bool streaming);
 void set_streaming_wifi_lock(bool active);
 void set_companion_multicast_lock(bool active);
+void set_cast_discovery_multicast_lock(bool active);
 bool external_display_active();
 ExternalDisplaySize external_display_size();
 uint32_t external_display_generation();

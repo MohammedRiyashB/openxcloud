@@ -376,6 +376,7 @@ void App::switch_account(std::string target_id) {
         },
         [this] { end_background_join(); });
     wipe_companion_state(false);
+    stop_google_cast_session(false);
 
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -628,6 +629,11 @@ void App::job_add_account() {
     }
     companion_wipe_pending_.store(true, std::memory_order_release);
     request_shell_event(shell_event::kCompanion);
+    if (google_cast_) {
+        google_cast_->stop_session();
+    }
+    google_cast_stop_pending_.store(true, std::memory_order_release);
+    request_shell_event(shell_event::kGoogleCast);
     set_busy("Loading your profile", "Fetching consoles and cloud games");
     art_.clear_images();
     {
@@ -659,6 +665,7 @@ void App::sign_out() {
         [this] { end_background_join(); });
     stop_stream();
     wipe_companion_state(false);
+    stop_google_cast_session(false);
     const std::string removed_id = account_storage_.account_id();
     sign_in_.sign_out();
     storage::AccountRosterStore::purge_account_files(storage_, removed_id);
@@ -1026,6 +1033,11 @@ void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outc
             companion_->wipe_all();
         }
         companion_wipe_pending_.store(true, std::memory_order_release);
+        if (google_cast_) {
+            google_cast_->stop_session();
+        }
+        google_cast_stop_pending_.store(true, std::memory_order_release);
+        request_shell_event(shell_event::kGoogleCast);
         {
             storage::StartupCacheStore store(account_storage_);
             store.clear();

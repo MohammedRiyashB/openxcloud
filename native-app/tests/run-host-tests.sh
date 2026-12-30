@@ -221,6 +221,29 @@ if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
         third_party/install-host/lib/libsrtp2.a \
         third_party/install-host/lib/libjuice.a \
         -Wl,--end-group -lssl -lcrypto -lz -ldl
+    compile google-cast-service -I . -I core -pthread \
+        -I third_party/install-host/include \
+        -I third_party/libdatachannel/deps/json/include \
+        tests/test_google_cast_service.cpp \
+        adapters/cast/castv2_proto.cpp \
+        adapters/cast/castv2_client.cpp \
+        adapters/cast/mdns_parser.cpp \
+        adapters/cast/google_cast_input_wire.cpp \
+        adapters/cast/google_cast_service.cpp \
+        adapters/companion/companion_lan_addrs.cpp \
+        adapters/protocol/xbox/xbox_protocol.cpp \
+        adapters/protocol/xbox/xbox_session_wire.cpp \
+        adapters/protocol/xbox/xbox_input_codec.cpp \
+        adapters/protocol/xbox/xbox_h264.cpp \
+        adapters/protocol/xbox/http.cpp \
+        adapters/protocol/xbox/client_cert.cpp \
+        adapters/transport/webrtc/session_teardown.cpp \
+        -Wl,--start-group \
+        third_party/install-host/lib/libdatachannel.a \
+        third_party/install-host/lib/libusrsctp.a \
+        third_party/install-host/lib/libsrtp2.a \
+        third_party/install-host/lib/libjuice.a \
+        -Wl,--end-group -lcurl -lssl -lcrypto -lz -ldl
 else
     echo "Skipping RTP recovery/pipeline host tests: third_party/install-host/lib/libdatachannel.a missing" >&2
 fi
@@ -272,6 +295,7 @@ run_test auth
 [[ $have_opus == 1 ]] && run_test audio-decoder
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 [[ $have_rtp == 1 ]] && run_test rtp-receive
+[[ $have_rtp == 1 ]] && run_test google-cast-service
 
 if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_diagnostics_cli.py

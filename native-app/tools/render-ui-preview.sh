@@ -53,7 +53,7 @@ fi
 if [[ -n "${XC_PREVIEW_LABEL:-}" ]]; then
     preview_define+=(-DXC_PREVIEW_LABEL="\"$XC_PREVIEW_LABEL\"")
 fi
-$cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" \
+$cxx -std=c++17 -O2 -Wall -Wextra -DXC_ENABLE_GOOGLE_CAST=1 "${version_define[@]}" "${preview_define[@]}" \
     -I "$here" -I "$here/core" -isystem "$here/third_party/stb" -isystem "$here/third_party/qrcodegen/c" \
     "$here/app/preview/ui_preview.cpp" \
     "$here/adapters/ui/sdl/screens.cpp" \

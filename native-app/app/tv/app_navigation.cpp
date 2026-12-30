@@ -803,10 +803,17 @@ void App::consoles_key(UiAction k) {
         const int cur_item = (c.focus == application::kConsolesFocusRefresh)
                                  ? n
                                  : std::clamp(c.focus, 0, n - 1);
+        const bool can_cast_console = google_cast_enabled() && cur_item < n;
+        if (!can_cast_console) c.cast_subfocus = false;
         if (k == UiAction::Confirm) {
             if (cur_item == n) {
                 lock.unlock();
                 request_refresh();
+            } else if (can_cast_console && c.cast_subfocus) {
+                Console con = consoles_[static_cast<size_t>(cur_item)];
+                c.cast_subfocus = false;
+                lock.unlock();
+                open_google_cast_modal_for_console(con);
             } else {
                 Console con = consoles_[static_cast<size_t>(cur_item)];
                 lock.unlock();
@@ -814,12 +821,32 @@ void App::consoles_key(UiAction k) {
             }
             return;
         }
+        if (can_cast_console && resp_cols == 1) {
+            if (k == UiAction::Right && !c.cast_subfocus) {
+                c.cast_subfocus = true;
+                return;
+            }
+            if (k == UiAction::Left && c.cast_subfocus) {
+                c.cast_subfocus = false;
+                return;
+            }
+        } else if (can_cast_console && resp_cols == 2) {
+            if (k == UiAction::Right && !c.cast_subfocus) {
+                c.cast_subfocus = true;
+                return;
+            }
+            if (k == UiAction::Left && c.cast_subfocus) {
+                c.cast_subfocus = false;
+                return;
+            }
+        }
         int dx = 0, dy = 0;
         if (k == UiAction::Left) dx = -1;
         else if (k == UiAction::Right) dx = 1;
         else if (k == UiAction::Up) dy = -1;
         else if (k == UiAction::Down) dy = 1;
         else return;
+        c.cast_subfocus = false;
         const int next = ui::consoles_step_grid_item(total_items, cur_item, resp_cols, dx, dy);
         const auto cm = screens::consoles_scroll_metrics(ui_, n);
         if (next < 0) {
@@ -872,8 +899,15 @@ void App::consoles_key(UiAction k) {
         return;
     }
     c.focus = std::clamp(c.focus, 0, n - 1);
+    const bool can_cast_wide = google_cast_enabled() && ui_.layout_mode() != ui::LayoutMode::Tv;
+    if (!can_cast_wide) c.cast_subfocus = false;
     switch (k) {
         case UiAction::Left: {
+            if (can_cast_wide && c.cast_subfocus) {
+                c.cast_subfocus = false;
+                break;
+            }
+            c.cast_subfocus = false;
             const auto next = application::consoles_step_focus(
                 n, c.focus, c.saved_focus, screens::kConsolesPerPage, -1);
             c.focus = next.focus;
@@ -881,6 +915,11 @@ void App::consoles_key(UiAction k) {
             break;
         }
         case UiAction::Right: {
+            if (can_cast_wide && !c.cast_subfocus) {
+                c.cast_subfocus = true;
+                break;
+            }
+            c.cast_subfocus = false;
             const auto next = application::consoles_step_focus(
                 n, c.focus, c.saved_focus, screens::kConsolesPerPage, 1);
             c.focus = next.focus;
@@ -888,6 +927,7 @@ void App::consoles_key(UiAction k) {
             break;
         }
         case UiAction::Up:
+            c.cast_subfocus = false;
             shell_.header_focused = true;
             shell_.header_cursor =
                 application::header_cursor_for_consoles_slot(std::max(0, c.focus - win.start));
@@ -895,8 +935,11 @@ void App::consoles_key(UiAction k) {
         case UiAction::Confirm:
             if (c.focus >= 0 && c.focus < static_cast<int>(consoles_.size())) {
                 Console con = consoles_[static_cast<size_t>(c.focus)];
+                const bool cast_now = can_cast_wide && c.cast_subfocus;
+                c.cast_subfocus = false;
                 lock.unlock();
-                connect_console(con);
+                if (cast_now) open_google_cast_modal_for_console(con);
+                else connect_console(con);
             }
             break;
         default:
@@ -970,7 +1013,8 @@ void App::detail_key(UiAction k) {
         const int dx = (k == UiAction::Right) ? 1 : (k == UiAction::Left ? -1 : 0);
         const int dy = (k == UiAction::Down) ? 1 : (k == UiAction::Up ? -1 : 0);
         const int next = ui::detail_step_focus_for_mode(ui_.layout_mode(), detail_.focus,
-                                                        detail_game_.cloud_playable, dx, dy);
+                                                        detail_game_.cloud_playable, dx, dy,
+                                                        google_cast_enabled());
         if (next < 0) {
             shell_.header_focused = true;
             detail_.scroll_px = 0;
@@ -994,6 +1038,11 @@ void App::detail_key(UiAction k) {
     } else if (k == UiAction::Confirm) {
         if (detail_.focus == screens::detail_focus::kFavorite) {
             toggle_favorite_locked(detail_game_.id);
+        } else if (detail_.focus == screens::detail_focus::kCast && detail_game_.cloud_playable &&
+                   google_cast_enabled()) {
+            Game t = detail_game_;
+            lock.unlock();
+            open_google_cast_modal_for_game(t);
         } else if (detail_.focus == screens::detail_focus::kPlay && detail_game_.cloud_playable) {
             Game t = detail_game_;
             lock.unlock();
@@ -1070,7 +1119,8 @@ void App::quick_launch_focused() {
 
 // With m_ held: true when a modal overlay owns input on the current screen.
 bool App::modal_owns_input_locked() const {
-    if (tv_approval_modal_.open || tv_pair_modal_.open || cast_modal_.open || preflight_state_.open)
+    if (tv_approval_modal_.open || tv_pair_modal_.open || cast_modal_.open ||
+        google_cast_modal_.open || preflight_state_.open)
         return true;
     if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles ||
         screen_ == Screen::GameDetail)
@@ -1080,6 +1130,7 @@ bool App::modal_owns_input_locked() const {
                rollback_dialog_ || diagnostics_dialog_;
     if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
     if (screen_ == Screen::CompanionController) return companion_ctrl_.confirm_open;
+    if (screen_ == Screen::GoogleCastController) return google_cast_ctrl_.confirm_open;
     if (screen_ == Screen::Streaming) return stream_confirm_ != 0 || stream_pad_lost_overlay_.load(std::memory_order_acquire);
     return false;
 }

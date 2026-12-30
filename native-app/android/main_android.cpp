@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "adapters/audio/boot_chime_player.hpp"
+#include "adapters/cast/google_cast_service.hpp"
 #include "adapters/companion/posix_companion_service.hpp"
 #include "adapters/diagnostics/local/diagnostics_local.hpp"
 #include "adapters/input/controller/composite_gamepad_port.hpp"
@@ -416,10 +417,14 @@ int main(int argc, char *argv[]) {
 
             std::atomic<bool> in_streaming{false};
             std::atomic<bool> in_companion_controller{false};
+            std::atomic<bool> in_google_cast_controller{false};
             bool prev_menu_open = false;
             bool prev_ctrl_confirm = false;
+            bool prev_gcast_confirm = false;
             bool disconnect_finger_active = false;
             TouchFingerId disconnect_finger_id = 0;
+            bool gcast_stop_finger_active = false;
+            TouchFingerId gcast_stop_finger_id = 0;
             bool ext_bar_finger_active = false;
             TouchFingerId ext_bar_finger_id = 0;
             int ext_bar_button = 0;  // 1 = Menu, 2 = End
@@ -482,13 +487,17 @@ int main(int argc, char *argv[]) {
             };
             sync_viewport();
 
-            android_gamepads.set_touch_state_provider([&touch_gamepad, &in_streaming]() -> TouchSnapshot {
-                if (!in_streaming.load(std::memory_order_acquire)) return {};
-                return touch_gamepad.snapshot();
-            });
+            android_gamepads.set_touch_state_provider(
+                [&touch_gamepad, &in_streaming, &in_google_cast_controller]() -> TouchSnapshot {
+                    if (!in_streaming.load(std::memory_order_acquire) &&
+                        !in_google_cast_controller.load(std::memory_order_acquire)) {
+                        return {};
+                    }
+                    return touch_gamepad.snapshot();
+                });
             android_gamepads.set_physical_input_callback(
-                [&touch_gamepad, &force_overlay_redraw,
-                 &in_companion_controller](const GamepadState &raw) {
+                [&touch_gamepad, &force_overlay_redraw, &in_companion_controller](
+                    const GamepadState &raw) {
                     if (in_companion_controller.load(std::memory_order_acquire)) return;
                     if (touch_gamepad.on_physical_gamepad_input(raw)) {
                         force_overlay_redraw = true;
@@ -497,17 +506,19 @@ int main(int argc, char *argv[]) {
                 });
 
             window.set_streaming_change_callback(
-                [&in_streaming, &in_companion_controller, &touch_gamepad, &shell_gesture,
-                 &touch_barrier, &prev_menu_open, &ext_bar_finger_active, &ext_bar_button,
-                 &last_ext_display_gen, &last_ext_display_active, &last_drawn_overlay,
-                 &force_overlay_redraw, &last_drawn_rev, &platform_port,
-                 &has_physical_controller](bool active) {
+                [&in_streaming, &in_companion_controller, &in_google_cast_controller,
+                 &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
+                 &ext_bar_finger_active, &ext_bar_button, &last_ext_display_gen,
+                 &last_ext_display_active, &last_drawn_overlay, &force_overlay_redraw,
+                 &last_drawn_rev, &platform_port, &has_physical_controller](bool active) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
                     const bool ctrl_active =
                         in_companion_controller.load(std::memory_order_acquire);
-                    const bool hold_locks =
-                        companion::should_hold_streaming_session_locks(active, ctrl_active);
+                    const bool gcast_active =
+                        in_google_cast_controller.load(std::memory_order_acquire);
+                    const bool hold_locks = companion::should_hold_streaming_session_locks(
+                        active, ctrl_active, gcast_active);
                     prev_menu_open = false;
                     ext_bar_finger_active = false;
                     ext_bar_button = 0;
@@ -529,19 +540,19 @@ int main(int argc, char *argv[]) {
                             force_overlay_redraw = true;
                         }
                         if (sync_external_display_touch_mode(touch_gamepad, true, ext_now,
-                                                             physical_pad_attached, ctrl_active)) {
+                                                             physical_pad_attached, ctrl_active || gcast_active)) {
                             force_overlay_redraw = true;
                         }
                         last_drawn_overlay = false;
                         last_drawn_rev = UINT64_MAX;
                     } else {
                         sync_external_display_touch_mode(touch_gamepad, false, ext_now, false,
-                                                         ctrl_active);
+                                                         ctrl_active || gcast_active);
                         if (!hold_locks) {
                             jni::set_streaming_orientation(false);
                             jni::set_streaming_wifi_lock(false);
                         }
-                        if (!ctrl_active) {
+                        if (!ctrl_active && !gcast_active) {
                             touch_gamepad.reset();
                             shell_gesture.reset();
                             touch_barrier.reset();
@@ -558,11 +569,19 @@ int main(int argc, char *argv[]) {
                 [&gamepads](const GamepadState &state, bool present, const std::string &name) {
                     gamepads.on_companion_input(state, present, name);
                 });
+            cast::GoogleCastServiceOptions gcast_opts;
+            gcast_opts.set_multicast_lock = [&platform_port](bool active) {
+                platform_port.set_cast_discovery_multicast_lock(active);
+            };
+            gcast_opts.locale_provider = [&platform_port]() { return platform_port.system_locale(); };
+            gcast_opts.tz_offset_provider = [&platform_port]() { return platform_port.tz_offset_minutes(); };
+            cast::GoogleCastService google_cast_service(auth_client, std::move(gcast_opts));
+
             App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                     session_use_case, stream_adapter, storage, account_storage, clock, window, http_client,
                     artwork_client, sink, update_client, *ui, diagnostics.get(), virtual_input.get(),
                     platform_port.release(), std::string(XC_APP_VERSION), &social_client,
-                    &companion_service);
+                    &companion_service, &google_cast_service);
             app_ptr = &app;
             app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
                                      [&boot_chime] { return boot_chime.try_play(); },
@@ -590,9 +609,10 @@ int main(int argc, char *argv[]) {
                     force_overlay_redraw = false;
                 });
             app.set_companion_controller_change_callback(
-                [&in_companion_controller, &in_streaming, &touch_gamepad, &shell_gesture,
-                 &touch_barrier, &prev_ctrl_confirm, &disconnect_finger_active,
-                 &last_drawn_overlay, &force_overlay_redraw, &last_drawn_rev](bool active) {
+                [&in_companion_controller, &in_streaming, &in_google_cast_controller,
+                 &touch_gamepad, &shell_gesture, &touch_barrier, &prev_ctrl_confirm,
+                 &disconnect_finger_active, &last_drawn_overlay, &force_overlay_redraw,
+                 &last_drawn_rev](bool active) {
                     const bool prev =
                         in_companion_controller.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
@@ -611,9 +631,48 @@ int main(int argc, char *argv[]) {
                         last_drawn_rev = UINT64_MAX;
                         force_overlay_redraw = true;
                     } else {
-                        touch_gamepad.set_collapse_enabled(true);
+                        const bool gcast_active =
+                            in_google_cast_controller.load(std::memory_order_acquire);
+                        if (!gcast_active) touch_gamepad.set_collapse_enabled(true);
                         if (!companion::should_hold_streaming_session_locks(
-                                in_streaming.load(std::memory_order_acquire), false)) {
+                                in_streaming.load(std::memory_order_acquire), false, gcast_active)) {
+                            jni::set_streaming_orientation(false);
+                            jni::set_streaming_wifi_lock(false);
+                        }
+                        last_drawn_overlay = false;
+                        force_overlay_redraw = false;
+                    }
+                });
+            app.set_google_cast_controller_change_callback(
+                [&in_google_cast_controller, &in_streaming, &in_companion_controller,
+                 &touch_gamepad, &shell_gesture, &touch_barrier, &prev_gcast_confirm,
+                 &gcast_stop_finger_active, &last_drawn_overlay, &force_overlay_redraw,
+                 &last_drawn_rev, &has_physical_controller](bool active) {
+                    const bool prev =
+                        in_google_cast_controller.exchange(active, std::memory_order_acq_rel);
+                    if (prev == active) return;
+                    touch_gamepad.reset();
+                    shell_gesture.reset();
+                    touch_barrier.reset();
+                    prev_gcast_confirm = false;
+                    gcast_stop_finger_active = false;
+                    if (active) {
+                        jni::set_video_visible(false);
+                        jni::set_streaming_orientation(true);
+                        jni::set_streaming_wifi_lock(true);
+                        sync_google_cast_controller_touch_mode(
+                            touch_gamepad, true, has_physical_controller(),
+                            in_companion_controller.load(std::memory_order_acquire));
+                        last_drawn_overlay = false;
+                        last_drawn_rev = UINT64_MAX;
+                        force_overlay_redraw = true;
+                    } else {
+                        const bool ctrl_active =
+                            in_companion_controller.load(std::memory_order_acquire);
+                        sync_google_cast_controller_touch_mode(touch_gamepad, false, false,
+                                                               ctrl_active);
+                        if (!companion::should_hold_streaming_session_locks(
+                                in_streaming.load(std::memory_order_acquire), ctrl_active, false)) {
                             jni::set_streaming_orientation(false);
                             jni::set_streaming_wifi_lock(false);
                         }
@@ -647,8 +706,12 @@ int main(int argc, char *argv[]) {
                     shell_gesture.reset();
                     touch_barrier.reset();
                     disconnect_finger_active = false;
+                    gcast_stop_finger_active = false;
                     ext_bar_finger_active = false;
                     ext_bar_button = 0;
+                    if (in_google_cast_controller.load(std::memory_order_acquire)) {
+                        google_cast_service.send_input(GamepadState{});
+                    }
                 }
                 bool viewport_changed = false;
                 if (touch_bridge.foreground_resume_pending.exchange(false, std::memory_order_acq_rel)) {
@@ -672,6 +735,8 @@ int main(int argc, char *argv[]) {
                 const bool streaming = in_streaming.load(std::memory_order_acquire);
                 bool ctrl_mode =
                     !streaming && in_companion_controller.load(std::memory_order_acquire);
+                bool gcast_mode = !streaming && !ctrl_mode &&
+                                  in_google_cast_controller.load(std::memory_order_acquire);
                 const uint32_t ext_gen = jni::external_display_generation();
                 const bool ext_display_active = jni::external_display_active();
                 if (ext_gen != last_ext_display_gen || ext_display_active != last_ext_display_active) {
@@ -680,7 +745,7 @@ int main(int argc, char *argv[]) {
                     ext_bar_finger_active = false;
                     ext_bar_button = 0;
                     sync_external_display_touch_mode(touch_gamepad, streaming, ext_display_active,
-                                                     has_physical_controller(), ctrl_mode);
+                                                     has_physical_controller(), ctrl_mode || gcast_mode);
                     if (streaming) {
                         force_overlay_redraw = true;
                         last_drawn_rev = UINT64_MAX;
@@ -703,9 +768,12 @@ int main(int argc, char *argv[]) {
                                                            ext_display_active)
                               : StreamTouchRoute{};
                 bool ctrl_confirm = ctrl_mode && app.companion_controller_confirm_open();
+                bool gcast_confirm = gcast_mode && app.google_cast_controller_confirm_open();
                 if (streaming) {
                     prev_ctrl_confirm = false;
+                    prev_gcast_confirm = false;
                     disconnect_finger_active = false;
+                    gcast_stop_finger_active = false;
                     if (!prev_menu_open && stream_route.shell_modal) {
                         // Stream menu or controller-lost overlay just opened; release held touch
                         // controls immediately so kGuide or buttons are not stuck.
@@ -721,6 +789,8 @@ int main(int argc, char *argv[]) {
                     touch_barrier.begin_batch(stream_route.shell_modal);
                 } else if (ctrl_mode) {
                     prev_menu_open = false;
+                    prev_gcast_confirm = false;
+                    gcast_stop_finger_active = false;
                     ext_bar_finger_active = false;
                     ext_bar_button = 0;
                     if (!prev_ctrl_confirm && ctrl_confirm) {
@@ -733,10 +803,28 @@ int main(int argc, char *argv[]) {
                     }
                     prev_ctrl_confirm = ctrl_confirm;
                     touch_barrier.begin_batch(ctrl_confirm);
-                } else {
+                } else if (gcast_mode) {
                     prev_menu_open = false;
                     prev_ctrl_confirm = false;
                     disconnect_finger_active = false;
+                    ext_bar_finger_active = false;
+                    ext_bar_button = 0;
+                    if (!prev_gcast_confirm && gcast_confirm) {
+                        touch_gamepad.reset();
+                        google_cast_service.send_input(GamepadState{});
+                        gcast_stop_finger_active = false;
+                    } else if (prev_gcast_confirm && !gcast_confirm) {
+                        force_overlay_redraw = true;
+                        last_drawn_rev = UINT64_MAX;
+                    }
+                    prev_gcast_confirm = gcast_confirm;
+                    touch_barrier.begin_batch(gcast_confirm);
+                } else {
+                    prev_menu_open = false;
+                    prev_ctrl_confirm = false;
+                    prev_gcast_confirm = false;
+                    disconnect_finger_active = false;
+                    gcast_stop_finger_active = false;
                     ext_bar_finger_active = false;
                     ext_bar_button = 0;
                     touch_barrier.reset();
@@ -749,6 +837,9 @@ int main(int argc, char *argv[]) {
                     } else if (ctrl_mode) {
                         touch_barrier.finish_batch(
                             ctrl_confirm, app.companion_controller_post_confirm_frame_presented());
+                    } else if (gcast_mode) {
+                        touch_barrier.finish_batch(
+                            gcast_confirm, app.google_cast_controller_post_confirm_frame_presented());
                     }
                     return touch_gamepad.revision() != rev_before;
                 }
@@ -761,6 +852,10 @@ int main(int argc, char *argv[]) {
                     ctrl_mode ? ui::compute_companion_controller_bar(ui->width(), ui->height(),
                                                                      last_safe_insets)
                               : ui::CompanionControllerBarLayout{};
+                const ui::GoogleCastControllerBarLayout gcast_bar =
+                    gcast_mode ? ui::compute_google_cast_controller_bar(ui->width(), ui->height(),
+                                                                        last_safe_insets)
+                               : ui::GoogleCastControllerBarLayout{};
                 const ui::ExternalDisplayBarLayout ext_bar =
                     (streaming && stream_route.external_bar)
                         ? ui::compute_external_display_bar(ui->width(), ui->height(),
@@ -768,7 +863,49 @@ int main(int argc, char *argv[]) {
                         : ui::ExternalDisplayBarLayout{};
 
                 for (const auto &ev : events) {
-                    if (ctrl_mode && !ctrl_confirm) {
+                    if (gcast_mode && !gcast_confirm) {
+                        shell_gesture.reset();
+                        if (touch_barrier.consume_if_blocked(ev.kind, ev.finger_id)) {
+                            continue;
+                        }
+                        int lx = 0;
+                        int ly = 0;
+                        const bool mapped = map_touch_to_logical(
+                            ev.x, ev.y, out_w, out_h, ui->width(), ui->height(), lx, ly);
+                        if (ev.kind == TouchEventKind::Down && !gcast_stop_finger_active &&
+                            mapped && gcast_bar.stop_contains(lx, ly)) {
+                            gcast_stop_finger_active = true;
+                            gcast_stop_finger_id = ev.finger_id;
+                            continue;
+                        }
+                        if (gcast_stop_finger_active && ev.finger_id == gcast_stop_finger_id) {
+                            if (ev.kind == TouchEventKind::Up) {
+                                gcast_stop_finger_active = false;
+                                if (mapped && gcast_bar.stop_contains(lx, ly)) {
+                                    app.click_pointer_logical(lx, ly);
+                                    push_wake_event();
+                                    gcast_confirm = app.google_cast_controller_confirm_open();
+                                    if (gcast_confirm) {
+                                        touch_gamepad.reset();
+                                        google_cast_service.send_input(GamepadState{});
+                                        prev_gcast_confirm = true;
+                                        touch_barrier.begin_batch(true);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if (ev.kind == TouchEventKind::Down) {
+                            touch_gamepad.finger_down(ev.finger_id, ev.x, ev.y);
+                        } else if (ev.kind == TouchEventKind::Motion) {
+                            touch_gamepad.finger_motion(ev.finger_id, ev.x, ev.y);
+                        } else if (ev.kind == TouchEventKind::Up) {
+                            touch_gamepad.finger_up(ev.finger_id, ev.x, ev.y);
+                        }
+                        // Poll through AndroidGamepadPort so physical slot-0 BT/USB state and
+                        // virtual touch state stay merged via merge_gamepad_state().
+                        android_gamepads.poll();
+                    } else if (ctrl_mode && !ctrl_confirm) {
                         shell_gesture.reset();
                         if (touch_barrier.consume_if_blocked(ev.kind, ev.finger_id)) {
                             continue;
@@ -872,6 +1009,7 @@ int main(int argc, char *argv[]) {
                         touch_barrier.note_touch(ev.kind, ev.finger_id);
                         touch_gamepad.reset();
                         disconnect_finger_active = false;
+                        gcast_stop_finger_active = false;
                         ext_bar_finger_active = false;
                         ext_bar_button = 0;
                         int lx = 0;
@@ -884,17 +1022,17 @@ int main(int argc, char *argv[]) {
                         } else if (ev.kind == TouchEventKind::Motion) {
                             const auto g = shell_gesture.on_motion(ev.finger_id, lx, ly);
                             if (g.kind == ShellGestureKind::ScrollDelta) {
-                                if (!streaming && !ctrl_mode) {
+                                if (!streaming && !ctrl_mode && !gcast_mode) {
                                     app.scroll_pointer_logical(g.dy);
                                     push_wake_event();
                                 }
                             } else if (g.kind == ShellGestureKind::SwipeLeft) {
-                                if (!streaming && !ctrl_mode) {
+                                if (!streaming && !ctrl_mode && !gcast_mode) {
                                     push_key_tap(SDL_SCANCODE_RIGHT, SDLK_RIGHT);
                                     push_wake_event();
                                 }
                             } else if (g.kind == ShellGestureKind::SwipeRight) {
-                                if (!streaming && !ctrl_mode) {
+                                if (!streaming && !ctrl_mode && !gcast_mode) {
                                     push_key_tap(SDL_SCANCODE_LEFT, SDLK_LEFT);
                                     push_wake_event();
                                 }
@@ -936,6 +1074,26 @@ int main(int argc, char *argv[]) {
                                     }
                                     prev_ctrl_confirm = ctrl_confirm;
                                     touch_barrier.begin_batch(ctrl_confirm);
+                                } else if (gcast_mode) {
+                                    const bool now_gcast =
+                                        !in_streaming.load(std::memory_order_acquire) &&
+                                        in_google_cast_controller.load(std::memory_order_acquire);
+                                    if (!now_gcast) {
+                                        gcast_mode = false;
+                                        gcast_confirm = false;
+                                        prev_gcast_confirm = false;
+                                        gcast_stop_finger_active = false;
+                                        touch_gamepad.reset();
+                                        shell_gesture.reset();
+                                        break;
+                                    }
+                                    gcast_confirm = app.google_cast_controller_confirm_open();
+                                    if (prev_gcast_confirm && !gcast_confirm) {
+                                        force_overlay_redraw = true;
+                                        last_drawn_rev = UINT64_MAX;
+                                    }
+                                    prev_gcast_confirm = gcast_confirm;
+                                    touch_barrier.begin_batch(gcast_confirm);
                                 }
                             }
                         }
@@ -947,6 +1105,9 @@ int main(int argc, char *argv[]) {
                 } else if (ctrl_mode) {
                     touch_barrier.finish_batch(
                         ctrl_confirm, app.companion_controller_post_confirm_frame_presented());
+                } else if (gcast_mode) {
+                    touch_barrier.finish_batch(
+                        gcast_confirm, app.google_cast_controller_post_confirm_frame_presented());
                 }
                 return touch_gamepad.revision() != rev_before;
             };
@@ -968,6 +1129,8 @@ int main(int argc, char *argv[]) {
                 const bool streaming_now = in_streaming.load(std::memory_order_acquire);
                 const bool ctrl_mode_now =
                     !streaming_now && in_companion_controller.load(std::memory_order_acquire);
+                const bool gcast_mode_now = !streaming_now && !ctrl_mode_now &&
+                                            in_google_cast_controller.load(std::memory_order_acquire);
                 if (touch_changed && streaming_now) {
                     gamepads.poll();
                 }
@@ -992,6 +1155,15 @@ int main(int argc, char *argv[]) {
                         last_drawn_rev = rev;
                         force_overlay_redraw = false;
                     }
+                } else if (!backgrounded && gcast_mode_now &&
+                           !app.google_cast_controller_confirm_open()) {
+                    const uint64_t rev = touch_gamepad.revision();
+                    if (force_overlay_redraw || touch_changed || rev != last_drawn_rev) {
+                        app.mark_ui_dirty();
+                        push_wake_event();
+                        last_drawn_rev = rev;
+                        force_overlay_redraw = false;
+                    }
                 }
             }
             SDL_SetEventFilter(nullptr, nullptr);
@@ -1000,6 +1172,7 @@ int main(int argc, char *argv[]) {
             companion_service.set_controller_input_callback({});
             jni::set_streaming_wifi_lock(false);
             jni::set_companion_multicast_lock(false);
+            jni::set_cast_discovery_multicast_lock(false);
             app_ptr = nullptr;
 
             if (debug_bridge) {

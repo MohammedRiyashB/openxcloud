@@ -235,6 +235,16 @@ def check_resources_and_activity():
     assert "XC_GOOGLE_CAST_APP_ID" in build_sh, (
         "build-android.sh must forward XC_GOOGLE_CAST_APP_ID into CMake and container env"
     )
+    assert '-DXC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID:-}"' not in build_sh, (
+        "build-android.sh must not wipe CMake default XC_GOOGLE_CAST_APP_ID with an empty string when unset"
+    )
+    assert "-UXC_GOOGLE_CAST_APP_ID" in build_sh, (
+        "build-android.sh must unset stale cached XC_GOOGLE_CAST_APP_ID so CMake default applies when env is unset"
+    )
+    cmake_root = (NATIVE_APP / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert 'set(XC_GOOGLE_CAST_APP_ID "771890A5" CACHE STRING' in cmake_root, (
+        "CMakeLists.txt must bake published OpenXCloud Google Cast App ID 771890A5 as default"
+    )
 
 
 def check_sdl2_java_patch():

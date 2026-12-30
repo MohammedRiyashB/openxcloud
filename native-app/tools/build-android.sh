@@ -153,6 +153,10 @@ for abi in "${abis[@]}"; do
     esac
     bdir="$here/build/android-$abi"
     echo "== Building native libmain.so ($abi)"
+    cast_app_id_cmake_arg=(-UXC_GOOGLE_CAST_APP_ID)
+    if [[ -n ${XC_GOOGLE_CAST_APP_ID:-} ]]; then
+        cast_app_id_cmake_arg=(-DXC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID}")
+    fi
     cmake -S "$here" -B "$bdir" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
         -DANDROID_ABI="$abi" \
@@ -161,7 +165,7 @@ for abi in "${abis[@]}"; do
         -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
         -DXC_TARGET_PLATFORM=android \
         -DXC_APP_VERSION="$version" \
-        -DXC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID:-}" \
+        "${cast_app_id_cmake_arg[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
         -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"

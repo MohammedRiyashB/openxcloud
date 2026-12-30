@@ -13,6 +13,12 @@ The receiver opens a direct WebRTC connection to the game stream while the phone
   - Fallback (Route A): compact JSON over `urn:x-cast:io.github.batjeciftci.openxcloud` when Wi-Fi AP client isolation blocks direct LAN UDP.
   - Shared monotonic sequence deduplication and 500 ms deadman neutralization on disconnect.
 
+## Default Published Receiver (`771890A5`)
+
+OpenXCloud bakes the published Google Cast Custom Receiver App ID `771890A5` as the compile-time default (`XC_GOOGLE_CAST_APP_ID="771890A5"`), served from `https://batjeciftci.github.io/openxcloud/cast-receiver/`. Standard builds work out of the box with no manual App ID setup.
+
+Follow the steps below only if you want to self-host your own fork of `cast-receiver/` with a custom Google Cast App ID.
+
 ## Step 1: Publish `cast-receiver/` on GitHub Pages
 
 Google Cast requires your Custom Web Receiver URL to be served over HTTPS.
@@ -35,9 +41,9 @@ Google Cast requires your Custom Web Receiver URL to be served over HTTPS.
 4. Save the application and copy the 8-character uppercase hex **Application ID** (format: `^[0-9A-F]{8}$`, e.g. `A1B2C3D4`).
 5. For unpublished testing, add your Cast device's serial number under **Cast Receiver Devices** in the console and reboot the Cast device so it picks up the test registration.
 
-## Step 3: Configure the App ID in OpenXCloud
+## Step 3: Override the App ID in OpenXCloud (optional)
 
-You can set the App ID at runtime in `conf/settings.json` without rebuilding the APK, or bake a compile-time default into the build:
+You can override the default `771890A5` App ID at runtime in `conf/settings.json` without rebuilding the APK, or set a different compile-time default at build time:
 
 ### Option A: Runtime override (`settings.json`)
 
@@ -49,9 +55,9 @@ Add `"cast_app_id"` to `conf/settings.json` (8 uppercase hex characters):
 }
 ```
 
-Invalid values are ignored on load and omitted on save. When no App ID is configured, the Android Google Cast Picker still discovers nearby Cast displays and displays an inline configuration banner when you select a device.
+Invalid values are ignored on load and omitted on save. When neither a runtime override nor a compile-time default is configured, the Android Google Cast Picker still discovers nearby Cast displays and displays an inline configuration banner when you select a device.
 
-### Option B: Compile-time default
+### Option B: Compile-time override
 
 Pass `XC_GOOGLE_CAST_APP_ID` when configuring CMake or building Android:
 
@@ -59,4 +65,4 @@ Pass `XC_GOOGLE_CAST_APP_ID` when configuring CMake or building Android:
 XC_GOOGLE_CAST_APP_ID=A1B2C3D4 native-app/tools/build-android.sh "$(cat VERSION)"
 ```
 
-Precedence: validated runtime `cast_app_id` in `settings.json` overrides the compile-time `XC_GOOGLE_CAST_APP_ID`.
+Precedence: validated runtime `cast_app_id` in `settings.json` overrides the compile-time `XC_GOOGLE_CAST_APP_ID` (default `771890A5`).

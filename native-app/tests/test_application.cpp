@@ -4176,7 +4176,9 @@ void test_google_cast_settings_and_ui_policy() {
         }
     }
 
-    // 2. App ID resolution precedence.
+    // 2. App ID resolution precedence (baked default 771890A5, runtime override, and explicit empty fallback).
+    CHECK_EQ(std::string(cast::kDefaultGoogleCastAppId), std::string("771890A5"));
+    CHECK_EQ(cast::resolve_cast_app_id(""), std::string("771890A5"));
     CHECK_EQ(cast::resolve_cast_app_id("CAFEBABE", "12345678"), std::string("CAFEBABE"));
     CHECK_EQ(cast::resolve_cast_app_id("", "12345678"), std::string("12345678"));
     CHECK_EQ(cast::resolve_cast_app_id("bad", "12345678"), std::string("12345678"));

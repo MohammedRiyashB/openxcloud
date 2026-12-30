@@ -969,6 +969,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     }
 
     auto fail_and_cleanup = [&](CastError err) -> Result<void> {
+        LOGW("cast", "Cast session failed: %s", err.detail.c_str());
         close_local_input_peer();
         if (!ctx.session_path.empty()) {
             enqueue_session_delete(ctx);
@@ -1026,6 +1027,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     }
 
     // Wait briefly for receiver_ready (wakes immediately if already received).
+    bool receiver_ready_seen = false;
     {
         const int wait_budget = std::clamp(options_.receiver_ready_wait_ms, 50, 5000);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_budget);
@@ -1033,9 +1035,15 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         while (!receiver_ready_ && !remote_disconnected_ && !is_cancelled()) {
             if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) break;
         }
+        receiver_ready_seen = receiver_ready_;
     }
     if (is_cancelled()) {
         return fail_and_cleanup(make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled"));
+    }
+    if (receiver_ready_seen) {
+        LOGI("cast", "Cast receiver_ready received");
+    } else {
+        LOGW("cast", "Cast receiver_ready timed out");
     }
 
     // 2. Start Xbox HTTP session (Cloud Gaming or Remote Play) strictly on the Phone.
@@ -1107,6 +1115,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         return fail_and_cleanup(
             make_cast_error(CastErrorCode::SessionFailed, "Missing Xbox session path"));
     }
+    LOGI("cast", "Xbox %s /play started", ctx.home_mode ? "Remote Play" : "Cloud Gaming");
 
     // Poll /state until Ready, posting /connect with transfer token when Connecting.
     bool connected_lpt = false;
@@ -1146,6 +1155,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
             }
         } else if (st.phase == SessionPhase::Ready) {
             provisioned = true;
+            LOGI("cast", "Xbox session /state Ready");
             break;
         } else if (st.phase == SessionPhase::Failed) {
             return fail_and_cleanup(make_cast_error(
@@ -1206,6 +1216,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         return fail_and_cleanup(
             make_cast_error(CastErrorCode::Disconnected, "Failed to send session init to Cast receiver"));
     }
+    LOGI("cast", "Sent xbox_session_init to Cast receiver");
 
     // 4. Wait for Receiver's xbox_sdp_offer + local ICE candidates.
     std::string offer_sdp;
@@ -1237,6 +1248,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         ice_ufrag = receiver_ice_ufrag_;
         offer_cands = receiver_ice_candidates_;
     }
+    LOGI("cast", "Received xbox_sdp_offer (%zu candidate(s))", offer_cands.size());
 
     // 5. Post Xbox /sdp offer and poll /sdp answer on Phone.
     if (ctx.request.max_kbps > 0) {
@@ -1353,6 +1365,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
             [this, ctx]() mutable { session_worker_loop(std::move(ctx)); });
         start_in_progress_ = false;
     }
+    LOGI("cast", "Cast stream active");
     lifecycle_cv_.notify_all();
     return Result<void>();
 }

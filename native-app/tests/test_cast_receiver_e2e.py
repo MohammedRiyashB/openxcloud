@@ -436,51 +436,153 @@ function makeMockPcFactory(opts) {
         rcv.closeXboxSession('done');
     }
 
-    // MEDIUM-2: Bystander Cast sender cannot hijack activeSenderId or block active sender teardown!
-    {
-        let now = 3000;
-        const cafSent = [];
+    // CAF v3 start-order & ge() enforcement regression test (real Nest Hub launch timeout bug).
+    function makeStrictCafMock(opts) {
+        const o = opts || {};
         const sysListeners = {};
-        const customListeners = {};
-        let sendersList = [{ id: 'phone-A' }, { id: 'bystander-home' }];
+        const buses = {};
+        const cafSent = [];
+        let startOptions = null;
+        let started = false;
+        let readySent = false;
+
+        function getBus(ns, msgType) {
+            if (!buses[ns]) {
+                if (started) {
+                    throw new Error('New namespaces can not be requested after start has been called');
+                }
+                buses[ns] = { type: msgType || 'JSON', listeners: [] };
+            }
+            if (msgType && buses[ns].type !== msgType) {
+                throw new Error('Invalid messageType for the namespace');
+            }
+            return buses[ns];
+        }
+
+        const context = {
+            addCustomMessageListener: (ns, cb) => {
+                const resolvedType = (startOptions && startOptions.customNamespaces && startOptions.customNamespaces[ns]) || 'JSON';
+                const bus = getBus(ns, resolvedType);
+                bus.listeners.push(cb);
+            },
+            addEventListener: (ev, cb) => { sysListeners[ev] = cb; },
+            getSenders: () => (typeof o.getSenders === 'function' ? o.getSenders() : []),
+            sendCustomMessage: (ns, sid, data) => cafSent.push({ ns, sid, data: JSON.parse(data) }),
+            start: (cfg) => {
+                if (o.throwOnStart) {
+                    throw new Error(o.throwOnStart);
+                }
+                startOptions = cfg || {};
+                if (startOptions.customNamespaces) {
+                    for (const ns of Object.keys(startOptions.customNamespaces)) {
+                        getBus(ns, startOptions.customNamespaces[ns]);
+                    }
+                }
+                started = true;
+                readySent = true;
+            }
+        };
+
         const fakeWin = {
             innerWidth: 1920,
             innerHeight: 1080,
             cast: {
                 framework: {
-                    system: { EventType: { SENDER_CONNECTED: 'SC', SENDER_DISCONNECTED: 'SD' } },
-                    CastReceiverContext: {
-                        getInstance: () => ({
-                            addCustomMessageListener: (ns, cb) => { customListeners[ns] = cb; },
-                            addEventListener: (ev, cb) => { sysListeners[ev] = cb; },
-                            getSenders: () => sendersList,
-                            sendCustomMessage: (ns, sid, data) => cafSent.push({ ns, sid, data: JSON.parse(data) }),
-                            start: () => {}
-                        })
-                    }
+                    system: {
+                        EventType: { SENDER_CONNECTED: 'SC', SENDER_DISCONNECTED: 'SD' },
+                        MessageType: { STRING: 'STRING', JSON: 'JSON' }
+                    },
+                    CastReceiverContext: { getInstance: () => context }
                 }
             }
         };
-        const { MockPC, instances } = makeMockPcFactory();
-        const rcv = rx.createReceiver({ window: fakeWin, RTCPeerConnection: MockPC, now: () => now, perfNow: () => now });
+
+        return {
+            fakeWin,
+            context,
+            sysListeners,
+            buses,
+            cafSent,
+            isReady: () => readySent,
+            getStartOptions: () => startOptions,
+            dispatchCustom: (ns, ev) => {
+                const bus = buses[ns];
+                assert.ok(bus && bus.listeners.length > 0, 'listener registered for ' + ns);
+                for (const cb of bus.listeners) cb(ev);
+            }
+        };
+    }
+
+    {
+        // Verify mock itself rejects broken CAF v3 call order & post-start undeclared namespaces.
+        const broken = makeStrictCafMock();
+        broken.context.addCustomMessageListener(rx.NAMESPACE, () => {});
+        assert.throws(
+            () => broken.context.start({ customNamespaces: { [rx.NAMESPACE]: 'STRING' } }),
+            /Invalid messageType for the namespace/
+        );
+        assert.strictEqual(broken.isReady(), false, 'CAF ready not sent when start() throws');
+
+        const undeclared = makeStrictCafMock();
+        undeclared.context.start({});
+        assert.throws(
+            () => undeclared.context.addCustomMessageListener(rx.NAMESPACE, () => {}),
+            /New namespaces can not be requested after start has been called/
+        );
+
+        // Verify receiver.start() succeeds under strict CAF v3 rules with STRING bus & ready sent.
+        const strictCaf = makeStrictCafMock();
+        const statusEl = { textContent: '' };
+        const overlayEl = { style: { display: '' }, classList: { add: () => {}, remove: () => {} } };
+        const rcv = rx.createReceiver({ window: strictCaf.fakeWin, statusEl, overlayEl });
         rcv.start();
-        customListeners[rx.NAMESPACE]({ senderId: 'phone-A', data: JSON.stringify({ type: 'xbox_session_init', sessionNonce: 'n-m2' }) });
+        assert.strictEqual(strictCaf.isReady(), true, 'CAF v3 start() completed and sent ready');
+        assert.strictEqual(strictCaf.buses[rx.NAMESPACE].type, 'STRING', 'namespace bus created as STRING');
+        assert.strictEqual(strictCaf.buses[rx.NAMESPACE].listeners.length, 1, 'custom message listener attached');
+        assert.strictEqual(statusEl.textContent, 'Waiting for OpenXCloud...');
+
+        // Verify CAF startup error is caught and surfaced on #status instead of stalling silently.
+        const failingCaf = makeStrictCafMock({ throwOnStart: 'Invalid messageType for the namespace' });
+        const errStatusEl = { textContent: '' };
+        const origErr = console.error;
+        let loggedErr = false;
+        console.error = () => { loggedErr = true; };
+        try {
+            const failRcv = rx.createReceiver({ window: failingCaf.fakeWin, statusEl: errStatusEl, overlayEl });
+            failRcv.start();
+        } finally {
+            console.error = origErr;
+        }
+        assert.strictEqual(loggedErr, true, 'CAF startup error logged to console.error');
+        assert.ok(errStatusEl.textContent.indexOf('Invalid messageType for the namespace') !== -1, 'CAF startup error displayed on #status');
+    }
+
+    // MEDIUM-2: Bystander Cast sender cannot hijack activeSenderId or block active sender teardown!
+    {
+        let now = 3000;
+        let sendersList = [{ id: 'phone-A' }, { id: 'bystander-home' }];
+        const strictCaf = makeStrictCafMock({ getSenders: () => sendersList });
+        const { MockPC, instances } = makeMockPcFactory();
+        const rcv = rx.createReceiver({ window: strictCaf.fakeWin, RTCPeerConnection: MockPC, now: () => now, perfNow: () => now });
+        rcv.start();
+        assert.strictEqual(strictCaf.isReady(), true, 'MEDIUM-2 CAF start reached ready');
+        strictCaf.dispatchCustom(rx.NAMESPACE, { senderId: 'phone-A', data: JSON.stringify({ type: 'xbox_session_init', sessionNonce: 'n-m2' }) });
         assert.strictEqual(rcv.getState().activeSenderId, 'phone-A');
 
         // Bystander connects -> receives receiver_ready directly without hijacking activeSenderId!
-        sysListeners.SC({ senderId: 'bystander-home' });
+        strictCaf.sysListeners.SC({ senderId: 'bystander-home' });
         assert.strictEqual(rcv.getState().activeSenderId, 'phone-A', 'bystander did not hijack activeSenderId');
-        assert.ok(cafSent.some(m => m.sid === 'bystander-home' && m.data.type === 'receiver_ready'));
+        assert.ok(strictCaf.cafSent.some(m => m.sid === 'bystander-home' && m.data.type === 'receiver_ready'));
 
         // Bystander cannot stop session or inject input.
-        customListeners[rx.NAMESPACE]({ senderId: 'bystander-home', data: JSON.stringify({ type: 'xbox_session_stop' }) });
+        strictCaf.dispatchCustom(rx.NAMESPACE, { senderId: 'bystander-home', data: JSON.stringify({ type: 'xbox_session_stop' }) });
         assert.ok(rcv.getState().xboxPc !== null, 'bystander stop ignored');
         rcv.markMediaFlowing();
-        assert.ok(cafSent.some(m => m.sid === 'phone-A' && m.data.type === 'media_flowing'), 'media_flowing routed to phone-A');
+        assert.ok(strictCaf.cafSent.some(m => m.sid === 'phone-A' && m.data.type === 'media_flowing'), 'media_flowing routed to phone-A');
 
         // Active sender disconnects while bystander stays connected -> session MUST tear down!
         sendersList = [{ id: 'bystander-home' }];
-        sysListeners.SD({ senderId: 'phone-A' });
+        strictCaf.sysListeners.SD({ senderId: 'phone-A' });
         assert.strictEqual(rcv.getState().xboxPc, null, 'session torn down when active sender disconnected');
         assert.strictEqual(instances[0].closed, true);
     }
@@ -634,23 +736,55 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
         var rxMod = window.OpenXCloudCastReceiver;
         assert(rxMod && typeof rxMod.createReceiver === 'function', 'module exported');
 
-        // 1. Verify CAF context.start options & custom namespace registration via mock window.cast.
+        // 1. Verify strict CAF v3 context.start() order & custom namespace registration via mock window.cast.
         var cafStartOpts = null;
+        var cafStarted = false;
+        var cafReadySent = false;
+        var cafBuses = {};
         var cafListeners = {};
         var cafSent = [];
+        function cafGetBus(ns, msgType) {
+            if (!cafBuses[ns]) {
+                if (cafStarted) {
+                    throw new Error('New namespaces can not be requested after start has been called');
+                }
+                cafBuses[ns] = { type: msgType || 'JSON' };
+            }
+            if (msgType && cafBuses[ns].type !== msgType) {
+                throw new Error('Invalid messageType for the namespace');
+            }
+            return cafBuses[ns];
+        }
         window.cast = {
             framework: {
-                system: { EventType: { SENDER_CONNECTED: 'sc', SENDER_DISCONNECTED: 'sd' } },
+                system: {
+                    EventType: { SENDER_CONNECTED: 'sc', SENDER_DISCONNECTED: 'sd' },
+                    MessageType: { STRING: 'STRING', JSON: 'JSON' }
+                },
                 CastReceiverContext: {
                     getInstance: function () {
                         return {
-                            addCustomMessageListener: function (ns, cb) { cafListeners[ns] = cb; },
+                            addCustomMessageListener: function (ns, cb) {
+                                var resolvedType = (cafStartOpts && cafStartOpts.customNamespaces && cafStartOpts.customNamespaces[ns]) || 'JSON';
+                                cafGetBus(ns, resolvedType);
+                                cafListeners[ns] = cb;
+                            },
                             addEventListener: function () {},
                             getSenders: function () { return [{ id: 'sender-test' }]; },
                             sendCustomMessage: function (ns, sid, data) {
                                 cafSent.push({ ns: ns, sid: sid, data: JSON.parse(data) });
                             },
-                            start: function (opts) { cafStartOpts = opts; }
+                            start: function (opts) {
+                                cafStartOpts = opts || {};
+                                if (cafStartOpts.customNamespaces) {
+                                    var keys = Object.keys(cafStartOpts.customNamespaces);
+                                    for (var k = 0; k < keys.length; k += 1) {
+                                        cafGetBus(keys[k], cafStartOpts.customNamespaces[keys[k]]);
+                                    }
+                                }
+                                cafStarted = true;
+                                cafReadySent = true;
+                            }
                         };
                     }
                 }
@@ -684,8 +818,10 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
         });
         receiver.start();
 
+        assert(cafReadySent === true, 'CAF v3 ready sent without start() throw');
         assert(cafStartOpts && cafStartOpts.disableIdleTimeout === true, 'CAF disableIdleTimeout');
         assert(cafStartOpts.maxInactivity === 3600, 'CAF maxInactivity');
+        assert(cafBuses[rxMod.NAMESPACE] && cafBuses[rxMod.NAMESPACE].type === 'STRING', 'CAF bus type STRING');
         assert(typeof cafListeners[rxMod.NAMESPACE] === 'function', 'CAF namespace registered');
 
         // 2. Drive xbox_session_init -> verify exact 6 DataChannels & real H.264 SDP offer!

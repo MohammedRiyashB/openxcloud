@@ -1622,37 +1622,52 @@
 
         function start() {
             if (win && win.cast && win.cast.framework && win.cast.framework.CastReceiverContext) {
-                castContext = win.cast.framework.CastReceiverContext.getInstance();
-                castContext.addCustomMessageListener(NAMESPACE, function (event) {
-                    handleCustomMessage(event.senderId, event.data);
-                });
-                var sysEvents = win.cast.framework.system && win.cast.framework.system.EventType;
-                if (sysEvents && typeof castContext.addEventListener === 'function') {
-                    if (sysEvents.SENDER_CONNECTED) {
-                        castContext.addEventListener(sysEvents.SENDER_CONNECTED, function (ev) {
-                            sendReceiverReady(ev && ev.senderId ? ev.senderId : null);
-                        });
+                try {
+                    castContext = win.cast.framework.CastReceiverContext.getInstance();
+                    var sysEvents = win.cast.framework.system && win.cast.framework.system.EventType;
+                    if (sysEvents && typeof castContext.addEventListener === 'function') {
+                        if (sysEvents.SENDER_CONNECTED) {
+                            castContext.addEventListener(sysEvents.SENDER_CONNECTED, function (ev) {
+                                sendReceiverReady(ev && ev.senderId ? ev.senderId : null);
+                            });
+                        }
+                        if (sysEvents.SENDER_DISCONNECTED) {
+                            castContext.addEventListener(sysEvents.SENDER_DISCONNECTED, function (ev) {
+                                var discId = ev && ev.senderId ? ev.senderId : null;
+                                var activeLeft = Boolean(discId && activeSenderId && discId === activeSenderId);
+                                var noSenders = typeof castContext.getSenders === 'function' &&
+                                    castContext.getSenders().length === 0;
+                                if (activeLeft || noSenders) {
+                                    activeSenderId = null;
+                                    closeXboxSession('Waiting for OpenXCloud...');
+                                }
+                            });
+                        }
                     }
-                    if (sysEvents.SENDER_DISCONNECTED) {
-                        castContext.addEventListener(sysEvents.SENDER_DISCONNECTED, function (ev) {
-                            var discId = ev && ev.senderId ? ev.senderId : null;
-                            var activeLeft = Boolean(discId && activeSenderId && discId === activeSenderId);
-                            var noSenders = typeof castContext.getSenders === 'function' &&
-                                castContext.getSenders().length === 0;
-                            if (activeLeft || noSenders) {
-                                activeSenderId = null;
-                                closeXboxSession('Waiting for OpenXCloud...');
-                            }
-                        });
+                    var msgType = win.cast.framework.system && win.cast.framework.system.MessageType;
+                    var customNamespaces = {};
+                    customNamespaces[NAMESPACE] = (msgType && msgType.STRING) ? msgType.STRING : 'STRING';
+                    // CAF v3 creates custom message buses during start() using customNamespaces;
+                    // calling addCustomMessageListener() first creates a JSON bus and causes start()
+                    // to throw "Invalid messageType for the namespace" before sending ready.
+                    castContext.start({
+                        disableIdleTimeout: true,
+                        maxInactivity: 3600,
+                        customNamespaces: customNamespaces
+                    });
+                    castContext.addCustomMessageListener(NAMESPACE, function (event) {
+                        handleCustomMessage(event.senderId, event.data);
+                    });
+                } catch (err) {
+                    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                        console.error('Cast receiver start failed:', err);
                     }
+                    setStatus(
+                        'Cast receiver error: ' + (err && err.message ? err.message : String(err)),
+                        true
+                    );
+                    return;
                 }
-                var customNamespaces = {};
-                customNamespaces[NAMESPACE] = 'STRING';
-                castContext.start({
-                    disableIdleTimeout: true,
-                    maxInactivity: 3600,
-                    customNamespaces: customNamespaces
-                });
             }
             setStatus('Waiting for OpenXCloud...', true);
         }

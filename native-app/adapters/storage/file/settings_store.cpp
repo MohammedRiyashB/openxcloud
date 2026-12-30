@@ -114,6 +114,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     unsigned kbps = j.value("max_kbps", 0u);
     int ms = j.value("audio_buffer_ms", 40);
     std::string res = j.value("resolution", "auto");
+    state.bitrate = 0;
     for (int i = 0; i < SettingsState::kBitrateCount; i++)
         if (SettingsState::kBitrates[i] == kbps) state.bitrate = i;
     for (int i = 0; i < SettingsState::kAudioCount; i++)

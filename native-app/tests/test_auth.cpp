@@ -109,6 +109,7 @@ struct FakeHttp {
     long samsung_cse_probe_status = 404;
     std::string samsung_cse_probe_error = "Failed to fetch";
     bool cloud_login_samsung_transport_failure = false;
+    bool refresh_msa_fail_once = false;
     std::string samsung_login_extra_region;
     // Replaces the cloud login offeringSettings.regions array when non-empty.
     std::string cloud_regions_override;
@@ -152,8 +153,16 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                 if (device_poll_calls < device_poll_script.size()) return device_poll_script[device_poll_calls++];
                 device_poll_calls++;
             }
-            if (body.find("grant_type=refresh_token") != std::string::npos)
+            if (body.find("grant_type=refresh_token") != std::string::npos) {
+                if (refresh_msa_fail_once) {
+                    refresh_msa_fail_once = false;
+                    Response r;
+                    r.status = 0;
+                    r.error = "Network unreachable";
+                    return r;
+                }
                 return ok(R"({"access_token":"msa2","refresh_token":"ref2","expires_in":3600})");
+            }
             return ok(R"({"access_token":"msa","refresh_token":"ref1","expires_in":3600})");
         }
         if (url == "https://user.auth.xboxlive.com/user/authenticate")
@@ -280,6 +289,18 @@ json Response::json_body() const {
     return json::parse(body, nullptr, false);
 }
 namespace http {
+namespace {
+std::mutex g_test_cert_mutex;
+ClientCertConfig g_test_cert;
+}  // namespace
+void set_client_cert(const ClientCertConfig &config) {
+    std::lock_guard<std::mutex> lock(g_test_cert_mutex);
+    g_test_cert = config;
+}
+bool has_client_cert() {
+    std::lock_guard<std::mutex> lock(g_test_cert_mutex);
+    return !g_test_cert.cert_path.empty() && !g_test_cert.key_path.empty();
+}
 Response request(const std::string &method, const std::string &url, const Headers &headers,
                  const std::string &body, const RequestOptions &options) {
     if (url.find(".gssv-play-prod.xboxlive.com/v2/login/user") != std::string::npos &&
@@ -486,16 +507,22 @@ static void test_samsung_cloud_login_headers_and_transport() {
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
         CHECK(g_http.last_cloud_login_options.prefer_system_tls);
+        CHECK(!g_http.last_cloud_login_options.allow_native_fallback);
         CHECK(g_http.last_cloud_login_headers.count("X-MS-Device-Info") == 1);
         const json info = json::parse(g_http.last_cloud_login_headers.at("X-MS-Device-Info"), nullptr, false);
+        CHECK_EQ(info["appInfo"]["env"]["clientAppVersion"].get<std::string>(), std::string("29.19.17"));
+        CHECK_EQ(info["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("10.6.57"));
         CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
-        CHECK(!info.contains("dev"));
+        CHECK_EQ(info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
+        CHECK_EQ(info["dev"]["os"]["name"].get<std::string>(), std::string("tizen"));
+        CHECK_EQ(info["dev"]["os"]["ver"].get<std::string>(), std::string("6.5"));
+        CHECK(!info["dev"]["hw"].contains("id"));
         const auto &fb = g_http.last_cloud_login_options.fallback_headers;
         CHECK(fb.count("X-MS-Device-Info") == 0);
         CHECK(fb.count("x-gssv-client") == 1);
         CHECK(fb.count("Content-Type") == 1);
     }
-    set_samsung_tv_identity(true, "DUID-SECRET-9876");
+    set_samsung_tv_identity(true, "DUID-SECRET-9876", "8.0");
     {
         g_http = FakeHttp{};
         CaptureLog logs;
@@ -509,8 +536,10 @@ static void test_samsung_cloud_login_headers_and_transport() {
         CHECK(g_http.last_cloud_login_options.prefer_system_tls);
         const json info = json::parse(g_http.last_cloud_login_headers.at("X-MS-Device-Info"), nullptr, false);
         CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
-        CHECK(!info.contains("dev"));
-        CHECK_EQ(info.size(), size_t{1});
+        CHECK_EQ(info["dev"]["os"]["ver"].get<std::string>(), std::string("8.0"));
+        CHECK(!info["dev"]["hw"].contains("id"));
+        CHECK(g_http.last_cloud_login_headers.at("X-MS-Device-Info").find("DUID-SECRET-9876") ==
+              std::string::npos);
         const auto &fb = g_http.last_cloud_login_options.fallback_headers;
         CHECK(fb.count("X-MS-Device-Info") == 0);
         CHECK(fb.count("Content-Type") == 1);
@@ -556,7 +585,8 @@ static void test_samsung_cloud_login_http_error_fallback() {
                 CHECK(call.options.prefer_system_tls);
                 const json info = json::parse(call.headers.at("X-MS-Device-Info"), nullptr, false);
                 CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
-                CHECK(!info.contains("dev"));
+                CHECK_EQ(info["dev"]["hw"]["make"].get<std::string>(), std::string("Samsung"));
+                CHECK(!info["dev"]["hw"].contains("id"));
                 continue;
             }
             CHECK(!call.options.prefer_system_tls);
@@ -765,12 +795,14 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         for (const auto &call : g_http.cloud_login_calls) {
             CHECK(call.options.prefer_system_tls);
             CHECK(!call.options.allow_native_fallback);
+            CHECK(call.options.require_fresh_tls);
         }
         CHECK_EQ(g_http.cloud_probe_calls.size(), size_t{2});
         for (const auto &probe : g_http.cloud_probe_calls) {
             CHECK_EQ(probe.url, samsung_base + "/v2/titles?mr=1");
             CHECK(probe.options.prefer_system_tls);
             CHECK(!probe.options.allow_native_fallback);
+            CHECK(probe.options.require_fresh_tls);
             CHECK_EQ(probe.options.timeout_ms, 8000L);
             CHECK_EQ(probe.options.connect_timeout_ms, 5000L);
             CHECK_EQ(probe.headers.count("X-MS-Device-Info"), size_t{1});
@@ -971,6 +1003,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
 }
 
 static void test_legacy_cse_tokens_default_to_system_tls() {
+    set_samsung_tv_identity(true, "DUID-LEGACY");
     const std::string cse = "https://samsung-cse.core.gssv-play-prod.xboxlive.com";
     const std::string clean = "https://weu.core.gssv-play-prod.xboxlive.com";
     auto saved_tokens = [](const std::string &base_uri, const char *prefer_tls) {
@@ -1016,11 +1049,188 @@ static void test_legacy_cse_tokens_default_to_system_tls() {
     XboxAuthClient clean_client(legacy_clean);
     CHECK(!clean_client.cloud_credential().prefer_system_tls);
 
-    // An explicit saved false is honored even on a Samsung CSE endpoint.
+    // An explicit saved false is honored even on a Samsung CSE endpoint while Samsung identity
+    // is active without a BYO client cert.
     storage.files["tokens.json"] = saved_tokens(cse, "false");
     Auth explicit_off(storage, "tokens.json");
     CHECK(explicit_off.cloud_available());
     CHECK(!explicit_off.cloud().prefer_system_tls);
+    set_samsung_tv_identity(false, "");
+}
+
+static void test_samsung_stale_token_reconciliation_and_diagnostics() {
+    const std::string cse = "https://samsung-cse.core.gssv-play-prod.xboxlive.com";
+    const std::string clean = "https://weu.core.gssv-play-prod.xboxlive.com";
+    auto saved_tokens = [](const std::string &base_uri, bool prefer_tls) {
+        return std::string(
+                   R"({"msa":{"refresh_token":"ref"},"xhome":{"gsToken":"xh","baseUri":"https://weu.core.gssv-play-prodxhome.xboxlive.com","region":"weu","expires":9999999999},"cloud":{"tokens":[{"offering":"xgpuweb","gsToken":"cached-gs","baseUri":")") +
+               base_uri + R"(","region":"weu","expires":9999999999,"prefer_system_tls":)" +
+               (prefer_tls ? "true" : "false") + R"(}]},"regions":["weu"]})";
+    };
+
+    // 1. Removing cert / inactive Samsung identity IMMEDIATELY discards cached tokens with
+    // prefer_system_tls=true OR a samsung-cse baseUri so plain non-mTLS traffic is never sent to CSE.
+    http::set_client_cert({});
+    set_samsung_tv_identity(false, "");
+    for (const auto &[uri, flag] : std::vector<std::pair<std::string, bool>>{
+             {cse, true}, {cse, false}, {clean, true}}) {
+        g_http = FakeHttp{};
+        fake::StoragePort storage;
+        storage.files["tokens.json"] = saved_tokens(uri, flag);
+        Auth auth(storage, "tokens.json");
+        CHECK(!auth.cloud_available());
+        const CloudToken refreshed = auth.cloud();
+        CHECK_EQ(refreshed.base_uri, clean);
+        CHECK(!refreshed.prefer_system_tls);
+        CHECK(!g_http.cloud_login_calls.empty());
+        for (const auto &call : g_http.cloud_login_calls) {
+            CHECK(!call.options.prefer_system_tls);
+            CHECK(call.headers.count("X-MS-Device-Info") == 0);
+        }
+        for (const auto &req : g_http.requests) {
+            CHECK(req.url.find("samsung-cse") == std::string::npos);
+        }
+    }
+
+    // 2. Adding a BYO client cert after sign-in treats cached prefer_system_tls=false tokens as
+    // stale ONCE per session so /v2/login/user actually runs with BYO mTLS.
+    {
+        set_samsung_tv_identity(true, "");
+        http::set_client_cert({"/tmp/fake-samsung.pem", "/tmp/fake-samsung.key"});
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = cse;
+        g_http.samsung_cse_probe_status = 200;
+        fake::StoragePort storage;
+        storage.files["tokens.json"] = saved_tokens(clean, false);
+        Auth auth(storage, "tokens.json");
+        auth.ensure_session();
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        CHECK_EQ(auth.cloud().base_uri, cse);
+        CHECK(auth.cloud().prefer_system_tls);
+        // Subsequent cloud() calls hit cache without extra logins.
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+    }
+
+    // 2b. Transient refresh_msa() failure at boot (before fetch_cloud_with_xsts() runs) MUST NOT
+    // permanently latch byo_mtls_refresh_attempted_; retrying after connectivity returns upgrades
+    // cached non-mTLS tokens to Samsung CSE.
+    {
+        set_samsung_tv_identity(true, "");
+        http::set_client_cert({"/tmp/fake-samsung.pem", "/tmp/fake-samsung.key"});
+        g_http = FakeHttp{};
+        g_http.refresh_msa_fail_once = true;
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = cse;
+        g_http.samsung_cse_probe_status = 200;
+        fake::StoragePort storage;
+        storage.files["tokens.json"] = saved_tokens(clean, false);
+        Auth auth(storage, "tokens.json");
+        bool first_threw = false;
+        try {
+            auth.ensure_session();
+        } catch (const std::exception &) {
+            first_threw = true;
+        }
+        CHECK(first_threw);
+        CHECK(g_http.cloud_login_calls.empty());
+        // Connectivity restored: retry now runs BYO mTLS login and upgrades to Samsung CSE.
+        auth.ensure_session();
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        CHECK_EQ(auth.cloud().base_uri, cse);
+        CHECK(auth.cloud().prefer_system_tls);
+        // Re-constructing Auth AFTER BYO cert + Samsung identity are configured (matching startup
+        // order across TV and host composition roots) preserves valid cached Samsung CSE tokens.
+        g_http.cloud_login_calls.clear();
+        Auth restarted(storage, "tokens.json");
+        CHECK(restarted.cloud_available());
+        CHECK_EQ(restarted.cloud().base_uri, cse);
+        CHECK(restarted.cloud().prefer_system_tls);
+        CHECK(g_http.cloud_login_calls.empty());
+    }
+
+    // 3. When the one-shot BYO refresh returns a standard non-CSE host (prefer_system_tls=false),
+    // subsequent cloud()/cloud_tokens()/ensure_session() calls MUST NOT re-login in a loop;
+    // reload() resets the one-shot latch for a switched account.
+    {
+        set_samsung_tv_identity(true, "");
+        http::set_client_cert({"/tmp/fake-samsung.pem", "/tmp/fake-samsung.key"});
+        g_http = FakeHttp{};
+        g_http.samsung_login_returns_cse = false;
+        fake::StoragePort storage;
+        storage.files["tokens.json"] = saved_tokens(clean, false);
+        Auth auth(storage, "tokens.json");
+        const CloudToken first = auth.cloud();
+        CHECK_EQ(first.base_uri, clean);
+        CHECK(!first.prefer_system_tls);
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        (void)auth.cloud();
+        (void)auth.cloud_tokens();
+        auth.ensure_session();
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        auth.reload();
+        (void)auth.cloud();
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{4});
+    }
+
+    // 4. Sanitized LOGW emitted when Samsung login fails and clean fallback succeeds,
+    // without leaking DUID, tokens, cert CNs, or IP addresses.
+    {
+        set_samsung_tv_identity(true, "DUID-SECRET-FALLBACK", "7.0");
+        http::set_client_cert({"/tmp/fake-samsung.pem", "/tmp/fake-samsung.key"});
+        g_http = FakeHttp{};
+        g_http.cloud_login_samsung_transport_failure = true;
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        ports::set_log_port(nullptr);
+        CHECK_EQ(error, std::string());
+        bool saw_fallback_log = false;
+        for (const auto &line : logs.lines) {
+            if (line.find("Samsung login failed (HTTP 0") != std::string::npos &&
+                line.find("falling back to clean GSSV login") != std::string::npos) {
+                saw_fallback_log = true;
+            }
+            CHECK(line.find("DUID-SECRET-FALLBACK") == std::string::npos);
+            CHECK(line.find("fake-samsung.pem") == std::string::npos);
+        }
+        CHECK(saw_fallback_log);
+    }
+
+    // 5. Pinned preferred_region overriding a Samsung CSE endpoint emits a clear sanitized log
+    // and keeps prefer_system_tls=false.
+    {
+        set_samsung_tv_identity(true, "DUID-OVERRIDE-1", "8.0");
+        http::set_client_cert({});
+        g_http = FakeHttp{};
+        g_http.cloud_regions_override =
+            R"([{"name":"weu","baseUri":"https://samsung-cse.core.gssv-play-prod.xboxlive.com","isDefault":true},)"
+            R"({"name":"eus","baseUri":"https://eus.core.gssv-play-prod.xboxlive.com","isDefault":false}])";
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json");
+        auth.set_preferred_region("eus");
+        std::string error;
+        CHECK(login_auth(auth, error));
+        ports::set_log_port(nullptr);
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(auth.cloud().base_uri, std::string("https://eus.core.gssv-play-prod.xboxlive.com"));
+        CHECK(!auth.cloud().prefer_system_tls);
+        bool saw_override_log = false;
+        for (const auto &line : logs.lines) {
+            if (line.find("preferred region eus overrides Samsung CSE endpoint") != std::string::npos)
+                saw_override_log = true;
+            CHECK(line.find("DUID-OVERRIDE-1") == std::string::npos);
+        }
+        CHECK(saw_override_log);
+    }
+
+    http::set_client_cert({});
+    set_samsung_tv_identity(false, "");
 }
 
 static void test_remote_play_only_login_with_numeric_string_duration() {
@@ -2109,6 +2319,7 @@ int main() {
     test_samsung_region_bypass_headers();
     test_samsung_cse_probe_and_clean_fallback();
     test_legacy_cse_tokens_default_to_system_tls();
+    test_samsung_stale_token_reconciliation_and_diagnostics();
     test_nonfinite_and_huge_device_code_numbers();
     test_remote_play_only_login_with_numeric_string_duration();
     test_auth_reload_switches_scoped_accounts();

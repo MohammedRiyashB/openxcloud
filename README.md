@@ -208,23 +208,34 @@ Community workflow shared by `u/Ch1zko` (tested on Samsung `UN43DU8000GXZS`, Tiz
 
 #### Optional: bring your own Samsung TV client certificate
 
+Samsung mTLS is **not** required for `1080p HQ` or `1440p` streaming (up to 30 Mbit/s): both
+use standard regional GSSV endpoints over regular server-only TLS.
+
+On Samsung TVs, a sideloaded public-certificate `.wgt` (`OpenXCloud.OpenXCloud`) does **not**
+inherit Samsung Gaming Hub's partner client certificate or `SAMSUNGTV` entitlement for
+device-restricted titles (`400 DeviceTypeNotAllowed`, such as *Grand Theft Auto VI*). In
+addition, Tizen WASM's `/conf` directory lives in browser IndexedDB (`IDBFS`) rather than a
+host filesystem folder reachable over `sdb`, so BYO `conf/samsung_mtls.*` files apply only to
+filesystem-backed targets (**LG webOS**, **Android**, and the **desktop host**), not
+`sdb`-copied Tizen `/conf`.
+
 If you already own a compatible Samsung certificate chain for your TV, place these two files
-in the app's private `conf/` directory (the same directory used for `tokens.json`) on webOS,
-Android, and Tizen. The desktop host (`xcloud-native-host`) stores tokens in
-`~/.config/xcloud-native/` or the directory containing `$XS_TOKENS`, so place
-`samsung_mtls.pem` and `samsung_mtls.key` directly in that directory on desktop:
+in the app's private `conf/` directory (the same directory used for `tokens.json`) on webOS or
+Android, or in `~/.config/xcloud-native/` (or the directory containing `$XS_TOKENS`) on the
+desktop host (`xcloud-native-host`):
 
 - `samsung_mtls.pem`: full 4-certificate PEM chain.
-- `samsung_mtls.key`: matching PEM private key.
+- `samsung_mtls.key`: matching unencrypted PEM private key (encrypted keys using
+  `BEGIN ENCRYPTED PRIVATE KEY` or `Proc-Type: 4,ENCRYPTED` are rejected as invalid).
 
 The app never bundles, generates, downloads, or logs certificate or key contents, common
 names, serial numbers, or DUIDs; it only checks that both files are regular, non-empty files
-up to 256 KiB with PEM markers. Only use your own device's certificate: these certificates
-are bound to a TV, and sharing or copying another TV's chain can break or revoke access. If
-the files are absent, incomplete, invalid, or rejected by Samsung, Samsung BYO mTLS stays off
-and requests fall back automatically to the clean flow (on Tizen TVs this leaves the existing
-WebView system-certificate path unchanged when no BYO certificate is configured). Real-TV
-handshakes with a physical Samsung certificate are not hardware-verified yet.
+up to 256 KiB with unencrypted PEM markers. Only use your own device's certificate: these
+certificates are bound to a TV, and sharing or copying another TV's chain can break or revoke
+access. If the files are absent, incomplete, invalid, or rejected by Samsung, Samsung BYO mTLS
+stays off and requests fall back automatically to the clean flow (and cached `tokens.json`
+entries are reconciled automatically when files are added or removed). Real-TV handshakes with
+a physical Samsung certificate are not hardware-verified yet.
 
 ### Android TV, Google TV and Android (5.0+)
 

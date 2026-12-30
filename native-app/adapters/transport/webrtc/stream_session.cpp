@@ -282,13 +282,17 @@ void Stream::start(const std::string &title_id) {
                                options_.modern_web_profile, credential.prefer_system_tls);
     Response r = api("POST", endpoints::kCloudPlay, body);
     check_cancel();
-    if (!r.ok() && options_.modern_web_profile && r.status >= 400 && r.status < 500) {
-        LOGW("stream", "Cloud /play rejected 1440p profile (HTTP %ld); retrying with 1080p", r.status);
-        fallback_to_1080p();
-        body = make_play_body(title_id, options_.os_name, options_.locale, options_.tz_offset_minutes,
-                              options_.modern_web_profile, credential.prefer_system_tls);
-        r = api("POST", endpoints::kCloudPlay, body);
-        check_cancel();
+    if (!r.ok()) {
+        const json err_body = r.json_body();
+        const std::string raw = r.error.empty() ? r.body : r.error;
+        if (should_retry_cloud_play_1080p(options_.modern_web_profile, r.status, err_body, raw)) {
+            LOGW("stream", "Cloud /play rejected 1440p profile (HTTP %ld); retrying with 1080p", r.status);
+            fallback_to_1080p();
+            body = make_play_body(title_id, options_.os_name, options_.locale, options_.tz_offset_minutes,
+                                  options_.modern_web_profile, credential.prefer_system_tls);
+            r = api("POST", endpoints::kCloudPlay, body);
+            check_cancel();
+        }
     }
     if (!r.ok()) {
         const std::string raw = r.error.empty() ? r.body : r.error;
@@ -538,7 +542,9 @@ void Stream::setup_peer() {
     // reassembles Annex B access units. Recovery sends the single rate-limited PLI on loss;
     // the Stream keyframe path is reserved for app/resume/startup requests.
     RtpRecovery::Config rc;
-    rc.rtx_to_media = {{100, 99}, {102, 101}, {104, 103}, {106, 105}};
+    for (const auto &o : offers) {
+        rc.rtx_to_media[static_cast<uint8_t>(o.rtx)] = static_cast<uint8_t>(o.pt);
+    }
     rc.max_queue_packets = capable_1080p60_ ? 1024 : 512;
     auto recovery = std::make_shared<RtpRecovery>(rc);
     recovery->set_metrics_enabled(true, steady_ms());

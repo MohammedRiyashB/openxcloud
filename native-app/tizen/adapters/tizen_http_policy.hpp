@@ -157,6 +157,6 @@ inline bool should_retry_tizen_tv_fetch(long status, std::string_view error, boo
 }
 
 // Activates the Samsung TV cloud identity transport on the Tizen composition root only.
-void configure_samsung_tv_identity(bool active, std::string duid);
+void configure_samsung_tv_identity(bool active, std::string duid, std::string os_version = {});
 
 }  // namespace xs::tizen

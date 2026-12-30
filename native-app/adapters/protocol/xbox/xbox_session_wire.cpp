@@ -460,24 +460,34 @@ std::vector<H264OfferSpec> select_h264_offers(bool capable_1080p60, int h264_pro
     static constexpr H264OfferSpec kBaseline42e{
         101, 102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"};
     // Main and High profile L4.2 cover 1080p30, 1080p60 and 720p60 (Baseline L3.1 maxes out at
-    // 3600 macroblocks / 720p30). High profile stays gated to modern 1080p60-capable decoders so
-    // legacy webOS 4 decoders only ever receive Baseline/Main offers.
+    // 3600 macroblocks / 720p30). High profile and Level 5.1 (14,400 macroblocks / 864k MB/s for
+    // 2560x1440@60) stay gated to modern 1080p60-capable decoders so legacy webOS 4 decoders only
+    // ever receive Baseline/Main offers.
     static constexpr H264OfferSpec kMain42{
         103, 104, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a"};
     static constexpr H264OfferSpec kHigh42{
         105, 106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a"};
+    static constexpr H264OfferSpec kMain51{
+        107, 108, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d0033"};
+    static constexpr H264OfferSpec kHigh51{
+        109, 110, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640033"};
 
     std::vector<H264OfferSpec> offers;
-    offers.reserve(4);
+    offers.reserve(6);
     if (h264_profile == 1) {
         offers.push_back(kBaseline420);
         offers.push_back(kBaseline42e);
         return offers;
     }
+    const bool needs_level_51 = width >= 2560 || height >= 1440;
     const bool needs_level_42 = width >= 1920 || height >= 1080;
     const bool prefer_higher =
         (h264_profile == 2) || (h264_profile == 0 && (max_fps >= 60 || needs_level_42));
     if (capable_1080p60 && prefer_higher) {
+        if (needs_level_51) {
+            offers.push_back(kHigh51);
+            offers.push_back(kMain51);
+        }
         offers.push_back(kHigh42);
         offers.push_back(kMain42);
         offers.push_back(kBaseline42e);

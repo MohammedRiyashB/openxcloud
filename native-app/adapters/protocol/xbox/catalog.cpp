@@ -32,7 +32,10 @@ Result<ports::HttpResponse> get(ports::HttpPort &http, const std::string &url,
     request.url = url;
     request.headers = headers.headers;
     request.prefer_system_tls = headers.prefer_system_tls;
-    if (headers.prefer_system_tls) request.fallback_headers = headers.native_headers;
+    if (headers.prefer_system_tls) {
+        request.allow_native_fallback = false;
+        request.fallback_headers = headers.native_headers;
+    }
     return http.send(request);
 }
 

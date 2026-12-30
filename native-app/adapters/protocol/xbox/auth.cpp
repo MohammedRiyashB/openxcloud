@@ -167,6 +167,23 @@ int json_seconds_int(const json &j, const char *key, int fallback, int min_value
                                        static_cast<double>(max_value)));
 }
 
+std::string lower_host_part(const std::string &uri) {
+    const size_t scheme = uri.find("://");
+    const size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    size_t end = uri.find_first_of("/?#", start);
+    if (end == std::string::npos) end = uri.size();
+    std::string host = uri.substr(start, end - start);
+    std::transform(host.begin(), host.end(), host.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return host;
+}
+
+bool is_samsung_cse_base_uri(const std::string &base_uri) {
+    const std::string host = lower_host_part(base_uri);
+    return host.find(".cse.") != std::string::npos ||
+           host.find("samsung-cse.") != std::string::npos;
+}
+
 bool parse_offering_login_response(const Response &h, const std::string &offering,
                                    const std::string &preferred_region, double now_ts,
                                    std::vector<std::string> &regions_out, CloudToken &out,
@@ -187,6 +204,7 @@ bool parse_offering_login_response(const Response &h, const std::string &offerin
     if (regions) {
         std::string pref_base, pref_name;
         bool have_default = false;
+        bool offering_had_cse = false;
         for (const auto &r : *regions) {
             if (!r.is_object()) continue;
             const std::string name = json_string(r, "name");
@@ -195,6 +213,7 @@ bool parse_offering_login_response(const Response &h, const std::string &offerin
                 regions_out.push_back(name);
             const std::string bu = json_string(r, "baseUri");
             if (bu.empty()) continue;
+            if (is_samsung_cse_base_uri(bu)) offering_had_cse = true;
             if (!preferred_region.empty() && name == preferred_region) {
                 pref_base = bu;
                 pref_name = name;
@@ -208,6 +227,12 @@ bool parse_offering_login_response(const Response &h, const std::string &offerin
             }
         }
         if (!pref_base.empty()) {
+            if ((is_samsung_cse_base_uri(base) || offering_had_cse) &&
+                !is_samsung_cse_base_uri(pref_base)) {
+                LOGI("auth",
+                     "%s preferred region %s overrides Samsung CSE endpoint; using standard regional GSSV",
+                     offering.c_str(), pref_name.c_str());
+            }
             base = pref_base;
             region = pref_name;
             LOGI("auth", "Preferred xCloud region %s selected", region.c_str());
@@ -232,23 +257,6 @@ bool samsung_cse_probe_reachable(long status) {
     return status >= 200 && status < 500 && status != 401 && status != 403;
 }
 
-std::string lower_host_part(const std::string &uri) {
-    const size_t scheme = uri.find("://");
-    const size_t start = scheme == std::string::npos ? 0 : scheme + 3;
-    size_t end = uri.find_first_of("/?#", start);
-    if (end == std::string::npos) end = uri.size();
-    std::string host = uri.substr(start, end - start);
-    std::transform(host.begin(), host.end(), host.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return host;
-}
-
-bool is_samsung_cse_base_uri(const std::string &base_uri) {
-    const std::string host = lower_host_part(base_uri);
-    return host.find(".cse.") != std::string::npos ||
-           host.find("samsung-cse.") != std::string::npos;
-}
-
 }  // namespace
 
 Auth::Auth(ports::StoragePort &storage, std::string token_key, Clock clock)
@@ -262,11 +270,40 @@ double Auth::current_time() const {
     return clock_ ? clock_() : now();
 }
 
-bool Auth::cloud_valid_locked(double now_ts) const {
+void Auth::reconcile_samsung_cloud_tokens_locked() {
+    if (cloud_.empty() || samsung_tv_identity().active) return;
+    bool has_samsung_cse = false;
+    for (const auto &token : cloud_) {
+        if (token.prefer_system_tls || is_samsung_cse_base_uri(token.base_uri)) {
+            has_samsung_cse = true;
+            break;
+        }
+    }
+    if (has_samsung_cse) {
+        cloud_.clear();
+        LOGI("auth", "Discarded cached Samsung CSE cloud tokens because Samsung identity is inactive");
+    }
+}
+
+bool Auth::needs_byo_mtls_refresh_locked() const {
+    if (byo_mtls_refresh_attempted_ || active_sessions_ > 0) return false;
+    if (!samsung_tv_identity().active || !http::has_client_cert()) return false;
     if (cloud_.empty()) return false;
     for (const auto &token : cloud_) {
-        if (token.gs_token.empty() || token.expires < now_ts + 300) return false;
+        if (!token.prefer_system_tls) return true;
     }
+    return false;
+}
+
+bool Auth::cloud_valid_locked(double now_ts) const {
+    if (cloud_.empty()) return false;
+    const bool samsung_active = samsung_tv_identity().active;
+    for (const auto &token : cloud_) {
+        if (token.gs_token.empty() || token.expires < now_ts + 300) return false;
+        if (!samsung_active && (token.prefer_system_tls || is_samsung_cse_base_uri(token.base_uri)))
+            return false;
+    }
+    if (needs_byo_mtls_refresh_locked()) return false;
     return true;
 }
 
@@ -329,6 +366,8 @@ void Auth::load_locked() {
     cloud_unavailable_until_ = 0;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
+    byo_mtls_refresh_attempted_ = false;
+    reconcile_samsung_cloud_tokens_locked();
 }
 
 // Persist atomically (temp file + fsync + rename) with mode 0600: the refresh token rotates on
@@ -374,6 +413,7 @@ void Auth::clear_tokens_locked(bool clear_regions) {
     cloud_unavailable_until_ = 0;
     last_cloud_denied_ = false;
     last_cloud_error_.clear();
+    byo_mtls_refresh_attempted_ = false;
 }
 
 void Auth::merge_regions_locked(const std::vector<std::string> &discovered) {
@@ -747,21 +787,28 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     }
     http::RequestOptions options;
     gh.apply(options);
-    if (gh.prefer_system_tls) options.allow_native_fallback = false;
+    if (gh.prefer_system_tls) {
+        options.allow_native_fallback = false;
+        options.require_fresh_tls = true;
+    }
     const json payload = {{"token", xsts_token}, {"offeringId", offering}};
     Response h = http::post_json(url, payload, gh.headers, options);
     bool samsung_attempt = gh.prefer_system_tls;
     if (!h.ok() && samsung_attempt) {
         // Samsung identity headers failed or were rejected: retry once with the clean generic
         // login headers over native TLS. Keep the bypass header and the original response on failure.
+        const std::string detail = http::sanitize_transport_error(h.error);
+        LOGW("auth", "%s Samsung login failed (HTTP %ld%s%s); falling back to clean GSSV login",
+             offering.c_str(), h.status, detail.empty() ? "" : ", ", detail.c_str());
         const http::RequestOptions clean_options;
         Response clean = http::post_json(url, payload, gh.native_headers, clean_options);
         if (clean.ok()) {
             h = std::move(clean);
             samsung_attempt = false;
         } else {
-            LOGW("auth", "%s Samsung login HTTP %ld; clean retry HTTP %ld", offering.c_str(), h.status,
-                 clean.status);
+            const std::string clean_detail = http::sanitize_transport_error(clean.error);
+            LOGW("auth", "%s Samsung login HTTP %ld; clean retry HTTP %ld%s%s", offering.c_str(),
+                 h.status, clean.status, clean_detail.empty() ? "" : ", ", clean_detail.c_str());
         }
     }
     if (!h.ok()) {
@@ -791,14 +838,18 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
         probe_headers.apply(probe_options);
         probe_options.prefer_system_tls = true;
         probe_options.allow_native_fallback = false;
+        probe_options.require_fresh_tls = true;
         Response probe =
             http::get(token.base_uri + "/v2/titles?mr=1", probe_headers.headers, probe_options);
         if (samsung_cse_probe_reachable(probe.status)) {
             token.prefer_system_tls = true;
             LOGI("auth", "%s Samsung CSE verified over system TLS (HTTP %ld)", offering.c_str(), probe.status);
         } else {
-            LOGW("auth", "%s Samsung CSE unavailable over system TLS (HTTP %ld); retrying clean GSSV login",
-                 offering.c_str(), probe.status);
+            const std::string probe_detail = http::sanitize_transport_error(probe.error);
+            LOGW("auth",
+                 "%s Samsung CSE unavailable over system TLS (HTTP %ld%s%s); retrying clean GSSV login",
+                 offering.c_str(), probe.status, probe_detail.empty() ? "" : ", ",
+                 probe_detail.c_str());
             const http::RequestOptions clean_options;
             Response clean = http::post_json(url, payload, gh.native_headers, clean_options);
             if (!clean.ok()) {
@@ -894,6 +945,7 @@ void Auth::ensure_session() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const double now_ts = current_time();
+        reconcile_samsung_cloud_tokens_locked();
         have_cloud = cloud_valid_locked(now_ts);
         have_xhome = xhome_valid_locked();
         if (have_cloud && have_xhome) {
@@ -915,6 +967,7 @@ void Auth::ensure_session() {
     bool cloud_denied = false;
     std::string cloud_error;
     if (!have_cloud) {
+        const bool byo_refresh = samsung_tv_identity().active && http::has_client_cert();
         const double fetch_ts = current_time();
         CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
         cloud_denied = fetched.all_denied;
@@ -924,6 +977,7 @@ void Auth::ensure_session() {
             if (session_epoch_ == epoch && !refresh_token_.empty()) {
                 merge_regions_locked(fetched.regions);
                 if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                    if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                     cloud_ = std::move(fetched.tokens);
                     cloud_unavailable_ = false;
                     cloud_unavailable_until_ = 0;
@@ -941,6 +995,7 @@ void Auth::ensure_session() {
                 if (session_epoch_ == epoch && !refresh_token_.empty()) {
                     merge_regions_locked(fetched.regions);
                     if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                        if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                         last_cloud_denied_ = fetched.all_denied;
                         last_cloud_error_ = fetched.all_denied ? cloud_error : fetched.last_error;
                         if (fetched.all_denied) {
@@ -1016,6 +1071,7 @@ CloudToken Auth::cloud() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const double now_ts = current_time();
+        reconcile_samsung_cloud_tokens_locked();
         if (cloud_denial_active_locked(now_ts) && xhome_valid_locked())
             throw AuthError("cloud_region_unavailable",
                             "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
@@ -1028,6 +1084,7 @@ CloudToken Auth::cloud() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
+    const bool byo_refresh = samsung_tv_identity().active && http::has_client_cert();
     const double fetch_ts = current_time();
     CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
     const double after_ts = current_time();
@@ -1038,6 +1095,7 @@ CloudToken Auth::cloud() {
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
             merge_regions_locked(fetched.regions);
             if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                 if (fetched.tokens.empty()) {
                     last_cloud_denied_ = fetched.all_denied;
                     last_cloud_error_ = fetched.last_error;
@@ -1084,6 +1142,7 @@ std::vector<CloudToken> Auth::cloud_tokens() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const double now_ts = current_time();
+        reconcile_samsung_cloud_tokens_locked();
         if (cloud_denial_active_locked(now_ts) && xhome_valid_locked()) return {};
         if (cloud_valid_locked(now_ts)) return cloud_;
         epoch = session_epoch_;
@@ -1094,6 +1153,7 @@ std::vector<CloudToken> Auth::cloud_tokens() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
+    const bool byo_refresh = samsung_tv_identity().active && http::has_client_cert();
     const double fetch_ts = current_time();
     CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
     const double after_ts = current_time();
@@ -1103,6 +1163,7 @@ std::vector<CloudToken> Auth::cloud_tokens() {
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
             merge_regions_locked(fetched.regions);
             if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                 if (fetched.tokens.empty()) {
                     last_cloud_denied_ = fetched.all_denied;
                     last_cloud_error_ = fetched.last_error;

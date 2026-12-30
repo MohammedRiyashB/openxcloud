@@ -21,7 +21,10 @@ StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSi
               options.connect_timeout_ms = 3000;
               options.cancelled = cancelled;
               options.prefer_system_tls = request.prefer_system_tls;
-              if (request.prefer_system_tls) options.fallback_headers = request.fallback_headers;
+              if (request.prefer_system_tls) {
+                  options.allow_native_fallback = false;
+                  options.fallback_headers = request.fallback_headers;
+              }
               Response r = http::request("DELETE", request.url, request.headers, {}, options);
               if (cancelled && cancelled())
                   LOGI("stream", "%s session delete cancelled at shutdown", kind);

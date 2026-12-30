@@ -280,7 +280,7 @@ Response native_curl_request(const std::string &method, const std::string &url, 
 #else
         curl_easy_setopt(curl, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
 #endif
-        if (!options.allow_native_fallback) {
+        if (options.require_fresh_tls) {
             curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
             curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
             curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
@@ -721,8 +721,8 @@ void set_http_debug_proxy_allowed(bool allowed) {
     http::g_debug_proxy_allowed.store(allowed, std::memory_order_release);
 }
 
-void configure_samsung_tv_identity(bool active, std::string duid) {
-    set_samsung_tv_identity(active, std::move(duid));
+void configure_samsung_tv_identity(bool active, std::string duid, std::string os_version) {
+    set_samsung_tv_identity(active, std::move(duid), std::move(os_version));
 }
 
 bool native_sockets_available_here() { return http::detect_native_tizen_sockets(); }

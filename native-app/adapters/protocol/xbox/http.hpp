@@ -266,6 +266,9 @@ struct RequestOptions {
     // retry native curl with fallback_headers when allowed.
     bool prefer_system_tls = false;
     bool allow_native_fallback = true;
+    // Probe-only: disable libcurl connection and TLS session-ticket reuse so login/CSE probes
+    // always exercise a fresh mTLS handshake while post-login polling keeps HTTP keep-alive.
+    bool require_fresh_tls = false;
     Headers fallback_headers;
 };
 

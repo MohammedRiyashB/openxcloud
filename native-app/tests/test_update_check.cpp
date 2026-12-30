@@ -498,7 +498,8 @@ static void test_settings_backward_compat() {
     })";
     SettingsState old;
     storage::load_settings_text(legacy, old);
-    CHECK_EQ(old.bitrate, 2);
+    CHECK_EQ(old.bitrate, 4);
+    CHECK_EQ(SettingsState::kBitrates[old.bitrate], 15000u);
     CHECK_EQ(old.audio, 2);
     CHECK_EQ(old.resolution, 2);
     CHECK_EQ(old.fps_mode, 1);
@@ -515,7 +516,7 @@ static void test_settings_backward_compat() {
 
     SettingsState low_bitrate;
     storage::load_settings_text(R"({"max_kbps": 1000})", low_bitrate);
-    CHECK_EQ(low_bitrate.bitrate, 8);
+    CHECK_EQ(low_bitrate.bitrate, 10);
     CHECK_EQ(SettingsState::kBitrates[low_bitrate.bitrate], 1000u);
     CHECK_EQ(low_bitrate.local_coop, 0);  // absent setting keeps Local co-op off
     CHECK_EQ(low_bitrate.deadzone, 0);    // absent setting keeps deadzone Off

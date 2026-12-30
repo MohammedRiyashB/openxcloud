@@ -17,6 +17,7 @@
 #include "adapters/ui/sdl/screens.hpp"
 #include "adapters/ui/sdl/viewport_policy.hpp"
 #include "core/application/preview_identity.hpp"
+#include "core/application/settings.hpp"
 #include "core/application/shell_focus.hpp"
 
 using namespace xs;
@@ -259,7 +260,7 @@ int main(int argc, char *argv[]) {
              ui::Icon::Gauge, screens::kGroupAudioVideo, 0, 3},
             {"Maximum bitrate", "Auto",
              "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.",
-             false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 9},
+             false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, SettingsState::kBitrateCount},
             {"Video codec", "Compatibility",
              "Auto and Higher quality negotiate H.264 High or Main on modern hardware with Baseline fallback. Compatibility forces Baseline.", false,
              ui::Icon::Display, screens::kGroupAudioVideo, 0, 3},

@@ -188,6 +188,7 @@ static void test_samsung_cloud_catalog_transport() {
         CHECK_EQ(http.requests.size(), size_t{3});
         for (const auto &request : http.requests) {
             CHECK(!request.prefer_system_tls);
+            CHECK(request.allow_native_fallback);
             CHECK(request.fallback_headers.empty());
             CHECK(request.headers.at("X-MS-Device-Info").find("4.55.962") == std::string::npos);
             CHECK(request.headers.at("X-MS-Device-Info").find("\"tizen\"") == std::string::npos);
@@ -206,6 +207,7 @@ static void test_samsung_cloud_catalog_transport() {
         CHECK_EQ(http.requests.size(), size_t{3});
         for (const auto &request : http.requests) {
             CHECK(request.prefer_system_tls);
+            CHECK(!request.allow_native_fallback);
             CHECK(request.headers.count("X-MS-Device-Info") == 1);
             const auto info = nlohmann::json::parse(request.headers.at("X-MS-Device-Info"), nullptr, false);
             CHECK_EQ(info["appInfo"]["env"]["nativeAppVersion"].get<std::string>(), std::string("4.55.962"));
@@ -231,6 +233,7 @@ static void test_samsung_cloud_catalog_transport() {
         CHECK_EQ(http.requests.size(), size_t{4});
         const auto &console_request = http.requests.back();
         CHECK(!console_request.prefer_system_tls);
+        CHECK(console_request.allow_native_fallback);
         CHECK(console_request.fallback_headers.empty());
         CHECK_EQ(console_request.headers.at("X-MS-Device-Info").find("tizen"), std::string::npos);
     }
@@ -248,6 +251,7 @@ static void test_samsung_cloud_catalog_transport() {
         CHECK_EQ(http.requests.size(), size_t{3});
         for (const auto &request : http.requests) {
             CHECK(!request.prefer_system_tls);
+            CHECK(request.allow_native_fallback);
             CHECK(request.fallback_headers.empty());
             CHECK_EQ(request.headers.at("X-MS-Device-Info").find("4.55.962"), std::string::npos);
             CHECK_EQ(request.headers.at("X-MS-Device-Info").find("tizen"), std::string::npos);

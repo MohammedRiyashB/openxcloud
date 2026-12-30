@@ -194,10 +194,29 @@ def check_resources_and_activity():
         re.DOTALL,
     ), "onDestroy must unregister DisplayListener and dismiss ExternalVideoPresentation"
     assert re.search(
-        r"protected void onResume\(\).*?refreshExternalDisplay\(\).*?updateExternalPresentation\(\)",
+        r"protected void onResume\(\).*?refreshExternalDisplay\(\).*?updateExternalPresentation\(\).*?pushActiveVideoSurface\(\)",
         java,
         re.DOTALL,
-    ), "onResume must refresh and restore ExternalVideoPresentation when streaming"
+    ), "onResume must refresh, restore ExternalVideoPresentation, and push active video surface"
+    assert "setOnDismissListener(" in java, "ExternalVideoPresentation must attach OnDismissListener for config-change recovery"
+    assert re.search(
+        r"mExternalPresentation\s*=\s*pres;.*?pres\.show\(\);",
+        java,
+        re.DOTALL,
+    ), "mExternalPresentation must be assigned before pres.show()"
+    assert re.search(
+        r"private void pushActiveVideoSurface\(\).*?if \(!mInForeground\)",
+        java,
+        re.DOTALL,
+    ), "pushActiveVideoSurface must guard against unhiding mVideoSurface while !mInForeground"
+
+    build_sh = (NATIVE_APP / "tools" / "build-android.sh").read_text(encoding="utf-8")
+    assert 'llvm-nm" -D -u "$out_abi/libmain.so"' in build_sh, (
+        "build-android.sh must pass -D -u to llvm-nm on stripped libmain.so"
+    )
+    assert 'if [[ -z $undef ]]; then' in build_sh, (
+        "build-android.sh must fail closed when dynamic undefined symbol scan is empty"
+    )
 
 
 def check_sdl2_java_patch():

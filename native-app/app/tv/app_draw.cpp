@@ -190,7 +190,6 @@ void App::draw(App::Screen screen, double t) {
             if (ext_display) {
                 screens::ExternalDisplayControllerView ev;
                 ev.title = stream_desc_;
-                ev.physical_pad_active = physical_pads_mask_.load(std::memory_order_acquire) != 0;
                 screens::external_display_controller_surface(ui_, ev);
             } else {
                 ui_.clear({0, 0, 0, 0});

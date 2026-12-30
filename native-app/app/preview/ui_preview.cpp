@@ -1677,7 +1677,6 @@ int main(int argc, char *argv[]) {
         shots.push_back({"external-display-controller", [&] {
             screens::ExternalDisplayControllerView ev;
             ev.title = "Halo Infinite";
-            ev.physical_pad_active = false;
             screens::external_display_controller_surface(ui, ev);
             android::AndroidTouchGamepad pad(static_cast<float>(out_w) / static_cast<float>(out_h));
             pad.set_collapse_enabled(false);

@@ -2482,6 +2482,34 @@ static void test_portable_regression_fixes() {
             CHECK(!sync_external_display_touch_mode(pad, false, false, false, true));
             CHECK(!pad.collapse_enabled());
         }
+
+        // 12c. Streaming touch routing with controller-lost overlay, idle warning, and narrow multi-window bar.
+        {
+            const StreamTouchRoute normal_ext = resolve_stream_touch_route(false, false, false, true);
+            CHECK(!normal_ext.shell_modal && normal_ext.external_bar && normal_ext.touch_gamepad);
+
+            const StreamTouchRoute normal_phone = resolve_stream_touch_route(false, false, false, false);
+            CHECK(!normal_phone.shell_modal && !normal_phone.external_bar && normal_phone.touch_gamepad);
+
+            // Controller-disconnected overlay must route touches to shell modal so [Continue anyway]
+            // is tappable and neither touch_gamepad nor hidden ext_bar steals taps.
+            const StreamTouchRoute pad_lost_ext = resolve_stream_touch_route(false, true, false, true);
+            CHECK(pad_lost_ext.shell_modal && !pad_lost_ext.external_bar && !pad_lost_ext.touch_gamepad);
+
+            const StreamTouchRoute menu_ext = resolve_stream_touch_route(true, false, false, true);
+            CHECK(menu_ext.shell_modal && !menu_ext.external_bar && !menu_ext.touch_gamepad);
+
+            // Idle warning suppresses invisible ext_bar hit-testing while keeping touch input active.
+            const StreamTouchRoute idle_ext = resolve_stream_touch_route(false, false, true, true);
+            CHECK(!idle_ext.shell_modal && !idle_ext.external_bar && idle_ext.touch_gamepad);
+
+            // Narrow split-screen/freeform multi-window layout keeps [Menu] and [End] inside bar bounds.
+            const ui::ExternalDisplayBarLayout narrow = ui::compute_external_display_bar(480, 720, {});
+            CHECK(narrow.bar_w >= 240);
+            CHECK(narrow.menu_x >= narrow.bar_x);
+            CHECK(narrow.menu_x + narrow.menu_w < narrow.end_x);
+            CHECK(narrow.end_x + narrow.end_w <= narrow.bar_x + narrow.bar_w);
+        }
     }
 }
 

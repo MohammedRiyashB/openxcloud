@@ -184,7 +184,9 @@ public:
     void note_decoder_configured(const H264Csd &csd);
     void note_decoder_unconfigured();
     // Commit keyframe gate clearance and fed count only after queueInputBuffer succeeds.
-    void note_video_fed();
+    // Clears need_keyframe_ only when a keyframe actually commits so delta frames never wipe
+    // a pending post-hot-swap PLI request before WebRTC polls take_keyframe_request().
+    void note_video_fed(bool keyframe = true);
     // Record a dropped input frame (TRY_AGAIN_LATER or undersized buffer) and re-arm keyframe recovery.
     void note_video_input_dropped();
     void note_video_success();

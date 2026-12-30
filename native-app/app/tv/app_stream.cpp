@@ -83,6 +83,7 @@ void App::resume_session() {
             pip_live_ = false;
             pip_paused_ = false;
             stream_idle_kick_ = 0;
+            stream_idle_kick_atomic_.store(0, std::memory_order_release);
             drew_transparent_ = false;
             drew_stream_hint_ = false;
             hud_sampler_.reset();
@@ -1687,6 +1688,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     stream_shell_draws_ = 0;
     stream_session_checks_ = 0;
     stream_idle_kick_ = 0;
+    stream_idle_kick_atomic_.store(0, std::memory_order_release);
     stream_toast_lines_.clear();
     stream_toast_deadline_ms_ = -1;
     drew_stream_hint_ = false;
@@ -1923,6 +1925,7 @@ void App::service_stream_events() {
     const int idle = stream->idle_kick_seconds();
     if (idle != stream_idle_kick_) {
         stream_idle_kick_ = idle;
+        stream_idle_kick_atomic_.store(idle, std::memory_order_release);
         if (streaming_screen_.load(std::memory_order_acquire))
             mark_stream_dirty();
         else
@@ -2031,6 +2034,7 @@ void App::stop_stream() {
         stream_modern_input_ = false;
         stream_local_coop_ = false;
         stream_idle_kick_ = 0;
+        stream_idle_kick_atomic_.store(0, std::memory_order_release);
         stream_pad_watch_.reset(false);
         stream_pad_lost_overlay_.store(false, std::memory_order_release);
         drawn_pad_lost_ = false;

@@ -696,23 +696,29 @@ int main(int argc, char *argv[]) {
 
                 const uint64_t rev_before = touch_gamepad.revision();
                 bool menu_open = streaming && app.stream_menu_open();
+                bool pad_lost_open = streaming && app.stream_pad_lost_overlay_open();
+                bool idle_warning = streaming && app.stream_idle_warning_open();
+                StreamTouchRoute stream_route =
+                    streaming ? resolve_stream_touch_route(menu_open, pad_lost_open, idle_warning,
+                                                           ext_display_active)
+                              : StreamTouchRoute{};
                 bool ctrl_confirm = ctrl_mode && app.companion_controller_confirm_open();
                 if (streaming) {
                     prev_ctrl_confirm = false;
                     disconnect_finger_active = false;
-                    if (!prev_menu_open && menu_open) {
-                        // Guide overlay just opened (e.g. via Guide hold or physical controller);
-                        // release held touch controls immediately so kGuide is not stuck.
+                    if (!prev_menu_open && stream_route.shell_modal) {
+                        // Stream menu or controller-lost overlay just opened; release held touch
+                        // controls immediately so kGuide or buttons are not stuck.
                         touch_gamepad.reset();
                         ext_bar_finger_active = false;
                         ext_bar_button = 0;
                         last_drawn_overlay = false;
-                    } else if (prev_menu_open && !menu_open) {
+                    } else if (prev_menu_open && !stream_route.shell_modal) {
                         force_overlay_redraw = true;
                         last_drawn_rev = UINT64_MAX;
                     }
-                    prev_menu_open = menu_open;
-                    touch_barrier.begin_batch(menu_open);
+                    prev_menu_open = stream_route.shell_modal;
+                    touch_barrier.begin_batch(stream_route.shell_modal);
                 } else if (ctrl_mode) {
                     prev_menu_open = false;
                     ext_bar_finger_active = false;
@@ -738,7 +744,8 @@ int main(int argc, char *argv[]) {
 
                 if (events.empty()) {
                     if (streaming) {
-                        touch_barrier.finish_batch(menu_open, app.stream_post_menu_frame_presented());
+                        touch_barrier.finish_batch(stream_route.shell_modal,
+                                                   app.stream_post_menu_frame_presented());
                     } else if (ctrl_mode) {
                         touch_barrier.finish_batch(
                             ctrl_confirm, app.companion_controller_post_confirm_frame_presented());
@@ -755,7 +762,7 @@ int main(int argc, char *argv[]) {
                                                                      last_safe_insets)
                               : ui::CompanionControllerBarLayout{};
                 const ui::ExternalDisplayBarLayout ext_bar =
-                    (streaming && ext_display_active)
+                    (streaming && stream_route.external_bar)
                         ? ui::compute_external_display_bar(ui->width(), ui->height(),
                                                            last_safe_insets)
                         : ui::ExternalDisplayBarLayout{};
@@ -801,12 +808,12 @@ int main(int argc, char *argv[]) {
                             touch_gamepad.finger_up(ev.finger_id, ev.x, ev.y);
                         }
                         companion_service.update_controller_input(touch_gamepad.current_state());
-                    } else if (streaming && !menu_open) {
+                    } else if (streaming && stream_route.touch_gamepad) {
                         shell_gesture.reset();
                         if (touch_barrier.consume_if_blocked(ev.kind, ev.finger_id)) {
                             continue;
                         }
-                        if (ext_display_active) {
+                        if (stream_route.external_bar) {
                             int lx = 0;
                             int ly = 0;
                             const bool mapped = map_touch_to_logical(
@@ -837,7 +844,11 @@ int main(int argc, char *argv[]) {
                                         app.click_pointer_logical(lx, ly);
                                         push_wake_event();
                                         menu_open = app.stream_menu_open();
-                                        if (menu_open) {
+                                        pad_lost_open = app.stream_pad_lost_overlay_open();
+                                        idle_warning = app.stream_idle_warning_open();
+                                        stream_route = resolve_stream_touch_route(
+                                            menu_open, pad_lost_open, idle_warning, ext_display_active);
+                                        if (stream_route.shell_modal) {
                                             touch_gamepad.reset();
                                             prev_menu_open = true;
                                             touch_barrier.begin_batch(true);
@@ -895,12 +906,16 @@ int main(int argc, char *argv[]) {
                                 push_wake_event();
                                 if (streaming) {
                                     menu_open = app.stream_menu_open();
-                                    if (prev_menu_open && !menu_open) {
+                                    pad_lost_open = app.stream_pad_lost_overlay_open();
+                                    idle_warning = app.stream_idle_warning_open();
+                                    stream_route = resolve_stream_touch_route(
+                                        menu_open, pad_lost_open, idle_warning, ext_display_active);
+                                    if (prev_menu_open && !stream_route.shell_modal) {
                                         force_overlay_redraw = true;
                                         last_drawn_rev = UINT64_MAX;
                                     }
-                                    prev_menu_open = menu_open;
-                                    touch_barrier.begin_batch(menu_open);
+                                    prev_menu_open = stream_route.shell_modal;
+                                    touch_barrier.begin_batch(stream_route.shell_modal);
                                 } else if (ctrl_mode) {
                                     const bool now_ctrl =
                                         !in_streaming.load(std::memory_order_acquire) &&
@@ -927,7 +942,8 @@ int main(int argc, char *argv[]) {
                     }
                 }
                 if (streaming) {
-                    touch_barrier.finish_batch(menu_open, app.stream_post_menu_frame_presented());
+                    touch_barrier.finish_batch(stream_route.shell_modal,
+                                               app.stream_post_menu_frame_presented());
                 } else if (ctrl_mode) {
                     touch_barrier.finish_batch(
                         ctrl_confirm, app.companion_controller_post_confirm_frame_presented());
@@ -957,7 +973,8 @@ int main(int argc, char *argv[]) {
                 }
 
                 const bool backgrounded = touch_bridge.backgrounded.load(std::memory_order_acquire);
-                if (!backgrounded && streaming_now && !app.stream_menu_open()) {
+                if (!backgrounded && streaming_now && !app.stream_menu_open() &&
+                    !app.stream_pad_lost_overlay_open()) {
                     const bool has_overlay = touch_gamepad.has_overlay();
                     const uint64_t rev = touch_gamepad.revision();
                     if (force_overlay_redraw || has_overlay != last_drawn_overlay ||

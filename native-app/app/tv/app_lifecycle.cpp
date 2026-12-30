@@ -674,7 +674,8 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
         if (!pad_lost) {
             const auto now = std::chrono::steady_clock::now();
             int64_t hint_remaining = -1;
-            const bool active_hint = !stream_hint_suppressed() &&
+            const bool active_hint = !platform_.external_display_active() &&
+                !stream_hint_suppressed() &&
                 stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
             if (active_hint) {
                 hint_remaining = remaining_ms(stream_started_ + kStreamStartHint, now);
@@ -776,7 +777,8 @@ bool App::process_streaming_frame(double t) {
                needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
                stream_idle_kick_ != drew_idle_ || (pad_lost != drawn_pad_lost_) || hud_due;
     if (!due && !pad_lost) {
-        const bool active_hint = !stream_hint_suppressed() &&
+        const bool active_hint = !platform_.external_display_active() &&
+            !stream_hint_suppressed() &&
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
     }
@@ -1512,7 +1514,8 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     if (e.type == SDL_MOUSEMOTION) {
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
             !cast_modal_open_atomic_.load(std::memory_order_acquire) &&
-            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
+            !stream_external_bar_visible())
             return true;
         set_pointer_from_window(e.motion.x, e.motion.y, e.motion.windowID);
         return true;
@@ -1547,7 +1550,8 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         }
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
             !cast_modal_open_atomic_.load(std::memory_order_acquire) &&
-            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
+            !stream_external_bar_visible())
             return true;
         set_pointer_from_window(e.button.x, e.button.y, e.button.windowID);
         int hit = ui_.hit_at(pointer_x_, pointer_y_);

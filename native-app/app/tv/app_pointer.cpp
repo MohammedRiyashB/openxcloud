@@ -170,7 +170,7 @@ void App::dispatch_virtual_input(const ports::InputEvent &ev) {
     if (ev.kind == Kind::PointerMove || ev.kind == Kind::PointerClick) {
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
             !stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
-            !platform_.external_display_active())
+            !stream_external_bar_visible())
             return;
     }
     if (ev.kind == Kind::PointerMove) {
@@ -705,13 +705,16 @@ void App::dispatch_pointer(int hit_id) {
                 hit_id == kStreamPadLostContinue) {
                 std::lock_guard<std::mutex> lock(m_);
                 if (stream_pad_watch_.dismiss()) {
+                    stream_menu_closed_at_seq_.store(
+                        stream_non_menu_present_seq_.load(std::memory_order_acquire),
+                        std::memory_order_release);
                     stream_pad_lost_overlay_.store(false, std::memory_order_release);
                     if (!menu_open_) clear_pointer_hover();
                     mark_stream_dirty();
                 }
                 return;
             }
-            if (!menu_open_ && platform_.external_display_active()) {
+            if (stream_external_bar_visible()) {
                 if (hit_id == kExternalDisplayMenu) {
                     open_stream_menu();
                     return;

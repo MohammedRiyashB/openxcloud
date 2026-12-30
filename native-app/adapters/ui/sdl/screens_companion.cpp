@@ -1081,12 +1081,14 @@ void external_display_controller_surface(Ui &ui, const ExternalDisplayController
     ui.rounded_outline(lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, kRadiusPill, 1, kGlassBorderBright);
 
     const int cy = lay.bar_y + lay.bar_h / 2;
-    status_dot(ui, kAccentBright, lay.bar_x + 22, cy, 5);
     const int text_x = lay.bar_x + 36;
-    const int text_max_w = std::max(80, lay.menu_x - text_x - 10);
-    fit_text_raw(ui, T("External display"), text_x,
-                 vcenter(ui, lay.bar_y, lay.bar_h, kTypeCaption, Weight::Bold),
-                 kTypeCaption, 12, text_max_w, kText, Weight::Bold);
+    const int text_max_w = lay.menu_x - text_x - 10;
+    if (text_max_w >= 40) {
+        status_dot(ui, kAccentBright, lay.bar_x + 22, cy, 5);
+        fit_text_raw(ui, T("External display"), text_x,
+                     vcenter(ui, lay.bar_y, lay.bar_h, kTypeCaption, Weight::Bold),
+                     kTypeCaption, 12, text_max_w, kText, Weight::Bold);
+    }
 
     const bool hov_menu = ui.hover(hit::kExternalDisplayMenu, lay.menu_x, lay.menu_y,
                                    lay.menu_w, lay.menu_h);

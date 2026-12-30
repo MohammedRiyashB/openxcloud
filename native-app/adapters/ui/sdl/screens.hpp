@@ -505,7 +505,6 @@ void companion_controller_confirm_modal(ui::Ui &ui, const CompanionControllerVie
 
 struct ExternalDisplayControllerView {
     std::string title;
-    bool physical_pad_active = false;
 };
 void external_display_controller_surface(ui::Ui &ui, const ExternalDisplayControllerView &s);
 void stream_hint(ui::Ui &ui, const std::string &text);

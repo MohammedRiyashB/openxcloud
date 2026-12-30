@@ -646,9 +646,9 @@ def parse_wm_size(output):
 def parse_dumpsys_overlay_display(output):
     """Return True if `dumpsys display` lists an active simulated overlay presentation display."""
     text = output or ""
-    if "OverlayDisplayAdapter" in text and re.search(r"Overlay #\d+|FLAG_PRESENTATION", text):
+    if re.search(r"\bOverlay #\d+\b", text):
         return True
-    return bool(re.search(r"DisplayDeviceInfo\{\"Overlay #\d+\"", text))
+    return bool(re.search(r"\bmOverlays:\s*size=[1-9]\d*\b", text))
 
 
 def verify_overlay_presentation_display(adb):

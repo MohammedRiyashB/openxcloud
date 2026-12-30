@@ -352,8 +352,16 @@ def main():
 
         # Overlay presentation display dumpsys parser.
         assert e2e_android.parse_dumpsys_overlay_display(
-            'OverlayDisplayAdapter:\n  DisplayDeviceInfo{"Overlay #1": 1280 x 720, FLAG_PRESENTATION}\n'
+            'OverlayDisplayAdapter:\n  mOverlays: size=1\n  DisplayDeviceInfo{"Overlay #1": 1280 x 720, FLAG_PRESENTATION}\n'
         ) is True
+        assert e2e_android.parse_dumpsys_overlay_display(
+            'OverlayDisplayAdapter:\n  mOverlays: size=2\n'
+        ) is True
+        # Empty OverlayDisplayAdapter + unrelated FLAG_PRESENTATION must NOT false-positive.
+        assert e2e_android.parse_dumpsys_overlay_display(
+            'OverlayDisplayAdapter:\n  mOverlays: size=0\n'
+            'LocalDisplayAdapter:\n  DisplayDeviceInfo{"Built-in Screen": 1920 x 1080, FLAG_PRESENTATION}\n'
+        ) is False
         assert e2e_android.parse_dumpsys_overlay_display(
             'LocalDisplayAdapter:\n  DisplayDeviceInfo{"Built-in Screen": 1920 x 1080}\n'
         ) is False

@@ -686,4 +686,12 @@ bool sync_external_display_touch_mode(AndroidTouchGamepad &pad, bool streaming_a
     return pad.revision() != rev_before || pad.collapse_enabled() != collapse_before;
 }
 
+StreamTouchRoute resolve_stream_touch_route(bool menu_open, bool pad_lost_open,
+                                            bool idle_warning, bool external_display_active) {
+    if (menu_open || pad_lost_open) {
+        return {true, false, false};
+    }
+    return {false, external_display_active && !idle_warning, true};
+}
+
 }  // namespace xs::android

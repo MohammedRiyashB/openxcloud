@@ -790,8 +790,14 @@ inline ExternalDisplayBarLayout compute_external_display_bar(int logical_w, int 
     const int pad = 6;
     const int gap = 8;
     const int btn_h = out.bar_h - 2 * pad;
-    out.end_w = std::clamp((out.bar_w * 20) / 100, 96, 128);
-    out.menu_w = std::clamp((out.bar_w * 22) / 100, 104, 136);
+    if (out.bar_w < 340) {
+        const int avail = std::max(80, out.bar_w - 2 * pad - gap);
+        out.end_w = std::max(40, (avail * 46) / 100);
+        out.menu_w = std::max(40, avail - out.end_w);
+    } else {
+        out.end_w = std::clamp((out.bar_w * 20) / 100, 96, 128);
+        out.menu_w = std::clamp((out.bar_w * 22) / 100, 104, 136);
+    }
     out.end_h = btn_h;
     out.menu_h = btn_h;
     out.end_x = out.bar_x + out.bar_w - pad - out.end_w;

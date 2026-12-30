@@ -157,9 +157,9 @@ void test_session_close_reopen_contract() {
     auto an_cfg1 = an.offer_video(5, true, 90000, csd1);
     CHECK_EQ(an_cfg1.decision, MediaCodecVideoDecision::NeedConfigure);
     an.note_decoder_configured(csd1);
-    an.note_video_fed();
+    an.note_video_fed(true);
     CHECK_EQ(an.offer_video(5, false, 91500, {}).decision, MediaCodecVideoDecision::Accept);
-    an.note_video_fed();
+    an.note_video_fed(false);
     CHECK_EQ(an.offer_video(4, true, 93000, csd1).decision, MediaCodecVideoDecision::DropEpoch);
     an.set_background(true);
     CHECK_EQ(an.offer_video(5, true, 94500, csd1).decision, MediaCodecVideoDecision::DropBackground);
@@ -578,11 +578,19 @@ void test_aspect_close_retry_and_teardown_parity() {
         CHECK(swap_pol.surface_ready());
         CHECK(swap_pol.decoder_configured());
         CHECK(!swap_pol.awaiting_keyframe());
+        // Mirror exact production order in Stream::process_video_frame(): a delta P-frame fed
+        // immediately after hot-swap MUST pass without teardown AND MUST NOT wipe the armed PLI
+        // request before WebRTC polls take_keyframe_request().
+        CHECK_EQ(swap_pol.offer_video(0, false, 2500, {}).decision, MediaCodecVideoDecision::Accept);
+        swap_pol.note_video_fed(false);
         CHECK(swap_pol.take_keyframe_request());
         CHECK(!swap_pol.take_keyframe_request());
-        // Delta P-frame passes without waiting for IDR or reconfiguring decoder.
-        CHECK_EQ(swap_pol.offer_video(0, false, 2500, {}).decision, MediaCodecVideoDecision::Accept);
-        swap_pol.note_video_fed();
+
+        // When an actual IDR commits before take_keyframe_request(), the PLI is satisfied and cleared.
+        swap_pol.note_surface_hot_swapped();
+        CHECK_EQ(swap_pol.offer_video(0, true, 3250, csd).decision, MediaCodecVideoDecision::Accept);
+        swap_pol.note_video_fed(true);
+        CHECK(!swap_pol.take_keyframe_request());
 
         // Fallback path on API 21-23 or non-AMEDIA_OK: must unconfigure and gate until IDR+CSD.
         swap_pol.note_surface_replaced();

@@ -140,6 +140,18 @@ public:
     bool stream_menu_open() const {
         return menu_open_atomic_.load(std::memory_order_acquire);
     }
+    bool stream_pad_lost_overlay_open() const {
+        return stream_pad_lost_overlay_.load(std::memory_order_acquire);
+    }
+    bool stream_idle_warning_open() const {
+        return stream_idle_kick_atomic_.load(std::memory_order_acquire) > 0;
+    }
+    bool stream_external_bar_visible() const {
+        return platform_.external_display_active() &&
+               !menu_open_atomic_.load(std::memory_order_acquire) &&
+               !stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
+               stream_idle_kick_atomic_.load(std::memory_order_acquire) <= 0;
+    }
     bool stream_post_menu_frame_presented() const {
         return stream_non_menu_present_seq_.load(std::memory_order_acquire) !=
                stream_menu_closed_at_seq_.load(std::memory_order_acquire);
@@ -673,6 +685,7 @@ private:
     std::vector<std::string> stream_toast_lines_;
     int64_t stream_toast_deadline_ms_ = -1;
     int stream_idle_kick_ = 0;
+    std::atomic<int> stream_idle_kick_atomic_{0};
     int64_t last_shell_housekeeping_ms_ = 0;
     uint64_t stream_shell_ticks_ = 0;
     uint64_t stream_shell_draws_ = 0;

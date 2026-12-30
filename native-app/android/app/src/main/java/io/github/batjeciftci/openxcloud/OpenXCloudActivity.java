@@ -27,6 +27,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -71,6 +72,8 @@ public class OpenXCloudActivity extends SDLActivity {
     private static final String LAST_CRASH_FILE = "last_crash.txt";
     private static final int MAX_CRASH_FILE_BYTES = 2048;
     private static final int MAX_CRASH_FRAMES = 5;
+    private static final int MAX_EXTERNAL_PRESENTATION_RECOVERIES = 3;
+    private static final long EXTERNAL_RECOVERY_WINDOW_MS = 5000L;
 
     private static final Pattern PAT_URL_USERINFO =
             Pattern.compile("((?:https?|wss?)://)[^\\s\"'<>\\)\\]}?/#]+@", Pattern.CASE_INSENSITIVE);
@@ -159,6 +162,10 @@ public class OpenXCloudActivity extends SDLActivity {
     private boolean mLastExternalActive = false;
     private int mLastExternalW = 0;
     private int mLastExternalH = 0;
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private Runnable mPendingExternalRecovery = null;
+    private int mExternalRecoveryCount = 0;
+    private long mExternalRecoveryWindowStartMs = 0L;
 
     private static native void nativeSetVideoSurface(Surface surface);
     private static native void nativeSetSafeInsets(int top, int right, int bottom, int left);
@@ -288,9 +295,11 @@ public class OpenXCloudActivity extends SDLActivity {
         updateStreamingWifiLock();
         updateCompanionMulticastLock();
         if (!isTv()) {
+            mExternalRecoveryCount = 0;
             refreshExternalDisplay();
             updateExternalPresentation();
         }
+        pushActiveVideoSurface();
     }
 
     @Override
@@ -974,6 +983,9 @@ public class OpenXCloudActivity extends SDLActivity {
             public void run() {
                 act.mVideoWantedVisible = visible;
                 act.mStreamingActive = visible;
+                if (visible) {
+                    act.mExternalRecoveryCount = 0;
+                }
                 if (!isTv()) {
                     act.refreshExternalDisplay();
                     act.updateExternalPresentation();
@@ -1029,6 +1041,7 @@ public class OpenXCloudActivity extends SDLActivity {
         mDisplayListener = new DisplayManager.DisplayListener() {
             @Override
             public void onDisplayAdded(int displayId) {
+                mExternalRecoveryCount = 0;
                 refreshExternalDisplay();
                 updateExternalPresentation();
             }
@@ -1045,12 +1058,13 @@ public class OpenXCloudActivity extends SDLActivity {
 
             @Override
             public void onDisplayRemoved(int displayId) {
+                mExternalRecoveryCount = 0;
                 refreshExternalDisplay();
                 updateExternalPresentation();
             }
         };
         try {
-            dm.registerDisplayListener(mDisplayListener, new Handler(Looper.getMainLooper()));
+            dm.registerDisplayListener(mDisplayListener, mMainHandler);
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to register DisplayListener: " + e.getMessage());
             mDisplayListener = null;
@@ -1117,11 +1131,27 @@ public class OpenXCloudActivity extends SDLActivity {
             }
             dismissExternalPresentation();
         }
+        cancelPendingExternalRecovery();
+        final ExternalVideoPresentation pres =
+                new ExternalVideoPresentation(this, mExternalDisplay, mVideoAspectMode);
+        pres.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (mExternalPresentation != pres) return;
+                mExternalPresentation = null;
+                mExternalVideoSurface = null;
+                mExternalDisplayW = 0;
+                mExternalDisplayH = 0;
+                pushActiveVideoSurface();
+                if (!isTv() && mStreamingActive && mInForeground && !isFinishing() && !isDestroyed()) {
+                    scheduleExternalPresentationRecovery();
+                }
+            }
+        });
+        // Assign before show() so callbacks triggered during show() observe mExternalPresentation.
+        mExternalPresentation = pres;
         try {
-            ExternalVideoPresentation pres =
-                    new ExternalVideoPresentation(this, mExternalDisplay, mVideoAspectMode);
             pres.show();
-            mExternalPresentation = pres;
             Log.i(TAG, "ExternalVideoPresentation shown on displayId=" + mExternalDisplay.getDisplayId());
         } catch (RuntimeException e) {
             // Includes WindowManager.InvalidDisplayException if the external display disconnects mid-show.
@@ -1135,7 +1165,44 @@ public class OpenXCloudActivity extends SDLActivity {
         }
     }
 
+    private void cancelPendingExternalRecovery() {
+        if (mPendingExternalRecovery != null) {
+            mMainHandler.removeCallbacks(mPendingExternalRecovery);
+            mPendingExternalRecovery = null;
+        }
+    }
+
+    private void scheduleExternalPresentationRecovery() {
+        long now = SystemClock.uptimeMillis();
+        if (mExternalRecoveryWindowStartMs == 0L
+                || (now - mExternalRecoveryWindowStartMs) > EXTERNAL_RECOVERY_WINDOW_MS) {
+            mExternalRecoveryWindowStartMs = now;
+            mExternalRecoveryCount = 0;
+        }
+        if (mExternalRecoveryCount >= MAX_EXTERNAL_PRESENTATION_RECOVERIES) {
+            Log.w(TAG, "ExternalVideoPresentation recovery limit reached; staying on phone surface");
+            return;
+        }
+        mExternalRecoveryCount++;
+        cancelPendingExternalRecovery();
+        Log.i(TAG, "ExternalVideoPresentation dismissed by framework; scheduling recovery ("
+                + mExternalRecoveryCount + "/" + MAX_EXTERNAL_PRESENTATION_RECOVERIES + ")");
+        mPendingExternalRecovery = new Runnable() {
+            @Override
+            public void run() {
+                mPendingExternalRecovery = null;
+                if (isTv() || !mStreamingActive || !mInForeground || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                refreshExternalDisplay();
+                updateExternalPresentation();
+            }
+        };
+        mMainHandler.post(mPendingExternalRecovery);
+    }
+
     private void dismissExternalPresentation() {
+        cancelPendingExternalRecovery();
         ExternalVideoPresentation pres = mExternalPresentation;
         mExternalPresentation = null;
         mExternalVideoSurface = null;
@@ -1189,6 +1256,19 @@ public class OpenXCloudActivity extends SDLActivity {
             return;
         }
         notifyExternalDisplayState(false, 0, 0);
+        if (!mInForeground) {
+            // Do not promote phone mVideoSurface from GONE to VISIBLE while paused (avoids
+            // bouncing video onto the phone behind translucent dialogs or before onStop).
+            if (mVideoSurface != null && !mVideoWantedVisible
+                    && mVideoSurface.getVisibility() != View.GONE) {
+                mVideoSurface.setVisibility(View.GONE);
+            }
+            try {
+                nativeSetVideoSurface(null);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+            return;
+        }
         if (mVideoSurface != null) {
             int targetVis = mVideoWantedVisible ? View.VISIBLE : View.GONE;
             if (mVideoSurface.getVisibility() != targetVis) {

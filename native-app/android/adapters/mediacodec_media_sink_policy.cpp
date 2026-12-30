@@ -408,9 +408,11 @@ void MediaCodecSinkPolicy::note_decoder_unconfigured() {
     await_keyframe_ = true;
 }
 
-void MediaCodecSinkPolicy::note_video_fed() {
-    await_keyframe_ = false;
-    need_keyframe_ = false;
+void MediaCodecSinkPolicy::note_video_fed(bool keyframe) {
+    if (keyframe) {
+        await_keyframe_ = false;
+        need_keyframe_ = false;
+    }
     add_bounded(video_fed_, 1);
 }
 

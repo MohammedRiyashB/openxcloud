@@ -545,7 +545,7 @@ bool MediaCodecMediaSink::video_frame(const std::byte *data, size_t size, bool k
         {
             std::lock_guard<std::mutex> policy_lock(policy_mutex_);
             if (!policy_.background() && policy_.feed_epoch_current(feed_epoch)) {
-                policy_.note_video_fed();
+                policy_.note_video_fed(is_idr);
             }
         }
         return true;

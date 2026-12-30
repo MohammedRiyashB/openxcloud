@@ -180,7 +180,11 @@ for abi in "${abis[@]}"; do
             exit 1
         fi
     done
-    undef=$("$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -u "$out_abi/libmain.so")
+    undef=$("$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D -u "$out_abi/libmain.so")
+    if [[ -z $undef ]]; then
+        echo "ERROR: $out_abi/libmain.so dynamic undefined symbol scan returned empty output" >&2
+        exit 1
+    fi
     if grep -qw "AMediaCodec_setOutputSurface" <<< "$undef"; then
         echo "ERROR: $out_abi/libmain.so carries a direct undefined reference to AMediaCodec_setOutputSurface (breaks minSdk 21; load via dlsym)" >&2
         exit 1

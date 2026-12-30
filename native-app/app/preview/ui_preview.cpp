@@ -1554,7 +1554,7 @@ int main(int argc, char *argv[]) {
             rows.insert(
                 rows.begin() + static_cast<std::ptrdiff_t>(insert_at),
                 {{"Allow phone controllers", "On",
-                  "Allow paired phones and tablets on your local network to connect as controllers on this TV.",
+                  "Allow paired phones and tablets on your local network to connect as wireless controllers.",
                   false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
                  {"Pair phone controller", i18n::tr_count("{n} paired", 2),
                   "Show a pairing PIN and QR code to link a phone or tablet as a wireless controller.",

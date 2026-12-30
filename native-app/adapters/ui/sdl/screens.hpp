@@ -401,6 +401,7 @@ struct PairState {
     bool show_back_button = false;
     bool supports_phone_controller = false;
     int phone_controller_paired_count = 0;
+    bool external_modal = false;
     bool confirm_unpair = false;
     int confirm_focus = 1;            // 0 = Unpair, 1 = Cancel
     std::string confirm_name;

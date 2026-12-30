@@ -88,10 +88,17 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
 
 void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h, const std::string &note) {
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 120, kHairline);
-    const int pad = scaled(32);
-    ui.text(T("Pair in TV Settings"), x + pad, y + scaled(26), kTypeSection, kText, Weight::Bold);
-    ui.text(T("Your TV manages Bluetooth pairing directly."), x + pad, y + scaled(66), kTypeSmall,
-            muted_color(ui), Weight::Regular);
+    ScopedClipRect clip(ui, x + 2, y + 2, std::max(0, w - 4), std::max(0, h - 4));
+    const bool compact = (h < scaled(380)) || (!note.empty() && h < scaled(444));
+    const int pad = compact ? scaled(22) : scaled(32);
+    const int top_pad = compact ? 14 : scaled(26);
+    const int title_fs = compact ? kTypeTitle : kTypeSection;
+    const int sub_fs = compact ? kTypeCaption : kTypeSmall;
+    ui.text(T("Pair in TV Settings"), x + pad, y + top_pad, title_fs, kText, Weight::Bold);
+    const int sub_y = compact ? (y + top_pad + ui.line_height(title_fs, Weight::Bold) + 2)
+                              : (y + scaled(66));
+    fit_text(ui, T("Your TV manages Bluetooth pairing directly."), x + pad, sub_y, sub_fs, 12,
+             std::max(120, w - 2 * pad), muted_color(ui), Weight::Regular, Align::Left);
 
     struct Step {
         const char *num;
@@ -103,27 +110,52 @@ void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h, const std::string
         {"2", "Open Bluetooth in TV Settings", "Select your controller from the TV's device list."},
         {"3", "Return to OpenXCloud", "Connected controllers appear automatically above."},
     };
-    const int step_y0 = y + scaled(118);
-    const int row_h = scaled(82);
-    const int dot = scaled(38);
+    const int bottom_pad = compact ? 12 : 16;
+    const int note_lh = ui.line_height(kTypeCaption, Weight::Regular);
+    const int note_max_lines = (compact && h < 360) ? 1 : 2;
+    const int note_gap = compact ? 8 : scaled(16);
+    const int note_reserve =
+        note.empty() ? 0 : (note_gap + note_max_lines * (note_lh + (compact ? 2 : scaled(4))) + 6);
+    const int step_y0 = compact ? (sub_y + ui.line_height(sub_fs, Weight::Regular) + 12)
+                                : (y + scaled(118));
+    const int steps_avail_h = std::max(120, (y + h - bottom_pad - note_reserve) - step_y0);
+    const int row_h = compact ? std::min(scaled(82), steps_avail_h / 3) : scaled(82);
+    const int dot = compact ? std::clamp(row_h - 18, 26, scaled(38)) : scaled(38);
+    const int st_fs = compact ? (row_h < 68 ? 16 : 18) : scaled(22);
+    const int ss_fs = compact ? (row_h < 68 ? 13 : 15) : scaled(18);
+    const int st_lh = ui.line_height(st_fs, Weight::Bold);
+    const int dot_fs = compact ? std::min(scaled(19), std::max(13, dot / 2)) : scaled(19);
     for (int i = 0; i < 3; i++) {
         const int ry = step_y0 + i * row_h;
-        ui.rounded(x + pad, ry + scaled(8), dot, dot, dot / 2, kSurfaceRaised);
+        const int dot_y = compact ? (ry + std::max(2, (row_h - dot) / 2)) : (ry + scaled(8));
+        ui.rounded(x + pad, dot_y, dot, dot, dot / 2, kSurfaceRaised);
         ui.text_raw(steps[i].num, x + pad + dot / 2,
-                    vcenter(ui, ry + scaled(8), dot, scaled(19), Weight::Bold), scaled(19), kAccentHighlight,
+                    vcenter(ui, dot_y, dot, dot_fs, Weight::Bold), dot_fs, kAccentHighlight,
                     Weight::Bold, Align::Center);
-        const int tx = x + pad + dot + scaled(18);
-        const int tw = w - 2 * pad - dot - scaled(18);
-        fit_text(ui, T(steps[i].title), tx, ry + scaled(4), scaled(22), scaled(16), tw, kText, Weight::Bold,
-                 Align::Left);
-        fit_text(ui, T(steps[i].sub), tx, ry + scaled(34), scaled(18), scaled(14), tw, muted_color(ui),
-                 Weight::Regular, Align::Left);
+        const int tx = x + pad + dot + (compact ? 14 : scaled(18));
+        const int tw = std::max(120, w - 2 * pad - dot - (compact ? 14 : scaled(18)));
+        const int t_off = compact ? 2 : scaled(4);
+        const int s_off = compact ? (t_off + st_lh + 1) : scaled(34);
+        fit_text(ui, T(steps[i].title), tx, ry + t_off, st_fs, compact ? 13 : scaled(16), tw, kText,
+                 Weight::Bold, Align::Left);
+        fit_text(ui, T(steps[i].sub), tx, ry + s_off, ss_fs, compact ? 11 : scaled(14), tw,
+                 muted_color(ui), Weight::Regular, Align::Left);
     }
     if (!note.empty()) {
-        const int div_y = y + scaled(372);
-        ui.fill(x + pad, div_y, w - 2 * pad, 1, kHairline);
-        draw_wrapped(ui, T(note.c_str()), x + pad, div_y + scaled(16), kTypeCaption, w - 2 * pad, scaled(4),
-                     muted_color(ui), Weight::Regular, Align::Left, 2);
+        const int max_note_bottom = y + h - bottom_pad;
+        const int min_div_y = step_y0 + 3 * row_h + (compact ? 4 : scaled(8));
+        const int div_y = std::min(compact ? min_div_y : (y + scaled(372)),
+                                   max_note_bottom - note_gap - note_lh);
+        if (div_y >= step_y0 + 3 * row_h - 2 && div_y + note_gap + note_lh <= max_note_bottom) {
+            ui.fill(x + pad, div_y, w - 2 * pad, 1, kHairline);
+            const int note_y = div_y + note_gap;
+            const int line_gap = compact ? 2 : scaled(4);
+            const int fit_lines = std::clamp(
+                (max_note_bottom - note_y + line_gap) / std::max(1, note_lh + line_gap), 1,
+                note_max_lines);
+            draw_wrapped(ui, T(note.c_str()), x + pad, note_y, kTypeCaption, w - 2 * pad, line_gap,
+                         muted_color(ui), Weight::Regular, Align::Left, fit_lines);
+        }
     }
 }
 
@@ -141,7 +173,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const int M = margin + safe.left, right = W - margin - safe.right, cw = std::max(320, right - M);
     stage_bg(ui);
     ui.radial_wash(0, 0, W, H, 0.50f, 0.08f, 0.65f, 0.55f, Color{0, 135, 70, 68});
-    const bool modal = s.confirm_unpair;
+    const bool modal = s.confirm_unpair || s.external_modal;
     ui.set_hover_enabled(!modal);
 
     int title_x = M;
@@ -226,7 +258,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
             steps_y += card_h_pc + (is_phone_land ? 12 : 18);
         }
 
-        const int steps_avail_h = std::max(220, H - safe.bottom - 20 - steps_y);
+        const int steps_avail_h = std::max(180, H - safe.bottom - 20 - steps_y);
         const int target_h = s.status.empty() ? scaled(392) : scaled(456);
         const int panel_h =
             (is_phone_land || s.supports_phone_controller) ? std::min(target_h, steps_avail_h) : target_h;
@@ -286,8 +318,8 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     for (int i = start; i < total && i < start + slots; i++) {
         const int y = rows_top + (i - start) * slot_h;
         const int x = M + pad, w = list_w - 2 * pad;
-        const bool f = i == focus;
-        const bool hov = ui.hover(i == 0 ? hit::kPairScan : hit::kPairRowBase + i, x, y, w, row_h);
+        const bool f = !modal && (i == focus);
+        const bool hov = !modal && ui.hover(i == 0 ? hit::kPairScan : hit::kPairRowBase + i, x, y, w, row_h);
         bool danger = false;
         if (i >= 1 && i <= paired_n) {
             const PairDevice &d = s.paired[static_cast<size_t>(i - 1)];
@@ -380,7 +412,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
                      scaled(13), deck_w - 2 * deck_pad, kTextDim, Weight::Regular, Align::Left);
     }
 
-    if (modal) {
+    if (s.confirm_unpair) {
         ui.set_hover_enabled(true);
         draw_confirm_modal(ui, "Unpair controller?", s.confirm_name, "Unpair", s.confirm_focus,
                            Icon::Controller, true);

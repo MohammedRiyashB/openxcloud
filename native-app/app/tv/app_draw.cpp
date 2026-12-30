@@ -456,6 +456,7 @@ void App::draw(App::Screen screen, double t) {
             p.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
             p.show_back_button = shell_.portable_shell;
             p.supports_phone_controller = companion_sender_enabled();
+            p.external_modal = companion_modal;
             if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0) {
                 const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())

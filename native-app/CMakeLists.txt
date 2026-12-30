@@ -15,6 +15,7 @@ endif ()
 
 option(XC_PREVIEW_BUILD "Preview build with placeholder identity and PII-free screenshot surfaces" OFF)
 set(XC_PREVIEW_LABEL "" CACHE STRING "Preview build label shown in the preview watermark")
+set(XC_GOOGLE_CAST_APP_ID "" CACHE STRING "Compile-time default Google Cast Custom Receiver App ID (8 uppercase hex chars)")
 
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
@@ -139,6 +140,11 @@ if (XC_TARGET_WEBOS)
 else ()
     set(XC_ENABLE_COMPANION_SENDER 1)
 endif ()
+if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN)
+    set(XC_ENABLE_GOOGLE_CAST 0)
+else ()
+    set(XC_ENABLE_GOOGLE_CAST 1)
+endif ()
 
 add_library(xc_core STATIC
     core/application/background_policy.cpp
@@ -149,7 +155,9 @@ add_library(xc_core STATIC
     core/application/ui_automation.cpp
     core/application/update_check.cpp)
 target_include_directories(xc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
-target_compile_definitions(xc_core PUBLIC XC_ENABLE_COMPANION_SENDER=${XC_ENABLE_COMPANION_SENDER})
+target_compile_definitions(xc_core PUBLIC
+    XC_ENABLE_COMPANION_SENDER=${XC_ENABLE_COMPANION_SENDER}
+    XC_ENABLE_GOOGLE_CAST=${XC_ENABLE_GOOGLE_CAST})
 target_compile_options(xc_core PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
 add_custom_target(check-core-boundaries
@@ -163,6 +171,18 @@ if (XC_TARGET_TIZEN)
 else ()
     set(XC_HTTP_SOURCE adapters/protocol/xbox/http.cpp)
     set(XC_CURL_LIB CURL::libcurl)
+endif ()
+
+set(XC_GOOGLE_CAST_SOURCES)
+set(XC_GOOGLE_CAST_LIBS)
+if (XC_ENABLE_GOOGLE_CAST)
+    set(XC_GOOGLE_CAST_SOURCES
+        adapters/cast/castv2_proto.cpp
+        adapters/cast/castv2_client.cpp
+        adapters/cast/mdns_parser.cpp
+        adapters/cast/google_cast_input_wire.cpp
+        adapters/cast/google_cast_service.cpp)
+    set(XC_GOOGLE_CAST_LIBS OpenSSL::SSL)
 endif ()
 
 add_library(xc_shared STATIC
@@ -204,6 +224,7 @@ add_library(xc_shared STATIC
     adapters/companion/companion_wire.cpp
     adapters/companion/companion_store.cpp
     adapters/companion/posix_companion_service.cpp
+    ${XC_GOOGLE_CAST_SOURCES}
     adapters/input/controller/composite_gamepad_port.cpp
     adapters/input/controller/controller_input_router.cpp
     adapters/input/virtual/virtual_input.cpp)
@@ -211,7 +232,10 @@ target_include_directories(xc_shared PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${TP}/libdatachannel/deps/json/include)
 target_link_libraries(xc_shared PUBLIC
-    xc_core ${XC_CURL_LIB} OpenSSL::Crypto LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
+    xc_core ${XC_CURL_LIB} ${XC_GOOGLE_CAST_LIBS} OpenSSL::Crypto LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
+if (XC_ENABLE_GOOGLE_CAST AND XC_GOOGLE_CAST_APP_ID)
+    target_compile_definitions(xc_shared PUBLIC XC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID}")
+endif ()
 if (XC_TARGET_ANDROID)
     target_link_libraries(xc_shared PUBLIC dl)
 endif ()
@@ -293,9 +317,15 @@ set_source_files_properties(
     adapters/ui/sdl/artwork.cpp
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-ffunction-sections;-fdata-sections")
 
+set(XC_TV_SHELL_GOOGLE_CAST_SOURCES)
+if (XC_ENABLE_GOOGLE_CAST)
+    set(XC_TV_SHELL_GOOGLE_CAST_SOURCES app/tv/app_google_cast.cpp)
+endif ()
+
 add_library(xc_tv_shell STATIC
     app/tv/tv_app_support.cpp
     app/tv/app_companion.cpp
+    ${XC_TV_SHELL_GOOGLE_CAST_SOURCES}
     app/tv/app_lifecycle.cpp
     app/tv/app_pointer.cpp
     app/tv/app_diagnostics_state.cpp

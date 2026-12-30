@@ -1110,4 +1110,327 @@ void external_display_controller_surface(Ui &ui, const ExternalDisplayController
                  kTypeCaption, 12, lay.end_w - 14, kText, Weight::Bold, Align::Center);
 }
 
+void google_cast_picker_modal(Ui &ui, const GoogleCastModalState &s, double t) {
+#if !defined(XC_ENABLE_GOOGLE_CAST) || !XC_ENABLE_GOOGLE_CAST
+    (void)ui;
+    (void)s;
+    (void)t;
+    return;
+#else
+    if (!s.open) return;
+    const int W = ui.width(), H = ui.height();
+    const SafeInsets safe = ui.safe_insets();
+    const LayoutMode mode = ui.layout_mode();
+    const bool portrait = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
+    const bool phone_port = (mode == LayoutMode::PhonePortrait);
+    const bool compact_land = (mode == LayoutMode::PhoneLandscape);
+
+    ui.fill(0, 0, W, H, kScrimHeavy);
+    ui.hover(hit::kGoogleCastModalDismiss, 0, 0, W, H);
+
+    const int usable_w = std::max(320, W - safe.left - safe.right - (phone_port ? 28 : 64));
+    const int usable_h = std::max(320, H - safe.top - safe.bottom - (compact_land ? 24 : 56));
+    const int w = portrait ? std::min(760, usable_w) : std::min(920, usable_w);
+    const int h = portrait ? std::min(usable_h, phone_port ? 1160 : 980)
+                           : std::min(usable_h, compact_land ? 620 : 720);
+    const int x = safe.left + (W - safe.left - safe.right - w) / 2;
+    const int y = safe.top + (H - safe.top - safe.bottom - h) / 2;
+
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kElevation2, 250, kOverlayBorder);
+    ui.hover(hit::kGoogleCastModalPanel, x, y, w, h);
+
+    const int pad_x = phone_port ? 26 : 36;
+    const int inner_x = x + pad_x;
+    const int inner_w = w - 2 * pad_x;
+
+    // Header row: Cast icon + title + target subtitle + Close button.
+    const int header_y = y + (compact_land ? 18 : 26);
+    const int close_s = phone_port ? 56 : 48;
+    const int close_x = x + w - pad_x - close_s;
+    const bool hov_close = ui.hover(hit::kGoogleCastModalClose, close_x, header_y, close_s, close_s);
+    ui.rounded(close_x, header_y, close_s, close_s, close_s / 2,
+               hov_close ? kGlassButtonHover : kGlassButton);
+    ui.icon(Icon::Close, close_x + close_s / 2, header_y + close_s / 2, 22, kText);
+
+    ui.icon(Icon::Cast, inner_x + 18, header_y + 22, 32, kAccentHighlight);
+    const int title_max_w = std::max(140, close_x - (inner_x + 48) - 12);
+    fit_text_raw(ui, T("Cast to device"), inner_x + 48, header_y + 4, kTypeModal, 20, title_max_w,
+                 kText, Weight::Bold);
+    int cur_y = header_y + ui.line_height(kTypeModal, Weight::Bold) + 4;
+    if (!s.target_title.empty()) {
+        fit_text_raw(ui, s.target_title, inner_x + 48, cur_y, kTypeCaption, 13, title_max_w,
+                     muted_color(ui), Weight::Regular);
+        cur_y += ui.line_height(kTypeCaption, Weight::Regular) + 6;
+    }
+    cur_y = std::max(cur_y, header_y + close_s + 10);
+
+    // Inline guidance banner when App ID is not configured.
+    if (!s.app_id_configured) {
+        const int banner_h = phone_port ? 84 : 68;
+        const Color bg = s.show_unconfigured_banner ? alpha(kWarning, 48) : Color{36, 40, 48, 220};
+        const Color bdr = s.show_unconfigured_banner ? alpha(kWarning, 180) : kHairline;
+        ui.rounded(inner_x, cur_y, inner_w, banner_h, kRadiusCard, bg);
+        ui.rounded_outline(inner_x, cur_y, inner_w, banner_h, kRadiusCard, 1, bdr);
+        ui.icon(Icon::Info, inner_x + 24, cur_y + banner_h / 2, 24,
+                s.show_unconfigured_banner ? kWarning : kInfo);
+        draw_wrapped(ui, T("Set a Google Cast App ID in conf/settings.json to start casting"),
+                     inner_x + 48, cur_y + 12, kTypeCaption, inner_w - 64, 4, kText,
+                     Weight::Regular, Align::Left, 3);
+        cur_y += banner_h + 12;
+    }
+
+    // Inline error banner if a Cast launch or connection failed.
+    if (!s.error.empty()) {
+        const int err_h = phone_port ? 76 : 62;
+        ui.rounded(inner_x, cur_y, inner_w, err_h, kRadiusCard, alpha(kDanger, 44));
+        ui.rounded_outline(inner_x, cur_y, inner_w, err_h, kRadiusCard, 1, alpha(kDanger, 150));
+        ui.icon(Icon::Warning, inner_x + 24, cur_y + err_h / 2, 22, kDangerText);
+        draw_wrapped(ui, s.error, inner_x + 48, cur_y + 12, kTypeCaption, inner_w - 64, 4, kText,
+                     Weight::Regular, Align::Left, 3);
+        cur_y += err_h + 12;
+    }
+
+    // Indeterminate sweep bar while scanning or connecting.
+    if (s.scanning || s.connecting) {
+        const float sweep = static_cast<float>(std::fmod(std::max(0.0, t) * 0.65, 1.0));
+        ui.indeterminate_comet_bar(inner_x, cur_y, inner_w, 4, std::max(0.0f, sweep - 0.28f),
+                                   std::min(1.0f, sweep + 0.12f));
+        cur_y += 12;
+        if (s.connecting && !s.busy_message.empty()) {
+            fit_text_raw(ui, s.busy_message, inner_x, cur_y, kTypeCaption, 13, inner_w,
+                         kAccentHighlight, Weight::Bold);
+            cur_y += ui.line_height(kTypeCaption, Weight::Bold) + 8;
+        }
+    }
+
+    const int dev_n = static_cast<int>(std::min<size_t>(s.devices.size(), 16));
+    const int scan_slot = dev_n;
+    const int ext_slot = s.supports_external_display_settings ? (dev_n + 1) : -1;
+    const int close_slot = dev_n + (s.supports_external_display_settings ? 2 : 1);
+
+    // Compute footer geometry cleanly before clipping the scrollable device list.
+    const int footer_btn_h = phone_port ? 68 : (compact_land ? 52 : 58);
+    const int footer_gap = 12;
+    const int footer_bottom = y + h - (compact_land ? 16 : 22);
+    int footer_top = footer_bottom - footer_btn_h;
+    if (portrait && s.supports_external_display_settings) {
+        footer_top -= (footer_btn_h + footer_gap);
+    }
+
+    // Device list body.
+    const int body_top = cur_y + 4;
+    const int body_bottom = std::max(body_top + 80, footer_top - 14);
+
+    fit_text_raw(ui, T("Nearby Cast displays"), inner_x, body_top, kTypeBody, 15, inner_w, kText,
+                 Weight::Bold);
+    const int list_top = body_top + ui.line_height(kTypeBody, Weight::Bold) + 10;
+    const int list_h = std::max(60, body_bottom - list_top);
+
+    if (dev_n == 0) {
+        const int empty_h = std::min(list_h, phone_port ? 180 : 148);
+        ui.rounded(inner_x, list_top, inner_w, empty_h, kRadiusCard, kCard);
+        fit_text_raw(ui, T(s.scanning ? "Scanning for Cast devices..." : "No Cast displays found on your network"),
+                     inner_x + inner_w / 2, list_top + 28, kTypeBody, 14, inner_w - 32, kText,
+                     Weight::Bold, Align::Center);
+        if (!s.scanning) {
+            draw_wrapped(
+                ui,
+                T("Make sure your phone and Cast display are on the same Wi-Fi network, or use External display / Cast screen."),
+                inner_x + inner_w / 2, list_top + 68, kTypeCaption, inner_w - 40, 4, muted_color(ui),
+                Weight::Regular, Align::Center, 3);
+        }
+    } else {
+        ScopedClipRect clip(ui, inner_x - 8, list_top - 4, inner_w + 16, list_h + 8);
+        const int card_h = phone_port ? 96 : (compact_land ? 76 : 84);
+        const int card_gap = 10;
+        const int total_h = dev_n * card_h + std::max(0, dev_n - 1) * card_gap;
+        int scroll_y = 0;
+        if (total_h > list_h && s.focus >= 0 && s.focus < dev_n) {
+            const int focus_y = s.focus * (card_h + card_gap);
+            scroll_y = std::clamp(focus_y + card_h / 2 - list_h / 2, 0, total_h - list_h);
+        }
+        for (int i = 0; i < dev_n; ++i) {
+            const int cy = list_top + i * (card_h + card_gap) - scroll_y;
+            if (cy + card_h <= list_top || cy >= body_bottom) continue;
+            const auto &dev = s.devices[static_cast<size_t>(i)];
+            const bool focused = (s.focus == i);
+            const bool hov = hover_clipped(ui, hit::kGoogleCastModalDeviceBase + i, inner_x, cy,
+                                           inner_w, card_h, list_top, body_bottom);
+            ui.rounded(inner_x, cy, inner_w, card_h, kRadiusCard,
+                       (focused || hov) ? kSurfaceRaised : kCard);
+            ui.rounded_outline(inner_x, cy, inner_w, card_h, kRadiusCard, 1,
+                               focused ? kFocusRing : kHairline);
+
+            ui.rounded(inner_x + 16, cy + (card_h - 48) / 2, 48, 48, 12,
+                       alpha(kAccentCta, 52));
+            ui.icon(Icon::Cast, inner_x + 40, cy + card_h / 2, 24, kAccentHighlight);
+
+            const int tx = inner_x + 78;
+            const int badge_w = 100;
+            const int tw = std::max(100, inner_w - 78 - badge_w - 24);
+            const std::string name =
+                dev.friendly_name.empty() ? (dev.model_name.empty() ? dev.ip : dev.model_name)
+                                          : dev.friendly_name;
+            fit_text_raw(ui, name, tx, cy + (phone_port ? 18 : 14), kTypeTitle, 16, tw, kText,
+                         Weight::Bold);
+            std::string sub;
+            if (!dev.model_name.empty() && dev.model_name != name) {
+                sub = dev.model_name + " \xC2\xB7 " + dev.ip;
+            } else {
+                sub = dev.ip;
+            }
+            fit_text_raw(ui, sub, tx, cy + (phone_port ? 54 : 46), kTypeCaption, 12, tw,
+                         muted_color(ui), Weight::Regular);
+
+            // Right-aligned [Cast] cue pill.
+            const int pill_h = 36;
+            const int pill_x = inner_x + inner_w - 16 - badge_w;
+            const int pill_y = cy + (card_h - pill_h) / 2;
+            ui.rounded(pill_x, pill_y, badge_w, pill_h, kRadiusPill,
+                       s.app_id_configured ? kAccentCta : kGlassButton);
+            fit_text_raw(ui, T("Cast"), pill_x + badge_w / 2,
+                         vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold), kTypeCaption, 12,
+                         badge_w - 14, kText, Weight::Bold, Align::Center);
+
+            if (focused) ds::focus_ring(ui, inner_x, cy, inner_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+        }
+    }
+
+    // Footer buttons matching google_cast_picker_step_focus() layout 1:1.
+    if (portrait) {
+        int fy = footer_top;
+        if (s.supports_external_display_settings) {
+            draw_btn(ui, inner_x, fy, inner_w, footer_btn_h, hit::kGoogleCastModalExternalDisplay,
+                     T("External display / Cast screen"), false, s.focus == ext_slot, false,
+                     Icon::Display, false, kTypeBody);
+            fy += footer_btn_h + footer_gap;
+        }
+        const int half_w = (inner_w - footer_gap) / 2;
+        draw_btn(ui, inner_x, fy, half_w, footer_btn_h, hit::kGoogleCastModalScan,
+                 T(s.scanning ? "Scanning..." : "Scan again"), false, s.focus == scan_slot, false,
+                 Icon::Signal, false, kTypeBody);
+        draw_btn(ui, inner_x + half_w + footer_gap, fy, inner_w - half_w - footer_gap, footer_btn_h,
+                 hit::kGoogleCastModalClose, T("Close"), false, s.focus == close_slot, false,
+                 Icon::Close, false, kTypeBody);
+    } else {
+        if (s.supports_external_display_settings) {
+            const int scan_w = std::clamp(inner_w * 26 / 100, 170, 230);
+            const int close_w = std::clamp(inner_w * 20 / 100, 130, 180);
+            const int ext_w = std::max(180, inner_w - scan_w - close_w - 2 * footer_gap);
+            draw_btn(ui, inner_x, footer_top, scan_w, footer_btn_h, hit::kGoogleCastModalScan,
+                     T(s.scanning ? "Scanning..." : "Scan again"), false, s.focus == scan_slot,
+                     false, Icon::Signal, false, kTypeBody);
+            draw_btn(ui, inner_x + scan_w + footer_gap, footer_top, ext_w, footer_btn_h,
+                     hit::kGoogleCastModalExternalDisplay, T("External display / Cast screen"),
+                     false, s.focus == ext_slot, false, Icon::Display, false, kTypeBody);
+            draw_btn(ui, inner_x + scan_w + footer_gap + ext_w + footer_gap, footer_top, close_w,
+                     footer_btn_h, hit::kGoogleCastModalClose, T("Close"), false,
+                     s.focus == close_slot, false, Icon::Close, false, kTypeBody);
+        } else {
+            const int half_w = (inner_w - footer_gap) / 2;
+            draw_btn(ui, inner_x, footer_top, half_w, footer_btn_h, hit::kGoogleCastModalScan,
+                     T(s.scanning ? "Scanning..." : "Scan again"), false, s.focus == scan_slot,
+                     false, Icon::Signal, false, kTypeBody);
+            draw_btn(ui, inner_x + half_w + footer_gap, footer_top, inner_w - half_w - footer_gap,
+                     footer_btn_h, hit::kGoogleCastModalClose, T("Close"), false,
+                     s.focus == close_slot, false, Icon::Close, false, kTypeBody);
+        }
+    }
+#endif
+}
+
+void google_cast_controller_surface(Ui &ui, const GoogleCastControllerView &s) {
+#if !defined(XC_ENABLE_GOOGLE_CAST) || !XC_ENABLE_GOOGLE_CAST
+    (void)ui;
+    (void)s;
+    return;
+#else
+    const int W = ui.width(), H = ui.height();
+    ui.clear(kBase);
+
+    // Subtle low-contrast center Cast mark + active game/console title on matte dark canvas.
+    const int icon_cy = (H * 54) / 100;
+    const int icon_sz = std::min(72, H / 10);
+    ui.icon(Icon::Cast, W / 2, icon_cy, icon_sz, Color{255, 255, 255, 22});
+    if (!s.title.empty()) {
+        const int max_title_w = std::max(160, (W * 28) / 100);
+        fit_text_raw(ui, s.title, W / 2, icon_cy + icon_sz / 2 + 12, kTypeCaption, 12,
+                     max_title_w, Color{255, 255, 255, 88}, Weight::Regular, Align::Center);
+    }
+
+    const GoogleCastControllerBarLayout lay =
+        compute_google_cast_controller_bar(W, H, ui.safe_insets());
+    ui.rounded(lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, kRadiusPill, Color{24, 27, 34, 232});
+    ui.rounded_outline(lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, kRadiusPill, 1, kGlassBorderBright);
+
+    // Green status indicator dot + "Casting to {device}".
+    const int cy = lay.bar_y + lay.bar_h / 2;
+    status_dot(ui, kAccentBright, lay.bar_x + 22, cy, 5);
+    const std::string dev_name =
+        s.device_name.empty() ? std::string("Google Cast") : s.device_name;
+    const std::string status_text = i18n::tr_replace("Casting to {device}", "{device}", dev_name);
+    const int text_x = lay.bar_x + 36;
+    const int text_max_w = std::max(60, lay.route_x - text_x - 10);
+    fit_text_raw(ui, status_text, text_x, vcenter(ui, lay.bar_y, lay.bar_h, kTypeCaption, Weight::Bold),
+                 kTypeCaption, 12, text_max_w, kText, Weight::Bold);
+
+    // Input route badge pill ("UDP" for Route B low-latency LAN, "Cast" for Route A fallback).
+    const bool is_udp = (s.input_route == cast::CastInputRoute::LocalUdp);
+    const Color route_bg = is_udp ? alpha(kAccentCta, 72) : alpha(kWarning, 56);
+    const Color route_bdr = is_udp ? alpha(kAccentHighlight, 140) : alpha(kWarning, 160);
+    const Color route_ink = is_udp ? kAccentHighlight : kWarning;
+    ui.rounded(lay.route_x, lay.route_y, lay.route_w, lay.route_h, kRadiusPill, route_bg);
+    ui.rounded_outline(lay.route_x, lay.route_y, lay.route_w, lay.route_h, kRadiusPill, 1, route_bdr);
+    fit_text_raw(ui, is_udp ? "UDP" : "Cast", lay.route_x + lay.route_w / 2,
+                 vcenter(ui, lay.route_y, lay.route_h, kTypeBadge, Weight::Bold), kTypeBadge, 11,
+                 lay.route_w - 8, route_ink, Weight::Bold, Align::Center);
+
+    // Compact [Stop] danger pill button (hit-tested before AndroidTouchGamepad).
+    const bool hov = ui.hover(hit::kGoogleCastControllerStop, lay.stop_x, lay.stop_y,
+                              lay.stop_w, lay.stop_h);
+    ui.rounded(lay.stop_x, lay.stop_y, lay.stop_w, lay.stop_h, kRadiusPill,
+               hov ? Color{176, 34, 40, 240} : Color{110, 28, 34, 220});
+    ui.rounded_outline(lay.stop_x, lay.stop_y, lay.stop_w, lay.stop_h, kRadiusPill, 1,
+                       alpha(kDanger, 150));
+    fit_text_raw(ui, T("Stop"), lay.stop_x + lay.stop_w / 2,
+                 vcenter(ui, lay.stop_y, lay.stop_h, kTypeCaption, Weight::Bold), kTypeCaption, 12,
+                 lay.stop_w - 14, kText, Weight::Bold, Align::Center);
+
+    if (s.idle_warning_seconds > 0) {
+        const std::string warn =
+            i18n::tr_replace("Session idle: ending in {sec}s", "{sec}",
+                             std::to_string(s.idle_warning_seconds));
+        const int wy = lay.bar_y + lay.bar_h + 10;
+        const int ww = std::min(lay.bar_w, 420);
+        const int wx = (W - ww) / 2;
+        ui.rounded(wx, wy, ww, 36, kRadiusPill, alpha(kWarning, 56));
+        ui.rounded_outline(wx, wy, ww, 36, kRadiusPill, 1, alpha(kWarning, 160));
+        fit_text_raw(ui, warn, wx + ww / 2, vcenter(ui, wy, 36, kTypeCaption, Weight::Bold),
+                     kTypeCaption, 11, ww - 20, kText, Weight::Bold, Align::Center);
+    }
+#endif
+}
+
+void google_cast_controller_confirm_modal(Ui &ui, const GoogleCastControllerView &s) {
+#if !defined(XC_ENABLE_GOOGLE_CAST) || !XC_ENABLE_GOOGLE_CAST
+    (void)ui;
+    (void)s;
+    return;
+#else
+    if (!s.confirm_open) return;
+    const std::string dev_name =
+        s.device_name.empty() ? std::string("Google Cast") : s.device_name;
+    ModalDialogSpec spec;
+    spec.title = T("Stop casting?");
+    spec.body = i18n::tr_replace("Stop casting to {device} and end the Xbox session?",
+                                 "{device}", dev_name);
+    spec.primary = T("Stop");
+    spec.secondary = T("Keep playing");
+    spec.icon = Icon::Cast;
+    spec.icon_color = kDanger;
+    spec.primary_danger = true;
+    draw_modal_dialog(ui, spec, s.confirm_focus, 0.0);
+#endif
+}
+
 }  // namespace xs::screens

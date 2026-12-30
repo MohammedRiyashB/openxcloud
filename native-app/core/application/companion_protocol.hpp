@@ -270,11 +270,12 @@ inline CompanionRpcCancelPlan plan_background_cast_cancel(bool rpc_running,
     return plan;
 }
 
-// Shared orientation & low-latency Wi-Fi lock ownership across Streaming and CompanionController:
-// neither exit path may release OS locks while the other mode is active.
+// Shared orientation & low-latency Wi-Fi lock ownership across Streaming, CompanionController,
+// and GoogleCastController: no exit path may release OS locks while another mode is active.
 inline bool should_hold_streaming_session_locks(bool streaming_active,
-                                                bool companion_controller_active) {
-    return streaming_active || companion_controller_active;
+                                                bool companion_controller_active,
+                                                bool google_cast_active = false) {
+    return streaming_active || companion_controller_active || google_cast_active;
 }
 
 inline const char *controller_bind_error_message_key(std::string_view error_code) {

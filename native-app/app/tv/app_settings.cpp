@@ -208,7 +208,14 @@ void App::restore_defaults() {
     if (tv_pair_modal_.open) close_tv_companion_pair_modal_locked();
     if (tv_approval_modal_.open) (void)close_tv_approval_modal_locked();
     if (cast_modal_.open) close_cast_modal_locked();
+    if (google_cast_modal_.open) close_google_cast_modal_locked();
     last_discovered_tvs_.clear();
+    last_google_cast_devices_.clear();
+    if (google_cast_controller_active_.load(std::memory_order_acquire) ||
+        (google_cast_ && google_cast_->active())) {
+        google_cast_stop_pending_.store(true, std::memory_order_release);
+        request_shell_event(shell_event::kGoogleCast);
+    }
     refresh_settings_rows();
     sync_settings_selection_locked();
     toasts_.push("settings_reset", i18n::tr("Settings reset to defaults"), clock_.monotonic_ms(), 5000);

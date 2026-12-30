@@ -7,6 +7,7 @@ void App::draw(App::Screen screen, double t) {
     // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.
     if (rejected_.exchange(false)) {
         wipe_companion_state(false);
+        stop_google_cast_session(false);
         load_home();  // no token any more -> sign-in screen
         return;
     }
@@ -239,7 +240,8 @@ void App::draw(App::Screen screen, double t) {
     bool pip_active = session_overlay_ && stream_ != nullptr;
     bool pip_live = pip_live_;
     bool pip_paused = pip_paused_;
-    const bool companion_modal = tv_pair_modal_.open || tv_approval_modal_.open || cast_modal_.open;
+    const bool companion_modal =
+        tv_pair_modal_.open || tv_approval_modal_.open || cast_modal_.open || google_cast_modal_.open;
     const bool shell_modal = shell_.overlay != screens::Overlay::None ||
                              shell_.confirm != screens::kConfirmNone || companion_modal;
     bool pip_modal = pip_active &&
@@ -412,6 +414,8 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::Consoles: {
             consoles_view_.loading = startup_refreshing_ && consoles_.empty();
+            consoles_view_.supports_google_cast = google_cast_enabled();
+            if (!consoles_view_.supports_google_cast) consoles_view_.cast_subfocus = false;
             screens::consoles(ui_, consoles_view_, shell_, pip_active, &motion_, t);
             motion_.had_active = motion_.active(t);
             break;
@@ -425,6 +429,7 @@ void App::draw(App::Screen screen, double t) {
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;
             detail_.suppress_hints = preflight_state_.open || companion_modal;
+            detail_.supports_google_cast = google_cast_enabled();
             screens::game_detail(ui_, detail_, &motion_, t, &shell_);
             motion_.had_active = motion_.active(t);
             break;
@@ -522,6 +527,30 @@ void App::draw(App::Screen screen, double t) {
             }
             return;
         }
+        case Screen::GoogleCastController: {
+            screens::GoogleCastControllerView gv;
+            gv.device_name = google_cast_ctrl_.device_name;
+            gv.title = google_cast_ctrl_.title;
+            gv.input_route = google_cast_ctrl_.input_route;
+            gv.idle_warning_seconds = google_cast_ctrl_.idle_warning_seconds;
+            gv.confirm_open = google_cast_ctrl_.confirm_open;
+            gv.confirm_focus = google_cast_ctrl_.confirm_focus;
+            lock.unlock();
+            if (gv.confirm_open) ui_.set_hover_enabled(false);
+            screens::google_cast_controller_surface(ui_, gv);
+            if (stream_overlay_hook_) stream_overlay_hook_(ui_.renderer());
+            if (gv.confirm_open) {
+                ui_.set_hover_enabled(true);
+                screens::google_cast_controller_confirm_modal(ui_, gv);
+            }
+            screens::preview_watermark(ui_);
+            capture_pending_ui_screenshot(screen);
+            SDL_RenderPresent(ui_.renderer());
+            if (!gv.confirm_open) {
+                google_cast_non_confirm_present_seq_.fetch_add(1, std::memory_order_acq_rel);
+            }
+            return;
+        }
         case Screen::Streaming:
             break;
     }
@@ -531,6 +560,7 @@ void App::draw(App::Screen screen, double t) {
     screens::TvCompanionPairState tv_pair_copy;
     screens::TvApprovalModalState tv_approval_copy;
     screens::CastModalState cast_copy;
+    screens::GoogleCastModalState google_cast_copy;
     if (lock.owns_lock()) {
         draw_preflight = preflight_state_.open;
         preflight_focus = preflight_state_.focus;
@@ -538,6 +568,7 @@ void App::draw(App::Screen screen, double t) {
         if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
         if (tv_approval_modal_.open) tv_approval_copy = tv_approval_modal_;
         if (cast_modal_.open) cast_copy = cast_modal_;
+        if (google_cast_modal_.open) google_cast_copy = google_cast_modal_;
         lock.unlock();
     } else {
         std::lock_guard<std::mutex> relock(m_);
@@ -547,6 +578,7 @@ void App::draw(App::Screen screen, double t) {
         if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
         if (tv_approval_modal_.open) tv_approval_copy = tv_approval_modal_;
         if (cast_modal_.open) cast_copy = cast_modal_;
+        if (google_cast_modal_.open) google_cast_copy = google_cast_modal_;
     }
     if (tv_approval_copy.open) {
         ui_.set_hover_enabled(true);
@@ -557,6 +589,9 @@ void App::draw(App::Screen screen, double t) {
     } else if (cast_copy.open) {
         ui_.set_hover_enabled(true);
         screens::companion_cast_modal(ui_, cast_copy, t);
+    } else if (google_cast_copy.open) {
+        ui_.set_hover_enabled(true);
+        screens::google_cast_picker_modal(ui_, google_cast_copy, t);
     } else if (draw_preflight &&
                (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
                 screen == Screen::GameDetail)) {
@@ -564,7 +599,7 @@ void App::draw(App::Screen screen, double t) {
         screens::controller_preflight_modal(ui_, preflight_focus, preflight_hint_pad);
     }
     if (pip_active && !pip_modal && !draw_preflight && !tv_approval_copy.open && !tv_pair_copy.open &&
-        !cast_copy.open &&
+        !cast_copy.open && !google_cast_copy.open &&
         (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
          screen == Screen::GameDetail || screen == Screen::Settings || screen == Screen::Pair))
         screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);

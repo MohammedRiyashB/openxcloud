@@ -75,6 +75,7 @@ if ! command -v aapt2 >/dev/null 2>&1 || [[ -z ${ANDROID_NDK_HOME:-} ]]; then
             -e XC_ANDROID_KEYSTORE_PASS="${XC_ANDROID_KEYSTORE_PASS:-}" \
             -e XC_ANDROID_KEY_ALIAS="${XC_ANDROID_KEY_ALIAS:-}" \
             -e XC_ANDROID_KEY_PASS="${XC_ANDROID_KEY_PASS:-}" \
+            -e XC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID:-}" \
             xc-android-build:latest "$here/tools/build-android.sh" "${orig_args[@]}"
     fi
     echo "tools/build-android.sh requires the xc-android-build:latest container (or Android NDK + SDK build-tools)" >&2
@@ -160,6 +161,7 @@ for abi in "${abis[@]}"; do
         -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
         -DXC_TARGET_PLATFORM=android \
         -DXC_APP_VERSION="$version" \
+        -DXC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID:-}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
         -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"

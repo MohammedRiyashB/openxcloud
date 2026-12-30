@@ -39,13 +39,14 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
          ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink,
          ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics,
          VirtualInputSource *virtual_input, std::string platform_release, std::string current_version,
-         ports::SocialPort *social, ports::CompanionPort *companion)
+         ports::SocialPort *social, ports::CompanionPort *companion, ports::GoogleCastPort *google_cast)
         : platform_(platform), gamepads_(gamepads), auth_(auth), console_control_(console_control),
           sign_in_(sign_in), catalog_(catalog),
           session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), account_storage_(account_storage),
           clock_(clock), window_(window), http_(http),
-          sink_(sink), update_port_(update_port), social_(social), companion_(companion), ui_(ui),
+          sink_(sink), update_port_(update_port), social_(social), companion_(companion),
+          google_cast_(google_cast), ui_(ui),
           diagnostics_(diagnostics), virtual_input_(virtual_input),
           platform_release_(std::move(platform_release)),
           current_version_(std::move(current_version)),
@@ -100,6 +101,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     apply_language();
     refresh_settings_rows();
     init_companion();
+    init_google_cast();
     stream_adapter_.set_stream_observer([this](Stream *stream) { on_stream_created(stream); });
     art_.start();
     art_decode_stop_ = false;
@@ -130,6 +132,7 @@ const char *App::screen_id(App::Screen s) {
         case Screen::Pair: return "pair";
         case Screen::Streaming: return "streaming";
         case Screen::CompanionController: return "companion_controller";
+        case Screen::GoogleCastController: return "google_cast_controller";
         case Screen::Error: return "error";
     }
     return "unknown";
@@ -294,6 +297,10 @@ void App::set_stream_overlay_hook(std::function<void(SDL_Renderer *)> hook) {
 
 void App::set_companion_controller_change_callback(std::function<void(bool)> cb) {
     companion_controller_change_cb_ = std::move(cb);
+}
+
+void App::set_google_cast_controller_change_callback(std::function<void(bool)> cb) {
+    google_cast_controller_change_cb_ = std::move(cb);
 }
 
 void App::request_stream_overlay_redraw() {
@@ -464,8 +471,12 @@ bool App::finish_boot_intro_locked() {
 }
 
 bool App::shell_animating_locked(Screen s, double t) const {
-    if (s == Screen::Streaming || s == Screen::CompanionController) return false;
+    if (s == Screen::Streaming || s == Screen::CompanionController ||
+        s == Screen::GoogleCastController)
+        return false;
     if (cast_modal_.open && (cast_modal_.scanning || cast_modal_.busy)) return true;
+    if (google_cast_modal_.open && (google_cast_modal_.scanning || google_cast_modal_.connecting))
+        return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
     if (motion_.active(t)) return true;
     switch (s) {
@@ -667,7 +678,8 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
                                    (pad_lost != drawn_pad_lost_) || needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
-    if (cast_modal_animating_atomic_.load(std::memory_order_acquire)) {
+    if (cast_modal_animating_atomic_.load(std::memory_order_acquire) ||
+        google_cast_modal_animating_atomic_.load(std::memory_order_acquire)) {
         in.overlay_anim_remaining_ms = application::kFrameWaitAnimatedMs;
     }
     if (!menu_open_ && in.shell_active) {
@@ -725,6 +737,10 @@ bool App::process_streaming_frame(double t) {
     const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
     if (events & shell_event::kCompanion) {
         service_companion_events();
+        if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
+    }
+    if (events & shell_event::kGoogleCast) {
+        service_google_cast_events();
         if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
     }
     if ((events & shell_event::kStreamStarted) && streaming_screen_.load(std::memory_order_acquire))
@@ -794,6 +810,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     const int64_t now_ms = steady_now_ms();
     const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
     if (events & shell_event::kCompanion) service_companion_events();
+    if (events & shell_event::kGoogleCast) service_google_cast_events();
     if ((events & shell_event::kSession) && stream_live_.load()) service_stream_events();
     if ((events & (shell_event::kCoop | shell_event::kStreamStarted)) && stream_live_.load()) {
         service_coop_notice((events & shell_event::kStreamStarted) != 0);
@@ -974,10 +991,12 @@ bool App::process_shell_frame(double t, bool toast_due) {
 // Caller holds m_: gameplay owns live input; menus, overlays, PiP and background hand input to
 // the shell path and neutralize the game stream once. Closing resumes the current physical state.
 void App::refresh_input_live_locked() {
+    const bool cast_live = !app_backgrounded_ && google_cast_ != nullptr &&
+                           screen_ == Screen::GoogleCastController && !google_cast_ctrl_.confirm_open;
     const bool live = !app_backgrounded_ && stream_ != nullptr && screen_ == Screen::Streaming &&
-                      !menu_open_ && !cast_modal_.open && !session_overlay_;
-    gameplay_input_active_.store(live, std::memory_order_release);
-    const bool captured = !live;
+                      !menu_open_ && !cast_modal_.open && !google_cast_modal_.open && !session_overlay_;
+    gameplay_input_active_.store(live || cast_live, std::memory_order_release);
+    const bool captured = !(live || cast_live);
     std::lock_guard<std::mutex> mode_lock(input_mode_mutex_);
     if (captured == shell_captured_.load(std::memory_order_acquire)) {
         if (!captured && !game_input_.live()) {
@@ -1038,6 +1057,7 @@ void App::set_app_background(bool background) {
             session_use_case_.set_background(true);
         }
         set_companion_background(true);
+        set_google_cast_background(true);
         refresh_background_gate();
         mark_ui_dirty();
         LOGI("main", "App entered background");
@@ -1066,6 +1086,7 @@ void App::set_app_background(bool background) {
         session_use_case_.set_background(false);
     }
     set_companion_background(false);
+    set_google_cast_background(false);
     refresh_background_gate();
     drew_transparent_ = false;
     drew_stream_menu_ = false;
@@ -1292,6 +1313,17 @@ void App::start_gamepads() {
         const bool phys_present = present && !is_virtual;
         const bool ps = phys_present && playstation;
         const auto update = update_pad_input(index, raw, present, name, ps);
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+        if (google_cast_ != nullptr && !is_virtual &&
+            google_cast_controller_active_.load(std::memory_order_acquire) &&
+            !google_cast_controller_confirm_open_.load(std::memory_order_acquire) &&
+            index == 0) {
+            const GamepadState mapped =
+                present ? apply_controller_layout(raw, layout_atomic_.load(std::memory_order_acquire))
+                        : GamepadState{};
+            google_cast_->send_input(mapped);
+        }
+#endif
         const uint8_t bit = static_cast<uint8_t>(1u << index);
         const uint8_t old_pads =
             phys_present
@@ -1432,6 +1464,7 @@ void App::shutdown() {
     }
     if (stop_art_decoder()) detached = true;
     shutdown_companion(detached);
+    shutdown_google_cast(detached);
     if (detached) {
         // Keep App and referenced services alive while detached helper threads finish on Tizen.
         detached_teardown_ = true;
@@ -1805,6 +1838,10 @@ void App::on_key(UiAction k) {
             cast_modal_key_locked(k, lock);
             return;
         }
+        if (google_cast_modal_.open) {
+            google_cast_modal_key_locked(k, lock);
+            return;
+        }
     }
     switch (current()) {
         case Screen::BootIntro: {
@@ -1878,6 +1915,9 @@ void App::on_key(UiAction k) {
             break;
         case Screen::CompanionController:
             companion_controller_key(k);
+            break;
+        case Screen::GoogleCastController:
+            google_cast_controller_key(k);
             break;
         case Screen::Streaming: {  // only reached with the in-stream menu open
             if (stream_confirm_ != 0) {

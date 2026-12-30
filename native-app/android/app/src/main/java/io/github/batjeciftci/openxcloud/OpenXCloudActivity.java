@@ -148,6 +148,7 @@ public class OpenXCloudActivity extends SDLActivity {
     private boolean mStreamingWifiLockWanted = false;
     private WifiManager.MulticastLock mMulticastLock = null;
     private boolean mCompanionMulticastWanted = false;
+    private boolean mCastDiscoveryMulticastWanted = false;
     private boolean mInForeground = false;
     private DisplayManager mDisplayManager = null;
     private DisplayManager.DisplayListener mDisplayListener = null;
@@ -307,6 +308,7 @@ public class OpenXCloudActivity extends SDLActivity {
         mInForeground = false;
         dismissExternalPresentation();
         releaseStreamingWifiLock();
+        mCastDiscoveryMulticastWanted = false;
         releaseCompanionMulticastLock();
         super.onPause();
     }
@@ -419,6 +421,7 @@ public class OpenXCloudActivity extends SDLActivity {
     protected void onDestroy() {
         mStreamingWifiLockWanted = false;
         mCompanionMulticastWanted = false;
+        mCastDiscoveryMulticastWanted = false;
         mStreamingActive = false;
         mVideoWantedVisible = false;
         mInForeground = false;
@@ -1533,8 +1536,22 @@ public class OpenXCloudActivity extends SDLActivity {
         });
     }
 
+    public static void setCastDiscoveryMulticastLock(final boolean active) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        if (active && isTv()) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.mCastDiscoveryMulticastWanted = active && !isTv();
+                act.updateCompanionMulticastLock();
+            }
+        });
+    }
+
     private void updateCompanionMulticastLock() {
-        if (mCompanionMulticastWanted && mInForeground && !isFinishing() && !isDestroyed()) {
+        final boolean wanted = mCompanionMulticastWanted || mCastDiscoveryMulticastWanted;
+        if (wanted && mInForeground && !isFinishing() && !isDestroyed()) {
             acquireCompanionMulticastLock();
         } else {
             releaseCompanionMulticastLock();

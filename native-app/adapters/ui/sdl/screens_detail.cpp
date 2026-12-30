@@ -326,6 +326,13 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const std::string back_label = T("Back");
         const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
         const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+        const bool show_cast = playable && d.supports_google_cast && (mode != LayoutMode::Tv);
+        const bool cast_focused = show_cast && !header_owns_focus && !modal && d.focus == detail_focus::kCast;
+#else
+        const bool show_cast = false;
+        const bool cast_focused = false;
+#endif
         const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
 
         SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;
@@ -438,6 +445,14 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                                        Icon::ChevronLeft, false,
                                        !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
                                        false, fluid, focus_p, false, clip_top, clip_bottom);
+                } else if (show_cast) {
+                    const int bw = (cw - 14) / 2;
+                    draw_detail_button(ui, {M, cy, bw, sec_h}, hit::kDetailFavorite, fav_label,
+                                       tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
+                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom);
+                    draw_detail_button(ui, {M + bw + 14, cy, cw - bw - 14, sec_h}, hit::kDetailCast,
+                                       T("Cast"), Icon::Cast, true, cast_focused, false, false, fluid,
+                                       focus_p, false, clip_top, clip_bottom);
                 } else {
                     draw_detail_button(ui, {M, cy, cw, sec_h}, hit::kDetailFavorite, fav_label,
                                        tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
@@ -564,18 +579,36 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
 
                 // Action buttons row (h = 72px)
                 const int btn_h = 72, btn_gap = 12;
-                const int play_w = std::min(360, left_w * 52 / 100);
-                const int fav_w = std::min(240, left_w - play_w - btn_gap - (playable ? 0 : 140));
+                int play_w = std::min(360, left_w * (show_cast ? 44 : 52) / 100);
+                int third_w = show_cast ? std::clamp(left_w * 24 / 100, 148, 210)
+                                        : (playable ? 0 : 140);
+                int fav_w = std::min(240, std::max(140, left_w - play_w - btn_gap -
+                                                            (third_w > 0 ? third_w + btn_gap : 0)));
                 const int back_w = std::max(110, left_w - play_w - fav_w - 2 * btn_gap);
+                if (show_cast) {
+                    const int total = play_w + fav_w + third_w + 2 * btn_gap;
+                    if (total > left_w) {
+                        const int avail = std::max(280, left_w - 2 * btn_gap);
+                        const int sum = play_w + fav_w + third_w;
+                        play_w = std::max(110, play_w * avail / sum);
+                        fav_w = std::max(96, fav_w * avail / sum);
+                        third_w = std::max(84, avail - play_w - fav_w);
+                    }
+                }
                 const detail_layout::ActionButtons btns =
-                    detail_layout::compute_buttons(M, cy, play_w, fav_w, back_w, btn_h, btn_gap);
+                    detail_layout::compute_buttons(M, cy, play_w, fav_w, show_cast ? third_w : back_w,
+                                                   btn_h, btn_gap);
                 draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
                                    true, play_focused, playable, !playable, fluid, focus_p, false,
                                    clip_top, clip_bottom);
                 draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
                                    tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
                                    fluid, focus_p, tile.favorite, clip_top, clip_bottom);
-                if (!playable) {
+                if (show_cast) {
+                    draw_detail_button(ui, btns.back, hit::kDetailCast, T("Cast"), Icon::Cast, true,
+                                       cast_focused, false, false, fluid, focus_p, false, clip_top,
+                                       clip_bottom);
+                } else if (!playable) {
                     draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
                                        !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
                                        false, fluid, focus_p, false, clip_top, clip_bottom);
@@ -792,7 +825,18 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     int back_w = std::min(220, std::max(140, cw / 6));
     const bool play_focused = !header_owns_focus && !modal && d.focus == detail_focus::kPlay;
     const bool fav_focused = !header_owns_focus && !modal && d.focus == detail_focus::kFavorite;
-    if (!playable) {
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+    const bool show_cast = playable && d.supports_google_cast && (mode != LayoutMode::Tv);
+    const bool cast_focused = show_cast && !header_owns_focus && !modal && d.focus == detail_focus::kCast;
+#else
+    const bool show_cast = false;
+    const bool cast_focused = false;
+#endif
+    if (!playable || show_cast) {
+        if (show_cast) {
+            const int cast_text_w = ui.measure_raw(T("Cast"), kTypeTitle, Weight::Bold);
+            back_w = std::clamp(cast_text_w + 24 + 12 + 56, 180, 260);
+        }
         const int gaps = 2 * kBtnGap;
         const int sum_w = play_w + fav_w_clamped + back_w;
         if (sum_w + gaps > max_row_w) {
@@ -817,7 +861,10 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
                        tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
                        fluid, focus_p, tile.favorite);
-    if (!playable) {
+    if (show_cast) {
+        draw_detail_button(ui, btns.back, hit::kDetailCast, T("Cast"), Icon::Cast, true, cast_focused,
+                           false, false, fluid, focus_p);
+    } else if (!playable) {
         draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
                            !header_owns_focus && !modal && d.focus == detail_focus::kBack, false, false,
                            fluid, focus_p);

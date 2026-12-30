@@ -59,6 +59,7 @@
 #include "core/application/connected_controllers.hpp"
 #include "core/application/diagnostic_card.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/google_cast_policy.hpp"
 #include "core/application/guide_chord.hpp"
 #include "core/application/runtime_events.hpp"
 #include "core/application/screenshot_policy.hpp"
@@ -85,6 +86,7 @@
 #include "core/ports/companion_port.hpp"
 #include "core/ports/console_control_port.hpp"
 #include "core/ports/diagnostics_port.hpp"
+#include "core/ports/google_cast_port.hpp"
 #include "core/ports/http_port.hpp"
 #include "core/ports/media_ports.hpp"
 #include "core/ports/platform_port.hpp"
@@ -107,6 +109,7 @@ constexpr uint32_t kOpenMenu = application::shell_event_bit(ShellEvent::ShellOpe
 constexpr uint32_t kCoop = application::shell_event_bit(ShellEvent::CoopEvent);
 constexpr uint32_t kStreamStarted = application::shell_event_bit(ShellEvent::StreamStarted);
 constexpr uint32_t kCompanion = application::shell_event_bit(ShellEvent::CompanionEvent);
+constexpr uint32_t kGoogleCast = application::shell_event_bit(ShellEvent::GoogleCastEvent);
 }  // namespace shell_event
 
 class App {
@@ -121,9 +124,9 @@ public:
         ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui,
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
         std::string platform_release, std::string current_version, ports::SocialPort *social = nullptr,
-        ports::CompanionPort *companion = nullptr);
+        ports::CompanionPort *companion = nullptr, ports::GoogleCastPort *google_cast = nullptr);
     ~App();
-    enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, CompanionController, Error };
+    enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, CompanionController, GoogleCastController, Error };
     static const char *screen_id(Screen s);
     void set_boot_chime_hooks(std::function<void()> prepare, std::function<bool()> try_play,
                               std::function<void()> stop);
@@ -134,6 +137,8 @@ public:
     void set_stream_overlay_hook(std::function<void(SDL_Renderer *)> hook);
     // Optional callback notified on the UI thread when entering/leaving Screen::CompanionController.
     void set_companion_controller_change_callback(std::function<void(bool)> cb);
+    // Optional callback notified on the UI thread when entering/leaving Screen::GoogleCastController.
+    void set_google_cast_controller_change_callback(std::function<void(bool)> cb);
     void request_stream_overlay_redraw();
     // Re-syncs renderer state and live PiP display rect after viewport size or safe-inset changes.
     void on_viewport_changed();
@@ -165,6 +170,16 @@ public:
     bool companion_controller_post_confirm_frame_presented() const {
         return controller_non_confirm_present_seq_.load(std::memory_order_acquire) !=
                controller_confirm_closed_at_seq_.load(std::memory_order_acquire);
+    }
+    bool google_cast_controller_active() const {
+        return google_cast_controller_active_.load(std::memory_order_acquire);
+    }
+    bool google_cast_controller_confirm_open() const {
+        return google_cast_controller_confirm_open_.load(std::memory_order_acquire);
+    }
+    bool google_cast_controller_post_confirm_frame_presented() const {
+        return google_cast_non_confirm_present_seq_.load(std::memory_order_acquire) !=
+               google_cast_confirm_closed_at_seq_.load(std::memory_order_acquire);
     }
     void load_home();
     void panic();
@@ -356,6 +371,44 @@ private:
     bool companion_receiver_active_setting() const {
         return settings_.effective_companion_receiver(companion_receiver_enabled());
     }
+    bool google_cast_enabled() const {
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+        return google_cast_ != nullptr && platform_.capabilities().supports_google_cast;
+#else
+        return false;
+#endif
+    }
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+    std::string resolved_google_cast_app_id_locked() const;
+    void init_google_cast();
+    void shutdown_google_cast(bool &detached);
+    void set_google_cast_background(bool background);
+    void sync_google_cast_modal_anim_atomic_locked();
+    void open_google_cast_modal_for_game(const Game &game);
+    void open_google_cast_modal_for_console(const Console &console);
+    void close_google_cast_modal_locked();
+    void start_google_cast_discover();
+    void start_google_cast_launch(const cast::CastDevice &device);
+    void stop_google_cast_session(bool return_to_home = true);
+    void service_google_cast_events();
+    bool google_cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    bool google_cast_modal_pointer_locked(int hit_id, std::unique_lock<std::mutex> &lock);
+    void google_cast_controller_key(UiAction k);
+    bool google_cast_controller_pointer(int hit_id);
+#else
+    void init_google_cast() {}
+    void shutdown_google_cast(bool &) {}
+    void set_google_cast_background(bool) {}
+    void open_google_cast_modal_for_game(const Game &) {}
+    void open_google_cast_modal_for_console(const Console &) {}
+    void close_google_cast_modal_locked() {}
+    void stop_google_cast_session(bool = true) {}
+    void service_google_cast_events() {}
+    bool google_cast_modal_key_locked(UiAction, std::unique_lock<std::mutex> &) { return false; }
+    bool google_cast_modal_pointer_locked(int, std::unique_lock<std::mutex> &) { return false; }
+    void google_cast_controller_key(UiAction) {}
+    bool google_cast_controller_pointer(int) { return false; }
+#endif
     void init_companion();
     void shutdown_companion(bool &detached);
     void sync_companion_receiver_state();
@@ -514,6 +567,7 @@ private:
     ports::UpdatePort &update_port_;
     ports::SocialPort *social_ = nullptr;
     ports::CompanionPort *companion_ = nullptr;
+    ports::GoogleCastPort *google_cast_ = nullptr;
     ui::Ui &ui_;
     diagnostics::LocalDiagnostics *diagnostics_ = nullptr;
     VirtualInputSource *virtual_input_ = nullptr;
@@ -656,6 +710,43 @@ private:
     std::optional<companion::ApprovalPendingInfo> companion_approval_pending_;
     uint32_t companion_approval_pending_gen_ = 0;
     std::function<void()> pending_companion_rpc_;
+
+    // Native Google Cast picker, off-UI-thread discovery/launch RPC, and controller state.
+    screens::GoogleCastModalState google_cast_modal_;
+    std::atomic<bool> google_cast_modal_open_atomic_{false};
+    std::atomic<bool> google_cast_modal_animating_atomic_{false};
+    std::atomic<bool> google_cast_stop_pending_{false};
+    std::vector<cast::CastDevice> last_google_cast_devices_;
+    std::string google_cast_target_id_;
+    std::string google_cast_target_title_;
+    bool google_cast_target_home_mode_ = false;
+    struct GoogleCastRpcResult {
+        application::GoogleCastRpcOp kind = application::GoogleCastRpcOp::None;
+        uint32_t gen = 0;
+        bool ok = false;
+        std::vector<cast::CastDevice> devices;
+        std::string device_name;
+        std::string title;
+        cast::CastInputRoute input_route = cast::CastInputRoute::LocalUdp;
+        std::string error;
+    };
+    application::GoogleCastControllerUiState google_cast_ctrl_;
+    std::atomic<bool> google_cast_controller_active_{false};
+    std::atomic<bool> google_cast_controller_confirm_open_{false};
+    std::atomic<uint32_t> google_cast_non_confirm_present_seq_{0};
+    std::atomic<uint32_t> google_cast_confirm_closed_at_seq_{0};
+    std::function<void(bool)> google_cast_controller_change_cb_;
+    std::thread google_cast_rpc_thread_;
+    std::atomic<bool> google_cast_rpc_done_{true};
+    std::atomic<bool> google_cast_rpc_running_{false};
+    std::atomic<bool> google_cast_rpc_cancel_{false};
+    std::atomic<bool> google_cast_rpc_shutdown_{false};
+    std::atomic<uint8_t> google_cast_rpc_active_kind_{0};
+    std::atomic<uint32_t> google_cast_rpc_gen_{0};
+    std::mutex google_cast_rpc_mutex_;
+    std::optional<GoogleCastRpcResult> google_cast_rpc_result_;
+    std::optional<cast::CastSessionStatus> google_cast_status_update_;
+    std::optional<cast::CastDevice> pending_google_cast_launch_;
     Screen settings_return_screen_ = Screen::Home;
     Screen pair_return_screen_ = Screen::Home;
     int settings_category_ = 0;

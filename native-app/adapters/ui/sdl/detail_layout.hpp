@@ -8,7 +8,8 @@ namespace xs::screens::detail_focus {
 constexpr int kPlay = 0;
 constexpr int kFavorite = 1;
 constexpr int kBack = 2;
-constexpr int kCount = 3;
+constexpr int kCast = 3;
+constexpr int kCount = 4;
 }  // namespace xs::screens::detail_focus
 
 namespace xs::screens::detail_layout {
@@ -38,7 +39,22 @@ inline int initial_focus(bool cloud_playable) {
     return cloud_playable ? detail_focus::kPlay : detail_focus::kBack;
 }
 
-inline int move_focus(int current, int dir, bool cloud_playable = false) {
+inline int move_focus(int current, int dir, bool cloud_playable = false, bool can_cast = false) {
+    if (cloud_playable && can_cast) {
+        // Horizontal order: Play (0) <-> Favorite (1) <-> Cast (3).
+        if (dir < 0) {
+            if (current == detail_focus::kCast) return detail_focus::kFavorite;
+            return detail_focus::kPlay;
+        }
+        if (dir > 0) {
+            if (current == detail_focus::kPlay) return detail_focus::kFavorite;
+            return detail_focus::kCast;
+        }
+        return (current == detail_focus::kPlay || current == detail_focus::kFavorite ||
+                current == detail_focus::kCast)
+                   ? current
+                   : detail_focus::kPlay;
+    }
     const int max_focus = cloud_playable ? detail_focus::kFavorite : detail_focus::kBack;
     const int cur = std::clamp(current, 0, max_focus);
     if (dir < 0) return std::max(0, cur - 1);

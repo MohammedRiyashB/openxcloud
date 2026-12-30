@@ -37,7 +37,7 @@ Google Cast requires your Custom Web Receiver URL to be served over HTTPS.
 
 ## Step 3: Configure the App ID in OpenXCloud
 
-> Note: Runtime `settings.json` `"cast_app_id"` persistence and Android `XC_GOOGLE_CAST_APP_ID` build wiring land in the follow-up Android integration PR (PR 3B). Once PR 3B is merged, you can set the App ID at runtime without rebuilding or bake it in at build time:
+You can set the App ID at runtime in `conf/settings.json` without rebuilding the APK, or bake a compile-time default into the build:
 
 ### Option A: Runtime override (`settings.json`)
 
@@ -48,6 +48,8 @@ Add `"cast_app_id"` to `conf/settings.json` (8 uppercase hex characters):
   "cast_app_id": "A1B2C3D4"
 }
 ```
+
+Invalid values are ignored on load and omitted on save. When no App ID is configured, the Android Google Cast Picker still discovers nearby Cast displays and displays an inline configuration banner when you select a device.
 
 ### Option B: Compile-time default
 

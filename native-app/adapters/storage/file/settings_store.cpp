@@ -182,6 +182,13 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     if (auto it = j.find("region_bypass"); it != j.end() && it->is_string())
         bypass = it->get<std::string>();
     state.region_bypass = normalize_region_bypass(bypass);
+    state.cast_app_id.clear();
+    if (auto it = j.find("cast_app_id"); it != j.end() && it->is_string()) {
+        const std::string candidate = it->get<std::string>();
+        if (cast::is_valid_cast_app_id(candidate)) {
+            state.cast_app_id = candidate;
+        }
+    }
 }
 
 std::string save_settings_text(const SettingsState &state) {
@@ -209,6 +216,9 @@ std::string save_settings_text(const SettingsState &state) {
              {"region_bypass", normalize_region_bypass(state.region_bypass)}};
     if (state.companion_receiver >= 0) {
         out["companion_receiver"] = (state.companion_receiver != 0);
+    }
+    if (cast::is_valid_cast_app_id(state.cast_app_id)) {
+        out["cast_app_id"] = state.cast_app_id;
     }
     return out.dump(2);
 }

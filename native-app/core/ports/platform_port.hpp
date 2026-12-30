@@ -29,6 +29,7 @@ struct PlatformCapabilities {
     bool supports_companion_receiver = false;  // TV Wireless Phone Controller receiver capability
     bool supports_companion_sender = false;    // portable Wireless Phone Controller sender capability
     bool supports_external_display_settings = false;  // portable system Cast / external display settings
+    bool supports_google_cast = false;         // portable native Google Cast (CASTV2) sender capability
     FormFactor form_factor = FormFactor::Tv;
     bool has_touchscreen = false;
 };
@@ -71,6 +72,8 @@ public:
     virtual bool open_update_store() { return false; }
     // Acquires or releases foreground multicast/broadcast lock (Android TV companion receiver).
     virtual void set_companion_multicast_lock(bool active) { (void)active; }
+    // Acquires or releases foreground multicast lock for Google Cast mDNS discovery scans.
+    virtual void set_cast_discovery_multicast_lock(bool active) { (void)active; }
     // True when an external presentation display currently owns the active video surface.
     virtual bool external_display_active() const { return false; }
     // Opens the platform's system Cast / external display settings screen when supported.

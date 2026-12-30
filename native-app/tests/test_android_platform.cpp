@@ -2510,6 +2510,91 @@ static void test_portable_regression_fixes() {
             CHECK(narrow.menu_x + narrow.menu_w < narrow.end_x);
             CHECK(narrow.end_x + narrow.end_w <= narrow.bar_x + narrow.bar_w);
         }
+
+        // 13. Google Cast Android capability gating, GameDetail Cast D-pad parity,
+        //     Google Cast Picker 2D D-pad parity, and Cast Controller bar clearance.
+        {
+            // 13a. supports_google_cast enabled on Android Phone & Tablet, disabled on Android TV.
+            AndroidDeviceInfo phone_info{34, false, true, 412};
+            AndroidDeviceInfo tablet_info{34, false, true, 800};
+            AndroidDeviceInfo tv_info{34, true, false, 960};
+            CHECK(android_capabilities(phone_info).supports_google_cast);
+            CHECK(android_capabilities(tablet_info).supports_google_cast);
+            CHECK(!android_capabilities(tv_info).supports_google_cast);
+
+            // 13b. GameDetail D-pad focus with can_cast=true across Portrait, Landscape, and TV.
+            // Portrait: Play (0) -> Down -> Favorite (1) -> Right -> Cast (3) -> Up -> Play (0).
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 0, true, 0, 1, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 1, true, 1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 3, true, -1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 3, true, 0, -1, true), 0);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhonePortrait, 0, true, 0, -1, true), -1);
+            // Landscape: Play (0) <-> Favorite (1) <-> Cast (3).
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhoneLandscape, 0, true, 1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhoneLandscape, 1, true, 1, 0, true), 3);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhoneLandscape, 3, true, -1, 0, true), 1);
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::PhoneLandscape, 3, true, 0, -1, true), -1);
+            // TV always ignores can_cast=true so TV GameDetail stays strictly unchanged!
+            CHECK_EQ(ui::detail_step_focus_for_mode(ui::LayoutMode::Tv, 1, true, 1, 0, true), 1);
+
+            // 13c. Google Cast Picker 2D D-pad parity in Portrait & Landscape (2 devices + ext shortcut).
+            // Slots: 0=dev0, 1=dev1, 2=Scan, 3=External display, 4=Close.
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 0, 0, 1), 1);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 1, 0, 1), 3);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 3, 0, 1), 2);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 2, 1, 0), 4);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 4, -1, 0), 2);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 2, 0, -1), 3);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 2, true, 3, 0, -1), 1);
+            // Landscape: 0 -> 1 -> 2 (Scan) <-> 3 (External) <-> 4 (Close); Up from footer -> 1.
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhoneLandscape, 2, true, 1, 0, 1), 2);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhoneLandscape, 2, true, 2, 1, 0), 3);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhoneLandscape, 2, true, 3, 1, 0), 4);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhoneLandscape, 2, true, 4, -1, 0), 3);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhoneLandscape, 2, true, 4, 0, -1), 1);
+            // Zero devices without external shortcut: 0=Scan <-> 1=Close (never traps focus).
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 0, false, 0, 1, 0), 1);
+            CHECK_EQ(ui::google_cast_picker_step_focus(ui::LayoutMode::PhonePortrait, 0, false, 1, -1, 0), 0);
+
+            // 13d. GoogleCastController bar stays strictly clear of AndroidTouchGamepad controls!
+            struct CastViewportCase {
+                int w;
+                int h;
+                ui::SafeInsets safe;
+            };
+            const CastViewportCase cases[] = {
+                {1560, 720, {0, 44, 0, 44}},
+                {1280, 720, {0, 0, 0, 0}},
+                {1920, 1080, {28, 0, 28, 0}},
+            };
+            for (const auto &vc : cases) {
+                const auto bar = ui::compute_google_cast_controller_bar(vc.w, vc.h, vc.safe);
+                CHECK(bar.bar_w >= 240);
+                CHECK(bar.route_x >= bar.bar_x);
+                CHECK(bar.route_x + bar.route_w < bar.stop_x);
+                CHECK(bar.stop_x + bar.stop_w <= bar.bar_x + bar.bar_w);
+                CHECK(bar.stop_contains(bar.stop_x + bar.stop_w / 2, bar.stop_y + bar.stop_h / 2));
+                CHECK(!bar.stop_contains(bar.route_x + bar.route_w / 2, bar.route_y + bar.route_h / 2));
+
+                AndroidTouchGamepad pad(static_cast<float>(vc.w) / static_cast<float>(vc.h));
+                pad.set_collapse_enabled(false);
+                pad.set_visibility(TouchVisibility::Visible);
+                for (const auto &ctrl : pad.controls()) {
+                    if (ctrl.id == TouchControlId::HideToggle) continue;
+                    TouchControlSpec padded = ctrl;
+                    padded.rx *= 1.12f;
+                    padded.ry *= 1.12f;
+                    const TouchPixelRect cr = control_to_pixel_rect(padded, vc.w, vc.h);
+                    CHECK(!rects_overlap(bar.bar_x, bar.bar_y, bar.bar_w, bar.bar_h,
+                                         cr.x, cr.y, cr.w, cr.h));
+                }
+                const float scx = (bar.stop_x + bar.stop_w * 0.5f) / static_cast<float>(vc.w);
+                const float scy = (bar.stop_y + bar.stop_h * 0.5f) / static_cast<float>(vc.h);
+                pad.finger_down(91, scx, scy);
+                CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+                pad.finger_up(91, scx, scy);
+            }
+        }
     }
 }
 

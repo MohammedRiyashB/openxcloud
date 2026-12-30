@@ -463,6 +463,7 @@ enum class CastModalView : uint8_t {
     ManualIp = 2,
     ReplaceConfirm = 3,
     WaitingApproval = 4,
+    ControllerOffer = 5,
 };
 
 struct CastPeerRow {
@@ -473,6 +474,7 @@ struct CastPeerRow {
     bool online = false;
     bool active_session = false;
     bool pairing_open = false;
+    uint32_t caps = 0;
 };
 
 struct CastModalState {
@@ -487,7 +489,7 @@ struct CastModalState {
     std::vector<CastPeerRow> paired;
     std::vector<CastPeerRow> discovered;
     int focus = 0;
-    int peer_subfocus = 0;  // 0 = Cast, 1 = Stop on TV, 2 = Forget
+    int peer_subfocus = 0;  // 0=Cast, 1=Stop/Controller, 2=Forget/Stop, 3=Forget (when kController set)
     int scroll = 0;
     std::string target_tv_id;
     std::string target_label;
@@ -496,11 +498,20 @@ struct CastModalState {
     bool editing_host = false;
     int key_focus = 0;      // 0..15 keypad index
     int replace_focus = 1;  // 0 = Replace, 1 = Cancel
+    int offer_focus = 0;    // 0 = Use as controller, 1 = Not now
     std::string approval_code;
     int approval_expires_in_s = 0;
     int approval_focus = 0;  // 0 = Cancel / Back, 1 = Enter PIN instead
 };
 void companion_cast_modal(ui::Ui &ui, const CastModalState &s, double t = 0.0);
+
+struct CompanionControllerView {
+    std::string tv_label;
+    bool confirm_open = false;
+    int confirm_focus = 1;  // 0 = Disconnect, 1 = Keep playing
+};
+void companion_controller_surface(ui::Ui &ui, const CompanionControllerView &s);
+void companion_controller_confirm_modal(ui::Ui &ui, const CompanionControllerView &s);
 void stream_hint(ui::Ui &ui, const std::string &text);
 void stream_hud(ui::Ui &ui, const application::StreamHudView &hud);
 
@@ -603,6 +614,8 @@ constexpr int kCastApprovalAllow = 550;         // TV 1-click approval Allow but
 constexpr int kCastApprovalDecline = 551;       // TV 1-click approval Decline button
 constexpr int kCastWaitingCancel = 552;         // Phone waiting view Cancel / Back button
 constexpr int kCastWaitingPinFallback = 553;    // Phone waiting view Enter PIN instead button
+constexpr int kCastModalPeerControllerBase = 554;  // + paired TV index (554..561): Controller
+constexpr int kCompanionControllerDisconnect = 564;  // Top-center [Disconnect] pill on Controller surface
 
 static_assert(kHeaderCast < kProfileRowBase, "header cast must not alias profile rows");
 static_assert(kProfileCast < kGuideProfile, "profile cast hit must not alias guide profile");
@@ -617,7 +630,9 @@ static_assert(kCastModalFieldPin < kCastModalPeerBase && kCastModalPeerBase + 8 
                   kCastApprovalAllow < kCastApprovalDecline &&
                   kCastApprovalDecline < kCastWaitingCancel &&
                   kCastWaitingCancel < kCastWaitingPinFallback &&
-                  kCastWaitingPinFallback < kTitleBase,
+                  kCastWaitingPinFallback < kCastModalPeerControllerBase &&
+                  kCastModalPeerControllerBase + 8 <= kCompanionControllerDisconnect &&
+                  kCompanionControllerDisconnect < kTitleBase,
               "cast modal hit subranges must stay strictly disjoint and below title range");
 
 static_assert(kProfileAddAccount < kGuideProfile,

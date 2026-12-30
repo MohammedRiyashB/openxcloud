@@ -4007,8 +4007,186 @@ static void test_companion_cast_ui_policies_and_settings() {
     }
 }
 
+static void test_companion_wireless_controller_ui_lifecycle() {
+    using companion::CastReply;
+    using companion::CompanionControllerAction;
+    using companion::CompanionControllerUiState;
+    using companion::CompanionRpcOp;
+    using companion::StatusCode;
+    namespace caps = companion::caps;
+
+    // 1. Post-Cast awaiting_controller 1-tap offer gating on caps::kController.
+    CastReply awaiting;
+    awaiting.code = StatusCode::Ok;
+    awaiting.awaiting_controller = true;
+    CHECK(companion::should_offer_phone_controller(awaiting, caps::kCast | caps::kController));
+    CHECK(!companion::should_offer_phone_controller(awaiting, caps::kCast));
+    CHECK(!companion::should_offer_phone_controller(awaiting, 0u));
+
+    CastReply ready;
+    ready.code = StatusCode::Ok;
+    ready.awaiting_controller = false;
+    CHECK(!companion::should_offer_phone_controller(ready, caps::kCast | caps::kController));
+
+    CastReply busy;
+    busy.code = StatusCode::Busy;
+    busy.awaiting_controller = true;
+    CHECK(!companion::should_offer_phone_controller(busy, caps::kCast | caps::kController));
+
+    // 2. Screen::CompanionController lifecycle: enter, Back -> confirm (Keep playing / Disconnect),
+    //    and non-TCP fast unbind on background / sign-out / Restore defaults.
+    CompanionControllerUiState st;
+    CHECK(!st.active);
+    CHECK(st.handle_action(UiAction::Back) == CompanionControllerAction::None);
+
+    st.enter("0123456789abcdef", "OpenXCloud TV (webOS)", 42u);
+    CHECK(st.active);
+    CHECK_EQ(st.tv_id, std::string("0123456789abcdef"));
+    CHECK_EQ(st.tv_label, std::string("OpenXCloud TV (webOS)"));
+    CHECK_EQ(st.bind_id, uint32_t{42});
+    CHECK(!st.confirm_open);
+
+    // Back opens 2-button confirm with safe default focus = 1 (Keep playing).
+    CHECK(st.handle_action(UiAction::Back) == CompanionControllerAction::OpenConfirm);
+    CHECK(st.confirm_open);
+    CHECK_EQ(st.confirm_focus, 1);
+
+    // Confirm on safe default (1) keeps playing and closes confirm cleanly.
+    CHECK(st.handle_action(UiAction::Confirm) == CompanionControllerAction::CloseConfirm);
+    CHECK(st.active);
+    CHECK(!st.confirm_open);
+
+    // Tapping [Disconnect] pill opens confirm; Back dismisses safely.
+    CHECK(st.open_confirm() == CompanionControllerAction::OpenConfirm);
+    CHECK(st.confirm_open);
+    CHECK(st.handle_action(UiAction::Back) == CompanionControllerAction::CloseConfirm);
+    CHECK(st.active);
+    CHECK(!st.confirm_open);
+
+    // Back -> Up (focus = 0 Disconnect) -> Confirm triggers explicit Disconnect (fast UDP + TCP unbind).
+    CHECK(st.handle_action(UiAction::Back) == CompanionControllerAction::OpenConfirm);
+    CHECK(st.handle_action(UiAction::Up) == CompanionControllerAction::None);
+    CHECK_EQ(st.confirm_focus, 0);
+    CHECK(st.handle_action(UiAction::Confirm) == CompanionControllerAction::DisconnectConfirmed);
+    const auto explicit_exit = st.exit(/*explicit_disconnect=*/true);
+    CHECK(explicit_exit.was_active);
+    CHECK(explicit_exit.send_fast_unbind);
+    CHECK(explicit_exit.send_tcp_unbind);
+    CHECK_EQ(explicit_exit.tv_id, std::string("0123456789abcdef"));
+    CHECK_EQ(explicit_exit.bind_id, uint32_t{42});
+    CHECK(!st.active);
+    CHECK(!st.confirm_open);
+    CHECK_EQ(st.bind_id, uint32_t{0});
+
+    // Background / sign-out / Restore defaults: fast UDP unbind ONLY (zero slow TCP block) & clean exit.
+    st.enter("fedcba9876543210", "Bedroom TV", 99u);
+    CHECK(st.open_confirm() == CompanionControllerAction::OpenConfirm);
+    const auto bg_exit = st.exit(/*explicit_disconnect=*/false);
+    CHECK(bg_exit.was_active);
+    CHECK(bg_exit.send_fast_unbind);
+    CHECK(!bg_exit.send_tcp_unbind);
+    CHECK(!st.active);
+    CHECK(!st.confirm_open);
+    CHECK(st.tv_id.empty());
+
+    // Exiting when already inactive is a clean no-op.
+    const auto noop_exit = st.exit(true);
+    CHECK(!noop_exit.was_active);
+    CHECK(!noop_exit.send_fast_unbind);
+    CHECK(!noop_exit.send_tcp_unbind);
+
+    // 3. Stale ControllerBind RPC cancellation on modal close and app backgrounding.
+    CHECK(companion::rpc_is_modal_owned(CompanionRpcOp::ControllerBind));
+    const auto close_plan = companion::plan_close_cast_modal(
+        /*rpc_running=*/true, CompanionRpcOp::ControllerBind, /*has_queued_result=*/true);
+    CHECK(close_plan.bump_generation);
+    CHECK(close_plan.set_cancel_flag);
+    CHECK(close_plan.clear_pending_continuation);
+    CHECK(close_plan.clear_queued_result);
+
+    const auto bg_plan = companion::plan_background_cast_cancel(
+        /*rpc_running=*/true, CompanionRpcOp::ControllerBind, /*has_queued_result=*/true,
+        CompanionRpcOp::ControllerBind);
+    CHECK(bg_plan.bump_generation);
+    CHECK(bg_plan.set_cancel_flag);
+    CHECK(bg_plan.clear_queued_result);
+    CHECK(bg_plan.clear_pending_continuation);
+
+    // Stale generation, backgrounded state, or closed modal MUST suppress applying a bind result.
+    CHECK(companion::should_apply_controller_bind_result(7u, 7u, false, true));
+    CHECK(!companion::should_apply_controller_bind_result(6u, 7u, false, true));
+    CHECK(!companion::should_apply_controller_bind_result(7u, 7u, true, true));
+    CHECK(!companion::should_apply_controller_bind_result(7u, 7u, false, false));
+
+    // 3b. [PR #139 P1-1] Shared orientation & low-latency Wi-Fi lock ownership across Streaming
+    //     and CompanionController: neither exit path releases locks while the other mode is active.
+    CHECK(!companion::should_hold_streaming_session_locks(false, false));
+    CHECK(companion::should_hold_streaming_session_locks(true, false));
+    CHECK(companion::should_hold_streaming_session_locks(false, true));
+    CHECK(companion::should_hold_streaming_session_locks(true, true));
+
+    // 3c. [PR #139 P2-4] Best-effort ControllerUnbind is preemptable by every user-initiated RPC
+    //     and is cancelled immediately on app backgrounding.
+    for (CompanionRpcOp op : {CompanionRpcOp::Discover, CompanionRpcOp::Pair,
+                              CompanionRpcOp::ApprovalPair, CompanionRpcOp::CastPrepare,
+                              CompanionRpcOp::DirectLaunch, CompanionRpcOp::StopTv,
+                              CompanionRpcOp::ForgetTv, CompanionRpcOp::ControllerBind}) {
+        CHECK(companion::companion_rpc_is_preemptable(CompanionRpcOp::ControllerUnbind, op));
+    }
+    CHECK(!companion::companion_rpc_is_preemptable(CompanionRpcOp::ControllerUnbind,
+                                                   CompanionRpcOp::ControllerUnbind));
+    const auto bg_unbind_plan = companion::plan_background_cast_cancel(
+        /*rpc_running=*/true, CompanionRpcOp::ControllerUnbind, /*has_queued_result=*/true,
+        CompanionRpcOp::ControllerUnbind);
+    CHECK(bg_unbind_plan.bump_generation);
+    CHECK(bg_unbind_plan.set_cancel_flag);
+    CHECK(bg_unbind_plan.clear_queued_result);
+
+    // 3d. [PR #139 P3-5] slots_full error code maps to the dedicated slot-exhausted message key.
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("slots_full")),
+             std::string("No free controller slot on TV"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("busy")),
+             std::string("Controller already in use on TV"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("not_signed_in")),
+             std::string("Sign in on your TV first"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("disabled")),
+             std::string("Casting is disabled on this TV"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("timeout")),
+             std::string("TV unreachable"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("internal_error")),
+             std::string("Couldn't connect controller"));
+
+    // 4. All new Wireless Controller UI strings exist across all 9 locales without U+2014 em dashes.
+    static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+    static const char *const kKeys[] = {
+        "No controller on TV",
+        "Use this phone as a wireless controller for {tv}?",
+        "Use as controller",
+        "Not now",
+        "Connected to {tv}",
+        "Disconnect controller?",
+        "Disconnect this phone from {tv}?",
+        "Keep playing",
+        "Connecting controller...",
+        "Controller already in use on TV",
+        "No free controller slot on TV",
+        "Couldn't connect controller",
+    };
+    for (const char *loc : kLocales) {
+        i18n::set_language(loc);
+        for (const char *key : kKeys) {
+            const std::string translated = i18n::tr(key);
+            CHECK(!translated.empty());
+            CHECK(translated != std::string(key));
+            CHECK(translated.find("\xE2\x80\x94") == std::string::npos);
+        }
+    }
+    i18n::set_language("en");
+}
+
 int main() {
     test_companion_cast_ui_policies_and_settings();
+    test_companion_wireless_controller_ui_lifecycle();
     test_library_back_filter_shortcut();
     test_boot_chime_bounce_rollback_and_defaults();
     test_form_factor_signin_and_preflight_policy();

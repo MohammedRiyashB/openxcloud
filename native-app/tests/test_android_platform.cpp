@@ -2247,6 +2247,171 @@ static void test_portable_regression_fixes() {
         CHECK_EQ(ui::wrapped_block_advance_px(2, 56, 6), 124);
         CHECK_EQ(ui::wrapped_block_advance_px(11, 28, 6), 374);
     }
+
+    // 11. Wireless Phone Controller PR 2: Cast Picker 2x2 action grid D-pad parity when
+    //     caps::kController is set vs 3-button fallback when absent, plus Controller Mode
+    //     top-center status bar & [Disconnect] pill hit-test isolation vs AndroidTouchGamepad.
+    {
+        // 11a. Portrait 2x2 grid (paired_ctrl_mask = 0x01 for row 0, 0 for row 1):
+        //      Row 0: [0=Cast | 1=Controller] over [2=Stop | 3=Forget]
+        //      Row 1: [0=Cast | 1=Stop | 2=Forget] (legacy 3-button)
+        constexpr uint8_t kRow0Ctrl = 0x01u;
+        for (ui::LayoutMode port : {ui::LayoutMode::PhonePortrait, ui::LayoutMode::TabletPortrait}) {
+            // Row 0 horizontal within row 1: 0 <-> 1, clamping at edges.
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 0}, 1, 0, kRow0Ctrl).subfocus, 1);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 1}, 1, 0, kRow0Ctrl).subfocus, 1);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 1}, -1, 0, kRow0Ctrl).subfocus, 0);
+            // Down from Row 0 top row (0=Cast / 1=Controller) moves to Row 0 bottom row (2=Stop / 3=Forget).
+            auto f = ui::cast_picker_step_focus(port, 2, 1, {0, 0}, 0, 1, kRow0Ctrl);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 2);
+            f = ui::cast_picker_step_focus(port, 2, 1, {0, 1}, 0, 1, kRow0Ctrl);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 3);
+            // Row 0 horizontal within row 2: 2 <-> 3, never wrapping to row 1.
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 2}, 1, 0, kRow0Ctrl).subfocus, 3);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 2}, -1, 0, kRow0Ctrl).subfocus, 2);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 3}, -1, 0, kRow0Ctrl).subfocus, 2);
+            // Up from Row 0 bottom row returns to Row 0 top row preserving column.
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 2}, 0, -1, kRow0Ctrl).subfocus, 0);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {0, 3}, 0, -1, kRow0Ctrl).subfocus, 1);
+            // Down from Row 0 bottom row moves to Row 1 (legacy 3-button card, subfocus clamped to 0..2).
+            f = ui::cast_picker_step_focus(port, 2, 1, {0, 3}, 0, 1, kRow0Ctrl);
+            CHECK_EQ(f.focus, 1);
+            CHECK(f.subfocus >= 0 && f.subfocus <= 2);
+            // Row 1 without kController keeps 3-button horizontal 0 <-> 1 <-> 2.
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {1, 0}, 1, 0, kRow0Ctrl).subfocus, 1);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {1, 1}, 1, 0, kRow0Ctrl).subfocus, 2);
+            CHECK_EQ(ui::cast_picker_step_focus(port, 2, 1, {1, 2}, 1, 0, kRow0Ctrl).subfocus, 2);
+            // Up from Row 1 lands cleanly on Row 0 bottom row (2 or 3).
+            f = ui::cast_picker_step_focus(port, 2, 1, {1, 0}, 0, -1, kRow0Ctrl);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 2);
+        }
+
+        // 11b. Landscape 2x2 paired card: crossing Right from col 1 (1 or 3) enters Nearby TV column,
+        //      and crossing Left from Nearby returns to col 1 (subfocus=1).
+        constexpr uint8_t kBothCtrl = 0x03u;
+        for (ui::LayoutMode land : {ui::LayoutMode::PhoneLandscape, ui::LayoutMode::TabletLandscape}) {
+            auto f = ui::cast_picker_step_focus(land, 2, 2, {0, 0}, 1, 0, kBothCtrl);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 1);
+            f = ui::cast_picker_step_focus(land, 2, 2, {0, 1}, 1, 0, kBothCtrl);
+            CHECK_EQ(f.focus, 2);  // Nearby row 0
+            f = ui::cast_picker_step_focus(land, 2, 2, {0, 3}, 1, 0, kBothCtrl);
+            CHECK_EQ(f.focus, 2);  // Nearby row 0 from bottom-right Forget
+            f = ui::cast_picker_step_focus(land, 2, 2, {2, 0}, -1, 0, kBothCtrl);
+            CHECK_EQ(f.focus, 0);
+            CHECK_EQ(f.subfocus, 1);
+            // Down from bottom row of last paired card moves to Scan footer (focus=4).
+            f = ui::cast_picker_step_focus(land, 2, 2, {1, 2}, 0, 1, kBothCtrl);
+            CHECK_EQ(f.focus, 4);
+            // Up from Scan footer returns to last paired card bottom-left (subfocus=2).
+            f = ui::cast_picker_step_focus(land, 2, 2, {4, 0}, 0, -1, kBothCtrl);
+            CHECK_EQ(f.focus, 1);
+            CHECK_EQ(f.subfocus, 2);
+        }
+
+        // 11c. Hit-test isolation on PhoneLandscape (1600x720, 1440x720, 1280x720):
+        //      Top-center status bar and [Disconnect] pill MUST NOT overlap LT/LB/RT/RB shoulders
+        //      or ANY other AndroidTouchGamepad control (including hit-padding!).
+        struct ModeCase {
+            int w;
+            int h;
+            ui::SafeInsets safe;
+        };
+        const ModeCase cases[] = {
+            {1600, 720, {0, 48, 0, 48}},
+            {1440, 720, {0, 36, 0, 36}},
+            {1280, 720, {0, 0, 0, 0}},
+        };
+        auto rects_overlap = [](int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+            return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+        };
+        for (const auto &mc : cases) {
+            const ui::CompanionControllerBarLayout bar =
+                ui::compute_companion_controller_bar(mc.w, mc.h, mc.safe);
+            CHECK(bar.bar_w > 0 && bar.bar_h > 0);
+            CHECK(bar.disconnect_w >= 120 && bar.disconnect_h >= 40);
+            CHECK(bar.disconnect_x >= bar.bar_x &&
+                  bar.disconnect_x + bar.disconnect_w <= bar.bar_x + bar.bar_w);
+            CHECK(bar.disconnect_contains(bar.disconnect_x + bar.disconnect_w / 2,
+                                          bar.disconnect_y + bar.disconnect_h / 2));
+            CHECK(!bar.disconnect_contains(bar.bar_x + 4, bar.bar_y + bar.bar_h / 2));
+
+            AndroidTouchGamepad pad(static_cast<float>(mc.w) / static_cast<float>(mc.h));
+            pad.set_visibility(TouchVisibility::Visible);
+            for (const auto &ctrl : pad.controls()) {
+                // Include generous 1.12x hit padding around every touch control.
+                TouchControlSpec padded = ctrl;
+                padded.rx *= 1.12f;
+                padded.ry *= 1.12f;
+                const TouchPixelRect cr = control_to_pixel_rect(padded, mc.w, mc.h);
+                CHECK(!rects_overlap(bar.bar_x, bar.bar_y, bar.bar_w, bar.bar_h,
+                                     cr.x, cr.y, cr.w, cr.h));
+                CHECK(!rects_overlap(bar.disconnect_x, bar.disconnect_y, bar.disconnect_w,
+                                     bar.disconnect_h, cr.x, cr.y, cr.w, cr.h));
+            }
+            // Verify tapping the center of [Disconnect] normalized coords does not trigger any
+            // gamepad button even if tested against AndroidTouchGamepad directly.
+            const float dcx = (bar.disconnect_x + bar.disconnect_w * 0.5f) / static_cast<float>(mc.w);
+            const float dcy = (bar.disconnect_y + bar.disconnect_h * 0.5f) / static_cast<float>(mc.h);
+            pad.finger_down(77, dcx, dcy);
+            CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+            CHECK_EQ(pad.current_state().lt, uint16_t{0});
+            CHECK_EQ(pad.current_state().rt, uint16_t{0});
+            CHECK_EQ(pad.current_state().lx, int16_t{0});
+            CHECK_EQ(pad.current_state().rx, int16_t{0});
+            pad.finger_up(77, dcx, dcy);
+        }
+
+        // 11d. [PR #139 P2-3] Disabling HideToggle collapse during Screen::CompanionController:
+        //      tapping HideToggle or calling set_visibility(Collapsed) MUST NOT collapse controls,
+        //      and disabling collapse while Collapsed immediately restores Visible.
+        {
+            AndroidTouchGamepad pad(16.0f / 9.0f);
+            CHECK(pad.collapse_enabled());
+            pad.set_visibility(TouchVisibility::Visible);
+            const TouchControlSpec *hide_ctrl = nullptr;
+            const TouchControlSpec *a_ctrl = nullptr;
+            for (const auto &c : pad.controls()) {
+                if (c.id == TouchControlId::HideToggle) hide_ctrl = &c;
+                if (c.id == TouchControlId::A) a_ctrl = &c;
+            }
+            CHECK(hide_ctrl != nullptr);
+            CHECK(a_ctrl != nullptr);
+
+            // Normal streaming default: tapping HideToggle collapses controls.
+            pad.finger_down(1, hide_ctrl->cx, hide_ctrl->cy);
+            pad.finger_up(1, hide_ctrl->cx, hide_ctrl->cy);
+            CHECK(pad.visibility() == TouchVisibility::Collapsed);
+
+            // Entering CompanionController disables collapse and restores Visible immediately.
+            pad.set_collapse_enabled(false);
+            CHECK(!pad.collapse_enabled());
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+
+            // Tapping HideToggle and set_visibility(Collapsed) are ignored while disabled.
+            pad.finger_down(2, hide_ctrl->cx, hide_ctrl->cy);
+            pad.finger_up(2, hide_ctrl->cx, hide_ctrl->cy);
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+            pad.set_visibility(TouchVisibility::Collapsed);
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+
+            // Regular gamepad buttons stay fully responsive while collapse is disabled.
+            pad.finger_down(3, a_ctrl->cx, a_ctrl->cy);
+            CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+            pad.finger_up(3, a_ctrl->cx, a_ctrl->cy);
+            CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+
+            // Re-enabling collapse on exit restores HideToggle behavior for streaming.
+            pad.set_collapse_enabled(true);
+            CHECK(pad.collapse_enabled());
+            pad.finger_down(4, hide_ctrl->cx, hide_ctrl->cy);
+            pad.finger_up(4, hide_ctrl->cx, hide_ctrl->cy);
+            CHECK(pad.visibility() == TouchVisibility::Collapsed);
+        }
+    }
 }
 
 int main() {

@@ -18,6 +18,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             case Screen::Settings: return "settings";
             case Screen::Pair: return "pair";
             case Screen::Streaming: return "streaming";
+            case Screen::CompanionController: return "companion_controller";
             case Screen::Error: return "error";
         }
         return "unknown";
@@ -692,6 +693,27 @@ ports::DiagnosticState App::build_diagnostics_state() {
         add_action("action:back", i18n::tr("Exit"), "action", false, false);
         st.focus.kind = "none";
         st.focus.path = "signin";
+    } else if (screen_ == Screen::CompanionController) {
+        if (companion_ctrl_.confirm_open) {
+            st.modal = "companion_controller_disconnect";
+            const std::string disc = i18n::tr("Disconnect");
+            const std::string keep = i18n::tr("Keep playing");
+            add_action("dialog:confirm", disc, "dialog", companion_ctrl_.confirm_focus == 0,
+                       companion_ctrl_.confirm_focus == 0);
+            add_action("dialog:cancel", keep, "dialog", companion_ctrl_.confirm_focus == 1,
+                       companion_ctrl_.confirm_focus == 1);
+            st.focus.kind = "dialog";
+            st.focus.id = companion_ctrl_.confirm_focus == 0 ? "dialog:confirm" : "dialog:cancel";
+            st.focus.label = companion_ctrl_.confirm_focus == 0 ? disc : keep;
+            st.focus.path = "companion_controller/dialog/" + st.focus.id;
+        } else {
+            const std::string disc = i18n::tr("Disconnect");
+            add_action("companion_controller:disconnect", disc, "action", false, true);
+            st.focus.kind = "action";
+            st.focus.id = "companion_controller:disconnect";
+            st.focus.label = disc;
+            st.focus.path = "companion_controller/disconnect";
+        }
     } else if (screen_ == Screen::Streaming) {
         if (cast_modal_.open) {
             st.modal = "companion_cast";

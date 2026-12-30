@@ -2564,11 +2564,20 @@ struct PosixCompanionService::Impl {
                                        cancelled);
         if (!res) return Result<ControllerBindReply>::failure(res.error());
         if (res->type == MessageType::Error) {
+            if (res->error_reply.code == StatusCode::Busy &&
+                res->error_reply.detail == "slots_full") {
+                return Result<ControllerBindReply>::failure({"slots_full", "companion.slots_full"});
+            }
             const char *code = status_code_name(res->error_reply.code);
             return Result<ControllerBindReply>::failure({code, std::string("companion.") + code});
         }
         if (res->type == MessageType::ControllerBindReply) {
             if (res->controller_bind_reply.code != StatusCode::Ok) {
+                if (res->controller_bind_reply.code == StatusCode::Busy &&
+                    res->controller_bind_reply.detail == "slots_full") {
+                    return Result<ControllerBindReply>::failure(
+                        {"slots_full", "companion.slots_full"});
+                }
                 const char *code = status_code_name(res->controller_bind_reply.code);
                 return Result<ControllerBindReply>::failure(
                     {code, std::string("companion.") + code});

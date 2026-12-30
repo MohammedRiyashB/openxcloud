@@ -123,15 +123,17 @@ public:
         std::string platform_release, std::string current_version, ports::SocialPort *social = nullptr,
         ports::CompanionPort *companion = nullptr);
     ~App();
-    enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, Error };
+    enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, CompanionController, Error };
     static const char *screen_id(Screen s);
     void set_boot_chime_hooks(std::function<void()> prepare, std::function<bool()> try_play,
                               std::function<void()> stop);
     // Optional hook invoked on the UI thread after SDL_RENDER_DEVICE_RESET clears GPU textures.
     void set_render_reset_hook(std::function<void()> hook);
-    // Optional post-draw hook invoked inside App::draw(Screen::Streaming) right before
-    // SDL_RenderPresent when no modal/menu overlay owns the surface (e.g. Android touch overlay).
+    // Optional post-draw hook invoked inside App::draw(Screen::Streaming) and
+    // Screen::CompanionController right before SDL_RenderPresent (e.g. Android touch overlay).
     void set_stream_overlay_hook(std::function<void(SDL_Renderer *)> hook);
+    // Optional callback notified on the UI thread when entering/leaving Screen::CompanionController.
+    void set_companion_controller_change_callback(std::function<void(bool)> cb);
     void request_stream_overlay_redraw();
     // Re-syncs renderer state and live PiP display rect after viewport size or safe-inset changes.
     void on_viewport_changed();
@@ -142,6 +144,16 @@ public:
     bool stream_post_menu_frame_presented() const {
         return stream_non_menu_present_seq_.load(std::memory_order_acquire) !=
                stream_menu_closed_at_seq_.load(std::memory_order_acquire);
+    }
+    bool companion_controller_active() const {
+        return companion_controller_active_.load(std::memory_order_acquire);
+    }
+    bool companion_controller_confirm_open() const {
+        return companion_controller_confirm_open_.load(std::memory_order_acquire);
+    }
+    bool companion_controller_post_confirm_frame_presented() const {
+        return controller_non_confirm_present_seq_.load(std::memory_order_acquire) !=
+               controller_confirm_closed_at_seq_.load(std::memory_order_acquire);
     }
     void load_home();
     void panic();
@@ -360,10 +372,18 @@ private:
     void start_cast_to_tv(const std::string &tv_id, bool replace_active);
     void start_cast_stop_tv(const std::string &tv_id);
     void start_cast_forget_tv(const std::string &tv_id);
+    void start_controller_bind(const std::string &tv_id, const std::string &tv_label);
+    void start_controller_unbind_async(const std::string &tv_id, uint32_t bind_id);
+    void exit_companion_controller(bool send_tcp_unbind, bool return_to_home = true);
+    void companion_controller_key(UiAction k);
+    bool companion_controller_pointer(int hit_id);
+    uint32_t companion_tv_caps_locked(const std::string &tv_id) const;
+    void open_controller_offer_locked(const std::string &tv_id, const std::string &tv_label);
     void trigger_direct_cast_for_game(const Game &g);
-    void start_stream_handoff(std::string tv_id, std::string tv_label, companion::CastRequest req,
-                              Game fallback_game, Console fallback_console);
-    void start_stream_handoff_retry(std::string tv_id, std::string tv_label,
+    void start_stream_handoff(std::string tv_id, std::string tv_label, uint32_t tv_caps,
+                              companion::CastRequest req, Game fallback_game,
+                              Console fallback_console);
+    void start_stream_handoff_retry(std::string tv_id, std::string tv_label, uint32_t tv_caps,
                                     companion::CastRequest req, Game fallback_game,
                                     Console fallback_console);
     bool cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
@@ -622,9 +642,11 @@ private:
         uint32_t gen = 0;
         std::string tv_id;
         std::string tv_label;
+        uint32_t tv_caps = 0;
         std::vector<companion::DiscoveredTv> discovered;
         std::optional<companion::PairedTv> paired_tv;
         companion::CastReply cast_reply;
+        companion::ControllerBindReply controller_bind_reply;
         bool transport_ok = true;
         bool direct_from_detail = false;
         std::string error_code;
@@ -633,6 +655,12 @@ private:
         Game fallback_game;
         Console fallback_console;
     };
+    companion::CompanionControllerUiState companion_ctrl_;
+    std::atomic<bool> companion_controller_active_{false};
+    std::atomic<bool> companion_controller_confirm_open_{false};
+    std::atomic<uint32_t> controller_non_confirm_present_seq_{0};
+    std::atomic<uint32_t> controller_confirm_closed_at_seq_{0};
+    std::function<void(bool)> companion_controller_change_cb_;
     std::thread companion_rpc_thread_;
     std::atomic<bool> companion_rpc_done_{true};
     std::atomic<bool> companion_rpc_running_{false};

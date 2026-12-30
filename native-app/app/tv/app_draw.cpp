@@ -498,6 +498,27 @@ void App::draw(App::Screen screen, double t) {
                            ok_label.c_str(), alt_label.empty() ? nullptr : alt_label.c_str(), focus);
             break;
         }
+        case Screen::CompanionController: {
+            screens::CompanionControllerView cv;
+            cv.tv_label = companion_ctrl_.tv_label;
+            cv.confirm_open = companion_ctrl_.confirm_open;
+            cv.confirm_focus = companion_ctrl_.confirm_focus;
+            lock.unlock();
+            if (cv.confirm_open) ui_.set_hover_enabled(false);
+            screens::companion_controller_surface(ui_, cv);
+            if (stream_overlay_hook_) stream_overlay_hook_(ui_.renderer());
+            if (cv.confirm_open) {
+                ui_.set_hover_enabled(true);
+                screens::companion_controller_confirm_modal(ui_, cv);
+            }
+            screens::preview_watermark(ui_);
+            capture_pending_ui_screenshot(screen);
+            SDL_RenderPresent(ui_.renderer());
+            if (!cv.confirm_open) {
+                controller_non_confirm_present_seq_.fetch_add(1, std::memory_order_acq_rel);
+            }
+            return;
+        }
         case Screen::Streaming:
             break;
     }

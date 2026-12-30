@@ -129,6 +129,7 @@ const char *App::screen_id(App::Screen s) {
         case Screen::Settings: return "settings";
         case Screen::Pair: return "pair";
         case Screen::Streaming: return "streaming";
+        case Screen::CompanionController: return "companion_controller";
         case Screen::Error: return "error";
     }
     return "unknown";
@@ -278,6 +279,10 @@ void App::set_render_reset_hook(std::function<void()> hook) { render_reset_hook_
 
 void App::set_stream_overlay_hook(std::function<void(SDL_Renderer *)> hook) {
     stream_overlay_hook_ = std::move(hook);
+}
+
+void App::set_companion_controller_change_callback(std::function<void(bool)> cb) {
+    companion_controller_change_cb_ = std::move(cb);
 }
 
 void App::request_stream_overlay_redraw() {
@@ -448,7 +453,7 @@ bool App::finish_boot_intro_locked() {
 }
 
 bool App::shell_animating_locked(Screen s, double t) const {
-    if (s == Screen::Streaming) return false;
+    if (s == Screen::Streaming || s == Screen::CompanionController) return false;
     if (cast_modal_.open && (cast_modal_.scanning || cast_modal_.busy)) return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
     if (motion_.active(t)) return true;
@@ -1861,6 +1866,9 @@ void App::on_key(UiAction k) {
             break;
         case Screen::Pair:
             pair_key(k == UiAction::Menu ? UiAction::Back : k);
+            break;
+        case Screen::CompanionController:
+            companion_controller_key(k);
             break;
         case Screen::Streaming: {  // only reached with the in-stream menu open
             if (stream_confirm_ != 0) {

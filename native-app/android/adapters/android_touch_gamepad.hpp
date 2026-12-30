@@ -146,6 +146,9 @@ public:
 
     // Explicitly sets visibility (e.g. toggling between Visible and Collapsed or hiding on shutdown).
     void set_visibility(TouchVisibility v);
+    // Disables the top-center HideToggle pill and Collapsed mode (used on CompanionController).
+    void set_collapse_enabled(bool enabled);
+    bool collapse_enabled() const { return collapse_enabled_; }
 
     GamepadState current_state() const { return state_; }
     TouchSnapshot snapshot() const { return {state_, has_overlay()}; }
@@ -186,6 +189,7 @@ private:
 
     float aspect_ = 16.0f / 9.0f;
     TouchVisibility visibility_ = TouchVisibility::Hidden;
+    bool collapse_enabled_ = true;
     std::array<TouchControlSpec, kControlCount> controls_{};
     TouchControlSpec show_handle_{};
     StickZone left_stick_zone_{};

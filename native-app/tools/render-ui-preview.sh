@@ -72,6 +72,8 @@ $cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" 
     "$here/adapters/ui/sdl/brand_logo_data.cpp" \
     "$here/adapters/ui/sdl/fluent_icons_data.cpp" \
     "$here/adapters/ui/sdl/i18n.cpp" \
+    "$here/android/adapters/android_touch_gamepad.cpp" \
+    "$here/android/adapters/android_touch_overlay.cpp" \
     "$here/core/application/update_check.cpp" \
     "$qr" $cflags -o "$bin" $libs
 

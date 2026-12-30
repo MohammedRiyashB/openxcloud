@@ -2070,6 +2070,41 @@ static void test_e2e_wireless_controller_review_regressions() {
         rx.stop();
         rx.set_controller_input_callback({});
     }
+
+    // 4. [PR #139 P3-5] When TV reports has_free_slot == false, bind_controller() propagates
+    //    error code "slots_full" so the UI maps it to "No free controller slot on TV".
+    {
+        TempDir rx_dir("slots-rx"), tx_dir("slots-tx");
+        storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+        MockClock clk(850000, 1798573300);
+        PosixCompanionService rx(rx_fs, clk);
+        PosixCompanionService tx(tx_fs, clk);
+
+        auto cfg = loopback_config("Full Slots TV");
+        cfg.capabilities = caps::kCast | caps::kController;
+        auto handler = default_ready_handler();
+        handler.check_controller_bind_eligible = [] {
+            ControllerBindEligibility e;
+            e.receiver_enabled = true;
+            e.signed_in = true;
+            e.has_free_slot = false;
+            return e;
+        };
+        CHECK(rx.start_receiver(cfg, handler));
+        MainPump pump(rx);
+
+        auto pin = rx.open_pairing();
+        auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin.pin, pin.fingerprint,
+                                      "Phone");
+        CHECK(paired.ok());
+        auto bind = tx.bind_controller(paired->tv_id);
+        CHECK(!bind.ok());
+        CHECK_EQ(bind.error().code, std::string("slots_full"));
+        CHECK_EQ(std::string(controller_bind_error_message_key(bind.error().code)),
+                 std::string("No free controller slot on TV"));
+
+        rx.stop();
+    }
 }
 
 int main() {

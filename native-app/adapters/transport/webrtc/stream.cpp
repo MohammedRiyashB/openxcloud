@@ -34,8 +34,9 @@ Stream::Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions opti
     : auth_(auth), sink_(sink), options_(std::move(options)), rumble_cb_(options_.on_rumble) {
     auth_.begin_session();
     auth_pinned_ = true;
-    capable_1080p60_ = options_.width >= 1920 && options_.height >= 1080 && options_.max_fps >= 60;
     const bool high_resolution_1440p = options_.width >= 2560 && options_.height >= 1440;
+    capable_1080p60_ =
+        high_resolution_1440p || (options_.width >= 1920 && options_.height >= 1080 && options_.max_fps >= 60);
     network_policy_.configure(
         options_.max_kbps, options_.link_hint,
         application::auto_policy_for_profile(capable_1080p60_, high_resolution_1440p));

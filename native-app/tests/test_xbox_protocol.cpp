@@ -472,6 +472,29 @@ static void test_failure() {
     CHECK(!should_retry_cloud_play_1080p(
         true, 400, json{{"errorDetails", {{"code", "DeviceTypeNotAllowed"}, {"message", "restricted"}}}}, ""));
     CHECK(!should_retry_cloud_play_1080p(true, 400, json{}, "DeviceTypeNotAllowed"));
+    // GSSV JSON variants using errorCode/reason alongside non-empty message or generic code.
+    {
+        const json err_code_body = {{"errorCode", "DeviceTypeNotAllowed"}, {"message", "Not supported"}};
+        CHECK(!should_retry_cloud_play_1080p(true, 400, err_code_body, err_code_body.dump()));
+        CHECK(!should_retry_cloud_play_1080p(true, 400, err_code_body, ""));
+        CHECK(describe_cloud_failure(400, err_code_body, err_code_body.dump()).find("(DeviceTypeNotAllowed") !=
+              std::string::npos);
+
+        const json mixed_body = {
+            {"code", "BadRequest"}, {"errorCode", "DeviceTypeNotAllowed"}, {"message", "Rejected"}};
+        CHECK(!should_retry_cloud_play_1080p(true, 400, mixed_body, mixed_body.dump()));
+        CHECK(!should_retry_cloud_play_1080p(true, 400, mixed_body, ""));
+        CHECK(describe_cloud_failure(400, mixed_body, mixed_body.dump()).find("(DeviceTypeNotAllowed") !=
+              std::string::npos);
+
+        const json reason_body = {{"reason", "DeviceTypeNotAllowed"}, {"message", "Denied"}};
+        CHECK(!should_retry_cloud_play_1080p(true, 400, reason_body, ""));
+        CHECK(describe_cloud_failure(400, reason_body, "").find("(DeviceTypeNotAllowed") != std::string::npos);
+
+        // Non-empty message must never suppress scanning raw body text.
+        const json msg_only = {{"message", "Request rejected"}};
+        CHECK(!should_retry_cloud_play_1080p(true, 400, msg_only, "detail: DeviceTypeNotAllowed"));
+    }
     CHECK(should_retry_cloud_play_1080p(true, 400, json{{"code", "InvalidResolution"}}, ""));
     CHECK(should_retry_cloud_play_1080p(true, 400, json::object(), ""));
     CHECK(!should_retry_cloud_play_1080p(false, 400, json{{"code", "InvalidResolution"}}, ""));
@@ -1618,6 +1641,7 @@ static void test_samsung_tv_cloud_headers() {
         api.apply(api_opts);
         CHECK(api_opts.prefer_system_tls);
         CHECK(!api_opts.allow_native_fallback);
+        CHECK(!api_opts.require_fresh_tls);
         CHECK_EQ(api.headers.at("User-Agent"), std::string(kSamsungTvUserAgent));
         CHECK(api.native_headers.count("User-Agent") == 0);
         const json api_info = json::parse(api.headers.at("X-MS-Device-Info"), nullptr, false);
@@ -1944,6 +1968,18 @@ static void test_h264_access_unit_inspection() {
         CHECK(std::string(offers[3].fmtp).find("profile-level-id=4d002a") != std::string::npos);
         CHECK_EQ(offers[4].pt, 101);
         CHECK_EQ(offers[5].pt, 99);
+    }
+    // Modern 1440p30 Auto: also prepends High/Main L5.1 (14,400 MBs exceeds L4.2 even at 30 fps);
+    // Compatibility mode stays strictly Baseline.
+    {
+        const auto offers30 = select_h264_offers(true, 0, 30, 2560, 1440);
+        CHECK_EQ(offers30.size(), 6u);
+        CHECK_EQ(offers30[0].pt, 109);
+        CHECK_EQ(offers30[1].pt, 107);
+        const auto compat1440 = select_h264_offers(true, 1, 30, 2560, 1440);
+        CHECK_EQ(compat1440.size(), 2u);
+        CHECK_EQ(compat1440[0].pt, 99);
+        CHECK_EQ(compat1440[1].pt, 101);
     }
     // Modern 1080p60 Auto: keeps L4.2 first with no L5.1 offers.
     {

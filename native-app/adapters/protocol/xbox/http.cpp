@@ -199,7 +199,7 @@ Response request(const std::string &method, const std::string &url, const Header
 #else
         curl_easy_setopt(curl, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
 #endif
-        if (!options.allow_native_fallback) {
+        if (options.require_fresh_tls) {
             curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
             curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
             curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);

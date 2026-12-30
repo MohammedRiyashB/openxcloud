@@ -806,20 +806,41 @@ void extract_cloud_error_fields(const json &body, std::string &code, std::string
     if (!body.is_object()) return;
     const json *d = child_object(body, "errorDetails");
     if (!d) d = &body;
-    if (d->contains("code")) {
-        const auto &c = (*d)["code"];
-        code = c.is_string() ? c.get<std::string>() : (c.is_null() ? "" : c.dump());
+    auto read_field = [](const json &obj, const char *key) -> std::string {
+        auto it = obj.find(key);
+        if (it == obj.end() || it->is_null()) return {};
+        return it->is_string() ? it->get<std::string>() : it->dump();
+    };
+    for (const char *key : {"code", "errorCode", "error", "reason"}) {
+        code = read_field(*d, key);
+        if (!code.empty()) break;
     }
-    if (d->contains("message")) {
-        const auto &m = (*d)["message"];
-        message = m.is_string() ? m.get<std::string>() : (m.is_null() ? "" : m.dump());
+    if (code.empty() && d != &body) {
+        for (const char *key : {"code", "errorCode", "error", "reason"}) {
+            code = read_field(body, key);
+            if (!code.empty()) break;
+        }
     }
+    message = read_field(*d, "message");
+    if (message.empty() && d != &body) message = read_field(body, "message");
 }
 
-bool contains_device_type_not_allowed(const std::string &code, const std::string &message,
-                                      const std::string &raw) {
-    std::string lower = code + " " + message;
-    if (code.empty() && message.empty()) lower = raw;
+bool contains_device_type_not_allowed(const json &body, const std::string &code,
+                                      const std::string &message, const std::string &raw) {
+    std::string lower = code + " " + message + " " + raw;
+    if (body.is_object()) {
+        auto append_keys = [&](const json &obj) {
+            for (const char *key : {"code", "errorCode", "error", "reason"}) {
+                auto it = obj.find(key);
+                if (it != obj.end() && it->is_string()) {
+                    lower.push_back(' ');
+                    lower += it->get<std::string>();
+                }
+            }
+        };
+        append_keys(body);
+        if (const json *d = child_object(body, "errorDetails")) append_keys(*d);
+    }
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return lower.find("devicetypenotallowed") != std::string::npos;
@@ -831,13 +852,13 @@ bool should_retry_cloud_play_1080p(bool modern_web_profile, long http_status, co
     if (!modern_web_profile || http_status < 400 || http_status >= 500) return false;
     std::string code, message;
     extract_cloud_error_fields(body, code, message);
-    return !contains_device_type_not_allowed(code, message, raw);
+    return !contains_device_type_not_allowed(body, code, message, raw);
 }
 
 std::string describe_cloud_failure(long http_status, const json &body, const std::string &raw) {
     std::string code, message;
     extract_cloud_error_fields(body, code, message);
-    if (contains_device_type_not_allowed(code, message, raw)) {
+    if (contains_device_type_not_allowed(body, code, message, raw)) {
         std::string text = kDeviceTypeNotAllowedMessage;
         text += "\n\n(DeviceTypeNotAllowed";
         if (!message.empty()) text += ": " + message;

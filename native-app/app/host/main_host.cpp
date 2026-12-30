@@ -99,9 +99,6 @@ int main(int argc, char *argv[]) {
 
     try {
         auto [token_dir, token_key] = token_location();
-        storage::FileStorage storage(token_dir);
-        Auth auth(storage, token_key);
-        XboxAuthClient auth_client(auth);
         http::global_init();
         {
             const http::ClientCertLookup cert = http::load_client_cert_from_dir(token_dir);
@@ -114,6 +111,9 @@ int main(int argc, char *argv[]) {
                      "Samsung BYO mTLS client certificate incomplete or invalid; BYO mTLS disabled");
             }
         }
+        storage::FileStorage storage(token_dir);
+        Auth auth(storage, token_key);
+        XboxAuthClient auth_client(auth);
         CurlHttpClient http_client;
         XboxCatalogClient catalog_client(http_client, auth_client);
         application::CatalogUseCase catalog(catalog_client);

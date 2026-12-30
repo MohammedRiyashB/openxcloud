@@ -109,6 +109,7 @@ struct FakeHttp {
     long samsung_cse_probe_status = 404;
     std::string samsung_cse_probe_error = "Failed to fetch";
     bool cloud_login_samsung_transport_failure = false;
+    bool refresh_msa_fail_once = false;
     std::string samsung_login_extra_region;
     // Replaces the cloud login offeringSettings.regions array when non-empty.
     std::string cloud_regions_override;
@@ -152,8 +153,16 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                 if (device_poll_calls < device_poll_script.size()) return device_poll_script[device_poll_calls++];
                 device_poll_calls++;
             }
-            if (body.find("grant_type=refresh_token") != std::string::npos)
+            if (body.find("grant_type=refresh_token") != std::string::npos) {
+                if (refresh_msa_fail_once) {
+                    refresh_msa_fail_once = false;
+                    Response r;
+                    r.status = 0;
+                    r.error = "Network unreachable";
+                    return r;
+                }
                 return ok(R"({"access_token":"msa2","refresh_token":"ref2","expires_in":3600})");
+            }
             return ok(R"({"access_token":"msa","refresh_token":"ref1","expires_in":3600})");
         }
         if (url == "https://user.auth.xboxlive.com/user/authenticate")
@@ -786,12 +795,14 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         for (const auto &call : g_http.cloud_login_calls) {
             CHECK(call.options.prefer_system_tls);
             CHECK(!call.options.allow_native_fallback);
+            CHECK(call.options.require_fresh_tls);
         }
         CHECK_EQ(g_http.cloud_probe_calls.size(), size_t{2});
         for (const auto &probe : g_http.cloud_probe_calls) {
             CHECK_EQ(probe.url, samsung_base + "/v2/titles?mr=1");
             CHECK(probe.options.prefer_system_tls);
             CHECK(!probe.options.allow_native_fallback);
+            CHECK(probe.options.require_fresh_tls);
             CHECK_EQ(probe.options.timeout_ms, 8000L);
             CHECK_EQ(probe.options.connect_timeout_ms, 5000L);
             CHECK_EQ(probe.headers.count("X-MS-Device-Info"), size_t{1});
@@ -1099,6 +1110,43 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         CHECK(auth.cloud().prefer_system_tls);
         // Subsequent cloud() calls hit cache without extra logins.
         CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+    }
+
+    // 2b. Transient refresh_msa() failure at boot (before fetch_cloud_with_xsts() runs) MUST NOT
+    // permanently latch byo_mtls_refresh_attempted_; retrying after connectivity returns upgrades
+    // cached non-mTLS tokens to Samsung CSE.
+    {
+        set_samsung_tv_identity(true, "");
+        http::set_client_cert({"/tmp/fake-samsung.pem", "/tmp/fake-samsung.key"});
+        g_http = FakeHttp{};
+        g_http.refresh_msa_fail_once = true;
+        g_http.samsung_login_returns_cse = true;
+        g_http.samsung_cse_base_uri = cse;
+        g_http.samsung_cse_probe_status = 200;
+        fake::StoragePort storage;
+        storage.files["tokens.json"] = saved_tokens(clean, false);
+        Auth auth(storage, "tokens.json");
+        bool first_threw = false;
+        try {
+            auth.ensure_session();
+        } catch (const std::exception &) {
+            first_threw = true;
+        }
+        CHECK(first_threw);
+        CHECK(g_http.cloud_login_calls.empty());
+        // Connectivity restored: retry now runs BYO mTLS login and upgrades to Samsung CSE.
+        auth.ensure_session();
+        CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
+        CHECK_EQ(auth.cloud().base_uri, cse);
+        CHECK(auth.cloud().prefer_system_tls);
+        // Re-constructing Auth AFTER BYO cert + Samsung identity are configured (matching startup
+        // order across TV and host composition roots) preserves valid cached Samsung CSE tokens.
+        g_http.cloud_login_calls.clear();
+        Auth restarted(storage, "tokens.json");
+        CHECK(restarted.cloud_available());
+        CHECK_EQ(restarted.cloud().base_uri, cse);
+        CHECK(restarted.cloud().prefer_system_tls);
+        CHECK(g_http.cloud_login_calls.empty());
     }
 
     // 3. When the one-shot BYO refresh returns a standard non-CSE host (prefer_system_tls=false),

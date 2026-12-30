@@ -787,7 +787,10 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     }
     http::RequestOptions options;
     gh.apply(options);
-    if (gh.prefer_system_tls) options.allow_native_fallback = false;
+    if (gh.prefer_system_tls) {
+        options.allow_native_fallback = false;
+        options.require_fresh_tls = true;
+    }
     const json payload = {{"token", xsts_token}, {"offeringId", offering}};
     Response h = http::post_json(url, payload, gh.headers, options);
     bool samsung_attempt = gh.prefer_system_tls;
@@ -835,6 +838,7 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
         probe_headers.apply(probe_options);
         probe_options.prefer_system_tls = true;
         probe_options.allow_native_fallback = false;
+        probe_options.require_fresh_tls = true;
         Response probe =
             http::get(token.base_uri + "/v2/titles?mr=1", probe_headers.headers, probe_options);
         if (samsung_cse_probe_reachable(probe.status)) {
@@ -950,8 +954,6 @@ void Auth::ensure_session() {
             return;
         }
         if (cloud_denial_active_locked(now_ts) && have_xhome) return;
-        if (!have_cloud && samsung_tv_identity().active && http::has_client_cert())
-            byo_mtls_refresh_attempted_ = true;
         if (!have_xhome) xhome_ = {};
         epoch = session_epoch_;
         cloud_cfg_epoch = cloud_config_epoch_;
@@ -965,6 +967,7 @@ void Auth::ensure_session() {
     bool cloud_denied = false;
     std::string cloud_error;
     if (!have_cloud) {
+        const bool byo_refresh = samsung_tv_identity().active && http::has_client_cert();
         const double fetch_ts = current_time();
         CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
         cloud_denied = fetched.all_denied;
@@ -974,6 +977,7 @@ void Auth::ensure_session() {
             if (session_epoch_ == epoch && !refresh_token_.empty()) {
                 merge_regions_locked(fetched.regions);
                 if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                    if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                     cloud_ = std::move(fetched.tokens);
                     cloud_unavailable_ = false;
                     cloud_unavailable_until_ = 0;
@@ -991,6 +995,7 @@ void Auth::ensure_session() {
                 if (session_epoch_ == epoch && !refresh_token_.empty()) {
                     merge_regions_locked(fetched.regions);
                     if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                        if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                         last_cloud_denied_ = fetched.all_denied;
                         last_cloud_error_ = fetched.all_denied ? cloud_error : fetched.last_error;
                         if (fetched.all_denied) {
@@ -1071,8 +1076,6 @@ CloudToken Auth::cloud() {
             throw AuthError("cloud_region_unavailable",
                             "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
         if (cloud_valid_locked(now_ts)) return cloud_.front();
-        if (samsung_tv_identity().active && http::has_client_cert())
-            byo_mtls_refresh_attempted_ = true;
         epoch = session_epoch_;
         cloud_cfg_epoch = cloud_config_epoch_;
         pref_region = preferred_region_;
@@ -1081,6 +1084,7 @@ CloudToken Auth::cloud() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
+    const bool byo_refresh = samsung_tv_identity().active && http::has_client_cert();
     const double fetch_ts = current_time();
     CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
     const double after_ts = current_time();
@@ -1091,6 +1095,7 @@ CloudToken Auth::cloud() {
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
             merge_regions_locked(fetched.regions);
             if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                 if (fetched.tokens.empty()) {
                     last_cloud_denied_ = fetched.all_denied;
                     last_cloud_error_ = fetched.last_error;
@@ -1140,8 +1145,6 @@ std::vector<CloudToken> Auth::cloud_tokens() {
         reconcile_samsung_cloud_tokens_locked();
         if (cloud_denial_active_locked(now_ts) && xhome_valid_locked()) return {};
         if (cloud_valid_locked(now_ts)) return cloud_;
-        if (samsung_tv_identity().active && http::has_client_cert())
-            byo_mtls_refresh_attempted_ = true;
         epoch = session_epoch_;
         cloud_cfg_epoch = cloud_config_epoch_;
         pref_region = preferred_region_;
@@ -1150,6 +1153,7 @@ std::vector<CloudToken> Auth::cloud_tokens() {
     const std::string access = refresh_msa();
     const std::string user = xbl_user_token(access);
     const std::string xsts = gssv_xsts_token(user);
+    const bool byo_refresh = samsung_tv_identity().active && http::has_client_cert();
     const double fetch_ts = current_time();
     CloudFetchResult fetched = fetch_cloud_with_xsts(xsts, pref_region, bypass, fetch_ts);
     const double after_ts = current_time();
@@ -1159,6 +1163,7 @@ std::vector<CloudToken> Auth::cloud_tokens() {
         if (session_epoch_ == epoch && !refresh_token_.empty()) {
             merge_regions_locked(fetched.regions);
             if (cloud_config_epoch_ == cloud_cfg_epoch) {
+                if (byo_refresh) byo_mtls_refresh_attempted_ = true;
                 if (fetched.tokens.empty()) {
                     last_cloud_denied_ = fetched.all_denied;
                     last_cloud_error_ = fetched.last_error;

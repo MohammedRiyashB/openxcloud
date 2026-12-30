@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-30
+
 ### Added
 
 - Adaptive bitrate mode (`Balanced (Auto)` / `Performance` / `Quality (Fixed)`) in **Settings -> Streaming** across all 9 locales, powered by a pure C++17 AIMD `BitrateController` driving dynamic RTCP REMB from live ICE RTT, packet loss, and NACK bursts to cut Wi-Fi burst lag and bufferbloat across webOS, Tizen, and Android (pending live TV/device hardware verification on Cloud and Remote Play).
@@ -1238,7 +1240,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/batjeciftci/openxcloud/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/batjeciftci/openxcloud/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/batjeciftci/openxcloud/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/batjeciftci/openxcloud/compare/v1.7.0...v1.8.0

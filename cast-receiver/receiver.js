@@ -611,6 +611,7 @@
         var activeInputRoute = 'none';
         var lastInputReceivedAt = 0;
         var deadmanNeutralized = false;
+        var legacyInputDirty = false;
         var lastInputChangedAt = 0;
         var lastReportSentAt = 0;
         var pendingUnacked = false;
@@ -619,9 +620,11 @@
         var hasSeenAck = false;
         var tickTimer = null;
 
-        // Local P2P Route B input peer.
+        // Local P2P Route B input peer and receiver-scoped timers.
         var localInputPc = null;
         var localInputDc = null;
+        var localInputGatherTimer = null;
+        var localInputFallbackTimer = null;
 
         // Ice gathering timer for Xbox offer.
         var offerGatherTimer = null;
@@ -642,16 +645,17 @@
             }
         }
 
-        function sendToPhone(payloadObj) {
+        function sendToPhone(payloadObj, targetSenderId) {
+            var destSenderId = targetSenderId || activeSenderId;
             if (typeof opts.sendCustomMessage === 'function') {
-                opts.sendCustomMessage(activeSenderId, payloadObj);
+                opts.sendCustomMessage(destSenderId, payloadObj);
                 return;
             }
             if (!castContext) return;
             var jsonStr = JSON.stringify(payloadObj);
             try {
-                if (activeSenderId) {
-                    castContext.sendCustomMessage(NAMESPACE, activeSenderId, jsonStr);
+                if (destSenderId) {
+                    castContext.sendCustomMessage(NAMESPACE, destSenderId, jsonStr);
                 } else if (typeof castContext.getSenders === 'function') {
                     var senders = castContext.getSenders();
                     for (var i = 0; i < senders.length; i += 1) {
@@ -717,6 +721,8 @@
                     }
                 }
             } else {
+                // Legacy clientMetadata is gated on handshakeDone (matching input_transport.cpp).
+                if (!handshakeDone) return;
                 var leg = xboxChannels.input;
                 if (!leg || leg.readyState !== 'open') return;
                 if (inputMode.version >= 3) {
@@ -814,6 +820,7 @@
             try {
                 dc.send(bytes);
                 lastReportSentAt = nowFn();
+                legacyInputDirty = false;
                 return true;
             } catch (e) {
                 return false;
@@ -871,6 +878,7 @@
             };
             if (changed) {
                 lastInputChangedAt = nowFn();
+                legacyInputDirty = true;
                 pushGamepadToXbox(currentState, false);
             }
             return true;
@@ -886,6 +894,7 @@
                 if (!isNeutralGamepad(currentState)) {
                     currentState = neutralGamepad();
                     lastInputChangedAt = now;
+                    legacyInputDirty = true;
                     pushGamepadToXbox(currentState, true);
                 }
             }
@@ -895,6 +904,12 @@
 
             if (inputMode.modern) {
                 if (!metadataSent || (now - metadataSentAt) < METADATA_SETTLE_MS) return;
+
+                // Flush inputs received before mediaFlowing or during the 8 ms metadata settle window.
+                if (!gamepadEqual(modernSlot.state, currentState)) {
+                    pushGamepadToXbox(currentState, false);
+                    return;
+                }
 
                 // Idle physicality settle after 16 ms.
                 if (modernSlot.needsPhysicalitySettle() && (now - lastInputChangedAt) >= PHYSICALITY_SETTLE_MS) {
@@ -926,7 +941,7 @@
                     sendModernFrame(keepFrame, false);
                 }
             } else {
-                if (lastReportSentAt === 0 || (now - lastReportSentAt) >= KEEPALIVE_MS) {
+                if (legacyInputDirty || lastReportSentAt === 0 || (now - lastReportSentAt) >= KEEPALIVE_MS) {
                     sendLegacyState(currentState);
                 }
             }
@@ -953,6 +968,7 @@
                     sendMessageJson(envelopes[i]);
                 }
                 handshakeDone = true;
+                maybeSendClientMetadata();
                 maybeRunControlBootstrap();
                 requestKeyframe();
                 return;
@@ -1019,8 +1035,8 @@
             });
         }
 
-        function flushOfferToPhone() {
-            if (offerSent || !xboxPc || !xboxPc.localDescription) return;
+        function flushOfferToPhone(expectedPc, expectedNonce) {
+            if (offerSent || !xboxPc || xboxPc !== expectedPc || !xboxPc.localDescription) return;
             offerSent = true;
             if (offerGatherTimer) {
                 clearTimeout(offerGatherTimer);
@@ -1033,7 +1049,7 @@
             var sdp = xboxPc.localDescription.sdp || '';
             sendToPhone({
                 type: 'xbox_sdp_offer',
-                sessionNonce: sessionNonce,
+                sessionNonce: expectedNonce,
                 sdp: sdp,
                 iceUfrag: extractIceUfrag(sdp),
                 candidates: localCandidates.slice()
@@ -1042,11 +1058,25 @@
         }
 
         function closeLocalInputPeer() {
+            if (localInputGatherTimer) {
+                clearTimeout(localInputGatherTimer);
+                localInputGatherTimer = null;
+            }
+            if (localInputFallbackTimer) {
+                clearTimeout(localInputFallbackTimer);
+                localInputFallbackTimer = null;
+            }
             if (localInputDc) {
+                localInputDc.onmessage = null;
+                localInputDc.onopen = null;
+                localInputDc.onclose = null;
                 try { localInputDc.close(); } catch (e) {}
                 localInputDc = null;
             }
             if (localInputPc) {
+                localInputPc.ondatachannel = null;
+                localInputPc.onicecandidate = null;
+                localInputPc.onconnectionstatechange = null;
                 try { localInputPc.close(); } catch (e) {}
                 localInputPc = null;
             }
@@ -1067,10 +1097,19 @@
             }
             var labels = Object.keys(xboxChannels);
             for (var i = 0; i < labels.length; i += 1) {
-                try { xboxChannels[labels[i]].close(); } catch (e) {}
+                var ch = xboxChannels[labels[i]];
+                if (ch) {
+                    ch.onopen = null;
+                    ch.onmessage = null;
+                    ch.onclose = null;
+                    try { ch.close(); } catch (e) {}
+                }
             }
             xboxChannels = {};
             if (xboxPc) {
+                xboxPc.ontrack = null;
+                xboxPc.onicecandidate = null;
+                xboxPc.onconnectionstatechange = null;
                 try { xboxPc.close(); } catch (e) {}
                 xboxPc = null;
             }
@@ -1078,6 +1117,7 @@
             if (videoEl) {
                 try { videoEl.srcObject = null; } catch (e) {}
             }
+            sessionNonce = '';
             handshakeDone = false;
             controlBootstrapSent = false;
             mediaFlowing = false;
@@ -1094,6 +1134,7 @@
             hasLastSeq = false;
             lastInputReceivedAt = 0;
             deadmanNeutralized = false;
+            legacyInputDirty = false;
             activeInputRoute = 'none';
             offerSent = false;
             localCandidates = [];
@@ -1127,12 +1168,14 @@
                 ? msg.iceServers
                 : DEFAULT_STUN_SERVERS;
 
-            xboxPc = new RTCPeerCtor({ iceServers: iceServers });
+            var pc = new RTCPeerCtor({ iceServers: iceServers });
+            var nonce = sessionNonce;
+            xboxPc = pc;
 
             // mid 0: audio sendrecv (Opus 48 kHz stereo), mid 1: video recvonly (H.264 + RTX).
-            if (typeof xboxPc.addTransceiver === 'function') {
-                xboxPc.addTransceiver('audio', { direction: 'sendrecv' });
-                var videoTx = xboxPc.addTransceiver('video', { direction: 'recvonly' });
+            if (typeof pc.addTransceiver === 'function') {
+                pc.addTransceiver('audio', { direction: 'sendrecv' });
+                var videoTx = pc.addTransceiver('video', { direction: 'recvonly' });
                 if (videoTx && typeof videoTx.setCodecPreferences === 'function' &&
                     RTCRtpReceiverObj && typeof RTCRtpReceiverObj.getCapabilities === 'function') {
                     try {
@@ -1150,7 +1193,7 @@
             // Create all 6 Xbox DataChannels in exact SCTP stream-ID order before createOffer().
             for (var i = 0; i < DATA_CHANNELS.length; i += 1) {
                 var spec = DATA_CHANNELS[i];
-                var dc = xboxPc.createDataChannel(spec.label, spec.options);
+                var dc = pc.createDataChannel(spec.label, spec.options);
                 if (spec.binary) {
                     dc.binaryType = 'arraybuffer';
                 }
@@ -1158,6 +1201,7 @@
             }
 
             xboxChannels.message.onopen = function () {
+                if (xboxPc !== pc) return;
                 sendMessageJson({
                     type: 'Handshake',
                     version: 'messageV1',
@@ -1166,50 +1210,62 @@
                 });
             };
             xboxChannels.message.onmessage = function (ev) {
+                if (xboxPc !== pc) return;
                 if (typeof ev.data === 'string') {
                     handleXboxMessage(ev.data);
                 }
             };
 
             xboxChannels.control.onopen = function () {
+                if (xboxPc !== pc) return;
                 maybeRunControlBootstrap();
             };
 
             xboxChannels.reliableinput.onopen = function () {
+                if (xboxPc !== pc) return;
                 maybeSendClientMetadata();
                 maybeRunControlBootstrap();
             };
             xboxChannels.reliableinput.onmessage = function (ev) {
+                if (xboxPc !== pc) return;
                 if (ev.data instanceof ArrayBuffer) {
                     handleIncomingRumbleBuffer(ev.data, inputMode.reliableVersion || 9);
                 }
             };
 
             xboxChannels.unreliableinput.onopen = function () {
+                if (xboxPc !== pc) return;
                 maybeRunControlBootstrap();
             };
             xboxChannels.unreliableinput.onmessage = function (ev) {
+                if (xboxPc !== pc) return;
                 if (ev.data instanceof ArrayBuffer) {
                     var ack = parseModernInputAck(ev.data);
                     if (ack) {
                         hasSeenAck = true;
-                        pendingUnacked = false;
+                        // Only clear pendingUnacked when ack.frameId >= pendingFrame.frameId (wrap-safe).
+                        if (pendingFrame && !isNewerSeq(pendingFrame.frameId, ack.frameId, true)) {
+                            pendingUnacked = false;
+                        }
                     }
                 }
             };
 
             xboxChannels.input.onopen = function () {
+                if (xboxPc !== pc) return;
                 maybeSendClientMetadata();
                 maybeRunControlBootstrap();
             };
             xboxChannels.input.onmessage = function (ev) {
+                if (xboxPc !== pc) return;
                 if (ev.data instanceof ArrayBuffer) {
                     handleIncomingRumbleBuffer(ev.data, inputMode.version || 8);
                 }
             };
 
             var mediaStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
-            xboxPc.ontrack = function (ev) {
+            pc.ontrack = function (ev) {
+                if (xboxPc !== pc) return;
                 var rx = ev.receiver;
                 var kind = ev.track && ev.track.kind ? ev.track.kind : '';
                 if (rx) {
@@ -1233,6 +1289,7 @@
                         if (playPromise && typeof playPromise.catch === 'function') {
                             playPromise.catch(function () {
                                 // Desktop debugging fallback if browser blocks unmuted autoplay.
+                                if (xboxPc !== pc) return;
                                 videoEl.muted = true;
                                 var mutedPlay = videoEl.play();
                                 if (mutedPlay && typeof mutedPlay.catch === 'function') {
@@ -1241,15 +1298,18 @@
                             });
                         }
                     }
-                }
-                if (kind === 'video') {
-                    markMediaFlowing();
+                } else if (kind === 'video' && ev.track) {
+                    // DOM-less unit test fallback: wait for RTP track unmute instead of hiding overlay prematurely.
+                    ev.track.onunmute = function () {
+                        if (xboxPc === pc) markMediaFlowing();
+                    };
                 }
             };
 
-            xboxPc.onicecandidate = function (ev) {
+            pc.onicecandidate = function (ev) {
+                if (xboxPc !== pc) return;
                 if (!ev.candidate) {
-                    flushOfferToPhone();
+                    flushOfferToPhone(pc, nonce);
                     return;
                 }
                 var candObj = {
@@ -1260,24 +1320,26 @@
                 if (!offerSent) {
                     localCandidates.push(candObj);
                     if (!offerGatherTimer) {
-                        offerGatherTimer = setTimeout(flushOfferToPhone, 600);
+                        offerGatherTimer = setTimeout(function () {
+                            flushOfferToPhone(pc, nonce);
+                        }, 600);
                     }
                 } else {
                     sendToPhone({
                         type: 'xbox_ice_local',
-                        sessionNonce: sessionNonce,
+                        sessionNonce: nonce,
                         candidates: [candObj]
                     });
                 }
             };
 
-            xboxPc.onconnectionstatechange = function () {
-                if (!xboxPc) return;
-                var st = xboxPc.connectionState;
+            pc.onconnectionstatechange = function () {
+                if (xboxPc !== pc) return;
+                var st = pc.connectionState;
                 if (st === 'failed' || st === 'closed') {
                     sendToPhone({
                         type: 'xbox_disconnected',
-                        sessionNonce: sessionNonce,
+                        sessionNonce: nonce,
                         reason: 'WebRTC ' + st
                     });
                     closeXboxSession('Stream ended');
@@ -1286,20 +1348,23 @@
 
             tickTimer = setInterval(runInputTick, 16);
 
-            xboxPc.createOffer().then(function (offer) {
-                if (!xboxPc) return;
-                return xboxPc.setLocalDescription(offer);
+            pc.createOffer().then(function (offer) {
+                if (xboxPc !== pc) return;
+                return pc.setLocalDescription(offer);
             }).then(function () {
-                if (!xboxPc) return;
-                if (xboxPc.iceGatheringState === 'complete') {
-                    flushOfferToPhone();
+                if (xboxPc !== pc) return;
+                if (pc.iceGatheringState === 'complete') {
+                    flushOfferToPhone(pc, nonce);
                 } else {
-                    offerHardTimer = setTimeout(flushOfferToPhone, 3000);
+                    offerHardTimer = setTimeout(function () {
+                        flushOfferToPhone(pc, nonce);
+                    }, 3000);
                 }
             }).catch(function (err) {
+                if (xboxPc !== pc) return;
                 sendToPhone({
                     type: 'xbox_error',
-                    sessionNonce: sessionNonce,
+                    sessionNonce: nonce,
                     error: err && err.message ? err.message : 'Offer creation failed'
                 });
                 closeXboxSession('Failed to start stream');
@@ -1307,7 +1372,7 @@
         }
 
         function markMediaFlowing() {
-            if (mediaFlowing) return;
+            if (!xboxPc || mediaFlowing) return;
             mediaFlowing = true;
             setStatus('Streaming', false);
             ensureGamepadRegistered();
@@ -1320,8 +1385,10 @@
         }
 
         function handleXboxSdpAnswer(msg) {
-            if (!xboxPc) return;
-            if (sessionNonce && msg.sessionNonce && msg.sessionNonce !== sessionNonce) return;
+            var pc = xboxPc;
+            var nonce = sessionNonce;
+            if (!pc) return;
+            if (nonce && msg.sessionNonce && msg.sessionNonce !== nonce) return;
             if (msg.inputMode && typeof msg.inputMode === 'object') {
                 inputMode = {
                     modern: Boolean(msg.inputMode.modern),
@@ -1331,65 +1398,75 @@
                         : 9
                 };
             }
-            xboxPc.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).then(function () {
-                if (!xboxPc || !Array.isArray(msg.remoteCandidates)) return;
+            pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).then(function () {
+                if (xboxPc !== pc || !Array.isArray(msg.remoteCandidates)) return;
                 for (var i = 0; i < msg.remoteCandidates.length; i += 1) {
                     var c = msg.remoteCandidates[i];
                     if (c && c.candidate) {
-                        xboxPc.addIceCandidate(c).catch(function () {});
+                        pc.addIceCandidate(c).catch(function () {});
                     }
                 }
             }).catch(function (err) {
+                if (xboxPc !== pc) return;
                 sendToPhone({
                     type: 'xbox_error',
-                    sessionNonce: sessionNonce,
+                    sessionNonce: nonce,
                     error: err && err.message ? err.message : 'Answer rejected'
                 });
             });
         }
 
         function handleXboxIceRemote(msg) {
-            if (!xboxPc || !Array.isArray(msg.candidates)) return;
+            var pc = xboxPc;
+            if (!pc || !Array.isArray(msg.candidates)) return;
             if (sessionNonce && msg.sessionNonce && msg.sessionNonce !== sessionNonce) return;
             for (var i = 0; i < msg.candidates.length; i += 1) {
                 var c = msg.candidates[i];
                 if (c && c.candidate) {
-                    xboxPc.addIceCandidate(c).catch(function () {});
+                    pc.addIceCandidate(c).catch(function () {});
                 }
             }
         }
 
         function handleLocalInputOffer(msg) {
-            if (!RTCPeerCtor || typeof msg.sdp !== 'string') return;
+            if (!RTCPeerCtor || !xboxPc || typeof msg.sdp !== 'string') return;
+            if (sessionNonce && msg.sessionNonce && msg.sessionNonce !== sessionNonce) return;
             closeLocalInputPeer();
             // LAN host-only P2P peer (zero STUN latency) for 1-3 ms 20-byte binary gamepad packets.
-            localInputPc = new RTCPeerCtor({ iceServers: [] });
+            var lpc = new RTCPeerCtor({ iceServers: [] });
+            var lnonce = sessionNonce;
+            localInputPc = lpc;
             var answerSent = false;
             var localAnsCandidates = [];
-            var gatherTimer = null;
 
             function sendLocalAnswer() {
-                if (answerSent || !localInputPc || !localInputPc.localDescription) return;
+                if (answerSent || localInputPc !== lpc || !lpc.localDescription) return;
                 answerSent = true;
-                if (gatherTimer) {
-                    clearTimeout(gatherTimer);
-                    gatherTimer = null;
+                if (localInputGatherTimer) {
+                    clearTimeout(localInputGatherTimer);
+                    localInputGatherTimer = null;
+                }
+                if (localInputFallbackTimer) {
+                    clearTimeout(localInputFallbackTimer);
+                    localInputFallbackTimer = null;
                 }
                 sendToPhone({
                     type: 'local_input_answer',
-                    sessionNonce: sessionNonce,
-                    sdp: localInputPc.localDescription.sdp || '',
+                    sessionNonce: lnonce,
+                    sdp: lpc.localDescription.sdp || '',
                     candidates: localAnsCandidates.slice()
                 });
                 localAnsCandidates = [];
             }
 
-            localInputPc.ondatachannel = function (ev) {
+            lpc.ondatachannel = function (ev) {
+                if (localInputPc !== lpc) return;
                 var dc = ev.channel;
                 if (!dc || dc.label !== 'oxc-input') return;
                 localInputDc = dc;
                 dc.binaryType = 'arraybuffer';
                 dc.onmessage = function (mev) {
+                    if (localInputPc !== lpc || localInputDc !== dc) return;
                     if (!(mev.data instanceof ArrayBuffer)) return;
                     var pkt = decodeRouteBInputPacket(mev.data);
                     if (pkt) {
@@ -1398,7 +1475,8 @@
                 };
             };
 
-            localInputPc.onicecandidate = function (ev) {
+            lpc.onicecandidate = function (ev) {
+                if (localInputPc !== lpc) return;
                 if (!ev.candidate) {
                     sendLocalAnswer();
                     return;
@@ -1410,45 +1488,58 @@
                 };
                 if (!answerSent) {
                     localAnsCandidates.push(candObj);
-                    if (!gatherTimer) {
-                        gatherTimer = setTimeout(sendLocalAnswer, 200);
+                    if (!localInputGatherTimer) {
+                        localInputGatherTimer = setTimeout(sendLocalAnswer, 200);
                     }
                 } else {
                     sendToPhone({
                         type: 'local_input_ice',
-                        sessionNonce: sessionNonce,
+                        sessionNonce: lnonce,
                         candidates: [candObj]
                     });
                 }
             };
 
-            localInputPc.setRemoteDescription({ type: 'offer', sdp: msg.sdp }).then(function () {
+            lpc.setRemoteDescription({ type: 'offer', sdp: msg.sdp }).then(function () {
+                if (localInputPc !== lpc) return;
                 if (Array.isArray(msg.candidates)) {
                     for (var i = 0; i < msg.candidates.length; i += 1) {
                         var c = msg.candidates[i];
                         if (c && c.candidate) {
-                            localInputPc.addIceCandidate(c).catch(function () {});
+                            lpc.addIceCandidate(c).catch(function () {});
                         }
                     }
                 }
-                return localInputPc.createAnswer();
+                return lpc.createAnswer();
             }).then(function (answer) {
-                if (!localInputPc) return;
-                return localInputPc.setLocalDescription(answer);
+                if (localInputPc !== lpc || !answer) return;
+                return lpc.setLocalDescription(answer);
             }).then(function () {
-                if (!localInputPc) return;
-                if (localInputPc.iceGatheringState === 'complete') {
+                if (localInputPc !== lpc) return;
+                if (lpc.iceGatheringState === 'complete') {
                     sendLocalAnswer();
                 } else {
-                    setTimeout(sendLocalAnswer, 500);
+                    localInputFallbackTimer = setTimeout(sendLocalAnswer, 500);
                 }
             }).catch(function () {
+                if (localInputPc !== lpc) return;
                 closeLocalInputPeer();
             });
         }
 
+        function handleLocalInputIce(msg) {
+            var lpc = localInputPc;
+            if (!lpc || !Array.isArray(msg.candidates)) return;
+            if (sessionNonce && msg.sessionNonce && msg.sessionNonce !== sessionNonce) return;
+            for (var i = 0; i < msg.candidates.length; i += 1) {
+                var c = msg.candidates[i];
+                if (c && c.candidate) {
+                    lpc.addIceCandidate(c).catch(function () {});
+                }
+            }
+        }
+
         function handleCustomMessage(senderId, rawData) {
-            if (senderId) activeSenderId = senderId;
             var msg = null;
             if (typeof rawData === 'string') {
                 try {
@@ -1461,10 +1552,21 @@
             }
             if (!msg || typeof msg !== 'object') return;
 
+            if (msg.type === 'xbox_session_init') {
+                if (senderId) activeSenderId = senderId;
+                handleXboxSessionInit(msg);
+                return;
+            }
+
+            // Ignore session-mutating messages from bystander senders while another sender owns the session.
+            if (xboxPc && activeSenderId && senderId && senderId !== activeSenderId) {
+                return;
+            }
+            if (!activeSenderId && senderId) {
+                activeSenderId = senderId;
+            }
+
             switch (msg.type) {
-                case 'xbox_session_init':
-                    handleXboxSessionInit(msg);
-                    break;
                 case 'xbox_sdp_answer':
                     handleXboxSdpAnswer(msg);
                     break;
@@ -1476,6 +1578,9 @@
                     break;
                 case 'local_input_offer':
                     handleLocalInputOffer(msg);
+                    break;
+                case 'local_input_ice':
+                    handleLocalInputIce(msg);
                     break;
                 case 'input': {
                     var pkt = decodeRouteAInputJson(msg);
@@ -1493,21 +1598,23 @@
         }
 
         function sendReceiverReady(senderId) {
-            if (senderId) activeSenderId = senderId;
+            if (!xboxPc && !activeSenderId && senderId) {
+                activeSenderId = senderId;
+            }
             sendToPhone({
                 type: 'receiver_ready',
                 proto: 1,
                 screenW: win && typeof win.innerWidth === 'number' ? win.innerWidth : 1920,
                 screenH: win && typeof win.innerHeight === 'number' ? win.innerHeight : 1080
-            });
+            }, senderId || undefined);
         }
 
         if (videoEl && typeof videoEl.addEventListener === 'function') {
             videoEl.addEventListener('playing', function () {
-                markMediaFlowing();
+                if (xboxPc) markMediaFlowing();
             });
             videoEl.addEventListener('loadeddata', function () {
-                if (videoEl.videoWidth > 0) {
+                if (xboxPc && videoEl.videoWidth > 0) {
                     markMediaFlowing();
                 }
             });
@@ -1527,9 +1634,13 @@
                         });
                     }
                     if (sysEvents.SENDER_DISCONNECTED) {
-                        castContext.addEventListener(sysEvents.SENDER_DISCONNECTED, function () {
-                            if (typeof castContext.getSenders === 'function' &&
-                                castContext.getSenders().length === 0) {
+                        castContext.addEventListener(sysEvents.SENDER_DISCONNECTED, function (ev) {
+                            var discId = ev && ev.senderId ? ev.senderId : null;
+                            var activeLeft = Boolean(discId && activeSenderId && discId === activeSenderId);
+                            var noSenders = typeof castContext.getSenders === 'function' &&
+                                castContext.getSenders().length === 0;
+                            if (activeLeft || noSenders) {
+                                activeSenderId = null;
                                 closeXboxSession('Waiting for OpenXCloud...');
                             }
                         });
@@ -1556,6 +1667,7 @@
             closeXboxSession: closeXboxSession,
             getState: function () {
                 return {
+                    activeSenderId: activeSenderId,
                     sessionNonce: sessionNonce,
                     handshakeDone: handshakeDone,
                     controlBootstrapSent: controlBootstrapSent,
@@ -1565,6 +1677,8 @@
                     lastSeq: lastSeq,
                     hasLastSeq: hasLastSeq,
                     deadmanNeutralized: deadmanNeutralized,
+                    pendingUnacked: pendingUnacked,
+                    pendingFrameId: pendingFrame ? pendingFrame.frameId : 0,
                     currentState: currentState,
                     xboxPc: xboxPc,
                     xboxChannels: xboxChannels,

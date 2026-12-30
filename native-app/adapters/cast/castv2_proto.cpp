@@ -7,6 +7,15 @@ namespace {
 
 using json = nlohmann::json;
 
+// Max valid protobuf field number is 2^29 - 1 (RFC/Protobuf spec).
+constexpr uint64_t kMaxProtobufFieldNumber = 536870911ull;
+
+std::string json_string_or(const json &obj, const char *key, std::string fallback = {}) {
+    const auto it = obj.find(key);
+    if (it != obj.end() && it->is_string()) return it->get<std::string>();
+    return fallback;
+}
+
 void append_varint(std::vector<uint8_t> &out, uint64_t value) {
     do {
         uint8_t byte = static_cast<uint8_t>(value & 0x7Fu);
@@ -146,9 +155,10 @@ bool decode_cast_message(const uint8_t *data, size_t len, CastMessage &out) {
     while (pos < len) {
         uint64_t tag = 0;
         if (!read_varint(data, len, pos, tag)) return false;
-        const uint32_t field_number = static_cast<uint32_t>(tag >> 3);
+        const uint64_t raw_field = tag >> 3;
         const uint8_t wire_type = static_cast<uint8_t>(tag & 0x07u);
-        if (field_number == 0u) return false;
+        if (raw_field == 0u || raw_field > kMaxProtobufFieldNumber) return false;
+        const uint32_t field_number = static_cast<uint32_t>(raw_field);
 
         switch (field_number) {
             case 1: {
@@ -356,12 +366,17 @@ const CastRunningApp *CastControlEvent::find_app(std::string_view app_id) const 
 CastControlEvent parse_cast_control_message(const CastMessage &msg) {
     CastControlEvent event;
     if (msg.payload_type != CastPayloadType::String) return event;
+    if (msg.ns != kCastNamespaceHeartbeat && msg.ns != kCastNamespaceConnection &&
+        msg.ns != kCastNamespaceReceiver) {
+        return event;
+    }
     const json payload = json::parse(msg.payload_utf8, nullptr, false);
     if (!payload.is_object()) return event;
 
-    const std::string type = payload.value("type", "");
-    if (payload.contains("requestId") && payload["requestId"].is_number_integer()) {
-        event.request_id = payload["requestId"].get<int>();
+    const std::string type = json_string_or(payload, "type");
+    const auto req_it = payload.find("requestId");
+    if (req_it != payload.end() && req_it->is_number_integer()) {
+        event.request_id = req_it->get<int>();
     }
 
     if (msg.ns == kCastNamespaceHeartbeat) {
@@ -373,29 +388,31 @@ CastControlEvent parse_cast_control_message(const CastMessage &msg) {
         if (type == "CLOSE") event.kind = CastControlEvent::Kind::Close;
         return event;
     }
-    if (msg.ns != kCastNamespaceReceiver) return event;
 
     if (type == "LAUNCH_ERROR") {
         event.kind = CastControlEvent::Kind::LaunchError;
-        event.error_reason = payload.value("reason", "UNKNOWN");
+        event.error_reason = json_string_or(payload, "reason", "UNKNOWN");
         return event;
     }
     if (type == "RECEIVER_STATUS") {
         event.kind = CastControlEvent::Kind::ReceiverStatus;
-        if (payload.contains("status") && payload["status"].is_object()) {
-            const json &status = payload["status"];
-            if (status.contains("applications") && status["applications"].is_array()) {
-                for (const json &item : status["applications"]) {
+        const auto status_it = payload.find("status");
+        if (status_it != payload.end() && status_it->is_object()) {
+            const json &status = *status_it;
+            const auto apps_it = status.find("applications");
+            if (apps_it != status.end() && apps_it->is_array()) {
+                for (const json &item : *apps_it) {
                     if (!item.is_object()) continue;
                     CastRunningApp app;
-                    app.app_id = item.value("appId", "");
-                    app.session_id = item.value("sessionId", "");
-                    app.transport_id = item.value("transportId", "");
-                    app.display_name = item.value("displayName", "");
-                    if (item.contains("namespaces") && item["namespaces"].is_array()) {
-                        for (const json &ns_item : item["namespaces"]) {
+                    app.app_id = json_string_or(item, "appId");
+                    app.session_id = json_string_or(item, "sessionId");
+                    app.transport_id = json_string_or(item, "transportId");
+                    app.display_name = json_string_or(item, "displayName");
+                    const auto ns_it = item.find("namespaces");
+                    if (ns_it != item.end() && ns_it->is_array()) {
+                        for (const json &ns_item : *ns_it) {
                             if (ns_item.is_object()) {
-                                const std::string name = ns_item.value("name", "");
+                                const std::string name = json_string_or(ns_item, "name");
                                 if (!name.empty()) app.namespaces.push_back(name);
                             } else if (ns_item.is_string()) {
                                 const std::string name = ns_item.get<std::string>();

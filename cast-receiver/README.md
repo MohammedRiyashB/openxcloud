@@ -37,7 +37,7 @@ Google Cast requires your Custom Web Receiver URL to be served over HTTPS.
 
 ## Step 3: Configure the App ID in OpenXCloud
 
-You can set the App ID at runtime without rebuilding, or bake it in at build time:
+> Note: Runtime `settings.json` `"cast_app_id"` persistence and Android `XC_GOOGLE_CAST_APP_ID` build wiring land in the follow-up Android integration PR (PR 3B). Once PR 3B is merged, you can set the App ID at runtime without rebuilding or bake it in at build time:
 
 ### Option A: Runtime override (`settings.json`)
 

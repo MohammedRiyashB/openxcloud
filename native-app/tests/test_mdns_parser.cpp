@@ -325,6 +325,71 @@ void test_sanitization_truncation_and_public_ip_rejection() {
     assert(!acc.ingest_packet(query.data(), query.size()));
 }
 
+void test_non_cast_filter_goodbye_ttl_and_table_cap() {
+    // 1. Non-Cast mDNS service (_airplay._tcp.local) MUST NOT pollute unresolved_targets() or instances.
+    MdnsCastAccumulator acc;
+    auto airplay = make_dns_header(0x8400u, 0, 2, 0, 0);
+    const std::string ap_inst = "Apple-TV._airplay._tcp.local";
+    append_rr_header(airplay, ap_inst, kDnsTypeSrv, 0x8001u, 120,
+                     make_srv_rdata(0, 0, 7000, "appletv.local"));
+    append_rr_header(airplay, ap_inst, kDnsTypeTxt, 0x8001u, 120,
+                     make_txt_rdata({"id=ap1", "fn=Apple TV", "md=AppleTV", "ca=1"}));
+    assert(acc.ingest_packet(airplay.data(), airplay.size()));
+    assert(acc.unresolved_instances().empty());
+    assert(acc.unresolved_targets().empty());
+    assert(acc.video_devices().empty());
+
+    // 2. RFC 6762 TTL == 0 goodbye record evicts an existing device and never advertises a new one.
+    const std::string inst = "Nest-Hub-1._googlecast._tcp.local";
+    std::vector<uint8_t> ptr_rdata;
+    append_raw_name(ptr_rdata, inst);
+    auto live = make_dns_header(0x8400u, 0, 1, 0, 3);
+    append_rr_header(live, "_googlecast._tcp.local", kDnsTypePtr, kDnsClassIn, 120, ptr_rdata);
+    append_rr_header(live, inst, kDnsTypeSrv, 0x8001u, 120,
+                     make_srv_rdata(0, 0, 8009, "nesthub1.local"));
+    append_rr_header(live, inst, kDnsTypeTxt, 0x8001u, 120,
+                     make_txt_rdata({"id=hub01", "fn=Nest Hub", "md=Google Nest Hub", "ca=1"}));
+    append_rr_header(live, "nesthub1.local", kDnsTypeA, 0x8001u, 120, {192, 168, 1, 77});
+    assert(acc.ingest_packet(live.data(), live.size()));
+    assert(acc.video_devices().size() == 1);
+
+    auto goodbye = make_dns_header(0x8400u, 0, 1, 0, 0);
+    append_rr_header(goodbye, "_googlecast._tcp.local", kDnsTypePtr, kDnsClassIn, 0, ptr_rdata);
+    assert(acc.ingest_packet(goodbye.data(), goodbye.size()));
+    assert(acc.video_devices().empty());
+
+    // Goodbye-only packet for a new device must not register it.
+    auto goodbye_only = make_dns_header(0x8400u, 0, 1, 0, 3);
+    append_rr_header(goodbye_only, "_googlecast._tcp.local", kDnsTypePtr, kDnsClassIn, 0, ptr_rdata);
+    append_rr_header(goodbye_only, inst, kDnsTypeSrv, 0x8001u, 0,
+                     make_srv_rdata(0, 0, 8009, "nesthub1.local"));
+    append_rr_header(goodbye_only, inst, kDnsTypeTxt, 0x8001u, 0,
+                     make_txt_rdata({"id=hub01", "fn=Nest Hub", "md=Google Nest Hub", "ca=1"}));
+    append_rr_header(goodbye_only, "nesthub1.local", kDnsTypeA, 0x8001u, 0, {192, 168, 1, 77});
+    assert(acc.ingest_packet(goodbye_only.data(), goodbye_only.size()));
+    assert(acc.video_devices().empty());
+
+    // 3. Partial-packet atomicity: malformed 2nd RR must not commit 1st RR.
+    MdnsCastAccumulator atomic_acc;
+    auto bad_second = make_dns_header(0x8400u, 0, 2, 0, 0);
+    append_rr_header(bad_second, "_googlecast._tcp.local", kDnsTypePtr, kDnsClassIn, 120, ptr_rdata);
+    // Append truncated SRV record (rdlength=2 < 6).
+    append_rr_header(bad_second, inst, kDnsTypeSrv, 0x8001u, 120, {0x00u, 0x01u});
+    assert(!atomic_acc.ingest_packet(bad_second.data(), bad_second.size()));
+    assert(atomic_acc.unresolved_instances().empty());
+
+    // 4. Per-accumulator cap bounds map growth to <= 128 entries under noisy LAN flood.
+    MdnsCastAccumulator flood_acc;
+    for (int i = 0; i < 200; ++i) {
+        auto flood = make_dns_header(0x8400u, 0, 1, 0, 0);
+        std::vector<uint8_t> r;
+        append_raw_name(r, "Flood-" + std::to_string(i) + "._googlecast._tcp.local");
+        append_rr_header(flood, "_googlecast._tcp.local", kDnsTypePtr, kDnsClassIn, 120, r);
+        assert(flood_acc.ingest_packet(flood.data(), flood.size()));
+    }
+    assert(flood_acc.unresolved_instances().size() == 128);
+}
+
 }  // namespace
 
 int main() {
@@ -332,6 +397,7 @@ int main() {
     test_chromecast_and_nest_hub_video_devices_and_audio_filter();
     test_compression_pointers_and_loop_dos_rejection();
     test_sanitization_truncation_and_public_ip_rejection();
+    test_non_cast_filter_goodbye_ttl_and_table_cap();
     std::printf("test_mdns_parser: all assertions passed\n");
     return 0;
 }

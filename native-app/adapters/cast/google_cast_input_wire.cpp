@@ -55,6 +55,21 @@ bool read_i16_field(const json &obj, const char *key, int16_t &out) {
     return true;
 }
 
+bool read_optional_flag_field(const json &obj, const char *key, bool &out_set) {
+    out_set = false;
+    const auto it = obj.find(key);
+    if (it == obj.end()) return true;
+    if (it->is_boolean()) {
+        out_set = it->get<bool>();
+        return true;
+    }
+    if (it->is_number_integer()) {
+        out_set = (it->get<int64_t>() != 0);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::array<uint8_t, kCastUdpInputPacketBytes> encode_cast_input_binary(const CastInputPacket &pkt) {
@@ -112,7 +127,10 @@ bool decode_cast_input_json(std::string_view payload, CastInputPacket &out) {
     out = {};
     const json obj = json::parse(payload.begin(), payload.end(), nullptr, false);
     if (!obj.is_object()) return false;
-    if (obj.value("type", "") != "input") return false;
+    const auto type_it = obj.find("type");
+    if (type_it == obj.end() || !type_it->is_string() || type_it->get<std::string>() != "input") {
+        return false;
+    }
 
     auto seq_it = obj.find("seq");
     if (seq_it == obj.end() || !seq_it->is_number_integer()) return false;
@@ -130,9 +148,28 @@ bool decode_cast_input_json(std::string_view payload, CastInputPacket &out) {
     if (!read_i16_field(obj, "rx", out.state.rx)) return false;
     if (!read_i16_field(obj, "ry", out.state.ry)) return false;
 
-    if (obj.value("ka", 0) != 0) out.flags |= kCastInputFlagKeepalive;
-    if (obj.value("kf", 0) != 0) out.flags |= kCastInputFlagKeyframe;
+    bool ka = false;
+    bool kf = false;
+    if (!read_optional_flag_field(obj, "ka", ka)) return false;
+    if (!read_optional_flag_field(obj, "kf", kf)) return false;
+    if (ka) out.flags |= kCastInputFlagKeepalive;
+    if (kf) out.flags |= kCastInputFlagKeyframe;
     return true;
+}
+
+bool read_optional_flag_field(const json &obj, const char *key, bool &out_set) {
+    out_set = false;
+    const auto it = obj.find(key);
+    if (it == obj.end()) return true;
+    if (it->is_boolean()) {
+        out_set = it->get<bool>();
+        return true;
+    }
+    if (it->is_number_integer()) {
+        out_set = (it->get<int64_t>() != 0);
+        return true;
+    }
+    return false;
 }
 
 }  // namespace xs::cast

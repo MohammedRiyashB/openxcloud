@@ -10,8 +10,15 @@
 namespace xs::cast {
 namespace {
 
+constexpr size_t kMaxMdnsTableEntries = 128;
+
 uint16_t read_be16(const uint8_t *p) {
     return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | static_cast<uint16_t>(p[1]));
+}
+
+uint32_t read_be32(const uint8_t *p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
 }
 
 void append_be16(std::vector<uint8_t> &out, uint16_t v) {
@@ -212,6 +219,33 @@ bool MdnsCastAccumulator::ingest_packet(const uint8_t *data, size_t len) {
     const uint32_t authority_start = static_cast<uint32_t>(ancount);
     const uint32_t additional_start = authority_start + static_cast<uint32_t>(nscount);
 
+    struct StagedPtr {
+        std::string instance;
+        bool goodbye = false;
+    };
+    struct StagedSrv {
+        std::string instance;
+        SrvRecord rec;
+        bool goodbye = false;
+    };
+    struct StagedTxt {
+        std::string instance;
+        TxtRecord rec;
+        bool goodbye = false;
+    };
+    struct StagedA {
+        std::string host;
+        std::string ip;
+        bool goodbye = false;
+    };
+
+    std::vector<StagedPtr> staged_ptrs;
+    std::vector<StagedSrv> staged_srvs;
+    std::vector<StagedTxt> staged_txts;
+    std::vector<StagedA> staged_as;
+    std::set<std::string> packet_instances;
+
+    // Validate and stage the entire packet before mutating accumulator state.
     for (uint32_t i = 0; i < total_rr; ++i) {
         std::string rr_name;
         if (!decode_dns_name(data, len, offset, rr_name, offset)) return false;
@@ -219,6 +253,7 @@ bool MdnsCastAccumulator::ingest_packet(const uint8_t *data, size_t len) {
 
         const uint16_t rr_type = read_be16(data + offset);
         const uint16_t rr_class = static_cast<uint16_t>(read_be16(data + offset + 2) & 0x7FFFu);
+        const uint32_t rr_ttl = read_be32(data + offset + 4);
         const uint16_t rdlength = read_be16(data + offset + 8);
         offset += 10;
 
@@ -230,6 +265,7 @@ bool MdnsCastAccumulator::ingest_packet(const uint8_t *data, size_t len) {
         const bool in_authority = (i >= authority_start && i < additional_start);
         if (in_authority || rr_class != kDnsClassIn) continue;
 
+        const bool is_goodbye = (rr_ttl == 0u);
         const std::string lower_name = to_lower_ascii(rr_name);
 
         if (rr_type == kDnsTypePtr) {
@@ -239,7 +275,10 @@ bool MdnsCastAccumulator::ingest_packet(const uint8_t *data, size_t len) {
             if (!decode_dns_name(data, len, rdata_offset, ptr_target, ptr_next)) return false;
             if (ptr_next != rdata_offset + rdlength) return false;
             const std::string lower_inst = to_lower_ascii(ptr_target);
-            if (!lower_inst.empty()) instances_.insert(lower_inst);
+            if (!lower_inst.empty()) {
+                staged_ptrs.push_back(StagedPtr{lower_inst, is_goodbye});
+                if (!is_goodbye) packet_instances.insert(lower_inst);
+            }
         } else if (rr_type == kDnsTypeSrv) {
             if (rdlength < 6) return false;
             const uint16_t port = read_be16(data + rdata_offset + 4);
@@ -247,9 +286,17 @@ bool MdnsCastAccumulator::ingest_packet(const uint8_t *data, size_t len) {
             size_t target_next = 0;
             if (!decode_dns_name(data, len, rdata_offset + 6, target, target_next)) return false;
             if (target_next != rdata_offset + rdlength) return false;
+            if (!is_googlecast_instance(lower_name) &&
+                instances_.find(lower_name) == instances_.end() &&
+                packet_instances.find(lower_name) == packet_instances.end()) {
+                continue;
+            }
+            if (is_goodbye) {
+                staged_srvs.push_back(StagedSrv{lower_name, SrvRecord{}, true});
+                continue;
+            }
             if (port == 0u || target.empty()) continue;
-            if (is_googlecast_instance(lower_name)) instances_.insert(lower_name);
-            srv_records_[lower_name] = SrvRecord{port, to_lower_ascii(target)};
+            staged_srvs.push_back(StagedSrv{lower_name, SrvRecord{port, to_lower_ascii(target)}, false});
         } else if (rr_type == kDnsTypeTxt) {
             TxtRecord txt;
             size_t pos = rdata_offset;
@@ -277,14 +324,70 @@ bool MdnsCastAccumulator::ingest_packet(const uint8_t *data, size_t len) {
                     }
                 }
             }
-            if (is_googlecast_instance(lower_name)) instances_.insert(lower_name);
-            txt_records_[lower_name] = std::move(txt);
+            if (!is_googlecast_instance(lower_name) &&
+                instances_.find(lower_name) == instances_.end() &&
+                packet_instances.find(lower_name) == packet_instances.end()) {
+                continue;
+            }
+            staged_txts.push_back(StagedTxt{lower_name, std::move(txt), is_goodbye});
         } else if (rr_type == kDnsTypeA) {
             if (rdlength != 4) return false;
             const std::string ip = format_ipv4(data + rdata_offset);
-            if (is_allowed_cast_target_ip(ip, allow_loopback_)) {
-                a_records_[lower_name] = ip;
+            if (is_goodbye) {
+                staged_as.push_back(StagedA{lower_name, ip, true});
+            } else if (is_allowed_cast_target_ip(ip, allow_loopback_)) {
+                staged_as.push_back(StagedA{lower_name, ip, false});
             }
+        }
+    }
+
+    // Commit staged records with strict per-table entry cap (kMaxMdnsTableEntries = 128).
+    for (const auto &p : staged_ptrs) {
+        if (p.goodbye) {
+            instances_.erase(p.instance);
+            srv_records_.erase(p.instance);
+            txt_records_.erase(p.instance);
+        } else if (instances_.find(p.instance) != instances_.end() ||
+                   instances_.size() < kMaxMdnsTableEntries) {
+            instances_.insert(p.instance);
+        }
+    }
+    for (auto &s : staged_srvs) {
+        if (s.goodbye) {
+            srv_records_.erase(s.instance);
+            continue;
+        }
+        if (is_googlecast_instance(s.instance) &&
+            (instances_.find(s.instance) != instances_.end() ||
+             instances_.size() < kMaxMdnsTableEntries)) {
+            instances_.insert(s.instance);
+        }
+        if (srv_records_.find(s.instance) != srv_records_.end() ||
+            srv_records_.size() < kMaxMdnsTableEntries) {
+            srv_records_[s.instance] = std::move(s.rec);
+        }
+    }
+    for (auto &t : staged_txts) {
+        if (t.goodbye) {
+            txt_records_.erase(t.instance);
+            continue;
+        }
+        if (is_googlecast_instance(t.instance) &&
+            (instances_.find(t.instance) != instances_.end() ||
+             instances_.size() < kMaxMdnsTableEntries)) {
+            instances_.insert(t.instance);
+        }
+        if (txt_records_.find(t.instance) != txt_records_.end() ||
+            txt_records_.size() < kMaxMdnsTableEntries) {
+            txt_records_[t.instance] = std::move(t.rec);
+        }
+    }
+    for (auto &a : staged_as) {
+        if (a.goodbye) {
+            a_records_.erase(a.host);
+        } else if (a_records_.find(a.host) != a_records_.end() ||
+                   a_records_.size() < kMaxMdnsTableEntries) {
+            a_records_[a.host] = std::move(a.ip);
         }
     }
 

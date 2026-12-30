@@ -71,13 +71,13 @@ public:
 private:
     struct TlsState;
 
-    void wake_io();
+    void wake_io_locked();
     void drain_wake_pipe();
-    bool enqueue_message_locked(const CastMessage &msg);
+    bool enqueue_message_locked(const CastMessage &msg, bool is_control = false);
     void io_loop();
     void handle_incoming_message(const CastMessage &msg);
     void fail_transport(CastError err);
-    void close_transport_handles();
+    void close_transport_handles_locked();
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
@@ -85,11 +85,11 @@ private:
     CastConfig config_;
     int sock_fd_ = -1;
     int wake_pipe_[2] = {-1, -1};
-    std::atomic<int> wake_write_fd_{-1};
     TlsState *tls_ = nullptr;  // Owned exclusively by connect() until io_thread_ starts, then io_thread_.
 
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> connected_{false};
+    bool connect_in_flight_ = false;
     std::thread io_thread_;
 
     std::deque<std::vector<uint8_t>> outbox_;

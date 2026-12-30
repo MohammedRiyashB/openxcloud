@@ -57,6 +57,14 @@ def check_es2018_and_static_guards():
         text = path.read_text(encoding="utf-8")
         if "\u2014" in text:
             raise AssertionError(f"Forbidden U+2014 em dash found in {path}")
+
+    # MEDIUM-4 regression: avoid CSS `inset:` (Chromium 87+); require explicit top/right/bottom/left.
+    html_text = INDEX_HTML.read_text(encoding="utf-8")
+    if "inset:" in html_text or "inset :" in html_text:
+        raise AssertionError("cast-receiver/index.html must not use CSS inset: (use top/right/bottom/left)")
+    for prop in ("top: 0;", "right: 0;", "bottom: 0;", "left: 0;"):
+        if prop not in html_text:
+            raise AssertionError(f"cast-receiver/index.html missing explicit {prop}")
     print(f"  [ok] ES2018 & static checks passed ({count} files)")
 
 
@@ -275,7 +283,250 @@ assert.strictEqual(rx.isNewerSeq(1, 1, true), false);
 assert.strictEqual(rx.isNewerSeq(0, 0xffffffff, true), true);
 assert.strictEqual(rx.isNewerSeq(0xffffffff, 0, true), false);
 
-console.log('NODE_PARITY_OK');
+// Deterministic state-machine regression tests for HIGH-3, MEDIUM-2, MEDIUM-3, and LOW-1.
+function makeMockPcFactory(opts) {
+    const o = opts || {};
+    const instances = [];
+    function MockDC(label, dcOpts) {
+        this.label = label;
+        this.options = dcOpts || {};
+        this.readyState = 'open';
+        this.sent = [];
+        this.onopen = null;
+        this.onmessage = null;
+        this.onclose = null;
+    }
+    MockDC.prototype.send = function (d) { this.sent.push(d); };
+    MockDC.prototype.close = function () { this.readyState = 'closed'; };
+
+    function MockPC(cfg) {
+        this.cfg = cfg;
+        this.channels = {};
+        this.addedCandidates = [];
+        this.closed = false;
+        this.iceGatheringState = 'complete';
+        this.localDescription = null;
+        this.remoteDescription = null;
+        instances.push(this);
+    }
+    MockPC.prototype.addTransceiver = function () { return {}; };
+    MockPC.prototype.createDataChannel = function (label, dcOpts) {
+        const dc = new MockDC(label, dcOpts);
+        this.channels[label] = dc;
+        return dc;
+    };
+    MockPC.prototype.createOffer = function () {
+        if (o.rejectOfferOnce) {
+            o.rejectOfferOnce = false;
+            return new Promise((_, reject) => { o.triggerRejectOffer = () => reject(new Error('stale offer failed')); });
+        }
+        return Promise.resolve({ type: 'offer', sdp: 'v=0\r\na=ice-ufrag:testufrag\r\n' });
+    };
+    MockPC.prototype.createAnswer = function () {
+        return Promise.resolve({ type: 'answer', sdp: 'v=0\r\na=ice-ufrag:ansufrag\r\n' });
+    };
+    MockPC.prototype.setLocalDescription = function (d) {
+        this.localDescription = d;
+        return Promise.resolve();
+    };
+    MockPC.prototype.setRemoteDescription = function (d) {
+        this.remoteDescription = d;
+        return Promise.resolve();
+    };
+    MockPC.prototype.addIceCandidate = function (c) {
+        this.addedCandidates.push(c);
+        return Promise.resolve();
+    };
+    MockPC.prototype.close = function () { this.closed = true; };
+    return { MockPC, instances };
+}
+
+(async () => {
+    // HIGH-3A: Early input received before mediaFlowing and inside 8 ms METADATA_SETTLE_MS is flushed once ready!
+    {
+        let now = 1000;
+        const sentToPhone = [];
+        const { MockPC, instances } = makeMockPcFactory();
+        const rcv = rx.createReceiver({
+            RTCPeerConnection: MockPC,
+            now: () => now,
+            perfNow: () => now,
+            sendCustomMessage: (sid, obj) => sentToPhone.push({ sid, obj })
+        });
+        rcv.handleCustomMessage('phone-1', { type: 'xbox_session_init', sessionNonce: 'n-h3', width: 1280, height: 720, maxFps: 60 });
+        const pc = instances[0];
+        pc.channels.message.onopen();
+        pc.channels.message.onmessage({ data: JSON.stringify({ type: 'HandshakeAck', id: '1', cv: '0' }) });
+        pc.channels.control.onopen();
+        pc.channels.reliableinput.onopen(); // sends metadata at t=1000
+        pc.channels.unreliableinput.onopen();
+        assert.strictEqual(pc.channels.reliableinput.sent.length, 1, 'V2 clientMetadata sent');
+
+        // Send early input at t=1002 (before mediaFlowing AND inside 8 ms settle window!).
+        now = 1002;
+        rcv.handleCustomMessage('phone-1', { type: 'input', seq: 1, b: rx.BUTTON.A, lt: 0, rt: 0, lx: 30000, ly: 0, rx: 0, ry: 0 });
+        assert.strictEqual(pc.channels.unreliableinput.sent.length, 0, 'not sent before mediaFlowing/settle');
+
+        // Video flows at t=1005 (still inside 8 ms settle).
+        now = 1005;
+        rcv.markMediaFlowing();
+        rcv.runInputTick();
+        assert.strictEqual(pc.channels.unreliableinput.sent.length, 0, 'waits for 8 ms metadata settle');
+
+        // At t=1020 (> 8 ms settle), runInputTick MUST flush the buffered Button A + lx=30000 input!
+        now = 1020;
+        rcv.runInputTick();
+        assert.strictEqual(pc.channels.unreliableinput.sent.length, 1, 'early input flushed after settle');
+        const rep = pc.channels.unreliableinput.sent[0];
+        const dv = new DataView(rep.buffer, rep.byteOffset, rep.byteLength);
+        assert.strictEqual(rep[20 + 12], 1, 'A button transition counter = 1 (slot 12)');
+        assert.strictEqual(dv.getInt16(20 + 16 + 4, true), 30000, 'lx = 30000 preserved');
+        const frame1Id = dv.getUint32(14, true);
+
+        // HIGH-3B: Delayed ACK for Frame N MUST NOT cancel retransmission of Frame N+1!
+        now = 1025;
+        rcv.handleCustomMessage('phone-1', { type: 'input', seq: 2, b: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 });
+        assert.strictEqual(pc.channels.unreliableinput.sent.length, 2, 'Frame N+1 sent');
+        const frame2Id = new DataView(pc.channels.unreliableinput.sent[1].buffer).getUint32(14, true);
+        assert.strictEqual(frame2Id, frame1Id + 1);
+
+        // Deliver STALE ACK for Frame N.
+        const staleAck = new ArrayBuffer(6);
+        const adv = new DataView(staleAck);
+        adv.setUint16(0, 1 << 10, true);
+        adv.setUint32(2, frame1Id, true);
+        pc.channels.unreliableinput.onmessage({ data: staleAck });
+        assert.strictEqual(rcv.getState().pendingUnacked, true, 'stale ACK did not clear pendingUnacked');
+
+        // Advance +20 ms -> Frame N+1 MUST retransmit!
+        now = 1045;
+        rcv.runInputTick();
+        assert.strictEqual(pc.channels.unreliableinput.sent.length, 3, 'Frame N+1 retransmitted after stale ACK');
+        assert.strictEqual(new DataView(pc.channels.unreliableinput.sent[2].buffer).getUint32(14, true), frame2Id);
+
+        // Now deliver matching ACK for Frame N+1 -> clears pendingUnacked!
+        adv.setUint32(2, frame2Id, true);
+        pc.channels.unreliableinput.onmessage({ data: staleAck });
+        assert.strictEqual(rcv.getState().pendingUnacked, false, 'matching ACK cleared pendingUnacked');
+        rcv.closeXboxSession('done');
+    }
+
+    // LOW-1 #6 + HIGH-3 Legacy mode: legacy clientMetadata gated on handshakeDone & early legacy input flushed!
+    {
+        let now = 2000;
+        const { MockPC, instances } = makeMockPcFactory();
+        const rcv = rx.createReceiver({ RTCPeerConnection: MockPC, now: () => now, perfNow: () => now, sendCustomMessage: () => {} });
+        rcv.handleCustomMessage('phone-leg', { type: 'xbox_session_init', sessionNonce: 'n-leg' });
+        const pc = instances[0];
+        rcv.handleCustomMessage('phone-leg', {
+            type: 'xbox_sdp_answer', sessionNonce: 'n-leg', sdp: 'v=0\r\n',
+            inputMode: { modern: false, version: 8, reliableVersion: 0 }, remoteCandidates: []
+        });
+        pc.channels.input.onopen();
+        assert.strictEqual(pc.channels.input.sent.length, 0, 'legacy metadata gated on handshakeDone');
+
+        // Early input before handshake/mediaFlowing.
+        rcv.handleCustomMessage('phone-leg', { type: 'input', seq: 1, b: rx.BUTTON.X, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 });
+        pc.channels.message.onmessage({ data: JSON.stringify({ type: 'HandshakeAck', id: '1', cv: '0' }) });
+        assert.strictEqual(pc.channels.input.sent.length, 1, 'legacy metadata sent once HandshakeAck arrives');
+        rcv.markMediaFlowing();
+        now = 2020;
+        rcv.runInputTick();
+        assert.strictEqual(pc.channels.input.sent.length, 2, 'early legacy input flushed once media flows');
+        rcv.closeXboxSession('done');
+    }
+
+    // MEDIUM-2: Bystander Cast sender cannot hijack activeSenderId or block active sender teardown!
+    {
+        let now = 3000;
+        const cafSent = [];
+        const sysListeners = {};
+        const customListeners = {};
+        let sendersList = [{ id: 'phone-A' }, { id: 'bystander-home' }];
+        const fakeWin = {
+            innerWidth: 1920,
+            innerHeight: 1080,
+            cast: {
+                framework: {
+                    system: { EventType: { SENDER_CONNECTED: 'SC', SENDER_DISCONNECTED: 'SD' } },
+                    CastReceiverContext: {
+                        getInstance: () => ({
+                            addCustomMessageListener: (ns, cb) => { customListeners[ns] = cb; },
+                            addEventListener: (ev, cb) => { sysListeners[ev] = cb; },
+                            getSenders: () => sendersList,
+                            sendCustomMessage: (ns, sid, data) => cafSent.push({ ns, sid, data: JSON.parse(data) }),
+                            start: () => {}
+                        })
+                    }
+                }
+            }
+        };
+        const { MockPC, instances } = makeMockPcFactory();
+        const rcv = rx.createReceiver({ window: fakeWin, RTCPeerConnection: MockPC, now: () => now, perfNow: () => now });
+        rcv.start();
+        customListeners[rx.NAMESPACE]({ senderId: 'phone-A', data: JSON.stringify({ type: 'xbox_session_init', sessionNonce: 'n-m2' }) });
+        assert.strictEqual(rcv.getState().activeSenderId, 'phone-A');
+
+        // Bystander connects -> receives receiver_ready directly without hijacking activeSenderId!
+        sysListeners.SC({ senderId: 'bystander-home' });
+        assert.strictEqual(rcv.getState().activeSenderId, 'phone-A', 'bystander did not hijack activeSenderId');
+        assert.ok(cafSent.some(m => m.sid === 'bystander-home' && m.data.type === 'receiver_ready'));
+
+        // Bystander cannot stop session or inject input.
+        customListeners[rx.NAMESPACE]({ senderId: 'bystander-home', data: JSON.stringify({ type: 'xbox_session_stop' }) });
+        assert.ok(rcv.getState().xboxPc !== null, 'bystander stop ignored');
+        rcv.markMediaFlowing();
+        assert.ok(cafSent.some(m => m.sid === 'phone-A' && m.data.type === 'media_flowing'), 'media_flowing routed to phone-A');
+
+        // Active sender disconnects while bystander stays connected -> session MUST tear down!
+        sendersList = [{ id: 'bystander-home' }];
+        sysListeners.SD({ senderId: 'phone-A' });
+        assert.strictEqual(rcv.getState().xboxPc, null, 'session torn down when active sender disconnected');
+        assert.strictEqual(instances[0].closed, true);
+    }
+
+    // MEDIUM-3: Stale session offer rejection cannot kill Session 2, and local_input_ice forwards candidates!
+    {
+        let now = 4000;
+        const sentToPhone = [];
+        const factoryState = { rejectOfferOnce: true, triggerRejectOffer: null };
+        const { MockPC, instances } = makeMockPcFactory(factoryState);
+        const rcv = rx.createReceiver({
+            RTCPeerConnection: MockPC,
+            now: () => now,
+            perfNow: () => now,
+            sendCustomMessage: (sid, obj) => sentToPhone.push({ sid, obj })
+        });
+        rcv.handleCustomMessage('phone-1', { type: 'xbox_session_init', sessionNonce: 'sess-1' });
+        rcv.handleCustomMessage('phone-1', { type: 'xbox_session_init', sessionNonce: 'sess-2' });
+        // Trigger Session 1's pending createOffer rejection after Session 2 is active.
+        factoryState.triggerRejectOffer();
+        await new Promise(r => setTimeout(r, 15));
+        assert.strictEqual(rcv.getState().sessionNonce, 'sess-2', 'Session 2 survived Session 1 rejection');
+        assert.ok(rcv.getState().xboxPc === instances[1], 'Session 2 PC intact');
+        assert.ok(!sentToPhone.some(m => m.obj.type === 'xbox_error'), 'no spurious xbox_error from stale session');
+
+        // local_input_offer with mismatched nonce ignored; matching nonce + local_input_ice accepted!
+        rcv.handleCustomMessage('phone-1', { type: 'local_input_offer', sessionNonce: 'sess-1', sdp: 'v=0\r\n' });
+        assert.strictEqual(rcv.getState().localInputPc, null, 'wrong-nonce local_input_offer ignored');
+
+        rcv.handleCustomMessage('phone-1', { type: 'local_input_offer', sessionNonce: 'sess-2', sdp: 'v=0\r\n', candidates: [] });
+        const lpc = rcv.getState().localInputPc;
+        assert.ok(lpc !== null, 'valid local_input_offer created localInputPc');
+        rcv.handleCustomMessage('phone-1', {
+            type: 'local_input_ice',
+            sessionNonce: 'sess-2',
+            candidates: [{ candidate: 'candidate:1 1 udp 1 192.168.1.2 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 }]
+        });
+        assert.strictEqual(lpc.addedCandidates.length, 1, 'local_input_ice candidate forwarded');
+        rcv.closeXboxSession('done');
+    }
+
+    console.log('NODE_PARITY_OK');
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
 """
     res = subprocess.run(
         [node_bin, "-e", script, str(RECEIVER_JS), json.dumps(oracle)],
@@ -527,14 +778,17 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
                 };
             };
 
-            // Verify ontrack sets playoutDelayHint = 0 on video and 0.02 on audio & hides overlay.
+            // MEDIUM-1 regression: ontrack sets playoutDelayHint/jitterBufferTarget, does NOT hide
+            // overlay or mark mediaFlowing prematurely before real <video> playback flows!
             var fakeVideoReceiver = { playoutDelayHint: 0.5, jitterBufferTarget: 100 };
             var fakeAudioReceiver = { playoutDelayHint: 0.5, jitterBufferTarget: 100 };
             var canvas = document.createElement('canvas');
             canvas.width = 64;
             canvas.height = 36;
-            canvas.getContext('2d').fillRect(0, 0, 64, 36);
-            var realVideoStream = canvas.captureStream(5);
+            var ctx2d = canvas.getContext('2d');
+            ctx2d.fillStyle = '#1b8a5a';
+            ctx2d.fillRect(0, 0, 64, 36);
+            var realVideoStream = canvas.captureStream(10);
             var realVideoTrack = realVideoStream.getVideoTracks()[0];
             var st = receiver.getState();
             st.xboxPc.ontrack({ track: realVideoTrack, receiver: fakeVideoReceiver, streams: [realVideoStream] });
@@ -543,7 +797,15 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
             assert(fakeVideoReceiver.jitterBufferTarget === 0, 'video jitterBufferTarget=0');
             assert(fakeAudioReceiver.playoutDelayHint === 0.02, 'audio playoutDelayHint=0.02');
             assert(fakeAudioReceiver.jitterBufferTarget === 20, 'audio jitterBufferTarget=20');
-            assert(document.getElementById('overlay').style.display === 'none', 'overlay hidden on video');
+            assert(receiver.getState().mediaFlowing === false, 'ontrack did NOT prematurely mark mediaFlowing');
+            assert(document.getElementById('overlay').style.display !== 'none', 'overlay stays visible until <video> plays');
+
+            // Paint a frame so Chromium <video> decodes real media and fires loadeddata/playing!
+            ctx2d.fillStyle = '#2ea043';
+            ctx2d.fillRect(8, 8, 48, 20);
+            var framePump = setInterval(function () {
+                ctx2d.fillRect(0, 0, 64, 36);
+            }, 50);
 
             var xboxCandidates = [];
             simXbox.onicecandidate = function (ev) {
@@ -582,9 +844,12 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
                     })
                 });
                 return waitFor(function () {
-                    return xboxMsgRx.length >= 7 && xboxCtrlRx.length >= 2 && xboxRelRx.length >= 1;
-                }, 5000, 'Xbox handshake + 6 envelopes + control bootstrap + clientMetadata');
+                    return receiver.getState().mediaFlowing === true &&
+                        document.getElementById('overlay').style.display === 'none' &&
+                        xboxMsgRx.length >= 7 && xboxCtrlRx.length >= 2 && xboxRelRx.length >= 1;
+                }, 5000, 'real <video> playing + Xbox handshake + 6 envelopes + control bootstrap + clientMetadata');
             }).then(function () {
+                clearInterval(framePump);
                 // Verify handshake + 6 system envelopes + authorizationRequest + metadata!
                 assert(xboxMsgRx[0].type === 'Handshake', 'Handshake sent');
                 var targets = xboxMsgRx.slice(1).map(function (m) { return m.target; });

@@ -24,8 +24,10 @@
 namespace xs::cast {
 namespace {
 
+constexpr size_t kMaxAppOutboxMessages = 48;
 constexpr size_t kMaxOutboxMessages = 64;
 constexpr size_t kMaxRxBufferBytes = 2u * kMaxCastFrameBytes;
+constexpr size_t kMaxPumpBytesPerCall = 32768;
 constexpr int kPollSliceMs = 20;
 
 int64_t steady_now_ms() {
@@ -154,12 +156,16 @@ struct CastV2Client::TlsState {
         return true;
     }
 
-    // Reads ciphertext from TCP socket into rbio. Returns 1 on data, 0 on EAGAIN, -1 on EOF/error.
+    // Reads up to kMaxPumpBytesPerCall ciphertext bytes from TCP socket into rbio so SSL_read()
+    // can drain and enforce kMaxRxBufferBytes and stop_requested_ promptly.
+    // Returns 1 on data, 0 on EAGAIN, -1 on EOF/error.
     int pump_socket_to_rbio(int fd) {
         uint8_t tmp[4096];
+        size_t total = 0;
         bool got_any = false;
-        for (;;) {
-            const ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+        while (total < kMaxPumpBytesPerCall) {
+            const size_t chunk = std::min(sizeof(tmp), kMaxPumpBytesPerCall - total);
+            const ssize_t n = ::recv(fd, tmp, chunk, 0);
             if (n > 0) {
                 int written = 0;
                 while (written < n) {
@@ -167,6 +173,7 @@ struct CastV2Client::TlsState {
                     if (w <= 0) return -1;
                     written += w;
                 }
+                total += static_cast<size_t>(n);
                 got_any = true;
                 continue;
             }
@@ -175,6 +182,7 @@ struct CastV2Client::TlsState {
             if (errno == EAGAIN || errno == EWOULDBLOCK) return got_any ? 1 : 0;
             return -1;
         }
+        return got_any ? 1 : 0;
     }
 };
 
@@ -192,8 +200,9 @@ void CastV2Client::set_disconnect_callback(DisconnectCallback cb) {
     disconnect_cb_ = std::move(cb);
 }
 
-void CastV2Client::wake_io() {
-    const int wfd = wake_write_fd_.load(std::memory_order_acquire);
+void CastV2Client::wake_io_locked() {
+    // wake_pipe_[1] is O_NONBLOCK and closed strictly under mutex_, preventing closed/reused FD writes.
+    const int wfd = wake_pipe_[1];
     if (wfd >= 0) {
         const uint8_t b = 1;
         const ssize_t ignored = ::write(wfd, &b, 1);
@@ -209,11 +218,13 @@ void CastV2Client::drain_wake_pipe() {
     }
 }
 
-bool CastV2Client::enqueue_message_locked(const CastMessage &msg) {
+bool CastV2Client::enqueue_message_locked(const CastMessage &msg, bool is_control) {
     if (!connected_.load(std::memory_order_acquire) && !io_thread_.joinable() && !tls_) {
         return false;
     }
-    if (outbox_.size() >= kMaxOutboxMessages) return false;
+    // Reserve headroom in outbox_ so Route A input traffic can never drop PING/CLOSE/STOP frames.
+    const size_t cap = is_control ? kMaxOutboxMessages : kMaxAppOutboxMessages;
+    if (outbox_.size() >= cap) return false;
     std::vector<uint8_t> framed;
     if (!frame_cast_message(msg, framed)) return false;
     outbox_.push_back(std::move(framed));
@@ -221,8 +232,7 @@ bool CastV2Client::enqueue_message_locked(const CastMessage &msg) {
     return true;
 }
 
-void CastV2Client::close_transport_handles() {
-    wake_write_fd_.store(-1, std::memory_order_release);
+void CastV2Client::close_transport_handles_locked() {
     if (tls_) {
         delete tls_;
         tls_ = nullptr;
@@ -245,6 +255,18 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
                                 CancelCheck cancelled) {
     close();
 
+    auto abort_connect = [this](CastError err) -> CastError {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            last_error_ = err;
+            connected_.store(false, std::memory_order_release);
+            close_transport_handles_locked();
+            connect_in_flight_ = false;
+        }
+        cv_.notify_all();
+        return err;
+    };
+
     if (port == 0 || !is_allowed_cast_target_ip(ip, config.allow_loopback_for_tests)) {
         CastError err = make_error(CastErrorCode::InvalidTarget,
                                    "Cast target must be a private LAN or link-local IPv4 address");
@@ -253,15 +275,31 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
         return err;
     }
 
-    stop_requested_.store(false, std::memory_order_release);
-    connected_.store(false, std::memory_order_release);
+    int local_wake_pipe[2] = {-1, -1};
+    if (::pipe(local_wake_pipe) != 0 || !set_nonblocking_cloexec(local_wake_pipe[0]) ||
+        !set_nonblocking_cloexec(local_wake_pipe[1])) {
+        if (local_wake_pipe[0] >= 0) ::close(local_wake_pipe[0]);
+        if (local_wake_pipe[1] >= 0) ::close(local_wake_pipe[1]);
+        CastError err = make_error(CastErrorCode::ConnectFailed, "Failed to initialize Cast wake pipe");
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_error_ = err;
+        return err;
+    }
+
+    int connect_timeout_ms = 3000;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        stop_requested_.store(false, std::memory_order_release);
+        connected_.store(false, std::memory_order_release);
+        connect_in_flight_ = true;
+        wake_pipe_[0] = local_wake_pipe[0];
+        wake_pipe_[1] = local_wake_pipe[1];
         config_ = config;
         if (config_.connect_timeout_ms <= 0) config_.connect_timeout_ms = 3000;
         if (config_.launch_timeout_ms <= 0) config_.launch_timeout_ms = 15000;
         if (config_.heartbeat_interval_ms <= 0) config_.heartbeat_interval_ms = 5000;
         if (config_.heartbeat_timeout_ms <= 0) config_.heartbeat_timeout_ms = 15000;
+        connect_timeout_ms = config_.connect_timeout_ms;
         outbox_.clear();
         next_request_id_ = 1;
         app_sender_id_.clear();
@@ -275,21 +313,13 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
         last_error_ = {};
     }
 
-    if (::pipe(wake_pipe_) != 0 || !set_nonblocking_cloexec(wake_pipe_[0]) ||
-        !set_nonblocking_cloexec(wake_pipe_[1])) {
-        close_transport_handles();
-        return make_error(CastErrorCode::ConnectFailed, "Failed to initialize Cast wake pipe");
-    }
-    wake_write_fd_.store(wake_pipe_[1], std::memory_order_release);
-
     int sock_type = SOCK_STREAM | SOCK_NONBLOCK;
 #ifdef SOCK_CLOEXEC
     sock_type |= SOCK_CLOEXEC;
 #endif
     sock_fd_ = ::socket(AF_INET, sock_type, IPPROTO_TCP);
     if (sock_fd_ < 0) {
-        close_transport_handles();
-        return make_error(CastErrorCode::ConnectFailed, "Failed to create Cast TCP socket");
+        return abort_connect(make_error(CastErrorCode::ConnectFailed, "Failed to create Cast TCP socket"));
     }
     (void)set_nonblocking_cloexec(sock_fd_);
 
@@ -301,27 +331,23 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
     dst.sin_family = AF_INET;
     dst.sin_port = htons(port);
     if (::inet_pton(AF_INET, ip.c_str(), &dst.sin_addr) != 1) {
-        close_transport_handles();
-        return make_error(CastErrorCode::InvalidTarget, "Invalid IPv4 Cast target");
+        return abort_connect(make_error(CastErrorCode::InvalidTarget, "Invalid IPv4 Cast target"));
     }
 
-    const int64_t deadline_ms = steady_now_ms() + config_.connect_timeout_ms;
+    const int64_t deadline_ms = steady_now_ms() + connect_timeout_ms;
     int rc = ::connect(sock_fd_, reinterpret_cast<const sockaddr *>(&dst), sizeof(dst));
     if (rc != 0 && errno != EINPROGRESS) {
-        close_transport_handles();
-        return make_error(CastErrorCode::ConnectFailed, "TCP connect failed");
+        return abort_connect(make_error(CastErrorCode::ConnectFailed, "TCP connect failed"));
     }
 
     if (rc != 0) {
         for (;;) {
             if (stop_requested_.load(std::memory_order_acquire) || (cancelled && cancelled())) {
-                close_transport_handles();
-                return make_error(CastErrorCode::Cancelled, "Cast connect cancelled");
+                return abort_connect(make_error(CastErrorCode::Cancelled, "Cast connect cancelled"));
             }
             const int64_t rem = deadline_ms - steady_now_ms();
             if (rem <= 0) {
-                close_transport_handles();
-                return make_error(CastErrorCode::Timeout, "Cast TCP connect timed out");
+                return abort_connect(make_error(CastErrorCode::Timeout, "Cast TCP connect timed out"));
             }
             pollfd pfds[2] = {};
             pfds[0].fd = sock_fd_;
@@ -332,8 +358,7 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
             const int prc = ::poll(pfds, 2, slice);
             if (prc < 0) {
                 if (errno == EINTR) continue;
-                close_transport_handles();
-                return make_error(CastErrorCode::ConnectFailed, "TCP poll error");
+                return abort_connect(make_error(CastErrorCode::ConnectFailed, "TCP poll error"));
             }
             if (prc == 0) continue;
             if (pfds[1].revents & POLLIN) {
@@ -345,8 +370,8 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
                 socklen_t so_len = sizeof(so_err);
                 if (::getsockopt(sock_fd_, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0 ||
                     so_err != 0) {
-                    close_transport_handles();
-                    return make_error(CastErrorCode::ConnectFailed, "Cast TCP connection refused");
+                    return abort_connect(
+                        make_error(CastErrorCode::ConnectFailed, "Cast TCP connection refused"));
                 }
                 break;
             }
@@ -355,33 +380,32 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
 
     tls_ = new TlsState();
     if (!tls_->init()) {
-        close_transport_handles();
-        return make_error(CastErrorCode::TlsFailed, "Failed to initialize Cast TLS context");
+        return abort_connect(
+            make_error(CastErrorCode::TlsFailed, "Failed to initialize Cast TLS context"));
     }
 
     // Non-blocking TLS 1.2+ handshake bounded by the same connect deadline.
     for (;;) {
         if (stop_requested_.load(std::memory_order_acquire) || (cancelled && cancelled())) {
-            close_transport_handles();
-            return make_error(CastErrorCode::Cancelled, "Cast TLS handshake cancelled");
+            return abort_connect(
+                make_error(CastErrorCode::Cancelled, "Cast TLS handshake cancelled"));
         }
+        ERR_clear_error();
         const int hs = SSL_connect(tls_->ssl);
         if (!tls_->flush_net_out(sock_fd_)) {
-            close_transport_handles();
-            return make_error(CastErrorCode::TlsFailed, "Cast TLS write failed during handshake");
+            return abort_connect(
+                make_error(CastErrorCode::TlsFailed, "Cast TLS write failed during handshake"));
         }
         if (hs == 1) break;
 
         const int ssl_err = SSL_get_error(tls_->ssl, hs);
         if (ssl_err != SSL_ERROR_WANT_READ && ssl_err != SSL_ERROR_WANT_WRITE) {
-            close_transport_handles();
-            return make_error(CastErrorCode::TlsFailed, "Cast TLS handshake rejected");
+            return abort_connect(make_error(CastErrorCode::TlsFailed, "Cast TLS handshake rejected"));
         }
 
         const int64_t rem = deadline_ms - steady_now_ms();
         if (rem <= 0) {
-            close_transport_handles();
-            return make_error(CastErrorCode::Timeout, "Cast TLS handshake timed out");
+            return abort_connect(make_error(CastErrorCode::Timeout, "Cast TLS handshake timed out"));
         }
 
         pollfd pfds[2] = {};
@@ -393,8 +417,8 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
         const int prc = ::poll(pfds, 2, slice);
         if (prc < 0) {
             if (errno == EINTR) continue;
-            close_transport_handles();
-            return make_error(CastErrorCode::TlsFailed, "Cast TLS handshake poll error");
+            return abort_connect(
+                make_error(CastErrorCode::TlsFailed, "Cast TLS handshake poll error"));
         }
         if (prc == 0) continue;
         if (pfds[1].revents & POLLIN) {
@@ -403,35 +427,48 @@ CastError CastV2Client::connect(const std::string &ip, uint16_t port, const Cast
         }
         if (pfds[0].revents & POLLOUT) {
             if (!tls_->flush_net_out(sock_fd_)) {
-                close_transport_handles();
-                return make_error(CastErrorCode::TlsFailed, "Cast TLS flush error");
+                return abort_connect(make_error(CastErrorCode::TlsFailed, "Cast TLS flush error"));
             }
         }
         if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             const int rrc = tls_->pump_socket_to_rbio(sock_fd_);
             if (rrc < 0) {
-                close_transport_handles();
-                return make_error(CastErrorCode::TlsFailed,
-                                  "Cast peer closed during TLS handshake");
+                return abort_connect(
+                    make_error(CastErrorCode::TlsFailed, "Cast peer closed during TLS handshake"));
             }
         }
     }
 
     LOGI("cast", "Connected CASTV2 TLS transport (port=%u)", static_cast<unsigned>(port));
 
-    // Queue initial receiver-0 CONNECT before starting the I/O thread.
+    // Queue initial receiver-0 CONNECT and launch io_thread_ atomically before releasing connect_in_flight_.
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (stop_requested_.load(std::memory_order_acquire) || (cancelled && cancelled())) {
+            CastError err = make_error(CastErrorCode::Cancelled, "Cast connect cancelled");
+            last_error_ = err;
+            connected_.store(false, std::memory_order_release);
+            close_transport_handles_locked();
+            connect_in_flight_ = false;
+            cv_.notify_all();
+            return err;
+        }
         connected_.store(true, std::memory_order_release);
         if (!enqueue_message_locked(
-                make_connect_message(kCastPlatformSenderId, kCastPlatformReceiverId))) {
+                make_connect_message(kCastPlatformSenderId, kCastPlatformReceiverId), true)) {
+            CastError err =
+                make_error(CastErrorCode::ProtocolError, "Failed to encode receiver CONNECT");
+            last_error_ = err;
             connected_.store(false, std::memory_order_release);
-            close_transport_handles();
-            return make_error(CastErrorCode::ProtocolError, "Failed to encode receiver CONNECT");
+            close_transport_handles_locked();
+            connect_in_flight_ = false;
+            cv_.notify_all();
+            return err;
         }
+        io_thread_ = std::thread(&CastV2Client::io_loop, this);
+        connect_in_flight_ = false;
     }
-
-    io_thread_ = std::thread(&CastV2Client::io_loop, this);
+    cv_.notify_all();
     return {};
 }
 
@@ -439,8 +476,8 @@ bool CastV2Client::request_status() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!connected_.load(std::memory_order_acquire)) return false;
     const int req_id = next_request_id_++;
-    if (!enqueue_message_locked(make_get_status_message(req_id))) return false;
-    wake_io();
+    if (!enqueue_message_locked(make_get_status_message(req_id), true)) return false;
+    wake_io_locked();
     return true;
 }
 
@@ -464,13 +501,13 @@ CastLaunchResult CastV2Client::launch_app(const std::string &app_id, CancelCheck
         launch_completed_ = false;
         launch_result_ = {};
         const int req_id = next_request_id_++;
-        if (!enqueue_message_locked(make_launch_message(req_id, app_id))) {
+        if (!enqueue_message_locked(make_launch_message(req_id, app_id), true)) {
             launch_in_flight_ = false;
             res.error = make_error(CastErrorCode::ProtocolError, "Failed to queue Cast LAUNCH");
             return res;
         }
+        wake_io_locked();
     }
-    wake_io();
 
     const int64_t deadline_ms = steady_now_ms() + timeout_ms;
     std::unique_lock<std::mutex> lock(mutex_);
@@ -514,13 +551,12 @@ CastLaunchResult CastV2Client::launch_app(const std::string &app_id, CancelCheck
     app_sender_id_ = make_app_sender_id();
     transport_id_ = res.transport_id;
     session_id_ = res.session_id;
-    if (!enqueue_message_locked(make_connect_message(app_sender_id_, transport_id_))) {
+    if (!enqueue_message_locked(make_connect_message(app_sender_id_, transport_id_), true)) {
         res.ok = false;
         res.error = make_error(CastErrorCode::ProtocolError, "Failed to queue app CONNECT");
         return res;
     }
-    lock.unlock();
-    wake_io();
+    wake_io_locked();
     return res;
 }
 
@@ -536,8 +572,8 @@ bool CastV2Client::send_app_message(const std::string &payload_json, const std::
     msg.ns = ns;
     msg.payload_type = CastPayloadType::String;
     msg.payload_utf8 = payload_json;
-    if (!enqueue_message_locked(msg)) return false;
-    wake_io();
+    if (!enqueue_message_locked(msg, false)) return false;
+    wake_io_locked();
     return true;
 }
 
@@ -547,18 +583,19 @@ bool CastV2Client::stop_app(int flush_timeout_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_.load(std::memory_order_acquire)) return false;
         if (!transport_id_.empty() && !app_sender_id_.empty()) {
-            queued = enqueue_message_locked(make_close_message(app_sender_id_, transport_id_)) ||
+            queued = enqueue_message_locked(make_close_message(app_sender_id_, transport_id_),
+                                            true) ||
                      queued;
         }
         if (!session_id_.empty()) {
             const int req_id = next_request_id_++;
-            queued = enqueue_message_locked(make_stop_message(req_id, session_id_)) || queued;
+            queued = enqueue_message_locked(make_stop_message(req_id, session_id_), true) || queued;
         }
         transport_id_.clear();
         session_id_.clear();
+        if (queued) wake_io_locked();
     }
     if (!queued) return false;
-    wake_io();
 
     if (flush_timeout_ms > 0) {
         const int64_t deadline = steady_now_ms() + flush_timeout_ms;
@@ -574,14 +611,34 @@ bool CastV2Client::stop_app(int flush_timeout_ms) {
 }
 
 void CastV2Client::close() {
+    std::unique_lock<std::mutex> lock(mutex_);
     stop_requested_.store(true, std::memory_order_release);
+    wake_io_locked();
     cv_.notify_all();
-    wake_io();
-    if (io_thread_.joinable()) {
-        io_thread_.join();
+
+    // Wait for any in-flight connect() to abort and release handles cleanly before teardown.
+    while (connect_in_flight_) {
+        cv_.wait_for(lock, std::chrono::milliseconds(10));
     }
+
+    // Avoid self-join deadlock if close() is invoked from inside an io_thread_ callback.
+    if (io_thread_.joinable() && io_thread_.get_id() == std::this_thread::get_id()) {
+        connected_.store(false, std::memory_order_release);
+        return;
+    }
+
+    std::thread thread_to_join;
+    if (io_thread_.joinable()) {
+        thread_to_join = std::move(io_thread_);
+    }
+    lock.unlock();
+    if (thread_to_join.joinable()) {
+        thread_to_join.join();
+    }
+    lock.lock();
     connected_.store(false, std::memory_order_release);
-    close_transport_handles();
+    close_transport_handles_locked();
+    cv_.notify_all();
 }
 
 std::string CastV2Client::transport_id() const {
@@ -627,7 +684,7 @@ void CastV2Client::handle_incoming_message(const CastMessage &msg) {
     const CastControlEvent ev = parse_cast_control_message(msg);
     if (ev.kind == CastControlEvent::Kind::Ping) {
         std::lock_guard<std::mutex> lock(mutex_);
-        (void)enqueue_message_locked(make_pong_message(msg.destination_id, msg.source_id));
+        (void)enqueue_message_locked(make_pong_message(msg.destination_id, msg.source_id), true);
         return;
     }
     if (ev.kind == CastControlEvent::Kind::Pong) {
@@ -718,6 +775,7 @@ void CastV2Client::io_loop() {
             if (tls_->pending_write.empty()) break;
 
             const size_t remaining = tls_->pending_write.size() - tls_->pending_write_offset;
+            ERR_clear_error();
             const int w = SSL_write(tls_->ssl,
                                     tls_->pending_write.data() + tls_->pending_write_offset,
                                     static_cast<int>(remaining));
@@ -760,7 +818,7 @@ void CastV2Client::io_loop() {
         if (now_ms >= next_ping_ms) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                (void)enqueue_message_locked(make_ping_message());
+                (void)enqueue_message_locked(make_ping_message(), true);
             }
             next_ping_ms = now_ms + hb_interval_ms;
             continue;
@@ -807,6 +865,7 @@ void CastV2Client::io_loop() {
         // 4. Drain decrypted plaintext into rx_buf and dispatch complete CASTV2 frames.
         uint8_t plain[4096];
         for (;;) {
+            ERR_clear_error();
             const int n = SSL_read(tls_->ssl, plain, static_cast<int>(sizeof(plain)));
             if (n > 0) {
                 if (tls_->rx_buf.size() + static_cast<size_t>(n) > kMaxRxBufferBytes) {
@@ -841,7 +900,13 @@ void CastV2Client::io_loop() {
             }
             offset += consumed;
             last_rx_ms = steady_now_ms();
-            handle_incoming_message(msg);
+            try {
+                handle_incoming_message(msg);
+            } catch (...) {
+                fail_transport(
+                    make_error(CastErrorCode::ProtocolError, "Failed to handle CASTV2 message"));
+                return;
+            }
             if (!connected_.load(std::memory_order_acquire) ||
                 stop_requested_.load(std::memory_order_acquire)) {
                 break;

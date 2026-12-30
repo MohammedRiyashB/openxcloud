@@ -138,6 +138,19 @@ void test_castv2_protobuf_and_framing() {
     trunc_varint.push_back(0x80u);  // unfinished varint
     assert(!decode_cast_message(trunc_varint.data(), trunc_varint.size(), unk_dec));
 
+    // 5b. Protobuf field number > 2^29 - 1 (536870911) MUST be rejected (prevents 32-bit aliasing).
+    std::vector<uint8_t> huge_field = raw;
+    // Encode tag = ((1ULL << 32) | 1ULL) << 3 | 0 -> aliases field 1 if narrowed to uint32_t.
+    uint64_t bad_tag = (((uint64_t{1} << 32) | 1ull) << 3);
+    do {
+        uint8_t b = static_cast<uint8_t>(bad_tag & 0x7Fu);
+        bad_tag >>= 7;
+        if (bad_tag != 0u) b |= 0x80u;
+        huge_field.push_back(b);
+    } while (bad_tag != 0u);
+    huge_field.push_back(0u);
+    assert(!decode_cast_message(huge_field.data(), huge_field.size(), unk_dec));
+
     // 6. Framing: 4-byte BE length prefix, 0-length & >65536 rejected, partial returns NeedMore.
     std::vector<uint8_t> framed;
     assert(frame_cast_message(ping, framed));
@@ -183,6 +196,42 @@ void test_castv2_protobuf_and_framing() {
     const auto err_ev = parse_cast_control_message(err_msg);
     assert(err_ev.kind == CastControlEvent::Kind::LaunchError);
     assert(err_ev.error_reason == "NOT_ALLOWED");
+
+    // 8. HIGH-1 regression: null and wrong-type JSON wire fields MUST NEVER throw type_error.
+    {
+        CastMessage m = status_msg;
+        m.payload_utf8 =
+            R"({"type":"RECEIVER_STATUS","requestId":"bad","status":{"applications":[)"
+            R"({"appId":"A1B2C3D4","displayName":null,"sessionId":null,"transportId":123,)"
+            R"("namespaces":[{"name":null},{"name":42},{"name":"urn:x-cast:io.github.batjeciftci.openxcloud"}]},)"
+            R"({"appId":null,"displayName":true,"sessionId":[],"transportId":{}}]}})";
+        const auto ev = parse_cast_control_message(m);
+        assert(ev.kind == CastControlEvent::Kind::ReceiverStatus);
+        assert(ev.applications.size() == 1);
+        assert(ev.applications[0].app_id == "A1B2C3D4");
+        assert(ev.applications[0].display_name.empty());
+        assert(ev.applications[0].session_id.empty());
+        assert(ev.applications[0].transport_id.empty());
+        assert(ev.applications[0].has_namespace(kCastNamespaceOpenXCloud));
+
+        m.payload_utf8 = R"({"type":null})";
+        assert(parse_cast_control_message(m).kind == CastControlEvent::Kind::Unknown);
+
+        m.payload_utf8 = R"({"type":123})";
+        assert(parse_cast_control_message(m).kind == CastControlEvent::Kind::Unknown);
+
+        m.payload_utf8 = R"({"type":"LAUNCH_ERROR","reason":null})";
+        const auto le_null = parse_cast_control_message(m);
+        assert(le_null.kind == CastControlEvent::Kind::LaunchError);
+        assert(le_null.error_reason == "UNKNOWN");
+
+        m.payload_utf8 = R"({"type":"LAUNCH_ERROR","reason":99})";
+        assert(parse_cast_control_message(m).error_reason == "UNKNOWN");
+
+        // Custom namespace with null type never throws.
+        CastMessage custom = make_openxcloud_message("web-1", "sender-1", R"({"type":null})");
+        assert(parse_cast_control_message(custom).kind == CastControlEvent::Kind::Unknown);
+    }
 }
 
 void test_input_wire_codecs() {
@@ -228,6 +277,15 @@ void test_input_wire_codecs() {
 
     assert(!decode_cast_input_json(R"({"type":"other","seq":1})", dec_js));
     assert(!decode_cast_input_json(R"({"type":"input","seq":-1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0})", dec_js));
+    // HIGH-1 regression: null and wrong-type fields in Route A JSON must return false, never throw.
+    assert(!decode_cast_input_json(R"({"type":null,"seq":1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0})", dec_js));
+    assert(!decode_cast_input_json(R"({"type":42,"seq":1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0})", dec_js));
+    assert(!decode_cast_input_json(R"({"type":"input","seq":1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0,"ka":null})", dec_js));
+    assert(!decode_cast_input_json(R"({"type":"input","seq":1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0,"kf":null})", dec_js));
+    assert(!decode_cast_input_json(R"({"type":"input","seq":1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0,"ka":"1"})", dec_js));
+    assert(!decode_cast_input_json(R"({"type":"input","seq":1,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0,"kf":[]})", dec_js));
+    assert(decode_cast_input_json(R"({"type":"input","seq":5,"b":0,"lt":0,"rt":0,"lx":0,"ly":0,"rx":0,"ry":0,"ka":true,"kf":false})", dec_js));
+    assert(dec_js.flags == kCastInputFlagKeepalive);
 
     // Wrap-safe monotonic sequence comparator (RFC 1982).
     assert(is_newer_input_seq(1, 0, false));
@@ -607,6 +665,72 @@ void test_loopback_tls_castv2_client_e2e() {
     assert(hb_client.last_error().code == CastErrorCode::HeartbeatTimeout);
     hb_client.close();
     silent_server.stop();
+
+    // 4. HIGH-2 regression (TSan): concurrent close() while connect() is stalled in TLS handshake
+    //    must cleanly cancel within <= 50 ms with zero UAF / data races and record last_error().
+    {
+        const int stall_listen = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        assert(stall_listen >= 0);
+        const int one = 1;
+        (void)::setsockopt(stall_listen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in saddr{};
+        saddr.sin_family = AF_INET;
+        saddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        saddr.sin_port = 0;
+        assert(::bind(stall_listen, reinterpret_cast<const sockaddr *>(&saddr), sizeof(saddr)) == 0);
+        assert(::listen(stall_listen, 2) == 0);
+        socklen_t slen = sizeof(saddr);
+        assert(::getsockname(stall_listen, reinterpret_cast<sockaddr *>(&saddr), &slen) == 0);
+        const uint16_t stall_port = ntohs(saddr.sin_port);
+
+        std::atomic<bool> accepted{false};
+        std::atomic<bool> stop_stall{false};
+        std::thread stall_server([&]() {
+            pollfd pfd{stall_listen, POLLIN, 0};
+            if (::poll(&pfd, 1, 2000) > 0) {
+                const int cfd = ::accept(stall_listen, nullptr, nullptr);
+                if (cfd >= 0) {
+                    accepted.store(true, std::memory_order_release);
+                    while (!stop_stall.load(std::memory_order_acquire)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    ::close(cfd);
+                }
+            }
+        });
+
+        CastV2Client race_client;
+        CastConfig stall_cfg;
+        stall_cfg.allow_loopback_for_tests = true;
+        stall_cfg.connect_timeout_ms = 5000;
+
+        CastError connect_res;
+        std::thread connect_thread([&]() {
+            connect_res = race_client.connect("127.0.0.1", stall_port, stall_cfg);
+        });
+
+        // Wait until TCP accepted and connect() is stalled inside TLS handshake.
+        for (int i = 0; i < 100 && !accepted.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        assert(accepted.load(std::memory_order_acquire));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+        const auto tc0 = std::chrono::steady_clock::now();
+        race_client.close();
+        const auto cancel_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - tc0)
+                                   .count();
+        connect_thread.join();
+        stop_stall.store(true, std::memory_order_release);
+        stall_server.join();
+        ::close(stall_listen);
+
+        assert(cancel_ms <= 50);
+        assert(connect_res.code == CastErrorCode::Cancelled);
+        assert(race_client.last_error().code == CastErrorCode::Cancelled);
+        assert(!race_client.connected());
+    }
 }
 
 }  // namespace

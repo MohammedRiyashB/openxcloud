@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/application/diagnostics_redaction.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs::cast {
@@ -74,6 +75,19 @@ CastError make_error(CastErrorCode code, std::string detail) {
     err.code = code;
     err.detail = std::move(detail);
     return err;
+}
+
+std::string sanitize_cast_reason(const std::string &reason) {
+    std::string safe = application::redact_secrets(reason);
+    for (char &ch : safe) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20u || uch == 0x7fu) ch = ' ';
+    }
+    if (safe.size() > 128) {
+        safe.resize(128);
+        safe += "...";
+    }
+    return safe;
 }
 
 }  // namespace
@@ -508,6 +522,7 @@ CastLaunchResult CastV2Client::launch_app(const std::string &app_id, CancelCheck
         }
         wake_io_locked();
     }
+    LOGI("cast", "Launching Cast app %s", app_id.c_str());
 
     const int64_t deadline_ms = steady_now_ms() + timeout_ms;
     std::unique_lock<std::mutex> lock(mutex_);
@@ -662,6 +677,9 @@ CastError CastV2Client::last_error() const {
 }
 
 void CastV2Client::fail_transport(CastError err) {
+    if (!stop_requested_.load(std::memory_order_acquire)) {
+        LOGW("cast", "Cast transport error: %s", err.detail.c_str());
+    }
     DisconnectCallback cb;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -715,6 +733,8 @@ void CastV2Client::handle_incoming_message(const CastMessage &msg) {
         return;
     }
     if (ev.kind == CastControlEvent::Kind::LaunchError) {
+        const std::string safe_reason = sanitize_cast_reason(ev.error_reason);
+        LOGW("cast", "Cast LAUNCH_ERROR: %s", safe_reason.c_str());
         std::lock_guard<std::mutex> lock(mutex_);
         if (launch_in_flight_ && !launch_completed_) {
             const bool rejected =
@@ -729,18 +749,25 @@ void CastV2Client::handle_incoming_message(const CastMessage &msg) {
         return;
     }
     if (ev.kind == CastControlEvent::Kind::ReceiverStatus) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (launch_in_flight_ && !launch_completed_) {
-            const CastRunningApp *app = ev.find_app(launch_target_app_id_);
-            if (app && !app->transport_id.empty() && !app->session_id.empty()) {
-                launch_result_.ok = true;
-                launch_result_.transport_id = app->transport_id;
-                launch_result_.session_id = app->session_id;
-                launch_result_.namespaces = app->namespaces;
-                launch_result_.error = {};
-                launch_completed_ = true;
-                cv_.notify_all();
+        std::string launched_app_id;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (launch_in_flight_ && !launch_completed_) {
+                const CastRunningApp *app = ev.find_app(launch_target_app_id_);
+                if (app && !app->transport_id.empty() && !app->session_id.empty()) {
+                    launch_result_.ok = true;
+                    launch_result_.transport_id = app->transport_id;
+                    launch_result_.session_id = app->session_id;
+                    launch_result_.namespaces = app->namespaces;
+                    launch_result_.error = {};
+                    launch_completed_ = true;
+                    launched_app_id = launch_target_app_id_;
+                    cv_.notify_all();
+                }
             }
+        }
+        if (!launched_app_id.empty()) {
+            LOGI("cast", "Cast app %s launched", launched_app_id.c_str());
         }
         return;
     }

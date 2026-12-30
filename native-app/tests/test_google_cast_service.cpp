@@ -38,6 +38,7 @@
 #include "adapters/cast/google_cast_input_wire.hpp"
 #include "adapters/cast/google_cast_service.hpp"
 #include "core/domain/google_cast.hpp"
+#include "core/ports/log_port.hpp"
 #include "core/ports/session_auth_port.hpp"
 
 namespace {
@@ -120,6 +121,8 @@ struct EphemeralTlsCert {
 class MockCastReceiverServer {
 public:
     bool stall_launch = false;
+    bool stall_sdp_offer = false;
+    std::string stage4_xbox_error;
     bool answer_route_b = true;
     bool send_early_route_b_ice = false;
     std::string expected_app_id = "A1B2C3D4";
@@ -477,6 +480,15 @@ private:
                     last_session_nonce = nonce;
                     app_sender_id_ = msg.source_id;
                     cv.notify_all();
+                }
+                if (!stage4_xbox_error.empty()) {
+                    queue_app_json({{"type", "xbox_error"},
+                                    {"sessionNonce", nonce},
+                                    {"error", stage4_xbox_error}});
+                    return;
+                }
+                if (stall_sdp_offer) {
+                    return;
                 }
                 queue_app_json(
                     {{"type", "xbox_sdp_offer"},
@@ -1336,6 +1348,141 @@ void test_app_connection_close_and_remote_cleanup(const EphemeralTlsCert &cert) 
     server.stop();
 }
 
+// PR 145 P1 + P2 regression test:
+// Stage 4 xbox_error and SDP offer timeout must release mutex_ before fail_and_cleanup()
+// (preventing deterministic self-deadlock on set_status_and_notify() and AB-BA deadlock with
+// cast_client_.close()) and redact sensitive text / control chars before logging err.detail.
+void test_stage4_sdp_offer_failure_no_deadlock_and_redacted_log(const EphemeralTlsCert &cert) {
+    struct CaptureLogPort final : ports::LogPort {
+        std::mutex m;
+        std::vector<std::string> warnings;
+        void log(ports::LogLevel level, const char *tag, const std::string &message) override {
+            if (level == ports::LogLevel::Warn && tag && std::string(tag) == "cast") {
+                std::lock_guard<std::mutex> lock(m);
+                warnings.push_back(message);
+            }
+        }
+    };
+
+    // Part A: Receiver replies with xbox_error containing sensitive URI/token + newline in Stage 4.
+    {
+        CaptureLogPort log_sink;
+        ports::LogPort *prev_sink = ports::log_port();
+        ports::set_log_port(&log_sink);
+
+        MockCastReceiverServer server(cert);
+        server.answer_route_b = false;
+        server.stage4_xbox_error =
+            "Offer failed transferUri=https://xbox.example/s?tok=SECRET_QUERY_999\nforged_log";
+        server.start();
+
+        FakeSessionAuth auth;
+        MockXboxSignaling xbox;
+        GoogleCastServiceOptions opts;
+        opts.http_fn = xbox.make_handler();
+        opts.disable_route_b_for_tests = true;
+        opts.receiver_ready_wait_ms = 200;
+        opts.signaling_timeout_ms = 1000;
+        GoogleCastService svc(auth, std::move(opts));
+
+        CastSessionRequest req;
+        req.device.id = "stage4-err";
+        req.device.friendly_name = "Stage 4 Error TV";
+        req.device.ip = "127.0.0.1";
+        req.device.port = server.port();
+        req.device.capabilities = caps::kVideoOut;
+        req.target_id = "TITLE1";
+        req.title = "Stage 4 Error Game";
+
+        CastConfig cfg;
+        cfg.app_id = "A1B2C3D4";
+        cfg.allow_loopback_for_tests = true;
+
+        const int64_t t0 = steady_ms();
+        const Result<void> res = svc.start_session(req, cfg);
+        const int64_t elapsed = steady_ms() - t0;
+        ports::set_log_port(prev_sink);
+
+        assert(!res);
+        assert(elapsed < 2000);
+        assert(!svc.active());
+        const CastSessionStatus st = svc.status();
+        assert(st.state == CastSessionState::Error);
+        assert(st.error.code == CastErrorCode::SessionFailed);
+        assert(auth.begin_count.load() == 1);
+        assert(auth.end_count.load() == 1);
+        {
+            std::unique_lock<std::mutex> lock(xbox.mutex);
+            assert(xbox.cv.wait_for(lock, std::chrono::seconds(2), [&]() { return xbox.saw_delete; }));
+        }
+
+        // Verify logged warning redacted sensitive query/transferUri and flattened newlines.
+        bool saw_session_fail_log = false;
+        {
+            std::lock_guard<std::mutex> lock(log_sink.m);
+            for (const std::string &w : log_sink.warnings) {
+                if (w.find("Cast session failed") != std::string::npos) {
+                    saw_session_fail_log = true;
+                    assert(w.find("SECRET_QUERY_999") == std::string::npos);
+                    assert(w.find("xbox.example/s") == std::string::npos);
+                    assert(w.find('\n') == std::string::npos);
+                    assert(w.find('\r') == std::string::npos);
+                    assert(w.find("[redacted]") != std::string::npos);
+                }
+            }
+        }
+        assert(saw_session_fail_log);
+
+        svc.stop_session();
+        server.stop();
+    }
+
+    // Part B: Receiver stalls without sending xbox_sdp_offer -> Stage 4 timeout returns cleanly.
+    {
+        MockCastReceiverServer server(cert);
+        server.answer_route_b = false;
+        server.stall_sdp_offer = true;
+        server.start();
+
+        FakeSessionAuth auth;
+        MockXboxSignaling xbox;
+        GoogleCastServiceOptions opts;
+        opts.http_fn = xbox.make_handler();
+        opts.disable_route_b_for_tests = true;
+        opts.receiver_ready_wait_ms = 200;
+        opts.signaling_timeout_ms = 1000;
+        GoogleCastService svc(auth, std::move(opts));
+
+        CastSessionRequest req;
+        req.device.id = "stage4-timeout";
+        req.device.friendly_name = "Stage 4 Timeout TV";
+        req.device.ip = "127.0.0.1";
+        req.device.port = server.port();
+        req.device.capabilities = caps::kVideoOut;
+        req.target_id = "TITLE1";
+        req.title = "Stage 4 Timeout Game";
+
+        CastConfig cfg;
+        cfg.app_id = "A1B2C3D4";
+        cfg.allow_loopback_for_tests = true;
+
+        const int64_t t0 = steady_ms();
+        const Result<void> res = svc.start_session(req, cfg);
+        const int64_t elapsed = steady_ms() - t0;
+
+        assert(!res);
+        assert(elapsed >= 900 && elapsed < 3000);
+        assert(!svc.active());
+        const CastSessionStatus st = svc.status();
+        assert(st.state == CastSessionState::Error);
+        assert(st.error.code == CastErrorCode::Timeout);
+        assert(auth.begin_count.load() == 1);
+        assert(auth.end_count.load() == 1);
+        svc.stop_session();
+        server.stop();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1348,6 +1495,7 @@ int main() {
     test_route_a_no_busy_spin_and_urgent_button_wake(cert);
     test_nonblocking_stop_during_stalled_http(cert);
     test_app_connection_close_and_remote_cleanup(cert);
+    test_stage4_sdp_offer_failure_no_deadlock_and_redacted_log(cert);
     std::printf("google-cast-service: all tests passed\n");
     return 0;
 }

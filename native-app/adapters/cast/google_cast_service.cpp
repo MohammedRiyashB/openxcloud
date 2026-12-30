@@ -24,6 +24,7 @@
 #include "adapters/cast/mdns_parser.hpp"
 #include "adapters/companion/companion_lan_addrs.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "core/application/diagnostics_redaction.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs::cast {
@@ -138,6 +139,19 @@ CastError make_cast_error(CastErrorCode code, std::string detail) {
 DomainError to_result_error(const CastError &err) {
     return DomainError{cast_error_code_name(err.code),
                        err.detail.empty() ? std::string("Google Cast session failed") : err.detail};
+}
+
+std::string sanitize_cast_log_text(const std::string &text, size_t max_len = 240) {
+    std::string safe = application::redact_secrets(text);
+    for (char &ch : safe) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20u || uch == 0x7fu) ch = ' ';
+    }
+    if (safe.size() > max_len) {
+        safe.resize(max_len);
+        safe += "...";
+    }
+    return safe;
 }
 
 }  // namespace
@@ -969,6 +983,9 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     }
 
     auto fail_and_cleanup = [&](CastError err) -> Result<void> {
+        const std::string safe_detail = sanitize_cast_log_text(err.detail);
+        LOGW("cast", "Cast session failed (%s): %s", cast_error_code_name(err.code),
+             safe_detail.c_str());
         close_local_input_peer();
         if (!ctx.session_path.empty()) {
             enqueue_session_delete(ctx);
@@ -1026,6 +1043,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     }
 
     // Wait briefly for receiver_ready (wakes immediately if already received).
+    bool receiver_ready_seen = false;
     {
         const int wait_budget = std::clamp(options_.receiver_ready_wait_ms, 50, 5000);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_budget);
@@ -1033,9 +1051,15 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         while (!receiver_ready_ && !remote_disconnected_ && !is_cancelled()) {
             if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) break;
         }
+        receiver_ready_seen = receiver_ready_;
     }
     if (is_cancelled()) {
         return fail_and_cleanup(make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled"));
+    }
+    if (receiver_ready_seen) {
+        LOGI("cast", "Cast receiver_ready received");
+    } else {
+        LOGW("cast", "Cast receiver_ready timed out");
     }
 
     // 2. Start Xbox HTTP session (Cloud Gaming or Remote Play) strictly on the Phone.
@@ -1107,6 +1131,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         return fail_and_cleanup(
             make_cast_error(CastErrorCode::SessionFailed, "Missing Xbox session path"));
     }
+    LOGI("cast", "Xbox %s /play started", ctx.home_mode ? "Remote Play" : "Cloud Gaming");
 
     // Poll /state until Ready, posting /connect with transfer token when Connecting.
     bool connected_lpt = false;
@@ -1146,6 +1171,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
             }
         } else if (st.phase == SessionPhase::Ready) {
             provisioned = true;
+            LOGI("cast", "Xbox session /state Ready");
             break;
         } else if (st.phase == SessionPhase::Failed) {
             return fail_and_cleanup(make_cast_error(
@@ -1206,11 +1232,13 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         return fail_and_cleanup(
             make_cast_error(CastErrorCode::Disconnected, "Failed to send session init to Cast receiver"));
     }
+    LOGI("cast", "Sent xbox_session_init to Cast receiver");
 
     // 4. Wait for Receiver's xbox_sdp_offer + local ICE candidates.
     std::string offer_sdp;
     std::string ice_ufrag;
     std::vector<LocalIceCandidate> offer_cands;
+    CastError stage4_err;
     {
         const int sig_timeout = std::max(1000, options_.signaling_timeout_ms);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(sig_timeout);
@@ -1220,23 +1248,24 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
             if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) break;
         }
         if (is_cancelled()) {
-            return fail_and_cleanup(make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled"));
+            stage4_err = make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled");
+        } else if (!remote_error_detail_.empty()) {
+            stage4_err = make_cast_error(CastErrorCode::SessionFailed, remote_error_detail_);
+        } else if (remote_disconnected_) {
+            stage4_err = make_cast_error(CastErrorCode::Disconnected, remote_disconnect_reason_);
+        } else if (!sdp_offer_received_ || receiver_sdp_offer_.empty()) {
+            stage4_err = make_cast_error(CastErrorCode::Timeout,
+                                         "Timed out waiting for Cast receiver SDP offer");
+        } else {
+            offer_sdp = receiver_sdp_offer_;
+            ice_ufrag = receiver_ice_ufrag_;
+            offer_cands = receiver_ice_candidates_;
         }
-        if (!remote_error_detail_.empty()) {
-            return fail_and_cleanup(make_cast_error(CastErrorCode::SessionFailed, remote_error_detail_));
-        }
-        if (remote_disconnected_) {
-            return fail_and_cleanup(
-                make_cast_error(CastErrorCode::Disconnected, remote_disconnect_reason_));
-        }
-        if (!sdp_offer_received_ || receiver_sdp_offer_.empty()) {
-            return fail_and_cleanup(
-                make_cast_error(CastErrorCode::Timeout, "Timed out waiting for Cast receiver SDP offer"));
-        }
-        offer_sdp = receiver_sdp_offer_;
-        ice_ufrag = receiver_ice_ufrag_;
-        offer_cands = receiver_ice_candidates_;
     }
+    if (!stage4_err.ok()) {
+        return fail_and_cleanup(std::move(stage4_err));
+    }
+    LOGI("cast", "Received xbox_sdp_offer (%zu candidate(s))", offer_cands.size());
 
     // 5. Post Xbox /sdp offer and poll /sdp answer on Phone.
     if (ctx.request.max_kbps > 0) {
@@ -1353,6 +1382,7 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
             [this, ctx]() mutable { session_worker_loop(std::move(ctx)); });
         start_in_progress_ = false;
     }
+    LOGI("cast", "Cast stream active");
     lifecycle_cv_.notify_all();
     return Result<void>();
 }
@@ -1543,7 +1573,8 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx) {
             }
         }
         if (ended) {
-            LOGI("cast", "Google Cast session ended remotely: %s", end_err.detail.c_str());
+            const std::string safe_reason = sanitize_cast_log_text(end_err.detail);
+            LOGI("cast", "Google Cast session ended remotely: %s", safe_reason.c_str());
             cleanup_remote_ended_session();
             set_status_and_notify(CastSessionState::Error, active_route, device_name,
                                   ctx.request.title, 0, end_err);

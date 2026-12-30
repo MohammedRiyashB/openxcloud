@@ -44,6 +44,9 @@ void test_cast_config_and_ip_validation() {
     assert(!is_valid_cast_app_id("A1B2C3D45")); // too long
     assert(!is_valid_cast_app_id("A1B2C3DG"));  // non-hex
 
+    assert(std::string_view(kDefaultGoogleCastAppId) == "771890A5");
+    assert(resolve_cast_app_id("") == "771890A5");
+    assert(resolve_cast_app_id("CAFEBABE") == "CAFEBABE");
     assert(resolve_cast_app_id("CAFEBABE", "12345678") == "CAFEBABE");
     assert(resolve_cast_app_id("invalid", "12345678") == "12345678");
     assert(resolve_cast_app_id("", "") == "");

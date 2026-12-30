@@ -15,7 +15,7 @@ endif ()
 
 option(XC_PREVIEW_BUILD "Preview build with placeholder identity and PII-free screenshot surfaces" OFF)
 set(XC_PREVIEW_LABEL "" CACHE STRING "Preview build label shown in the preview watermark")
-set(XC_GOOGLE_CAST_APP_ID "" CACHE STRING "Compile-time default Google Cast Custom Receiver App ID (8 uppercase hex chars)")
+set(XC_GOOGLE_CAST_APP_ID "771890A5" CACHE STRING "Compile-time default Google Cast Custom Receiver App ID (8 uppercase hex chars)")
 
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
@@ -233,7 +233,7 @@ target_include_directories(xc_shared PUBLIC
     ${TP}/libdatachannel/deps/json/include)
 target_link_libraries(xc_shared PUBLIC
     xc_core ${XC_CURL_LIB} ${XC_GOOGLE_CAST_LIBS} OpenSSL::Crypto LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
-if (XC_ENABLE_GOOGLE_CAST AND XC_GOOGLE_CAST_APP_ID)
+if (XC_ENABLE_GOOGLE_CAST)
     target_compile_definitions(xc_shared PUBLIC XC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID}")
 endif ()
 if (XC_TARGET_ANDROID)

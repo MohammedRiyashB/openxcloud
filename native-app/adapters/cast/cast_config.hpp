@@ -9,7 +9,7 @@
 #include "core/domain/google_cast.hpp"
 
 #ifndef XC_GOOGLE_CAST_APP_ID
-#define XC_GOOGLE_CAST_APP_ID ""
+#define XC_GOOGLE_CAST_APP_ID "771890A5"
 #endif
 
 namespace xs::cast {

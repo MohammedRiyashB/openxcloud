@@ -378,6 +378,7 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
     // Draw shoulders, top-center bar, D-pad arrows, and A/B/X/Y diamond.
     for (const auto &c : gamepad.controls()) {
         if (c.id == TouchControlId::LeftStick || c.id == TouchControlId::RightStick) continue;
+        if (c.id == TouchControlId::HideToggle && !gamepad.collapse_enabled()) continue;
         const bool pressed = gamepad.is_control_pressed(c.id);
         const TouchPixelRect r = control_to_pixel_rect(c, guard.out_w, guard.out_h);
         const float cx = c.cx * w;

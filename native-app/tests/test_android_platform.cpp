@@ -2364,6 +2364,53 @@ static void test_portable_regression_fixes() {
             CHECK_EQ(pad.current_state().rx, int16_t{0});
             pad.finger_up(77, dcx, dcy);
         }
+
+        // 11d. [PR #139 P2-3] Disabling HideToggle collapse during Screen::CompanionController:
+        //      tapping HideToggle or calling set_visibility(Collapsed) MUST NOT collapse controls,
+        //      and disabling collapse while Collapsed immediately restores Visible.
+        {
+            AndroidTouchGamepad pad(16.0f / 9.0f);
+            CHECK(pad.collapse_enabled());
+            pad.set_visibility(TouchVisibility::Visible);
+            const TouchControlSpec *hide_ctrl = nullptr;
+            const TouchControlSpec *a_ctrl = nullptr;
+            for (const auto &c : pad.controls()) {
+                if (c.id == TouchControlId::HideToggle) hide_ctrl = &c;
+                if (c.id == TouchControlId::A) a_ctrl = &c;
+            }
+            CHECK(hide_ctrl != nullptr);
+            CHECK(a_ctrl != nullptr);
+
+            // Normal streaming default: tapping HideToggle collapses controls.
+            pad.finger_down(1, hide_ctrl->cx, hide_ctrl->cy);
+            pad.finger_up(1, hide_ctrl->cx, hide_ctrl->cy);
+            CHECK(pad.visibility() == TouchVisibility::Collapsed);
+
+            // Entering CompanionController disables collapse and restores Visible immediately.
+            pad.set_collapse_enabled(false);
+            CHECK(!pad.collapse_enabled());
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+
+            // Tapping HideToggle and set_visibility(Collapsed) are ignored while disabled.
+            pad.finger_down(2, hide_ctrl->cx, hide_ctrl->cy);
+            pad.finger_up(2, hide_ctrl->cx, hide_ctrl->cy);
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+            pad.set_visibility(TouchVisibility::Collapsed);
+            CHECK(pad.visibility() == TouchVisibility::Visible);
+
+            // Regular gamepad buttons stay fully responsive while collapse is disabled.
+            pad.finger_down(3, a_ctrl->cx, a_ctrl->cy);
+            CHECK((pad.current_state().buttons & GamepadButton::kA) != 0);
+            pad.finger_up(3, a_ctrl->cx, a_ctrl->cy);
+            CHECK_EQ(pad.current_state().buttons, uint16_t{0});
+
+            // Re-enabling collapse on exit restores HideToggle behavior for streaming.
+            pad.set_collapse_enabled(true);
+            CHECK(pad.collapse_enabled());
+            pad.finger_down(4, hide_ctrl->cx, hide_ctrl->cy);
+            pad.finger_up(4, hide_ctrl->cx, hide_ctrl->cy);
+            CHECK(pad.visibility() == TouchVisibility::Collapsed);
+        }
     }
 }
 

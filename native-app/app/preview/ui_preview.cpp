@@ -1700,6 +1700,7 @@ int main(int argc, char *argv[]) {
             cv.confirm_open = false;
             screens::companion_controller_surface(ui, cv);
             android::AndroidTouchGamepad pad(static_cast<float>(out_w) / static_cast<float>(out_h));
+            pad.set_collapse_enabled(false);
             pad.set_visibility(android::TouchVisibility::Visible);
             android::AndroidTouchOverlay overlay;
             overlay.render(ren, pad);

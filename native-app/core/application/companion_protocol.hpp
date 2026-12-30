@@ -269,6 +269,14 @@ inline CompanionRpcCancelPlan plan_close_cast_modal(bool rpc_running, CompanionR
     return plan;
 }
 
+inline bool companion_rpc_is_preemptable(CompanionRpcOp active_op, CompanionRpcOp incoming_op) {
+    if (active_op == CompanionRpcOp::ControllerUnbind) {
+        return incoming_op != CompanionRpcOp::ControllerUnbind;
+    }
+    return (active_op == CompanionRpcOp::Discover && incoming_op != CompanionRpcOp::Discover) ||
+           (active_op == CompanionRpcOp::ApprovalPair);
+}
+
 inline CompanionRpcCancelPlan plan_background_cast_cancel(bool rpc_running,
                                                           CompanionRpcOp active_op,
                                                           bool has_queued_result,
@@ -276,7 +284,8 @@ inline CompanionRpcCancelPlan plan_background_cast_cancel(bool rpc_running,
     CompanionRpcCancelPlan plan;
     const bool bg_op = (active_op == CompanionRpcOp::Discover ||
                         active_op == CompanionRpcOp::ApprovalPair ||
-                        active_op == CompanionRpcOp::ControllerBind);
+                        active_op == CompanionRpcOp::ControllerBind ||
+                        active_op == CompanionRpcOp::ControllerUnbind);
     plan.bump_generation = true;
     plan.set_cancel_flag = rpc_running && bg_op;
     plan.clear_pending_continuation = true;
@@ -284,8 +293,28 @@ inline CompanionRpcCancelPlan plan_background_cast_cancel(bool rpc_running,
     plan.clear_queued_result =
         has_queued_result &&
         (queued_op == CompanionRpcOp::Discover || queued_op == CompanionRpcOp::ApprovalPair ||
-         queued_op == CompanionRpcOp::ControllerBind);
+         queued_op == CompanionRpcOp::ControllerBind ||
+         queued_op == CompanionRpcOp::ControllerUnbind);
     return plan;
+}
+
+// Shared orientation & low-latency Wi-Fi lock ownership across Streaming and CompanionController:
+// neither exit path may release OS locks while the other mode is active.
+inline bool should_hold_streaming_session_locks(bool streaming_active,
+                                                bool companion_controller_active) {
+    return streaming_active || companion_controller_active;
+}
+
+inline const char *controller_bind_error_message_key(std::string_view error_code) {
+    if (error_code == "slots_full") return "No free controller slot on TV";
+    switch (parse_status_code(error_code)) {
+        case StatusCode::Busy: return "Controller already in use on TV";
+        case StatusCode::NotSignedIn: return "Sign in on your TV first";
+        case StatusCode::Disabled: return "Casting is disabled on this TV";
+        case StatusCode::NetworkError:
+        case StatusCode::Timeout: return "TV unreachable";
+        default: return "Couldn't connect controller";
+    }
 }
 
 // Pure post-cast offer & phone controller surface lifecycle policy (shared by App and host tests).

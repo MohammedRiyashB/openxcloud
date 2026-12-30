@@ -4118,6 +4118,44 @@ static void test_companion_wireless_controller_ui_lifecycle() {
     CHECK(!companion::should_apply_controller_bind_result(7u, 7u, true, true));
     CHECK(!companion::should_apply_controller_bind_result(7u, 7u, false, false));
 
+    // 3b. [PR #139 P1-1] Shared orientation & low-latency Wi-Fi lock ownership across Streaming
+    //     and CompanionController: neither exit path releases locks while the other mode is active.
+    CHECK(!companion::should_hold_streaming_session_locks(false, false));
+    CHECK(companion::should_hold_streaming_session_locks(true, false));
+    CHECK(companion::should_hold_streaming_session_locks(false, true));
+    CHECK(companion::should_hold_streaming_session_locks(true, true));
+
+    // 3c. [PR #139 P2-4] Best-effort ControllerUnbind is preemptable by every user-initiated RPC
+    //     and is cancelled immediately on app backgrounding.
+    for (CompanionRpcOp op : {CompanionRpcOp::Discover, CompanionRpcOp::Pair,
+                              CompanionRpcOp::ApprovalPair, CompanionRpcOp::CastPrepare,
+                              CompanionRpcOp::DirectLaunch, CompanionRpcOp::StopTv,
+                              CompanionRpcOp::ForgetTv, CompanionRpcOp::ControllerBind}) {
+        CHECK(companion::companion_rpc_is_preemptable(CompanionRpcOp::ControllerUnbind, op));
+    }
+    CHECK(!companion::companion_rpc_is_preemptable(CompanionRpcOp::ControllerUnbind,
+                                                   CompanionRpcOp::ControllerUnbind));
+    const auto bg_unbind_plan = companion::plan_background_cast_cancel(
+        /*rpc_running=*/true, CompanionRpcOp::ControllerUnbind, /*has_queued_result=*/true,
+        CompanionRpcOp::ControllerUnbind);
+    CHECK(bg_unbind_plan.bump_generation);
+    CHECK(bg_unbind_plan.set_cancel_flag);
+    CHECK(bg_unbind_plan.clear_queued_result);
+
+    // 3d. [PR #139 P3-5] slots_full error code maps to the dedicated slot-exhausted message key.
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("slots_full")),
+             std::string("No free controller slot on TV"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("busy")),
+             std::string("Controller already in use on TV"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("not_signed_in")),
+             std::string("Sign in on your TV first"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("disabled")),
+             std::string("Casting is disabled on this TV"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("timeout")),
+             std::string("TV unreachable"));
+    CHECK_EQ(std::string(companion::controller_bind_error_message_key("internal_error")),
+             std::string("Couldn't connect controller"));
+
     // 4. All new Wireless Controller UI strings exist across all 9 locales without U+2014 em dashes.
     static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
     static const char *const kKeys[] = {

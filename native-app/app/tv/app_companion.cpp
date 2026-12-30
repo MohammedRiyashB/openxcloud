@@ -52,15 +52,7 @@ std::string localize_error_code(const std::string &code, int retry_after_s = 0,
 }
 
 std::string localize_controller_bind_error(const std::string &code) {
-    using companion::StatusCode;
-    switch (companion::parse_status_code(code)) {
-        case StatusCode::Busy: return i18n::tr("Controller already in use on TV");
-        case StatusCode::NotSignedIn: return i18n::tr("Sign in on your TV first");
-        case StatusCode::Disabled: return i18n::tr("Casting is disabled on this TV");
-        case StatusCode::NetworkError:
-        case StatusCode::Timeout: return i18n::tr("TV unreachable");
-        default: return i18n::tr("Couldn't connect controller");
-    }
+    return i18n::tr(companion::controller_bind_error_message_key(code));
 }
 
 int parse_retry_after_from_key(const std::string &message_key) {
@@ -1103,13 +1095,10 @@ App::CompanionRpcDispatch App::schedule_or_preempt_companion_rpc(CompanionRpcKin
                                                                  std::function<void()> launch) {
     std::lock_guard<std::mutex> rlock(companion_rpc_mutex_);
     if (companion_rpc_running_.load(std::memory_order_acquire)) {
-        // User-initiated actions supersede an active auto-scan or cancelled approval poll immediately.
-        const uint8_t active_kind = companion_rpc_active_kind_.load(std::memory_order_acquire);
-        const bool preemptable =
-            (active_kind == static_cast<uint8_t>(CompanionRpcKind::Discover) &&
-             kind != CompanionRpcKind::Discover) ||
-            (active_kind == static_cast<uint8_t>(CompanionRpcKind::ApprovalPair));
-        if (preemptable) {
+        // User-initiated actions supersede auto-scans, cancelled approval polls, or best-effort unbinds.
+        const auto active_kind = static_cast<CompanionRpcKind>(
+            companion_rpc_active_kind_.load(std::memory_order_acquire));
+        if (companion::companion_rpc_is_preemptable(active_kind, kind)) {
             companion_rpc_cancel_.store(true, std::memory_order_release);
             companion_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
             pending_companion_rpc_ = std::move(launch);
@@ -2046,16 +2035,26 @@ void App::poll_companion_rpc() {
                 }
                 if (apply_bind && companion_) {
                     if (had_stream) stop_stream();
+                    if (cloudgame_on_) {
+                        window_.set_gamepad_exclusive(false);
+                        cloudgame_on_ = false;
+                    }
                     const bool sender_ok =
                         companion_->start_controller_sender(res->tv_id, res->controller_bind_reply);
                     if (!sender_ok) {
-                        std::lock_guard<std::mutex> lock(m_);
-                        cast_modal_.busy = false;
-                        cast_modal_.busy_message.clear();
-                        cast_modal_.error = i18n::tr("Couldn't connect controller");
-                        sync_cast_modal_anim_atomic_locked();
-                        mark_ui_dirty();
-                        mark_stream_dirty();
+                        {
+                            std::lock_guard<std::mutex> lock(m_);
+                            cast_modal_.busy = false;
+                            cast_modal_.busy_message.clear();
+                            cast_modal_.error = i18n::tr("Couldn't connect controller");
+                            sync_cast_modal_anim_atomic_locked();
+                            mark_ui_dirty();
+                            mark_stream_dirty();
+                        }
+                        if (res->controller_bind_reply.bind_id != 0u) {
+                            start_controller_unbind_async(res->tv_id,
+                                                          res->controller_bind_reply.bind_id);
+                        }
                     } else {
                         {
                             std::lock_guard<std::mutex> lock(m_);

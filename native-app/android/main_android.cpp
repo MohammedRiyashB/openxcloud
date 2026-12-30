@@ -483,19 +483,23 @@ int main(int argc, char *argv[]) {
                 });
 
             window.set_streaming_change_callback(
-                [&in_streaming, &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
-                 &last_drawn_overlay, &force_overlay_redraw, &last_drawn_rev,
-                 &platform_port](bool active) {
+                [&in_streaming, &in_companion_controller, &touch_gamepad, &shell_gesture,
+                 &touch_barrier, &prev_menu_open, &last_drawn_overlay, &force_overlay_redraw,
+                 &last_drawn_rev, &platform_port](bool active) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
-                    jni::set_streaming_orientation(active);
-                    jni::set_streaming_wifi_lock(active);
-                    touch_gamepad.reset();
-                    shell_gesture.reset();
-                    touch_barrier.reset();
+                    const bool ctrl_active =
+                        in_companion_controller.load(std::memory_order_acquire);
+                    const bool hold_locks =
+                        companion::should_hold_streaming_session_locks(active, ctrl_active);
                     prev_menu_open = false;
-                    force_overlay_redraw = false;
                     if (active) {
+                        jni::set_streaming_orientation(true);
+                        jni::set_streaming_wifi_lock(true);
+                        touch_gamepad.reset();
+                        shell_gesture.reset();
+                        touch_barrier.reset();
+                        force_overlay_redraw = false;
                         const auto caps = platform_port.capabilities();
                         bool physical_pad_attached = false;
                         if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) != 0) {
@@ -515,7 +519,17 @@ int main(int argc, char *argv[]) {
                         last_drawn_overlay = false;
                         last_drawn_rev = UINT64_MAX;
                     } else {
-                        last_drawn_overlay = false;
+                        if (!hold_locks) {
+                            jni::set_streaming_orientation(false);
+                            jni::set_streaming_wifi_lock(false);
+                        }
+                        if (!ctrl_active) {
+                            touch_gamepad.reset();
+                            shell_gesture.reset();
+                            touch_barrier.reset();
+                            force_overlay_redraw = false;
+                            last_drawn_overlay = false;
+                        }
                     }
                 });
 
@@ -573,12 +587,15 @@ int main(int argc, char *argv[]) {
                         jni::set_video_visible(false);
                         jni::set_streaming_orientation(true);
                         jni::set_streaming_wifi_lock(true);
+                        touch_gamepad.set_collapse_enabled(false);
                         touch_gamepad.set_visibility(TouchVisibility::Visible);
                         last_drawn_overlay = false;
                         last_drawn_rev = UINT64_MAX;
                         force_overlay_redraw = true;
                     } else {
-                        if (!in_streaming.load(std::memory_order_acquire)) {
+                        touch_gamepad.set_collapse_enabled(true);
+                        if (!companion::should_hold_streaming_session_locks(
+                                in_streaming.load(std::memory_order_acquire), false)) {
                             jni::set_streaming_orientation(false);
                             jni::set_streaming_wifi_lock(false);
                         }
@@ -638,7 +655,7 @@ int main(int argc, char *argv[]) {
                 const auto events = touch_bridge.drain();
 
                 const bool streaming = in_streaming.load(std::memory_order_acquire);
-                const bool ctrl_mode =
+                bool ctrl_mode =
                     !streaming && in_companion_controller.load(std::memory_order_acquire);
                 const uint64_t rev_before = touch_gamepad.revision();
                 bool menu_open = streaming && app.stream_menu_open();
@@ -791,6 +808,18 @@ int main(int argc, char *argv[]) {
                                     prev_menu_open = menu_open;
                                     touch_barrier.begin_batch(menu_open);
                                 } else if (ctrl_mode) {
+                                    const bool now_ctrl =
+                                        !in_streaming.load(std::memory_order_acquire) &&
+                                        in_companion_controller.load(std::memory_order_acquire);
+                                    if (!now_ctrl) {
+                                        ctrl_mode = false;
+                                        ctrl_confirm = false;
+                                        prev_ctrl_confirm = false;
+                                        disconnect_finger_active = false;
+                                        touch_gamepad.reset();
+                                        shell_gesture.reset();
+                                        break;
+                                    }
                                     ctrl_confirm = app.companion_controller_confirm_open();
                                     if (prev_ctrl_confirm && !ctrl_confirm) {
                                         force_overlay_redraw = true;
@@ -825,16 +854,16 @@ int main(int argc, char *argv[]) {
                 }
                 boot_chime.poll();
 
-                const bool streaming = in_streaming.load(std::memory_order_acquire);
-                const bool ctrl_mode =
-                    !streaming && in_companion_controller.load(std::memory_order_acquire);
                 const bool touch_changed = process_touch_events();
-                if (touch_changed && streaming) {
+                const bool streaming_now = in_streaming.load(std::memory_order_acquire);
+                const bool ctrl_mode_now =
+                    !streaming_now && in_companion_controller.load(std::memory_order_acquire);
+                if (touch_changed && streaming_now) {
                     gamepads.poll();
                 }
 
                 const bool backgrounded = touch_bridge.backgrounded.load(std::memory_order_acquire);
-                if (!backgrounded && streaming && !app.stream_menu_open()) {
+                if (!backgrounded && streaming_now && !app.stream_menu_open()) {
                     const bool has_overlay = touch_gamepad.has_overlay();
                     const uint64_t rev = touch_gamepad.revision();
                     if (force_overlay_redraw || has_overlay != last_drawn_overlay ||
@@ -844,7 +873,7 @@ int main(int argc, char *argv[]) {
                         last_drawn_rev = rev;
                         force_overlay_redraw = false;
                     }
-                } else if (!backgrounded && ctrl_mode && !app.companion_controller_confirm_open()) {
+                } else if (!backgrounded && ctrl_mode_now && !app.companion_controller_confirm_open()) {
                     const uint64_t rev = touch_gamepad.revision();
                     if (force_overlay_redraw || touch_changed || rev != last_drawn_rev) {
                         app.mark_ui_dirty();

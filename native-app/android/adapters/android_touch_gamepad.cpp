@@ -240,6 +240,7 @@ TouchControlId AndroidTouchGamepad::hit_test_visible(float nx, float ny) const {
     // 1. Direct hits on all buttons/pills first (excluding sticks so edge taps stay sharp).
     for (const auto &c : controls_) {
         if (c.id == TouchControlId::LeftStick || c.id == TouchControlId::RightStick) continue;
+        if (c.id == TouchControlId::HideToggle && !collapse_enabled_) continue;
         const float pad = (c.shape == TouchControlShape::Circle) ? 1.12f : 1.08f;
         if (hit_control(c, nx, ny, pad)) return c.id;
     }
@@ -405,6 +406,7 @@ void AndroidTouchGamepad::finger_down(TouchFingerId id, float nx, float ny) {
     if (hit == TouchControlId::None) return;
 
     if (hit == TouchControlId::HideToggle) {
+        if (!collapse_enabled_) return;
         reset();
         visibility_ = TouchVisibility::Collapsed;
         bump_revision();
@@ -484,9 +486,19 @@ void AndroidTouchGamepad::reset() {
 }
 
 void AndroidTouchGamepad::set_visibility(TouchVisibility v) {
+    if (v == TouchVisibility::Collapsed && !collapse_enabled_) return;
     if (visibility_ == v) return;
     if (v != TouchVisibility::Visible) reset();
     visibility_ = v;
+    bump_revision();
+}
+
+void AndroidTouchGamepad::set_collapse_enabled(bool enabled) {
+    if (collapse_enabled_ == enabled) return;
+    collapse_enabled_ = enabled;
+    if (!collapse_enabled_ && visibility_ == TouchVisibility::Collapsed) {
+        visibility_ = TouchVisibility::Visible;
+    }
     bump_revision();
 }
 

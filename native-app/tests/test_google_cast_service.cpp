@@ -55,6 +55,7 @@ int64_t steady_ms() {
 struct FakeSessionAuth : ports::SessionAuthPort {
     std::atomic<int> begin_count{0};
     std::atomic<int> end_count{0};
+    bool prefer_system_tls = false;
 
     std::vector<ports::CloudCredential> cloud_credentials() override { return {cloud_credential()}; }
     ports::CloudCredential cloud_credential() override {
@@ -63,6 +64,7 @@ struct FakeSessionAuth : ports::SessionAuthPort {
         c.base_uri = "https://mock-cloud.xbox.test";
         c.region = "weu";
         c.expires = 9999999999.0;
+        c.prefer_system_tls = prefer_system_tls;
         return c;
     }
     ports::XhomeCredential xhome_credential() override {
@@ -119,6 +121,7 @@ class MockCastReceiverServer {
 public:
     bool stall_launch = false;
     bool answer_route_b = true;
+    bool send_early_route_b_ice = false;
     std::string expected_app_id = "A1B2C3D4";
 
     std::mutex mutex;
@@ -173,6 +176,17 @@ public:
         m.ns = kCastNamespaceOpenXCloud;
         m.payload_type = CastPayloadType::String;
         m.payload_utf8 = obj.dump();
+        outbox_.push_back(std::move(m));
+    }
+
+    void queue_app_close() {
+        std::lock_guard<std::mutex> lock(mutex);
+        CastMessage m;
+        m.source_id = "web-77";
+        m.destination_id = app_sender_id_.empty() ? "sender-0" : app_sender_id_;
+        m.ns = kCastNamespaceConnection;
+        m.payload_type = CastPayloadType::String;
+        m.payload_utf8 = R"({"type":"CLOSE"})";
         outbox_.push_back(std::move(m));
     }
 
@@ -243,6 +257,17 @@ private:
             });
         });
         pc->onLocalDescription([this, nonce](rtc::Description desc) {
+            if (send_early_route_b_ice) {
+                // Inject an early trickle candidate BEFORE local_input_answer to verify
+                // GoogleCastService queues it until setRemoteDescription() runs.
+                queue_app_json({{"type", "local_input_ice"},
+                                {"sessionNonce", nonce},
+                                {"candidates",
+                                 json::array({{{"candidate",
+                                                "candidate:99 1 udp 2122260223 127.0.0.1 9 typ host"},
+                                               {"sdpMid", "0"},
+                                               {"sdpMLineIndex", 0}}})}});
+            }
             queue_app_json({{"type", "local_input_answer"},
                             {"sessionNonce", nonce},
                             {"sdp", std::string(desc)},
@@ -525,11 +550,48 @@ struct MockXboxSignaling {
     bool saw_sdp_post = false;
     bool saw_ice_post = false;
     bool saw_delete = false;
+    bool saw_keepalive = false;
+    bool verify_fallback_content_type = false;
+    int stall_keepalive_ms = 0;
+    int stall_play_ms = 0;
     int state_polls = 0;
 
     GoogleCastServiceOptions::HttpFn make_handler() {
         return [this](const std::string &method, const std::string &url, const Headers &,
-                      const std::string &body, const http::RequestOptions &) -> Response {
+                      const std::string &body, const http::RequestOptions &opt) -> Response {
+            if (verify_fallback_content_type && method == "POST" && opt.prefer_system_tls) {
+                auto it = opt.fallback_headers.find("Content-Type");
+                assert(it != opt.fallback_headers.end());
+                assert(it->second == "application/json");
+            }
+            if (method == "POST" && url.find("/v5/sessions/cloud/play") != std::string::npos &&
+                stall_play_ms > 0) {
+                const int64_t end = steady_ms() + stall_play_ms;
+                while (steady_ms() < end) {
+                    if (opt.cancelled && opt.cancelled()) {
+                        Response r;
+                        r.status = 0;
+                        r.error = "cancelled";
+                        return r;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            if (method == "POST" && url.find("/keepalive") != std::string::npos &&
+                stall_keepalive_ms > 0) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    saw_keepalive = true;
+                    cv.notify_all();
+                }
+                // Deliberately sleep without checking opt.cancelled to simulate blocking DNS
+                // resolution inside libcurl's getaddrinfo().
+                std::this_thread::sleep_for(std::chrono::milliseconds(stall_keepalive_ms));
+                Response r;
+                r.status = 200;
+                r.body = "{}";
+                return r;
+            }
             std::lock_guard<std::mutex> lock(mutex);
             Response r;
             r.status = 200;
@@ -653,10 +715,13 @@ void test_validation_and_multicast_lock_raii() {
 void test_loopback_cloud_route_b_rumble_and_teardown(const EphemeralTlsCert &cert) {
     MockCastReceiverServer server(cert);
     server.answer_route_b = true;
+    server.send_early_route_b_ice = true;
     server.start();
 
     FakeSessionAuth auth;
+    auth.prefer_system_tls = true;
     MockXboxSignaling xbox;
+    xbox.verify_fallback_content_type = true;
     GoogleCastServiceOptions opts;
     opts.http_fn = xbox.make_handler();
     opts.receiver_ready_wait_ms = 500;
@@ -920,6 +985,357 @@ void test_fast_cancel_during_launch(const EphemeralTlsCert &cert) {
     server.stop();
 }
 
+// P1-1: Multi-writer AtomicCastPad stress test + concurrent send_input/stop_session/start_session.
+void test_atomic_cast_pad_and_concurrent_session_stress(const EphemeralTlsCert &cert) {
+    // 1. Direct multi-writer + reader stress on AtomicCastPad: zero torn snapshots and zero wedging.
+    {
+        AtomicCastPad pad;
+        std::atomic<bool> stop{false};
+        auto writer_fn = [&](uint16_t mask, int16_t axis) {
+            GamepadState st{};
+            st.buttons = mask;
+            st.lt = static_cast<uint16_t>(mask * 3u);
+            st.rt = static_cast<uint16_t>(mask * 5u);
+            st.lx = axis;
+            st.ly = static_cast<int16_t>(-axis);
+            st.rx = static_cast<int16_t>(axis / 2);
+            st.ry = static_cast<int16_t>(-axis / 2);
+            for (int i = 0; i < 4000; ++i) {
+                pad.store(st, (i % 50) == 0);
+                if ((i % 250) == 0) pad.reset();
+            }
+        };
+        std::thread w1(writer_fn, uint16_t{0x0011u}, int16_t{10000});
+        std::thread w2(writer_fn, uint16_t{0x0022u}, int16_t{20000});
+        std::thread w3(writer_fn, uint16_t{0x0044u}, int16_t{-15000});
+        std::thread reader([&]() {
+            while (!stop.load(std::memory_order_acquire)) {
+                bool kf = false;
+                const GamepadState s = pad.load(kf);
+                // Every observed state must be either reset (all zero) or one coherent writer state.
+                if (s.buttons == 0u) {
+                    assert(s.lx == 0 && s.ly == 0 && s.lt == 0 && s.rt == 0);
+                } else if (s.buttons == 0x0011u) {
+                    assert(s.lx == 10000 && s.ly == -10000 && s.lt == 0x0033u && s.rt == 0x0055u);
+                } else if (s.buttons == 0x0022u) {
+                    assert(s.lx == 20000 && s.ly == -20000 && s.lt == 0x0066u && s.rt == 0x00AAu);
+                } else if (s.buttons == 0x0044u) {
+                    assert(s.lx == -15000 && s.ly == 15000 && s.lt == 0x00CCu && s.rt == 0x0154u);
+                } else {
+                    assert(false && "Torn GamepadState observed in AtomicCastPad");
+                }
+            }
+        });
+        w1.join();
+        w2.join();
+        w3.join();
+        stop.store(true, std::memory_order_release);
+        reader.join();
+
+        // Final store/load must still succeed cleanly (never wedged).
+        GamepadState final_st{};
+        final_st.buttons = GamepadButton::kA;
+        final_st.lx = 12345;
+        pad.store(final_st, true);
+        bool kf = false;
+        const GamepadState out = pad.load(kf);
+        assert(kf);
+        assert(out.buttons == GamepadButton::kA && out.lx == 12345);
+    }
+
+    // 2. Concurrent send_input() + stop_session() + subsequent start_session() under TSan.
+    {
+        MockCastReceiverServer server(cert);
+        server.answer_route_b = false;
+        server.start();
+
+        FakeSessionAuth auth;
+        MockXboxSignaling xbox;
+        GoogleCastServiceOptions opts;
+        opts.http_fn = xbox.make_handler();
+        opts.disable_route_b_for_tests = true;
+        opts.receiver_ready_wait_ms = 200;
+        GoogleCastService svc(auth, std::move(opts));
+
+        CastSessionRequest req;
+        req.device.id = "stress-tv";
+        req.device.friendly_name = "Stress TV";
+        req.device.ip = "127.0.0.1";
+        req.device.port = server.port();
+        req.device.capabilities = caps::kVideoOut;
+        req.target_id = "TITLE1";
+        req.title = "Stress Game";
+
+        CastConfig cfg;
+        cfg.app_id = "A1B2C3D4";
+        cfg.allow_loopback_for_tests = true;
+
+        assert(svc.start_session(req, cfg));
+        std::atomic<bool> stop_input{false};
+        std::thread input_spammer([&]() {
+            for (int i = 0; !stop_input.load(std::memory_order_acquire) && i < 2000; ++i) {
+                GamepadState g{};
+                g.buttons = (i & 1) ? GamepadButton::kA : GamepadButton::kB;
+                g.lx = static_cast<int16_t>((i % 200) * 100);
+                svc.send_input(g);
+                std::this_thread::yield();
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        svc.stop_session();
+        stop_input.store(true, std::memory_order_release);
+        input_spammer.join();
+        assert(!svc.active());
+        server.stop();
+    }
+}
+
+// P1-2: Verify Route A rapid stick motion does NOT busy-spin CPU and button edges still wake immediately.
+void test_route_a_no_busy_spin_and_urgent_button_wake(const EphemeralTlsCert &cert) {
+    MockCastReceiverServer server(cert);
+    server.answer_route_b = false;
+    server.start();
+
+    FakeSessionAuth auth;
+    MockXboxSignaling xbox;
+    GoogleCastServiceOptions opts;
+    opts.http_fn = xbox.make_handler();
+    opts.disable_route_b_for_tests = true;
+    opts.receiver_ready_wait_ms = 200;
+    GoogleCastService svc(auth, std::move(opts));
+
+    CastSessionRequest req;
+    req.device.id = "spin-tv";
+    req.device.friendly_name = "Spin Check TV";
+    req.device.ip = "127.0.0.1";
+    req.device.port = server.port();
+    req.device.capabilities = caps::kVideoOut;
+    req.target_id = "TITLE1";
+    req.title = "Spin Game";
+
+    CastConfig cfg;
+    cfg.app_id = "A1B2C3D4";
+    cfg.allow_loopback_for_tests = true;
+
+    assert(svc.start_session(req, cfg));
+
+    // Wait for initial neutral input packet so Route A is active.
+    {
+        std::unique_lock<std::mutex> lock(server.mutex);
+        assert(server.cv.wait_for(lock, std::chrono::seconds(2),
+                                  [&]() { return !server.route_a_inputs.empty(); }));
+    }
+
+    const uint32_t iters_before = svc.debug_worker_iterations();
+    size_t sent_before = 0;
+    {
+        std::lock_guard<std::mutex> lock(server.mutex);
+        sent_before = server.route_a_inputs.size();
+    }
+
+    // Feed 45 rapid stick-only motion updates over ~135 ms (3 ms cadence).
+    // A busy-spinning loop would execute 100,000+ iterations; bounded waiting stays < 120!
+    for (int i = 1; i <= 45; ++i) {
+        GamepadState g{};
+        g.lx = static_cast<int16_t>(i * 500);
+        svc.send_input(g);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+
+    const uint32_t iters_delta = svc.debug_worker_iterations() - iters_before;
+    size_t sent_delta = 0;
+    {
+        std::lock_guard<std::mutex> lock(server.mutex);
+        sent_delta = server.route_a_inputs.size() - sent_before;
+    }
+    std::printf("  Route A stick spam: %u worker iterations, %zu JSON packets sent in ~135 ms\n",
+                iters_delta, sent_delta);
+    assert(iters_delta < 120u);
+    assert(sent_delta >= 2u && sent_delta <= 10u);
+
+    // Button edge during motion cooldown must still wake immediately (urgent_gen_).
+    GamepadState btn{};
+    btn.buttons = GamepadButton::kY;
+    btn.lx = 22500;
+    const int64_t btn_t0 = steady_ms();
+    svc.send_input(btn);
+    bool got_btn = false;
+    {
+        std::unique_lock<std::mutex> lock(server.mutex);
+        got_btn = server.cv.wait_for(lock, std::chrono::milliseconds(150), [&]() {
+            for (const auto &p : server.route_a_inputs) {
+                if (p.state.buttons == GamepadButton::kY) return true;
+            }
+            return false;
+        });
+    }
+    const int64_t btn_ms = steady_ms() - btn_t0;
+    std::printf("  Route A urgent button wake elapsed: %lld ms\n", static_cast<long long>(btn_ms));
+    assert(got_btn);
+
+    svc.stop_session();
+    server.stop();
+}
+
+// P1-3: Verify stop_session() returns promptly even when Xbox /keepalive or /play HTTP stalls.
+void test_nonblocking_stop_during_stalled_http(const EphemeralTlsCert &cert) {
+    // Part A: Stalled /keepalive (350 ms DNS-like stall) must NOT block stop_session().
+    {
+        MockCastReceiverServer server(cert);
+        server.answer_route_b = false;
+        server.start();
+
+        FakeSessionAuth auth;
+        MockXboxSignaling xbox;
+        xbox.stall_keepalive_ms = 350;
+        GoogleCastServiceOptions opts;
+        opts.http_fn = xbox.make_handler();
+        opts.disable_route_b_for_tests = true;
+        opts.receiver_ready_wait_ms = 200;
+        opts.keepalive_interval_override_ms = 30;
+        GoogleCastService svc(auth, std::move(opts));
+
+        CastSessionRequest req;
+        req.device.id = "ka-stall";
+        req.device.friendly_name = "Keepalive Stall TV";
+        req.device.ip = "127.0.0.1";
+        req.device.port = server.port();
+        req.device.capabilities = caps::kVideoOut;
+        req.target_id = "TITLE1";
+        req.title = "Keepalive Game";
+
+        CastConfig cfg;
+        cfg.app_id = "A1B2C3D4";
+        cfg.allow_loopback_for_tests = true;
+
+        assert(svc.start_session(req, cfg));
+        {
+            std::unique_lock<std::mutex> lock(xbox.mutex);
+            assert(xbox.cv.wait_for(lock, std::chrono::seconds(2),
+                                    [&]() { return xbox.saw_keepalive; }));
+        }
+        const int64_t t0 = steady_ms();
+        svc.stop_session();
+        const int64_t elapsed = steady_ms() - t0;
+        std::printf("  stop_session during 350 ms stalled /keepalive: %lld ms\n",
+                    static_cast<long long>(elapsed));
+        assert(elapsed < 120);
+        assert(!svc.active());
+        server.stop();
+    }
+
+    // Part B: Concurrent stop_session() while start_session() is stalled inside /play returns fast.
+    {
+        MockCastReceiverServer server(cert);
+        server.start();
+
+        FakeSessionAuth auth;
+        MockXboxSignaling xbox;
+        xbox.stall_play_ms = 800;
+        GoogleCastServiceOptions opts;
+        opts.http_fn = xbox.make_handler();
+        opts.receiver_ready_wait_ms = 100;
+        GoogleCastService svc(auth, std::move(opts));
+
+        CastSessionRequest req;
+        req.device.id = "play-stall";
+        req.device.friendly_name = "Play Stall TV";
+        req.device.ip = "127.0.0.1";
+        req.device.port = server.port();
+        req.device.capabilities = caps::kVideoOut;
+        req.target_id = "TITLE1";
+        req.title = "Play Game";
+
+        CastConfig cfg;
+        cfg.app_id = "A1B2C3D4";
+        cfg.allow_loopback_for_tests = true;
+
+        Result<void> start_res;
+        std::thread starter([&]() { start_res = svc.start_session(req, cfg); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+        const int64_t t0 = steady_ms();
+        svc.stop_session();
+        const int64_t stop_ms = steady_ms() - t0;
+        std::printf("  stop_session during stalled start_session(/play): %lld ms\n",
+                    static_cast<long long>(stop_ms));
+        assert(stop_ms < 80);
+
+        starter.join();
+        assert(!start_res);
+        assert(!svc.active());
+        server.stop();
+    }
+}
+
+// P1-4 + P2-2: App-level tp.connection CLOSE transitions to Error and cleans up resources
+// (auth_.end_session() + Xbox DELETE) automatically even before an external stop_session() call.
+void test_app_connection_close_and_remote_cleanup(const EphemeralTlsCert &cert) {
+    MockCastReceiverServer server(cert);
+    server.answer_route_b = false;
+    server.start();
+
+    FakeSessionAuth auth;
+    MockXboxSignaling xbox;
+    GoogleCastServiceOptions opts;
+    opts.http_fn = xbox.make_handler();
+    opts.disable_route_b_for_tests = true;
+    opts.receiver_ready_wait_ms = 200;
+    GoogleCastService svc(auth, std::move(opts));
+
+    std::mutex cb_mutex;
+    std::condition_variable cb_cv;
+    bool got_error = false;
+    CastSessionStatus last_err_status;
+    svc.set_status_callback([&](const CastSessionStatus &st) {
+        if (st.state == CastSessionState::Error) {
+            std::lock_guard<std::mutex> lock(cb_mutex);
+            got_error = true;
+            last_err_status = st;
+            cb_cv.notify_all();
+        }
+    });
+
+    CastSessionRequest req;
+    req.device.id = "close-tv";
+    req.device.friendly_name = "Close TV";
+    req.device.ip = "127.0.0.1";
+    req.device.port = server.port();
+    req.device.capabilities = caps::kVideoOut;
+    req.target_id = "TITLE1";
+    req.title = "Close Game";
+
+    CastConfig cfg;
+    cfg.app_id = "A1B2C3D4";
+    cfg.allow_loopback_for_tests = true;
+
+    assert(svc.start_session(req, cfg));
+    assert(auth.begin_count.load() == 1);
+    assert(auth.end_count.load() == 0);
+
+    // Receiver app closes while platform TLS stays connected.
+    server.queue_app_close();
+
+    {
+        std::unique_lock<std::mutex> lock(cb_mutex);
+        assert(cb_cv.wait_for(lock, std::chrono::seconds(2), [&]() { return got_error; }));
+        assert(last_err_status.error.code == CastErrorCode::Disconnected);
+        assert(last_err_status.error.detail == "Cast receiver app closed");
+    }
+    assert(!svc.active());
+    // Remote-end cleanup must have already released auth session and enqueued Xbox DELETE!
+    assert(auth.end_count.load() == 1);
+    {
+        std::unique_lock<std::mutex> lock(xbox.mutex);
+        assert(xbox.cv.wait_for(lock, std::chrono::seconds(2), [&]() { return xbox.saw_delete; }));
+    }
+
+    // Subsequent stop_session() must NOT double-call auth.end_session().
+    svc.stop_session();
+    assert(auth.end_count.load() == 1);
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -928,6 +1344,10 @@ int main() {
     test_loopback_cloud_route_b_rumble_and_teardown(cert);
     test_loopback_xhome_and_route_a_fallback(cert);
     test_fast_cancel_during_launch(cert);
+    test_atomic_cast_pad_and_concurrent_session_stress(cert);
+    test_route_a_no_busy_spin_and_urgent_button_wake(cert);
+    test_nonblocking_stop_during_stalled_http(cert);
+    test_app_connection_close_and_remote_cleanup(cert);
     std::printf("google-cast-service: all tests passed\n");
     return 0;
 }

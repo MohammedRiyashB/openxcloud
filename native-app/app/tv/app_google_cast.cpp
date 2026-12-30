@@ -36,9 +36,19 @@ void App::shutdown_google_cast(bool &detached) {
         google_cast_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
         google_cast_rpc_result_.reset();
         google_cast_status_update_.reset();
+        pending_google_cast_launch_.reset();
     }
     if (google_cast_) {
         google_cast_->stop_session();
+    }
+    {
+        std::lock_guard<std::mutex> slock(google_cast_stop_mutex_);
+        google_cast_stop_worker_exit_ = true;
+    }
+    google_cast_stop_cv_.notify_all();
+    if (join_or_detach_thread(google_cast_stop_thread_, nonblocking_wait_,
+                              google_cast_stop_done_.load(std::memory_order_acquire))) {
+        detached = true;
     }
     if (join_or_detach_thread(google_cast_rpc_thread_, nonblocking_wait_,
                               google_cast_rpc_done_.load(std::memory_order_acquire))) {
@@ -90,6 +100,9 @@ void App::set_google_cast_background(bool background) {
             }
             if (plan.clear_queued_result) {
                 google_cast_rpc_result_.reset();
+            }
+            if (plan.clear_pending_launch) {
+                pending_google_cast_launch_.reset();
             }
         }
         {
@@ -178,6 +191,9 @@ void App::close_google_cast_modal_locked() {
         }
         if (plan.clear_queued_result) {
             google_cast_rpc_result_.reset();
+        }
+        if (plan.clear_pending_launch) {
+            pending_google_cast_launch_.reset();
         }
     }
     platform_.set_cast_discovery_multicast_lock(false);
@@ -268,14 +284,17 @@ void App::start_google_cast_launch(const cast::CastDevice &device) {
         req.resolution_alias = opt.resolution_alias;
     }
 
-    // If a discovery scan is running, cancel it cleanly before launching.
-    if (google_cast_rpc_running_.load(std::memory_order_acquire)) {
+    // If a discovery scan is running (or finishing before its thread has been reaped), cancel it
+    // cleanly and queue this launch so we never block the UI thread or silently drop the tap.
+    const bool rpc_busy = google_cast_rpc_running_.load(std::memory_order_acquire) ||
+                          (google_cast_rpc_thread_.joinable() &&
+                           !google_cast_rpc_done_.load(std::memory_order_acquire));
+    if (rpc_busy) {
         const auto active_op = static_cast<application::GoogleCastRpcOp>(
             google_cast_rpc_active_kind_.load(std::memory_order_acquire));
         if (active_op == application::GoogleCastRpcOp::StartSession) return;
         google_cast_rpc_cancel_.store(true, std::memory_order_release);
         google_cast_rpc_gen_.fetch_add(1, std::memory_order_acq_rel);
-        // Queue launch so we never block the UI thread joining the scan thread.
         {
             std::lock_guard<std::mutex> rlock(google_cast_rpc_mutex_);
             pending_google_cast_launch_ = device;
@@ -290,6 +309,7 @@ void App::start_google_cast_launch(const cast::CastDevice &device) {
             sync_google_cast_modal_anim_atomic_locked();
         }
         mark_ui_dirty();
+        request_shell_event(shell_event::kGoogleCast);
         return;
     }
     if (google_cast_rpc_thread_.joinable() &&
@@ -341,13 +361,22 @@ void App::start_google_cast_launch(const cast::CastDevice &device) {
         GoogleCastRpcResult res;
         res.kind = application::GoogleCastRpcOp::StartSession;
         res.gen = gen;
-        res.ok = static_cast<bool>(started) && still_valid;
         res.device_name = dev_label;
         res.title = req.title;
-        if (started) {
-            res.input_route = google_cast_->status().input_route;
+        if (started && still_valid) {
+            const cast::CastSessionStatus live_st = google_cast_->status();
+            const bool live_ok = google_cast_->active() &&
+                                 live_st.state != cast::CastSessionState::Error &&
+                                 live_st.state != cast::CastSessionState::Idle;
+            res.ok = live_ok;
+            res.input_route = live_st.input_route;
+            if (!live_ok) {
+                res.error = !live_st.error.detail.empty() ? live_st.error.detail
+                                                          : std::string("Cast session ended");
+            }
         } else {
-            res.error = started.error().message_key;
+            res.ok = false;
+            if (!started) res.error = started.error().message_key;
         }
         {
             std::lock_guard<std::mutex> rlock(google_cast_rpc_mutex_);
@@ -360,6 +389,43 @@ void App::start_google_cast_launch(const cast::CastDevice &device) {
             static_cast<uint8_t>(application::GoogleCastRpcOp::None), std::memory_order_release);
         request_shell_event(shell_event::kGoogleCast);
     });
+}
+
+void App::enqueue_google_cast_stop_async() {
+    if (!google_cast_ || google_cast_rpc_shutdown_.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard<std::mutex> slock(google_cast_stop_mutex_);
+        if (google_cast_stop_worker_exit_) return;
+        google_cast_stop_work_pending_ = true;
+        if (!google_cast_stop_thread_.joinable()) {
+            google_cast_stop_done_.store(false, std::memory_order_release);
+            google_cast_stop_thread_ = std::thread([this]() {
+                ThreadDoneGuard done{google_cast_stop_done_};
+                for (;;) {
+                    {
+                        std::unique_lock<std::mutex> lock(google_cast_stop_mutex_);
+                        google_cast_stop_cv_.wait(lock, [this]() {
+                            return google_cast_stop_worker_exit_ || google_cast_stop_work_pending_;
+                        });
+                        if (google_cast_stop_worker_exit_ && !google_cast_stop_work_pending_) {
+                            return;
+                        }
+                        google_cast_stop_work_pending_ = false;
+                    }
+                    if (google_cast_) {
+                        google_cast_->stop_session();
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(google_cast_stop_mutex_);
+                        if (google_cast_stop_worker_exit_ && !google_cast_stop_work_pending_) {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    }
+    google_cast_stop_cv_.notify_one();
 }
 
 void App::stop_google_cast_session(bool return_to_home) {
@@ -397,7 +463,8 @@ void App::stop_google_cast_session(bool return_to_home) {
         google_cast_controller_change_cb_(false);
     }
     if (google_cast_) {
-        google_cast_->stop_session();
+        google_cast_->send_input(GamepadState{});
+        enqueue_google_cast_stop_async();
     }
     mark_ui_dirty();
     wake_ui();
@@ -473,16 +540,35 @@ void App::service_google_cast_events() {
                 if (!apply) {
                     if (res->ok) stop_stale = true;
                 } else if (res->ok) {
-                    google_cast_modal_ = {};
-                    google_cast_modal_open_atomic_.store(false, std::memory_order_release);
-                    google_cast_modal_animating_atomic_.store(false, std::memory_order_release);
-                    google_cast_ctrl_.enter(res->device_name, res->title, res->input_route);
-                    google_cast_controller_active_.store(true, std::memory_order_release);
-                    google_cast_controller_confirm_open_.store(false, std::memory_order_release);
-                    screen_ = Screen::GoogleCastController;
-                    refresh_input_live_locked();
-                    enter_controller = true;
-                    mark_ui_dirty();
+                    // Re-verify live Cast session state so an immediate remote error/disconnect
+                    // between worker start and UI drain never enters a dead controller screen.
+                    const cast::CastSessionStatus live_now =
+                        google_cast_ ? google_cast_->status() : cast::CastSessionStatus{};
+                    const bool still_live =
+                        google_cast_ != nullptr && google_cast_->active() &&
+                        live_now.state != cast::CastSessionState::Error &&
+                        live_now.state != cast::CastSessionState::Idle;
+                    if (!still_live) {
+                        google_cast_modal_.connecting = false;
+                        google_cast_modal_.busy_message.clear();
+                        google_cast_modal_.error =
+                            !live_now.error.detail.empty()
+                                ? live_now.error.detail
+                                : std::string(i18n::tr("Cast session ended"));
+                        sync_google_cast_modal_anim_atomic_locked();
+                        mark_ui_dirty();
+                    } else {
+                        google_cast_modal_ = {};
+                        google_cast_modal_open_atomic_.store(false, std::memory_order_release);
+                        google_cast_modal_animating_atomic_.store(false, std::memory_order_release);
+                        google_cast_ctrl_.enter(res->device_name, res->title, live_now.input_route);
+                        google_cast_controller_active_.store(true, std::memory_order_release);
+                        google_cast_controller_confirm_open_.store(false, std::memory_order_release);
+                        screen_ = Screen::GoogleCastController;
+                        refresh_input_live_locked();
+                        enter_controller = true;
+                        mark_ui_dirty();
+                    }
                 } else {
                     google_cast_modal_.connecting = false;
                     google_cast_modal_.busy_message.clear();
@@ -494,7 +580,7 @@ void App::service_google_cast_events() {
             }
         }
         if (stop_stale && google_cast_) {
-            google_cast_->stop_session();
+            enqueue_google_cast_stop_async();
         }
         if (enter_controller && google_cast_controller_change_cb_) {
             google_cast_controller_change_cb_(true);

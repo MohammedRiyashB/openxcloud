@@ -145,52 +145,45 @@ DomainError to_result_error(const CastError &err) {
 // ---- AtomicCastPad ---------------------------------------------------------------------------
 
 void AtomicCastPad::store(const GamepadState &state, bool request_keyframe) {
-    const uint32_t s = seq_.load(std::memory_order_relaxed);
-    seq_.store(s + 1u, std::memory_order_release);
-    w0_.store(static_cast<uint32_t>(state.buttons) | (static_cast<uint32_t>(state.lt) << 16),
-              std::memory_order_relaxed);
-    w1_.store(static_cast<uint32_t>(state.rt) |
-                  (static_cast<uint32_t>(static_cast<uint16_t>(state.lx)) << 16),
-              std::memory_order_relaxed);
-    w2_.store(static_cast<uint32_t>(static_cast<uint16_t>(state.ly)) |
-                  (static_cast<uint32_t>(static_cast<uint16_t>(state.rx)) << 16),
-              std::memory_order_relaxed);
-    w3_.store(static_cast<uint32_t>(static_cast<uint16_t>(state.ry)), std::memory_order_relaxed);
-    seq_.store(s + 2u, std::memory_order_release);
-    if (request_keyframe) {
-        keyframe_pending_.store(1u, std::memory_order_release);
+    bool urgent = request_keyframe;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state.buttons != state_.buttons) urgent = true;
+        state_ = state;
+        if (request_keyframe) keyframe_pending_ = true;
     }
     change_gen_.fetch_add(1u, std::memory_order_acq_rel);
+    if (urgent) {
+        urgent_gen_.fetch_add(1u, std::memory_order_acq_rel);
+    }
 }
 
 GamepadState AtomicCastPad::load(bool &request_keyframe_out) const {
-    GamepadState out{};
-    for (int tries = 0; tries < 8; ++tries) {
-        const uint32_t s0 = seq_.load(std::memory_order_acquire);
-        if ((s0 & 1u) != 0u) continue;
-        const uint32_t v0 = w0_.load(std::memory_order_relaxed);
-        const uint32_t v1 = w1_.load(std::memory_order_relaxed);
-        const uint32_t v2 = w2_.load(std::memory_order_relaxed);
-        const uint32_t v3 = w3_.load(std::memory_order_relaxed);
-        const uint32_t s1 = seq_.load(std::memory_order_acquire);
-        if (s0 == s1) {
-            out.buttons = static_cast<uint16_t>(v0 & 0xFFFFu);
-            out.lt = static_cast<uint16_t>((v0 >> 16) & 0xFFFFu);
-            out.rt = static_cast<uint16_t>(v1 & 0xFFFFu);
-            out.lx = static_cast<int16_t>(static_cast<uint16_t>((v1 >> 16) & 0xFFFFu));
-            out.ly = static_cast<int16_t>(static_cast<uint16_t>(v2 & 0xFFFFu));
-            out.rx = static_cast<int16_t>(static_cast<uint16_t>((v2 >> 16) & 0xFFFFu));
-            out.ry = static_cast<int16_t>(static_cast<uint16_t>(v3 & 0xFFFFu));
-            break;
-        }
-    }
-    request_keyframe_out = (keyframe_pending_.exchange(0u, std::memory_order_acq_rel) != 0u);
-    return out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    request_keyframe_out = keyframe_pending_;
+    keyframe_pending_ = false;
+    return state_;
+}
+
+GamepadState AtomicCastPad::peek(bool &request_keyframe_out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    request_keyframe_out = keyframe_pending_;
+    return state_;
+}
+
+void AtomicCastPad::clear_keyframe() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    keyframe_pending_ = false;
 }
 
 void AtomicCastPad::reset() {
-    store(GamepadState{}, false);
-    keyframe_pending_.store(0u, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        state_ = GamepadState{};
+        keyframe_pending_ = false;
+    }
+    change_gen_.fetch_add(1u, std::memory_order_acq_rel);
+    urgent_gen_.fetch_add(1u, std::memory_order_acq_rel);
 }
 
 // ---- GoogleCastService -----------------------------------------------------------------------
@@ -216,10 +209,31 @@ GoogleCastService::GoogleCastService(ports::SessionAuthPort &auth,
           }
           const Response r = perform_http("DELETE", req.url, req.headers, {}, opt);
           LOGI("cast", "Xbox Cast session DELETE -> %ld", r.status);
-      }) {}
+      }) {
+    http_thread_ = std::thread([this]() { http_worker_loop(); });
+}
 
 GoogleCastService::~GoogleCastService() {
-    stop_session();
+    stop_requested_.store(true, std::memory_order_release);
+    session_epoch_.fetch_add(1u, std::memory_order_acq_rel);
+    deactivate_http_worker();
+    cv_.notify_all();
+    {
+        std::unique_lock<std::mutex> life_lock(lifecycle_mutex_);
+        lifecycle_cv_.wait(life_lock, [this]() { return !start_in_progress_; });
+    }
+    stop_session_internal(false);
+    {
+        std::lock_guard<std::mutex> hlock(http_mutex_);
+        http_shutdown_ = true;
+        http_session_active_ = false;
+        http_late_ice_.clear();
+    }
+    http_gen_.fetch_add(1u, std::memory_order_acq_rel);
+    http_cv_.notify_all();
+    if (http_thread_.joinable()) {
+        http_thread_.join();
+    }
     teardown_.shutdown();
 }
 
@@ -280,6 +294,9 @@ Response GoogleCastService::xbox_api(const ActiveSessionContext &ctx, const std:
     if (method == "POST") {
         Headers h = std::move(gh.headers);
         h["Content-Type"] = "application/json";
+        if (opt.prefer_system_tls && !opt.fallback_headers.empty()) {
+            opt.fallback_headers["Content-Type"] = "application/json";
+        }
         const std::string payload = (body.is_null() ? json::object() : body).dump();
         return perform_http("POST", url, h, payload, opt);
     }
@@ -313,6 +330,9 @@ Response GoogleCastService::xbox_session_api(const ActiveSessionContext &ctx,
     if (method == "POST") {
         Headers h = std::move(gh.headers);
         h["Content-Type"] = "application/json";
+        if (opt.prefer_system_tls && !opt.fallback_headers.empty()) {
+            opt.fallback_headers["Content-Type"] = "application/json";
+        }
         const std::string payload = (body.is_null() ? json::object() : body).dump();
         return perform_http("POST", url, h, payload, opt);
     }
@@ -516,6 +536,20 @@ std::vector<CastDevice> GoogleCastService::discover_devices(int timeout_ms, Canc
 // ---- Cast App Message & Disconnect Handlers --------------------------------------------------
 
 void GoogleCastService::handle_cast_app_message(const CastMessage &msg) {
+    // Handle app-level tp.connection CLOSE forwarded by CastV2Client when the receiver app exits,
+    // is replaced by another Cast app, or reloads while the platform TLS socket remains up.
+    if (msg.ns == kCastNamespaceConnection &&
+        parse_cast_control_message(msg).kind == CastControlEvent::Kind::Close) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            remote_disconnected_ = true;
+            if (remote_disconnect_reason_.empty()) {
+                remote_disconnect_reason_ = "Cast receiver app closed";
+            }
+        }
+        cv_.notify_all();
+        return;
+    }
     if (msg.ns != kCastNamespaceOpenXCloud || msg.payload_type != CastPayloadType::String) return;
     const json obj = json::parse(msg.payload_utf8, nullptr, false);
     if (!obj.is_object()) return;
@@ -577,13 +611,16 @@ void GoogleCastService::handle_cast_app_message(const CastMessage &msg) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!current_nonce_.empty() && !msg_nonce.empty() && msg_nonce != current_nonce_) return;
+        }
+        {
+            std::lock_guard<std::mutex> hlock(http_mutex_);
             for (auto &c : cands) {
-                if (pending_late_xbox_ice_.size() < 64) {
-                    pending_late_xbox_ice_.push_back(std::move(c));
+                if (http_late_ice_.size() < 64) {
+                    http_late_ice_.push_back(std::move(c));
                 }
             }
         }
-        cv_.notify_all();
+        http_cv_.notify_one();
         return;
     }
 
@@ -869,15 +906,31 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     }
 
     stop_session_internal(false);
-    teardown_.quiesce();
 
-    std::lock_guard<std::mutex> life_lock(lifecycle_mutex_);
-    stop_requested_.store(false, std::memory_order_release);
-    pad_snapshot_.reset();
+    uint32_t my_epoch = 0;
+    {
+        std::unique_lock<std::mutex> life_lock(lifecycle_mutex_);
+        while (start_in_progress_) {
+            if (cancelled && cancelled()) {
+                return Result<void>::failure(
+                    to_result_error(make_cast_error(CastErrorCode::Cancelled,
+                                                    "Cast session cancelled")));
+            }
+            lifecycle_cv_.wait_for(life_lock, std::chrono::milliseconds(20));
+        }
+        start_in_progress_ = true;
+        my_epoch = session_epoch_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        stop_requested_.store(false, std::memory_order_release);
+    }
 
-    auto is_cancelled = [this, &cancelled]() -> bool {
-        return stop_requested_.load(std::memory_order_acquire) || (cancelled && cancelled());
+    auto is_cancelled = [this, my_epoch, &cancelled]() -> bool {
+        return stop_requested_.load(std::memory_order_acquire) ||
+               session_epoch_.load(std::memory_order_acquire) != my_epoch ||
+               (cancelled && cancelled());
     };
+
+    teardown_.quiesce();
+    pad_snapshot_.reset();
 
     const std::string device_name = request.device.friendly_name.empty()
                                         ? request.device.model_name
@@ -903,13 +956,16 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         receiver_sdp_offer_.clear();
         receiver_ice_ufrag_.clear();
         receiver_ice_candidates_.clear();
-        pending_late_xbox_ice_.clear();
         remote_error_detail_.clear();
         remote_disconnected_ = false;
         remote_disconnect_reason_.clear();
         local_input_answer_received_ = false;
         local_input_answer_sdp_.clear();
         local_input_remote_ice_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> hlock(http_mutex_);
+        http_late_ice_.clear();
     }
 
     auto fail_and_cleanup = [&](CastError err) -> Result<void> {
@@ -930,10 +986,22 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         cast_client_.set_disconnect_callback({});
         cast_client_.close();
         active_.store(false, std::memory_order_release);
-        set_status_and_notify(CastSessionState::Error, CastInputRoute::LocalUdp, device_name,
-                              request.title, 0, err);
+        const bool superseded = (session_epoch_.load(std::memory_order_acquire) != my_epoch);
+        {
+            std::lock_guard<std::mutex> life_lock(lifecycle_mutex_);
+            start_in_progress_ = false;
+        }
+        lifecycle_cv_.notify_all();
+        if (!superseded) {
+            set_status_and_notify(CastSessionState::Error, CastInputRoute::LocalUdp, device_name,
+                                  request.title, 0, err);
+        }
         return Result<void>::failure(to_result_error(err));
     };
+
+    if (is_cancelled()) {
+        return fail_and_cleanup(make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled"));
+    }
 
     // 1. Connect CASTV2 TLS client and launch receiver app.
     set_status_and_notify(CastSessionState::Connecting, CastInputRoute::LocalUdp, device_name,
@@ -1260,29 +1328,180 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     // 8. Start Route B local LAN UDP input peer and launch background worker thread.
     start_local_input_peer(ctx.session_nonce);
 
-    active_ctx_ = ctx;
-    has_active_ctx_ = true;
-    active_.store(true, std::memory_order_release);
+    {
+        std::unique_lock<std::mutex> life_lock(lifecycle_mutex_);
+        if (is_cancelled()) {
+            life_lock.unlock();
+            return fail_and_cleanup(
+                make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled"));
+        }
+        {
+            std::lock_guard<std::mutex> clock(ctx_mutex_);
+            active_ctx_ = ctx;
+            has_active_ctx_ = true;
+        }
+        active_.store(true, std::memory_order_release);
+        worker_loop_iterations_.store(0u, std::memory_order_release);
+        activate_http_worker(ctx, ice_ufrag);
 
-    const CastInputRoute initial_route =
-        options_.disable_route_b_for_tests ? CastInputRoute::CastFallback : CastInputRoute::LocalUdp;
-    set_status_and_notify(CastSessionState::Streaming, initial_route, device_name, request.title, 0,
-                          {});
+        const CastInputRoute initial_route =
+            options_.disable_route_b_for_tests ? CastInputRoute::CastFallback : CastInputRoute::LocalUdp;
+        set_status_and_notify(CastSessionState::Streaming, initial_route, device_name,
+                              request.title, 0, {});
 
-    session_thread_ = std::thread(
-        [this, ctx, ice_ufrag]() mutable { session_worker_loop(std::move(ctx), std::move(ice_ufrag)); });
+        session_thread_ = std::thread(
+            [this, ctx]() mutable { session_worker_loop(std::move(ctx)); });
+        start_in_progress_ = false;
+    }
+    lifecycle_cv_.notify_all();
     return Result<void>();
 }
 
-// ---- Background Input, Keepalive & Trickle-ICE Loop ------------------------------------------
+// ---- Dedicated Cancellable Xbox HTTP Worker (/keepalive & late /ice) -------------------------
 
-void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::string ice_ufrag) {
+void GoogleCastService::activate_http_worker(const ActiveSessionContext &ctx,
+                                             const std::string &ice_ufrag) {
+    const int64_t cadence_ms =
+        options_.keepalive_interval_override_ms > 0
+            ? static_cast<int64_t>(options_.keepalive_interval_override_ms)
+            : static_cast<int64_t>(std::max(5, ctx.keepalive_s)) * 1000;
+    {
+        std::lock_guard<std::mutex> hlock(http_mutex_);
+        http_gen_.fetch_add(1u, std::memory_order_acq_rel);
+        http_ctx_ = ctx;
+        http_ice_ufrag_ = ice_ufrag;
+        http_next_keepalive_ms_ = steady_now_ms() + cadence_ms;
+        http_session_active_ = true;
+    }
+    http_cv_.notify_all();
+}
+
+void GoogleCastService::deactivate_http_worker() {
+    {
+        std::lock_guard<std::mutex> hlock(http_mutex_);
+        http_session_active_ = false;
+        http_late_ice_.clear();
+    }
+    http_gen_.fetch_add(1u, std::memory_order_acq_rel);
+    http_cv_.notify_all();
+}
+
+void GoogleCastService::http_worker_loop() {
+    for (;;) {
+        ActiveSessionContext ctx;
+        std::string ufrag;
+        uint32_t my_gen = 0;
+        std::vector<LocalIceCandidate> late_ice;
+        bool run_keepalive = false;
+
+        {
+            std::unique_lock<std::mutex> hlock(http_mutex_);
+            if (http_shutdown_) return;
+            if (!http_session_active_) {
+                http_cv_.wait(hlock, [this]() { return http_shutdown_ || http_session_active_; });
+                continue;
+            }
+            my_gen = http_gen_.load(std::memory_order_acquire);
+            const int64_t now = steady_now_ms();
+            if (http_late_ice_.empty() && now < http_next_keepalive_ms_) {
+                const int64_t wait_ms = std::max<int64_t>(1, http_next_keepalive_ms_ - now);
+                http_cv_.wait_for(hlock, std::chrono::milliseconds(wait_ms), [this, my_gen]() {
+                    return http_shutdown_ || !http_session_active_ || !http_late_ice_.empty() ||
+                           http_gen_.load(std::memory_order_acquire) != my_gen;
+                });
+                continue;
+            }
+            if (http_shutdown_ || !http_session_active_ ||
+                http_gen_.load(std::memory_order_acquire) != my_gen) {
+                continue;
+            }
+            ctx = http_ctx_;
+            ufrag = http_ice_ufrag_;
+            if (!http_late_ice_.empty()) {
+                late_ice.assign(http_late_ice_.begin(), http_late_ice_.end());
+                http_late_ice_.clear();
+            } else {
+                const int64_t cadence_ms =
+                    options_.keepalive_interval_override_ms > 0
+                        ? static_cast<int64_t>(options_.keepalive_interval_override_ms)
+                        : static_cast<int64_t>(std::max(5, ctx.keepalive_s)) * 1000;
+                http_next_keepalive_ms_ = steady_now_ms() + cadence_ms;
+                run_keepalive = true;
+            }
+        }
+
+        CancelCheck http_cancelled = [this, my_gen]() {
+            return stop_requested_.load(std::memory_order_acquire) ||
+                   http_gen_.load(std::memory_order_acquire) != my_gen;
+        };
+
+        if (!late_ice.empty()) {
+            std::vector<std::string> cands_json;
+            cands_json.reserve(late_ice.size());
+            for (const auto &c : late_ice) {
+                cands_json.push_back(
+                    make_local_candidate_json(c.candidate, c.sdp_mid, c.sdp_mline_index, ufrag));
+            }
+            (void)xbox_session_api(ctx, "POST", endpoints::kIce,
+                                   make_ice_candidates_body(cands_json), http_cancelled);
+            continue;
+        }
+
+        if (run_keepalive && !http_cancelled()) {
+            const Response kr =
+                xbox_session_api(ctx, "POST", endpoints::kKeepAlive, json::object(), http_cancelled);
+            if (!http_cancelled() && keepalive_reports_session_ended(kr.status, kr.body)) {
+                LOGW("cast", "Xbox Cast session keepalive reported session ended (HTTP %ld)",
+                     kr.status);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    remote_disconnected_ = true;
+                    if (remote_disconnect_reason_.empty()) {
+                        remote_disconnect_reason_ = "Xbox session ended";
+                    }
+                }
+                cv_.notify_all();
+            }
+        }
+    }
+}
+
+void GoogleCastService::cleanup_remote_ended_session() {
+    active_.store(false, std::memory_order_release);
+    deactivate_http_worker();
+    cast_client_.set_app_message_callback({});
+    cast_client_.set_disconnect_callback({});
+    close_local_input_peer();
+    cast_client_.close();
+
+    ActiveSessionContext ctx;
+    bool had_ctx = false;
+    {
+        std::lock_guard<std::mutex> clock(ctx_mutex_);
+        if (has_active_ctx_) {
+            ctx = std::move(active_ctx_);
+            has_active_ctx_ = false;
+            had_ctx = true;
+        }
+    }
+    if (had_ctx) {
+        enqueue_session_delete(ctx);
+        if (ctx.auth_session_begun) {
+            auth_.end_session();
+        }
+    }
+    pad_snapshot_.reset();
+}
+
+// ---- Background Input & Route B Trickle-ICE Loop ---------------------------------------------
+
+void GoogleCastService::session_worker_loop(ActiveSessionContext ctx) {
     const int64_t session_start_ms = steady_now_ms();
-    int64_t next_keepalive_ms = session_start_ms + static_cast<int64_t>(std::max(5, ctx.keepalive_s)) * 1000;
     int64_t last_input_sent_ms = 0;
     int64_t last_route_a_motion_ms = 0;
     uint32_t input_seq = 1;
     uint32_t last_pad_gen = 0;
+    uint32_t last_urgent_gen = 0;
     GamepadState last_sent_state{};
     bool has_sent_input = false;
     bool local_answer_applied = false;
@@ -1296,12 +1515,12 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::strin
                                         : ctx.request.device.friendly_name;
 
     while (!stop_requested_.load(std::memory_order_acquire)) {
+        worker_loop_iterations_.fetch_add(1u, std::memory_order_release);
         const int64_t now = steady_now_ms();
 
         // 1. Check remote disconnect or fatal receiver error.
         bool ended = false;
         CastError end_err;
-        std::vector<LocalIceCandidate> late_xbox_ice;
         std::string local_ans_sdp;
         std::vector<LocalIceCandidate> local_ans_ice;
         {
@@ -1313,20 +1532,19 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::strin
                 ended = true;
                 end_err = make_cast_error(CastErrorCode::Disconnected, remote_disconnect_reason_);
             }
-            if (!pending_late_xbox_ice_.empty()) {
-                late_xbox_ice.swap(pending_late_xbox_ice_);
-            }
             if (local_input_answer_received_ && !local_answer_applied) {
                 local_ans_sdp = local_input_answer_sdp_;
                 local_answer_applied = true;
             }
-            if (!local_input_remote_ice_.empty()) {
+            // Only drain trickled Route B ICE after local_input_answer is ready so
+            // addRemoteCandidate() never runs before setRemoteDescription().
+            if (local_answer_applied && !local_input_remote_ice_.empty()) {
                 local_ans_ice.swap(local_input_remote_ice_);
             }
         }
         if (ended) {
             LOGI("cast", "Google Cast session ended remotely: %s", end_err.detail.c_str());
-            active_.store(false, std::memory_order_release);
+            cleanup_remote_ended_session();
             set_status_and_notify(CastSessionState::Error, active_route, device_name,
                                   ctx.request.title, 0, end_err);
             break;
@@ -1388,22 +1606,7 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::strin
             }
         }
 
-        // 4. Forward late Receiver Xbox ICE candidates to Xbox /ice.
-        if (!late_xbox_ice.empty() && !stop_requested_.load(std::memory_order_acquire)) {
-            std::vector<std::string> cands_json;
-            cands_json.reserve(late_xbox_ice.size());
-            for (const auto &c : late_xbox_ice) {
-                cands_json.push_back(
-                    make_local_candidate_json(c.candidate, c.sdp_mid, c.sdp_mline_index, ice_ufrag));
-            }
-            CancelCheck stop_pred = [this]() {
-                return stop_requested_.load(std::memory_order_acquire);
-            };
-            (void)xbox_session_api(ctx, "POST", endpoints::kIce, make_ice_candidates_body(cands_json),
-                                   stop_pred);
-        }
-
-        // 5. Determine active input route (Route B LocalUdp vs automatic Route A CastFallback).
+        // 4. Determine active input route (Route B LocalUdp vs automatic Route A CastFallback).
         const bool route_b_open = local_input_open_.load(std::memory_order_acquire);
         const bool route_b_timed_out =
             !route_b_open &&
@@ -1444,16 +1647,22 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::strin
             if (cb) cb(snap);
         }
 
-        // 6. Send gamepad input over active route (Route B 20-byte LE UDP or Route A Cast JSON).
+        // 5. Send gamepad input over active route (Route B 20-byte LE UDP or Route A Cast JSON).
         const uint32_t cur_gen = pad_snapshot_.generation();
+        const uint32_t cur_urg = pad_snapshot_.urgent_generation();
         const bool pad_dirty = (cur_gen != last_pad_gen) || !has_sent_input;
         const bool keepalive_due = !has_sent_input || (now - last_input_sent_ms) >= kInputKeepaliveMs;
 
+        bool route_ready = false;
+        bool cooldown_gated = false;
+        bool backpressure_gated = false;
+        int wait_ms = kInputTickMs;
+
         if (route_b_open) {
+            route_ready = true;
             if (pad_dirty || keepalive_due) {
                 bool req_kf = false;
-                const GamepadState st = pad_snapshot_.load(req_kf);
-                last_pad_gen = cur_gen;
+                const GamepadState st = pad_snapshot_.peek(req_kf);
                 CastInputPacket pkt;
                 pkt.seq = input_seq++;
                 pkt.state = st;
@@ -1470,25 +1679,32 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::strin
                 if (dc && dc->isOpen()) {
                     try {
                         dc->send(reinterpret_cast<const std::byte *>(wire.data()), wire.size());
+                        last_pad_gen = cur_gen;
+                        last_urgent_gen = cur_urg;
+                        if (req_kf) pad_snapshot_.clear_keyframe();
                         last_sent_state = st;
                         has_sent_input = true;
                         last_input_sent_ms = now;
                     } catch (...) {
                         local_input_open_.store(false, std::memory_order_release);
                         local_input_failed_.store(true, std::memory_order_release);
+                        backpressure_gated = true;
                     }
+                } else {
+                    backpressure_gated = true;
                 }
             }
         } else if (active_route == CastInputRoute::CastFallback && route_logged) {
+            route_ready = true;
             if (pad_dirty || keepalive_due) {
                 bool req_kf = false;
-                const GamepadState st = pad_snapshot_.load(req_kf);
+                const GamepadState st = pad_snapshot_.peek(req_kf);
                 const bool buttons_changed = !has_sent_input || (st.buttons != last_sent_state.buttons);
+                const int64_t motion_elapsed = now - last_route_a_motion_ms;
                 const bool motion_allowed =
                     buttons_changed || req_kf || keepalive_due ||
-                    (now - last_route_a_motion_ms) >= kRouteAMotionIntervalMs;
+                    motion_elapsed >= kRouteAMotionIntervalMs;
                 if (motion_allowed) {
-                    last_pad_gen = cur_gen;
                     CastInputPacket pkt;
                     pkt.seq = input_seq++;
                     pkt.state = st;
@@ -1497,45 +1713,53 @@ void GoogleCastService::session_worker_loop(ActiveSessionContext ctx, std::strin
                     if (req_kf) pkt.flags |= kCastInputFlagKeyframe;
                     const std::string payload = encode_cast_input_json(pkt);
                     if (cast_client_.send_app_message(payload)) {
+                        last_pad_gen = cur_gen;
+                        last_urgent_gen = cur_urg;
+                        if (req_kf) pad_snapshot_.clear_keyframe();
                         last_sent_state = st;
                         has_sent_input = true;
                         last_input_sent_ms = now;
                         if (!buttons_changed) last_route_a_motion_ms = now;
+                    } else {
+                        backpressure_gated = true;
                     }
+                } else {
+                    cooldown_gated = true;
+                    const int64_t rem =
+                        std::max<int64_t>(1, kRouteAMotionIntervalMs - motion_elapsed);
+                    wait_ms = static_cast<int>(std::min<int64_t>(kInputTickMs, rem));
                 }
             }
         }
 
-        // 7. Periodic Xbox /keepalive.
-        if (now >= next_keepalive_ms && !stop_requested_.load(std::memory_order_acquire)) {
-            next_keepalive_ms = now + static_cast<int64_t>(std::max(5, ctx.keepalive_s)) * 1000;
-            CancelCheck stop_pred = [this]() {
-                return stop_requested_.load(std::memory_order_acquire);
-            };
-            const Response kr =
-                xbox_session_api(ctx, "POST", endpoints::kKeepAlive, json::object(), stop_pred);
-            if (!stop_requested_.load(std::memory_order_acquire) &&
-                keepalive_reports_session_ended(kr.status, kr.body)) {
-                LOGW("cast", "Xbox Cast session keepalive reported session ended (HTTP %ld)",
-                     kr.status);
-                active_.store(false, std::memory_order_release);
-                set_status_and_notify(
-                    CastSessionState::Error, active_route, device_name, ctx.request.title, 0,
-                    make_cast_error(CastErrorCode::Disconnected, "Xbox session ended"));
-                break;
-            }
-        }
+        const bool allow_motion_wake = route_ready && !cooldown_gated && !backpressure_gated;
+        const bool allow_urgent_wake = route_ready && !backpressure_gated;
 
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait_for(lock, std::chrono::milliseconds(kInputTickMs),
-                     [this, last_pad_gen, local_answer_applied]() {
-                         return stop_requested_.load(std::memory_order_acquire) ||
-                                pad_snapshot_.generation() != last_pad_gen ||
-                                remote_disconnected_ || !remote_error_detail_.empty() ||
-                                !pending_late_xbox_ice_.empty() ||
-                                (!local_answer_applied && local_input_answer_received_) ||
-                                !local_input_remote_ice_.empty();
-                     });
+        cv_.wait_for(
+            lock, std::chrono::milliseconds(wait_ms),
+            [this, last_pad_gen, last_urgent_gen, local_answer_applied, allow_motion_wake,
+             allow_urgent_wake, route_b_open, route_logged]() {
+                if (stop_requested_.load(std::memory_order_acquire) ||
+                    remote_disconnected_ || !remote_error_detail_.empty() ||
+                    (!local_answer_applied && local_input_answer_received_) ||
+                    (local_answer_applied && !local_input_remote_ice_.empty())) {
+                    return true;
+                }
+                if ((!route_logged && (local_input_open_.load(std::memory_order_acquire) ||
+                                       local_input_failed_.load(std::memory_order_acquire))) ||
+                    (route_logged && !route_b_open &&
+                     local_input_open_.load(std::memory_order_acquire))) {
+                    return true;
+                }
+                if (allow_motion_wake && pad_snapshot_.generation() != last_pad_gen) {
+                    return true;
+                }
+                if (allow_urgent_wake && pad_snapshot_.urgent_generation() != last_urgent_gen) {
+                    return true;
+                }
+                return false;
+            });
     }
 }
 
@@ -1568,9 +1792,22 @@ void GoogleCastService::enqueue_session_delete(const ActiveSessionContext &ctx) 
 
 void GoogleCastService::stop_session_internal(bool preserve_error_status) {
     stop_requested_.store(true, std::memory_order_release);
+    session_epoch_.fetch_add(1u, std::memory_order_acq_rel);
+    deactivate_http_worker();
     cv_.notify_all();
 
     std::lock_guard<std::mutex> life_lock(lifecycle_mutex_);
+    if (start_in_progress_) {
+        // An in-flight start_session() owns cast_client_ and will observe the bumped
+        // session_epoch_ and clean up on its own thread without blocking this caller.
+        active_.store(false, std::memory_order_release);
+        pad_snapshot_.reset();
+        if (!preserve_error_status) {
+            set_status_and_notify(CastSessionState::Idle, CastInputRoute::LocalUdp, {}, {}, 0, {});
+        }
+        return;
+    }
+
     if (session_thread_.joinable()) {
         session_thread_.join();
     }
@@ -1582,10 +1819,13 @@ void GoogleCastService::stop_session_internal(bool preserve_error_status) {
 
     ActiveSessionContext ctx;
     bool had_ctx = false;
-    if (has_active_ctx_) {
-        ctx = std::move(active_ctx_);
-        has_active_ctx_ = false;
-        had_ctx = true;
+    {
+        std::lock_guard<std::mutex> clock(ctx_mutex_);
+        if (has_active_ctx_) {
+            ctx = std::move(active_ctx_);
+            has_active_ctx_ = false;
+            had_ctx = true;
+        }
     }
 
     if (had_ctx && cast_client_.connected()) {

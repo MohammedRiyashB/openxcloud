@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -43,24 +44,27 @@ struct GoogleCastServiceOptions {
     bool disable_route_b_for_tests = false;
     int receiver_ready_wait_ms = 1200;
     int signaling_timeout_ms = 15000;
+    int keepalive_interval_override_ms = 0;
 };
 
-// Lock-free 32-bit atomic gamepad snapshot (zero 64-bit atomics, safe on all 32-bit targets).
+// Thread-safe gamepad snapshot guarded by a tiny mutex with 32-bit atomic generation counters
+// (zero 64-bit atomics, multi-writer safe, ARMv7/ARM64 weak-memory safe).
 class AtomicCastPad {
 public:
     void store(const GamepadState &state, bool request_keyframe);
     GamepadState load(bool &request_keyframe_out) const;
+    GamepadState peek(bool &request_keyframe_out) const;
+    void clear_keyframe() const;
     uint32_t generation() const { return change_gen_.load(std::memory_order_acquire); }
+    uint32_t urgent_generation() const { return urgent_gen_.load(std::memory_order_acquire); }
     void reset();
 
 private:
-    std::atomic<uint32_t> seq_{0};
-    std::atomic<uint32_t> w0_{0};
-    std::atomic<uint32_t> w1_{0};
-    std::atomic<uint32_t> w2_{0};
-    std::atomic<uint32_t> w3_{0};
+    mutable std::mutex mutex_;
+    GamepadState state_{};
+    mutable bool keyframe_pending_ = false;
     std::atomic<uint32_t> change_gen_{0};
-    mutable std::atomic<uint32_t> keyframe_pending_{0};
+    std::atomic<uint32_t> urgent_gen_{0};
 };
 
 class GoogleCastService : public ports::GoogleCastPort {
@@ -87,6 +91,11 @@ public:
 
     void set_status_callback(StatusCallback cb) override;
     void set_rumble_callback(RumbleCallback cb) override;
+
+    // Diagnostic counter for host tests verifying non-spinning input-worker wait cadence.
+    uint32_t debug_worker_iterations() const {
+        return worker_loop_iterations_.load(std::memory_order_acquire);
+    }
 
 private:
     struct LocalIceCandidate {
@@ -136,7 +145,11 @@ private:
 
     void start_local_input_peer(const std::string &session_nonce);
     void close_local_input_peer();
-    void session_worker_loop(ActiveSessionContext ctx, std::string ice_ufrag);
+    void session_worker_loop(ActiveSessionContext ctx);
+    void http_worker_loop();
+    void activate_http_worker(const ActiveSessionContext &ctx, const std::string &ice_ufrag);
+    void deactivate_http_worker();
+    void cleanup_remote_ended_session();
     void enqueue_session_delete(const ActiveSessionContext &ctx);
     void stop_session_internal(bool preserve_error_status);
 
@@ -159,13 +172,25 @@ private:
     std::string receiver_sdp_offer_;
     std::string receiver_ice_ufrag_;
     std::vector<LocalIceCandidate> receiver_ice_candidates_;
-    std::vector<LocalIceCandidate> pending_late_xbox_ice_;
     std::string remote_error_detail_;
     bool remote_disconnected_ = false;
     std::string remote_disconnect_reason_;
     bool local_input_answer_received_ = false;
     std::string local_input_answer_sdp_;
     std::vector<LocalIceCandidate> local_input_remote_ice_;
+
+    // Dedicated cancellable Xbox HTTP worker for /keepalive and late /ice POSTs so the 10 ms
+    // input loop and stop_session() never block on libcurl or DNS.
+    std::mutex http_mutex_;
+    std::condition_variable http_cv_;
+    bool http_shutdown_ = false;
+    bool http_session_active_ = false;
+    std::atomic<uint32_t> http_gen_{0};
+    ActiveSessionContext http_ctx_;
+    std::string http_ice_ufrag_;
+    int64_t http_next_keepalive_ms_ = 0;
+    std::deque<LocalIceCandidate> http_late_ice_;
+    std::thread http_thread_;
 
     // Local P2P Route B WebRTC peer guarded by local_peer_mutex_.
     std::mutex local_peer_mutex_;
@@ -178,10 +203,16 @@ private:
     std::string local_input_offer_sdp_;
 
     // Session lifecycle & worker state.
+    // Lock order: lifecycle_mutex_ -> ctx_mutex_ (session_worker_loop never acquires lifecycle_mutex_).
     std::mutex lifecycle_mutex_;
+    std::condition_variable lifecycle_cv_;
+    bool start_in_progress_ = false;
+    std::atomic<uint32_t> session_epoch_{0};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> active_{false};
+    std::atomic<uint32_t> worker_loop_iterations_{0};
     std::thread session_thread_;
+    std::mutex ctx_mutex_;
     bool has_active_ctx_ = false;
     ActiveSessionContext active_ctx_;
 };

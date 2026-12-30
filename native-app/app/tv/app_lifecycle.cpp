@@ -1314,12 +1314,14 @@ void App::start_gamepads() {
         const bool ps = phys_present && playstation;
         const auto update = update_pad_input(index, raw, present, name, ps);
 #if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
-        if (google_cast_ != nullptr && !is_virtual &&
+        if (google_cast_ != nullptr &&
             google_cast_controller_active_.load(std::memory_order_acquire) &&
             !google_cast_controller_confirm_open_.load(std::memory_order_acquire) &&
             index == 0) {
             const GamepadState mapped =
-                present ? apply_controller_layout(raw, layout_atomic_.load(std::memory_order_acquire))
+                present ? (is_virtual ? raw
+                                      : apply_controller_layout(
+                                            raw, layout_atomic_.load(std::memory_order_acquire)))
                         : GamepadState{};
             google_cast_->send_input(mapped);
         }

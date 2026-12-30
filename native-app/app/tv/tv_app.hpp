@@ -389,6 +389,7 @@ private:
     void close_google_cast_modal_locked();
     void start_google_cast_discover();
     void start_google_cast_launch(const cast::CastDevice &device);
+    void enqueue_google_cast_stop_async();
     void stop_google_cast_session(bool return_to_home = true);
     void service_google_cast_events();
     bool google_cast_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
@@ -747,6 +748,12 @@ private:
     std::optional<GoogleCastRpcResult> google_cast_rpc_result_;
     std::optional<cast::CastSessionStatus> google_cast_status_update_;
     std::optional<cast::CastDevice> pending_google_cast_launch_;
+    std::thread google_cast_stop_thread_;
+    std::atomic<bool> google_cast_stop_done_{true};
+    std::mutex google_cast_stop_mutex_;
+    std::condition_variable google_cast_stop_cv_;
+    bool google_cast_stop_worker_exit_ = false;
+    bool google_cast_stop_work_pending_ = false;
     Screen settings_return_screen_ = Screen::Home;
     Screen pair_return_screen_ = Screen::Home;
     int settings_category_ = 0;

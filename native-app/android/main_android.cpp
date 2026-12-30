@@ -487,17 +487,18 @@ int main(int argc, char *argv[]) {
             };
             sync_viewport();
 
-            android_gamepads.set_touch_state_provider([&touch_gamepad, &in_streaming]() -> TouchSnapshot {
-                if (!in_streaming.load(std::memory_order_acquire)) return {};
-                return touch_gamepad.snapshot();
-            });
-            android_gamepads.set_physical_input_callback(
-                [&touch_gamepad, &force_overlay_redraw, &in_companion_controller,
-                 &in_google_cast_controller](const GamepadState &raw) {
-                    if (in_companion_controller.load(std::memory_order_acquire)) return;
-                    if (in_google_cast_controller.load(std::memory_order_acquire)) {
-                        touch_gamepad.set_collapse_enabled(true);
+            android_gamepads.set_touch_state_provider(
+                [&touch_gamepad, &in_streaming, &in_google_cast_controller]() -> TouchSnapshot {
+                    if (!in_streaming.load(std::memory_order_acquire) &&
+                        !in_google_cast_controller.load(std::memory_order_acquire)) {
+                        return {};
                     }
+                    return touch_gamepad.snapshot();
+                });
+            android_gamepads.set_physical_input_callback(
+                [&touch_gamepad, &force_overlay_redraw, &in_companion_controller](
+                    const GamepadState &raw) {
+                    if (in_companion_controller.load(std::memory_order_acquire)) return;
                     if (touch_gamepad.on_physical_gamepad_input(raw)) {
                         force_overlay_redraw = true;
                         push_wake_event();
@@ -659,20 +660,17 @@ int main(int argc, char *argv[]) {
                         jni::set_video_visible(false);
                         jni::set_streaming_orientation(true);
                         jni::set_streaming_wifi_lock(true);
-                        if (!has_physical_controller()) {
-                            touch_gamepad.set_collapse_enabled(false);
-                            touch_gamepad.set_visibility(TouchVisibility::Visible);
-                        } else {
-                            touch_gamepad.set_collapse_enabled(true);
-                            touch_gamepad.set_visibility(TouchVisibility::Hidden);
-                        }
+                        sync_google_cast_controller_touch_mode(
+                            touch_gamepad, true, has_physical_controller(),
+                            in_companion_controller.load(std::memory_order_acquire));
                         last_drawn_overlay = false;
                         last_drawn_rev = UINT64_MAX;
                         force_overlay_redraw = true;
                     } else {
                         const bool ctrl_active =
                             in_companion_controller.load(std::memory_order_acquire);
-                        if (!ctrl_active) touch_gamepad.set_collapse_enabled(true);
+                        sync_google_cast_controller_touch_mode(touch_gamepad, false, false,
+                                                               ctrl_active);
                         if (!companion::should_hold_streaming_session_locks(
                                 in_streaming.load(std::memory_order_acquire), ctrl_active, false)) {
                             jni::set_streaming_orientation(false);
@@ -904,7 +902,9 @@ int main(int argc, char *argv[]) {
                         } else if (ev.kind == TouchEventKind::Up) {
                             touch_gamepad.finger_up(ev.finger_id, ev.x, ev.y);
                         }
-                        google_cast_service.send_input(touch_gamepad.current_state());
+                        // Poll through AndroidGamepadPort so physical slot-0 BT/USB state and
+                        // virtual touch state stay merged via merge_gamepad_state().
+                        android_gamepads.poll();
                     } else if (ctrl_mode && !ctrl_confirm) {
                         shell_gesture.reset();
                         if (touch_barrier.consume_if_blocked(ev.kind, ev.finger_id)) {

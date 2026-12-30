@@ -4188,17 +4188,26 @@ void test_google_cast_settings_and_ui_policy() {
         CHECK(close_plan.bump_generation);
         CHECK(close_plan.set_cancel_flag);
         CHECK(close_plan.clear_queued_result);
+        CHECK(close_plan.clear_pending_launch);
+
+        const auto close_idle = application::plan_close_google_cast_modal(false, false);
+        CHECK(close_idle.bump_generation);
+        CHECK(!close_idle.set_cancel_flag);
+        CHECK(!close_idle.clear_queued_result);
+        CHECK(close_idle.clear_pending_launch);
 
         const auto bg_disc = application::plan_background_google_cast_cancel(
             true, application::GoogleCastRpcOp::Discover, true);
         CHECK(bg_disc.bump_generation);
         CHECK(bg_disc.set_cancel_flag);
         CHECK(bg_disc.clear_queued_result);
+        CHECK(bg_disc.clear_pending_launch);
 
         const auto bg_idle = application::plan_background_google_cast_cancel(
             false, application::GoogleCastRpcOp::None, false);
         CHECK(!bg_idle.bump_generation);
         CHECK(!bg_idle.set_cancel_flag);
+        CHECK(bg_idle.clear_pending_launch);
 
         CHECK(application::should_apply_google_cast_result(5u, 5u, false, true));
         CHECK(!application::should_apply_google_cast_result(4u, 5u, false, true));

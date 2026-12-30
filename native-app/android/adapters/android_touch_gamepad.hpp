@@ -122,6 +122,15 @@ bool sync_external_display_touch_mode(AndroidTouchGamepad &pad, bool streaming_a
                                       bool physical_pad_attached,
                                       bool companion_controller_active = false);
 
+// Syncs touch gamepad collapse-lock and visibility for Screen::GoogleCastController:
+// - While gcast_active: keeps HideToggle disabled unconditionally (never collapses on matte
+//   controller canvas), showing touch controls when no physical controller is attached and hiding
+//   them when a physical controller is attached.
+// - On exit (unless companion_controller_active): restores collapse_enabled(true).
+void sync_google_cast_controller_touch_mode(AndroidTouchGamepad &pad, bool gcast_active,
+                                            bool physical_pad_attached,
+                                            bool companion_controller_active = false);
+
 struct StreamTouchRoute {
     bool shell_modal = false;   // Route touches to shell tap handler (stream menu or controller-lost overlay).
     bool external_bar = false;  // Hit-test external display [Menu] / [End] bar before touch gamepad.

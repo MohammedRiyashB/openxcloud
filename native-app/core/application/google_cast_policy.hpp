@@ -21,6 +21,7 @@ struct GoogleCastRpcCancelPlan {
     bool bump_generation = false;
     bool set_cancel_flag = false;
     bool clear_queued_result = false;
+    bool clear_pending_launch = false;
 };
 
 // Closing the Google Cast Picker modal always invalidates any in-flight discovery or launch so
@@ -31,6 +32,7 @@ inline GoogleCastRpcCancelPlan plan_close_google_cast_modal(bool rpc_running,
     plan.bump_generation = true;
     plan.set_cancel_flag = rpc_running;
     plan.clear_queued_result = has_queued_result;
+    plan.clear_pending_launch = true;
     return plan;
 }
 
@@ -45,6 +47,7 @@ inline GoogleCastRpcCancelPlan plan_background_google_cast_cancel(bool rpc_runni
     plan.bump_generation = rpc_running || has_queued_result;
     plan.set_cancel_flag = rpc_running && modal_op;
     plan.clear_queued_result = has_queued_result;
+    plan.clear_pending_launch = true;
     return plan;
 }
 

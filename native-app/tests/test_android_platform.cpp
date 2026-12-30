@@ -2594,6 +2594,72 @@ static void test_portable_regression_fixes() {
                 CHECK_EQ(pad.current_state().buttons, uint16_t{0});
                 pad.finger_up(91, scx, scy);
             }
+
+            // 13e. GoogleCastController keeps HideToggle disabled unconditionally (even with a
+            //      physical controller attached/active) and physical+touch merge never zeroes held
+            //      physical triggers/sticks when tapping the screen.
+            {
+                AndroidTouchGamepad pad(16.0f / 9.0f);
+                CHECK(pad.collapse_enabled());
+
+                // Enter GoogleCastController with physical controller attached: Hidden, collapse locked off.
+                sync_google_cast_controller_touch_mode(pad, true, true, false);
+                CHECK(!pad.collapse_enabled());
+                CHECK(pad.visibility() == TouchVisibility::Hidden);
+
+                // Player holds RT + left stick on physical BT pad, then taps screen to unhide touch controls.
+                GamepadState phys{};
+                phys.rt = 52000;
+                phys.lx = 24000;
+                phys.buttons = GamepadButton::kRB;
+
+                pad.finger_down(101, 0.5f, 0.5f);
+                pad.finger_up(101, 0.5f, 0.5f);
+                CHECK(pad.visibility() == TouchVisibility::Visible);
+                CHECK(!pad.collapse_enabled());
+
+                // Tapping HideToggle must NOT collapse on the matte controller surface.
+                pad.set_visibility(TouchVisibility::Collapsed);
+                CHECK(pad.visibility() == TouchVisibility::Visible);
+
+                // Merged state preserves physical triggers, stick, and buttons while touch is idle.
+                const GamepadState merged_idle = merge_gamepad_state(phys, pad.current_state());
+                CHECK_EQ(merged_idle.rt, phys.rt);
+                CHECK_EQ(merged_idle.lx, phys.lx);
+                CHECK_EQ(merged_idle.buttons, phys.buttons);
+
+                // Pressing touch A merges cleanly with physical RT + stick without clobbering either.
+                const TouchControlSpec *btn_a = nullptr;
+                for (const auto &c : pad.controls()) {
+                    if (c.id == TouchControlId::A) {
+                        btn_a = &c;
+                        break;
+                    }
+                }
+                CHECK(btn_a != nullptr);
+                if (btn_a) {
+                    pad.finger_down(102, btn_a->cx, btn_a->cy);
+                    const GamepadState merged_both = merge_gamepad_state(phys, pad.current_state());
+                    CHECK_EQ(merged_both.rt, phys.rt);
+                    CHECK_EQ(merged_both.lx, phys.lx);
+                    CHECK((merged_both.buttons & GamepadButton::kRB) != 0);
+                    CHECK((merged_both.buttons & GamepadButton::kA) != 0);
+                    pad.finger_up(102, btn_a->cx, btn_a->cy);
+                }
+
+                // Subsequent physical gamepad activity hides touch overlay while keeping collapse disabled.
+                CHECK(pad.on_physical_gamepad_input(phys));
+                CHECK(pad.visibility() == TouchVisibility::Hidden);
+                CHECK(!pad.collapse_enabled());
+
+                // Exiting GoogleCastController while CompanionController is active keeps collapse disabled.
+                sync_google_cast_controller_touch_mode(pad, false, false, true);
+                CHECK(!pad.collapse_enabled());
+
+                // Exiting with no other controller mode restores collapse_enabled(true).
+                sync_google_cast_controller_touch_mode(pad, false, false, false);
+                CHECK(pad.collapse_enabled());
+            }
         }
     }
 }

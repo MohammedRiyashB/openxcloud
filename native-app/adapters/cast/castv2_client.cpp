@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/application/diagnostics_redaction.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs::cast {
@@ -74,6 +75,19 @@ CastError make_error(CastErrorCode code, std::string detail) {
     err.code = code;
     err.detail = std::move(detail);
     return err;
+}
+
+std::string sanitize_cast_reason(const std::string &reason) {
+    std::string safe = application::redact_secrets(reason);
+    for (char &ch : safe) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20u || uch == 0x7fu) ch = ' ';
+    }
+    if (safe.size() > 128) {
+        safe.resize(128);
+        safe += "...";
+    }
+    return safe;
 }
 
 }  // namespace
@@ -719,7 +733,8 @@ void CastV2Client::handle_incoming_message(const CastMessage &msg) {
         return;
     }
     if (ev.kind == CastControlEvent::Kind::LaunchError) {
-        LOGW("cast", "Cast LAUNCH_ERROR: %s", ev.error_reason.c_str());
+        const std::string safe_reason = sanitize_cast_reason(ev.error_reason);
+        LOGW("cast", "Cast LAUNCH_ERROR: %s", safe_reason.c_str());
         std::lock_guard<std::mutex> lock(mutex_);
         if (launch_in_flight_ && !launch_completed_) {
             const bool rejected =

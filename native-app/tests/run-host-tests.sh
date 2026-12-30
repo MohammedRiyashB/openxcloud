@@ -109,6 +109,7 @@ compile mdns-parser -I . -I core \
 compile castv2-proto -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_castv2_proto.cpp \
+    core/application/diagnostics_redaction.cpp \
     adapters/cast/castv2_proto.cpp \
     adapters/cast/castv2_client.cpp \
     adapters/cast/google_cast_input_wire.cpp \
@@ -225,6 +226,7 @@ if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
         -I third_party/install-host/include \
         -I third_party/libdatachannel/deps/json/include \
         tests/test_google_cast_service.cpp \
+        core/application/diagnostics_redaction.cpp \
         adapters/cast/castv2_proto.cpp \
         adapters/cast/castv2_client.cpp \
         adapters/cast/mdns_parser.cpp \

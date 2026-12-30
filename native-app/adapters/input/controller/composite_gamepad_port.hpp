@@ -6,7 +6,6 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <string>
 
@@ -47,14 +46,18 @@ private:
     int find_first_free_slot_locked() const;
     void on_primary_event(int index, const GamepadState &raw, bool present, const std::string &name,
                           bool playstation);
-    void emit_batch(EventCallback cb, const std::array<PendingEmit, 2> &batch, size_t count);
+    void emit_batch_locked(const EventCallback &cb, const std::array<PendingEmit, 2> &batch,
+                           size_t count);
 
     ports::GamepadBackendPort &primary_;
 
+    // Lock order: emit_mutex_ -> mutex_. emit_mutex_ serializes state transitions + EventCallback
+    // delivery in strict FIFO order; mutex_ is always released before invoking EventCallback.
+    // is_virtual_pad(), has_free_companion_slot(), set_rumble(), set_deadzone(), and poll()
+    // never acquire emit_mutex_.
+    std::mutex emit_mutex_;
     mutable std::mutex mutex_;
-    std::condition_variable inflight_cv_;
     bool started_ = false;
-    int inflight_ = 0;
     EventCallback cb_;
 
     std::array<bool, 4> phys_present_{};

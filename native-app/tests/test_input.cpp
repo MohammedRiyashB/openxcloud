@@ -4408,7 +4408,83 @@ static void test_composite_gamepad_port() {
 
     comp.stop();
 
-    // 8. Concurrent multithreaded stress (TSan check: primary + companion + rumble + stop).
+    // 8. Spurious idempotent primary disconnect on companion-owned slot 0 must NOT kill live companion.
+    {
+        FakePrimaryGamepad spur_primary;
+        CompositeGamepadPort spur_comp(spur_primary);
+        std::vector<RecordedEvent> spur_events;
+        spur_comp.start([&](int idx, const GamepadState &s, bool present, const std::string &name,
+                            bool ps) {
+            spur_events.push_back({idx, s, present, name, ps, spur_comp.is_virtual_pad(idx)});
+        });
+        spur_comp.on_companion_input(pad_with_buttons(GamepadButton::kA), true, "Phone");
+        CHECK_EQ(spur_comp.companion_slot(), 0);
+        const size_t before_spur = spur_events.size();
+        spur_primary.emit(0, GamepadState{}, false, "");
+        CHECK_EQ(spur_events.size(), before_spur);
+        CHECK_EQ(spur_comp.companion_slot(), 0);
+        spur_comp.stop();
+    }
+
+    // 9. Falsifying Blocker 1 regression: slot-0 physical Xbox takeover cannot be clobbered by a
+    //    delayed companion callback on slot 0 (emit_mutex_ serializes state + delivery in FIFO order).
+    {
+        FakePrimaryGamepad race_primary;
+        CompositeGamepadPort race_comp(race_primary);
+        std::mutex ev_mu;
+        std::vector<RecordedEvent> race_events;
+        std::atomic<bool> block_next_cb{false};
+        std::atomic<bool> entered_cb{false};
+        std::atomic<bool> release_cb{false};
+
+        race_comp.start([&](int idx, const GamepadState &s, bool present, const std::string &name,
+                            bool ps) {
+            if (block_next_cb.exchange(false, std::memory_order_acq_rel)) {
+                entered_cb.store(true, std::memory_order_release);
+                while (!release_cb.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            const bool virt = race_comp.is_virtual_pad(idx);
+            (void)race_comp.has_free_companion_slot();
+            std::lock_guard<std::mutex> lock(ev_mu);
+            race_events.push_back({idx, s, present, name, ps, virt});
+        });
+
+        // Companion claims slot 0, then a second companion update enters callback and pauses.
+        race_comp.on_companion_input(pad_with_buttons(GamepadButton::kA), true, "Phone");
+        CHECK_EQ(race_comp.companion_slot(), 0);
+        block_next_cb.store(true, std::memory_order_release);
+
+        std::thread t_comp([&] {
+            race_comp.on_companion_input(GamepadState{}, false, "Phone");
+        });
+        while (!entered_cb.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        // Physical Xbox attaches on slot 0 while companion disconnect callback is still running.
+        std::thread t_phys([&] {
+            race_primary.emit(0, pad_with_buttons(GamepadButton::kX), true, "Xbox", false);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        release_cb.store(true, std::memory_order_release);
+        t_comp.join();
+        t_phys.join();
+
+        // Final delivery on slot 0 MUST be Xbox present=true (never clobbered to present=false!).
+        CHECK_EQ(race_events.size(), size_t{3});
+        CHECK_EQ(race_events[1].slot, 0);
+        CHECK(!race_events[1].present);
+        CHECK_EQ(race_events[1].name, std::string("Phone"));
+        CHECK_EQ(race_events[2].slot, 0);
+        CHECK(race_events[2].present);
+        CHECK_EQ(race_events[2].name, std::string("Xbox"));
+        CHECK_EQ(race_events[2].state.buttons, GamepadButton::kX);
+        race_comp.stop();
+    }
+
+    // 10. Concurrent multithreaded stress (TSan check: primary + companion + rumble + stop).
     {
         FakePrimaryGamepad stress_primary;
         CompositeGamepadPort stress_comp(stress_primary);

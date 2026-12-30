@@ -118,10 +118,14 @@ struct ControllerBindResult {
     ControllerBindReply reply;
     bool newly_connected = false;
     std::string device_label;
+    bool expired_previous = false;
+    std::string expired_device_label;
 };
 
 class CompanionControllerBindState {
 public:
+    ~CompanionControllerBindState();
+
     bool active() const { return active_; }
     bool neutralized() const { return neutralized_; }
     uint32_t bind_id() const { return bind_id_; }

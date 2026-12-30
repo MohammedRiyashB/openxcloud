@@ -627,13 +627,18 @@ bool unpack_and_verify_controller_packet(const CryptoOps &crypto,
     return true;
 }
 
+CompanionControllerBindState::~CompanionControllerBindState() {
+    volatile uint8_t *p = session_input_key_.data();
+    for (size_t i = 0; i < session_input_key_.size(); ++i) p[i] = 0;
+}
+
 ControllerBindResult CompanionControllerBindState::bind(
     const CryptoOps &crypto, int64_t now_ms, const std::string &tv_id, const std::string &tv_label,
     uint16_t udp_port, const std::string &device_id, const std::string &device_label,
     const std::string &shared_secret_hex, const ControllerBindEligibility &elig) {
     ControllerBindResult res;
     if (active_ && now_ms - last_packet_ms_ >= kControllerAutoUnbindMs) {
-        (void)clear(crypto);
+        res.expired_previous = clear(crypto, &res.expired_device_label);
     }
     if (!elig.receiver_enabled) {
         res.status = StatusCode::Disabled;

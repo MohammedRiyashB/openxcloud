@@ -16,25 +16,22 @@ int CompositeGamepadPort::find_first_free_slot_locked() const {
     return -1;
 }
 
-void CompositeGamepadPort::emit_batch(EventCallback cb, const std::array<PendingEmit, 2> &batch,
-                                      size_t count) {
-    if (cb && count > 0) {
-        for (size_t i = 0; i < count; ++i) {
-            try {
-                cb(batch[i].slot, batch[i].state, batch[i].present, batch[i].name,
-                   batch[i].playstation);
-            } catch (...) {
-            }
+void CompositeGamepadPort::emit_batch_locked(const EventCallback &cb,
+                                             const std::array<PendingEmit, 2> &batch,
+                                             size_t count) {
+    if (!cb || count == 0) return;
+    for (size_t i = 0; i < count; ++i) {
+        try {
+            cb(batch[i].slot, batch[i].state, batch[i].present, batch[i].name,
+               batch[i].playstation);
+        } catch (...) {
         }
-    }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (--inflight_ == 0) {
-        inflight_cv_.notify_all();
     }
 }
 
 void CompositeGamepadPort::start(EventCallback cb) {
     {
+        std::lock_guard<std::mutex> emit_lock(emit_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         cb_ = std::move(cb);
         started_ = true;
@@ -48,6 +45,7 @@ void CompositeGamepadPort::start(EventCallback cb) {
         on_primary_event(index, raw, present, name, playstation);
     });
 
+    std::lock_guard<std::mutex> emit_lock(emit_mutex_);
     EventCallback cb_copy;
     std::array<PendingEmit, 2> batch{};
     size_t count = 0;
@@ -60,22 +58,21 @@ void CompositeGamepadPort::start(EventCallback cb) {
                 companion_slot_atomic_.store(slot, std::memory_order_release);
                 batch[count++] = {slot, companion_state_, true, companion_name_, false};
                 cb_copy = cb_;
-                ++inflight_;
             } else {
                 companion_present_ = false;
             }
         }
     }
     if (count > 0) {
-        emit_batch(std::move(cb_copy), batch, count);
+        emit_batch_locked(cb_copy, batch, count);
     }
 }
 
 void CompositeGamepadPort::stop() {
     primary_.stop();
-    std::unique_lock<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> emit_lock(emit_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
     started_ = false;
-    inflight_cv_.wait(lock, [this] { return inflight_ == 0; });
     cb_ = {};
     phys_present_.fill(false);
     companion_present_ = false;
@@ -115,13 +112,19 @@ bool CompositeGamepadPort::has_free_companion_slot() const {
 void CompositeGamepadPort::on_primary_event(int index, const GamepadState &raw, bool present,
                                             const std::string &name, bool playstation) {
     if (index < 0 || index >= 4) return;
+    std::lock_guard<std::mutex> emit_lock(emit_mutex_);
     EventCallback cb_copy;
     std::array<PendingEmit, 2> batch{};
     size_t count = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const bool was_phys = phys_present_[static_cast<size_t>(index)];
         phys_present_[static_cast<size_t>(index)] = present;
         if (!started_ || !cb_) return;
+        // Ignore spurious idempotent disconnects on a slot owned by the companion controller.
+        if (!present && !was_phys && companion_present_ && companion_slot_ == index) {
+            return;
+        }
 
         // Physical hardware controllers always keep their native slot 0..3 immediately.
         batch[count++] = {index, raw, present, name, playstation};
@@ -141,13 +144,13 @@ void CompositeGamepadPort::on_primary_event(int index, const GamepadState &raw, 
             }
         }
         cb_copy = cb_;
-        ++inflight_;
     }
-    emit_batch(std::move(cb_copy), batch, count);
+    emit_batch_locked(cb_copy, batch, count);
 }
 
 void CompositeGamepadPort::on_companion_input(const GamepadState &state, bool present,
                                               const std::string &name) {
+    std::lock_guard<std::mutex> emit_lock(emit_mutex_);
     EventCallback cb_copy;
     std::array<PendingEmit, 2> batch{};
     size_t count = 0;
@@ -167,7 +170,6 @@ void CompositeGamepadPort::on_companion_input(const GamepadState &state, bool pr
             companion_name_.clear();
             batch[count++] = {old_slot, GamepadState{}, false, emit_name, false};
             cb_copy = cb_;
-            ++inflight_;
         } else {
             companion_state_ = state;
             if (!name.empty()) companion_name_ = name;
@@ -187,11 +189,10 @@ void CompositeGamepadPort::on_companion_input(const GamepadState &state, bool pr
             companion_present_ = true;
             batch[count++] = {companion_slot_, companion_state_, true, companion_name_, false};
             cb_copy = cb_;
-            ++inflight_;
         }
     }
     if (count > 0) {
-        emit_batch(std::move(cb_copy), batch, count);
+        emit_batch_locked(cb_copy, batch, count);
     }
 }
 

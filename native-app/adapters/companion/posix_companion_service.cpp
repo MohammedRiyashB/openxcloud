@@ -438,24 +438,6 @@ struct PosixCompanionService::Impl {
             }
             cv.notify_all();
         }
-        bool wait_for(int timeout_ms, const std::atomic<bool> &stopping,
-                      const std::atomic<bool> &paused) {
-            const auto deadline =
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, timeout_ms));
-            std::unique_lock<std::mutex> lock(mutex);
-            while (!completed) {
-                if (stopping.load(std::memory_order_acquire) ||
-                    paused.load(std::memory_order_acquire)) {
-                    return false;
-                }
-                const auto now = std::chrono::steady_clock::now();
-                if (now >= deadline) return false;
-                const auto remain =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-                cv.wait_for(lock, std::min(remain, std::chrono::milliseconds(25)));
-            }
-            return completed && !cancelled;
-        }
     };
 
     struct TcpClient {
@@ -515,8 +497,9 @@ struct PosixCompanionService::Impl {
     // Receiver-side wireless phone controller state (worker-owned when worker_active_ == true,
     // so the 60-100 Hz UDP verification hot path takes zero mutex locks and zero heap allocations).
     CompanionControllerBindState controller_bind_;
-    AtomicCompanionPad rx_pad_;
     ports::CompanionPort::ControllerInputCallback worker_controller_cb_;
+    std::mutex active_wait_mutex_;
+    std::weak_ptr<MainTask> active_wait_task_;
     std::mutex ctrl_op_mutex_;
     std::condition_variable ctrl_op_cv_;
     std::atomic<bool> ctrl_op_pending_{false};
@@ -539,6 +522,7 @@ struct PosixCompanionService::Impl {
     int sender_wake_fd_ = -1;
     sockaddr_in sender_wake_addr_{};
     sockaddr_in sender_target_addr_{};
+    std::string sender_tv_id_;
     uint32_t sender_bind_id_ = 0;
     int sender_keepalive_ms_ = static_cast<int>(kControllerKeepaliveMs);
     std::array<uint8_t, kKeyBytes> sender_key_{};
@@ -880,6 +864,59 @@ struct PosixCompanionService::Impl {
         return true;
     }
 
+    void notify_active_wait_task() {
+        std::shared_ptr<MainTask> task;
+        {
+            std::lock_guard<std::mutex> lock(active_wait_mutex_);
+            task = active_wait_task_.lock();
+        }
+        if (task) {
+            {
+                std::lock_guard<std::mutex> tlock(task->mutex);
+            }
+            task->cv.notify_all();
+        }
+    }
+
+    // Waits on a main-thread task while still servicing controller control ops promptly so main-
+    // thread unpair_peer() / set_controller_input_callback() / wipe_all() never stall 1500 ms.
+    bool wait_for_main_task(const std::shared_ptr<MainTask> &task, int timeout_ms) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, timeout_ms));
+        {
+            std::lock_guard<std::mutex> lock(active_wait_mutex_);
+            active_wait_task_ = task;
+        }
+        bool ok = false;
+        while (true) {
+            if (ctrl_op_pending_.exchange(false, std::memory_order_acq_rel)) {
+                service_controller_control_ops();
+            }
+            std::unique_lock<std::mutex> lock(task->mutex);
+            if (task->completed) {
+                ok = !task->cancelled;
+                break;
+            }
+            if (stopping_.load(std::memory_order_acquire) ||
+                paused_.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (ctrl_op_pending_.load(std::memory_order_acquire)) {
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            const auto remain =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            task->cv.wait_for(lock, std::min(remain, std::chrono::milliseconds(25)));
+        }
+        {
+            std::lock_guard<std::mutex> lock(active_wait_mutex_);
+            active_wait_task_.reset();
+        }
+        return ok;
+    }
+
     void post_controller_presence(bool connected, const std::string &label) {
         auto note = std::make_shared<MainTask>();
         note->kind = MainTask::Kind::ControllerPresenceChanged;
@@ -888,10 +925,24 @@ struct PosixCompanionService::Impl {
         enqueue_main(std::move(note));
     }
 
+    void tick_controller_bind_at(int64_t now_ms) {
+        if (!controller_bind_.active()) return;
+        const ControllerTickResult ctrl_tick = controller_bind_.tick(crypto_, now_ms);
+        if (ctrl_tick.action == ControllerTickAction::DeadmanNeutralize) {
+            if (worker_controller_cb_) {
+                worker_controller_cb_(GamepadState{}, true, controller_bind_.device_label());
+            }
+        } else if (ctrl_tick.action == ControllerTickAction::AutoUnbind) {
+            if (worker_controller_cb_) {
+                worker_controller_cb_(GamepadState{}, false, ctrl_tick.device_label);
+            }
+            post_controller_presence(false, ctrl_tick.device_label);
+        }
+    }
+
     void clear_active_controller_bind(bool notify_presence) {
         std::string label;
         if (controller_bind_.clear(crypto_, &label)) {
-            rx_pad_.store(GamepadState{}, false);
             if (worker_controller_cb_) {
                 worker_controller_cb_(GamepadState{}, false, label);
             }
@@ -951,6 +1002,7 @@ struct PosixCompanionService::Impl {
         ctrl_op_pending_.store(true, std::memory_order_release);
         lock.unlock();
         wake_worker();
+        notify_active_wait_task();
         lock.lock();
         ctrl_op_cv_.wait(lock, [this, target] {
             return !worker_active_ || ctrl_op_done_seq_ >= target;
@@ -962,10 +1014,8 @@ struct PosixCompanionService::Impl {
         if (!worker_active_) {
             if (all) {
                 (void)controller_bind_.clear(crypto_);
-                rx_pad_.store(GamepadState{}, false);
             } else if (!device_id.empty() && controller_bind_.device_id() == device_id) {
                 (void)controller_bind_.clear(crypto_);
-                rx_pad_.store(GamepadState{}, false);
             }
             return;
         }
@@ -978,6 +1028,7 @@ struct PosixCompanionService::Impl {
         ctrl_op_pending_.store(true, std::memory_order_release);
         lock.unlock();
         wake_worker();
+        notify_active_wait_task();
         lock.lock();
         ctrl_op_cv_.wait(lock, [this, target] {
             return !worker_active_ || ctrl_op_done_seq_ >= target;
@@ -1184,6 +1235,7 @@ struct PosixCompanionService::Impl {
     }
 
     bool forget_tv(const std::string &tv_id) {
+        stop_controller_sender_if_target(tv_id, true);
         bool removed = false;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
@@ -1202,6 +1254,7 @@ struct PosixCompanionService::Impl {
 
     void wipe_all() {
         stop_controller_sender(true);
+        cancel_all_main_tasks();
         request_controller_unbind_sync(true);
         {
             std::lock_guard<std::mutex> store_lock(store_mutex_);
@@ -1251,7 +1304,7 @@ struct PosixCompanionService::Impl {
             auto elig_task = std::make_shared<MainTask>();
             elig_task->kind = MainTask::Kind::CheckApprovalEligible;
             enqueue_main(elig_task);
-            if (!elig_task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+            if (!wait_for_main_task(elig_task, dispatch_timeout_ms)) {
                 return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
             }
             ApprovalEligibility elig;
@@ -1387,7 +1440,7 @@ struct PosixCompanionService::Impl {
             auto elig_task = std::make_shared<MainTask>();
             elig_task->kind = MainTask::Kind::ControllerBindCheck;
             enqueue_main(elig_task);
-            if (!elig_task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+            if (!wait_for_main_task(elig_task, dispatch_timeout_ms)) {
                 return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
             }
             ControllerBindEligibility elig;
@@ -1412,9 +1465,13 @@ struct PosixCompanionService::Impl {
                 close_after = true;
                 return encode_error_reply({StatusCode::Unauthorized, "unauthorized", 0});
             }
+            const int64_t bind_now_ms = clock_.monotonic_ms();
+            // Emit 5000 ms auto-unbind side effects before bind() eligibility checks so a
+            // rejected bind after expiry never leaves a stuck present=true slot.
+            tick_controller_bind_at(bind_now_ms);
             const uint16_t udp_port = bound_udp_port_.load(std::memory_order_acquire);
             const ControllerBindResult bind_res = controller_bind_.bind(
-                crypto_, clock_.monotonic_ms(), tv_id, tv_label, udp_port,
+                crypto_, bind_now_ms, tv_id, tv_label, udp_port,
                 msg.auth_envelope.device_id, peer_label, peer_secret, elig);
             cleanse_string(crypto_, peer_secret);
             if (bind_res.status != StatusCode::Ok) {
@@ -1424,7 +1481,6 @@ struct PosixCompanionService::Impl {
                                                : bind_res.reply.detail;
                 return encode_error_reply({bind_res.status, detail, 0});
             }
-            rx_pad_.store(GamepadState{}, true);
             if (worker_controller_cb_) {
                 worker_controller_cb_(GamepadState{}, true, controller_bind_.device_label());
             }
@@ -1438,7 +1494,6 @@ struct PosixCompanionService::Impl {
             std::string unbound_label;
             if (controller_bind_.unbind(crypto_, msg.auth_envelope.device_id,
                                         msg.auth_envelope.bind_id, &unbound_label)) {
-                rx_pad_.store(GamepadState{}, false);
                 if (worker_controller_cb_) {
                     worker_controller_cb_(GamepadState{}, false, unbound_label);
                 }
@@ -1467,7 +1522,7 @@ struct PosixCompanionService::Impl {
         }
 
         enqueue_main(task);
-        if (!task->wait_for(dispatch_timeout_ms, stopping_, paused_)) {
+        if (!wait_for_main_task(task, dispatch_timeout_ms)) {
             return encode_error_reply({StatusCode::Timeout, "main_dispatch_timeout", 0});
         }
         std::lock_guard<std::mutex> lock(task->mutex);
@@ -1597,23 +1652,7 @@ struct PosixCompanionService::Impl {
                 persist_current_state();
             }
 
-            if (controller_bind_.active()) {
-                const ControllerTickResult ctrl_tick =
-                    controller_bind_.tick(crypto_, clock_.monotonic_ms());
-                if (ctrl_tick.action == ControllerTickAction::DeadmanNeutralize) {
-                    rx_pad_.store(GamepadState{}, true);
-                    if (worker_controller_cb_) {
-                        worker_controller_cb_(GamepadState{}, true,
-                                              controller_bind_.device_label());
-                    }
-                } else if (ctrl_tick.action == ControllerTickAction::AutoUnbind) {
-                    rx_pad_.store(GamepadState{}, false);
-                    if (worker_controller_cb_) {
-                        worker_controller_cb_(GamepadState{}, false, ctrl_tick.device_label);
-                    }
-                    post_controller_presence(false, ctrl_tick.device_label);
-                }
-            }
+            tick_controller_bind_at(clock_.monotonic_ms());
 
             std::string expired_approval_id;
             {
@@ -1700,13 +1739,11 @@ struct PosixCompanionService::Impl {
                             crypto_, clock_.monotonic_ms(), bytes, static_cast<size_t>(n),
                             &unbind_label);
                         if (pkt_res.action == ControllerPacketAction::Input) {
-                            rx_pad_.store(pkt_res.state, true);
                             if (worker_controller_cb_) {
                                 worker_controller_cb_(pkt_res.state, true,
                                                       controller_bind_.device_label());
                             }
                         } else if (pkt_res.action == ControllerPacketAction::Unbind) {
-                            rx_pad_.store(GamepadState{}, false);
                             if (worker_controller_cb_) {
                                 worker_controller_cb_(GamepadState{}, false, unbind_label);
                             }
@@ -2508,7 +2545,10 @@ struct PosixCompanionService::Impl {
                              const ports::CompanionPort::CancelCheck &cancelled) {
         auto res =
             send_signed_command(tv_id, MessageType::Unpair, nullptr, 0u, timeout_ms, cancelled);
-        if (!is_cancelled(cancelled)) forget_tv(tv_id);
+        if (!is_cancelled(cancelled)) {
+            stop_controller_sender_if_target(tv_id, !res.ok());
+            forget_tv(tv_id);
+        }
         if (!res) return Result<void>::failure(res.error());
         if (res->type == MessageType::Error) {
             const char *code = status_code_name(res->error_reply.code);
@@ -2637,8 +2677,17 @@ struct PosixCompanionService::Impl {
             ::close(sender_wake_fd_);
             sender_wake_fd_ = -1;
         }
+        sender_tv_id_.clear();
         sender_bind_id_ = 0;
         sender_active_.store(false, std::memory_order_release);
+    }
+
+    void stop_controller_sender_if_target(const std::string &tv_id, bool send_fast_unbind) {
+        std::lock_guard<std::mutex> lock(sender_lifecycle_mutex_);
+        if ((sender_active_.load(std::memory_order_acquire) || sender_thread_.joinable()) &&
+            sender_tv_id_ == tv_id) {
+            stop_controller_sender_locked(send_fast_unbind);
+        }
     }
 
     bool start_controller_sender(const std::string &tv_id, const ControllerBindReply &bind) {
@@ -2703,6 +2752,7 @@ struct PosixCompanionService::Impl {
         sender_wake_addr_.sin_family = AF_INET;
         sender_wake_addr_.sin_port = htons(wake_port);
         ::inet_pton(AF_INET, "127.0.0.1", &sender_wake_addr_.sin_addr);
+        sender_tv_id_ = tv_id;
         sender_bind_id_ = bind.bind_id;
         sender_keepalive_ms_ =
             std::clamp(bind.keepalive_ms > 0 ? bind.keepalive_ms

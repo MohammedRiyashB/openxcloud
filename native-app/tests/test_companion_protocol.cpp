@@ -1810,6 +1810,18 @@ static void test_wireless_controller_oxci_codec_and_bind_state() {
         CHECK(unb.action == ControllerPacketAction::Unbind);
         CHECK(!st.active());
         for (uint8_t b : st.session_input_key()) CHECK_EQ(b, uint8_t{0});
+
+        // Expired previous bind cleared during a rejected bind reports expired_previous + label.
+        auto b3 = st.bind(crypto, t0 + 20000, tv_id, "TV", 47961, dev1, "Phone 1", secret1,
+                          {true, true, true});
+        CHECK(b3.status == StatusCode::Ok);
+        auto b3_exp = st.bind(crypto, t0 + 20000 + kControllerAutoUnbindMs, tv_id, "TV", 47961,
+                              dev2, "Phone 2", secret2, {true, false, true});
+        CHECK(b3_exp.status == StatusCode::NotSignedIn);
+        CHECK(b3_exp.expired_previous);
+        CHECK_EQ(b3_exp.expired_device_label, std::string("Phone 1"));
+        CHECK(!st.active());
+        for (uint8_t b : st.session_input_key()) CHECK_EQ(b, uint8_t{0});
     }
 }
 

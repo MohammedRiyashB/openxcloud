@@ -1860,6 +1860,218 @@ static void test_e2e_wireless_controller_udp_and_deadman() {
     rx.set_controller_input_callback({});
 }
 
+// 17. Falsifying PR #138 review regressions:
+//     (a) Blocker 2: wipe_all(), unpair_peer(), and set_controller_input_callback() complete in
+//         < 200 ms even while worker_ is blocked in wait_for_main_task(1200 ms) with no poll_main() pump.
+//     (b) Blocker 3: 5000 ms expiry during a rejected controller_bind still emits present=false
+//         and disconnect presence toast cleanly.
+//     (c) Medium 4: forget_tv(tv_id) stops an active UDP sender targeting tv_id (and leaves
+//         sender running when forgetting a different tv_id).
+static void test_e2e_wireless_controller_review_regressions() {
+    auto wait_until = [](auto pred, int timeout_ms = 1000) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (pred()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return pred();
+    };
+
+    // (a) Blocker 2: < 200 ms completion of set_controller_input_callback / unpair_peer / wipe_all
+    //     while a MainTask is parked with NO poll_main() pump!
+    {
+        TempDir rx_dir("stall-rx"), tx_dir("stall-tx");
+        storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+        MockClock clk(600000, 1798573260);
+        PosixCompanionService rx(rx_fs, clk);
+        PosixCompanionService tx(tx_fs, clk);
+
+        std::atomic<bool> pad_present{false};
+        rx.set_controller_input_callback(
+            [&](const GamepadState &, bool present, const std::string &) {
+                pad_present.store(present, std::memory_order_release);
+            });
+
+        auto cfg = loopback_config("Stall TV");
+        cfg.capabilities = caps::kCast | caps::kController;
+        cfg.main_dispatch_timeout_ms = 1200;
+        CHECK(rx.start_receiver(cfg, default_ready_handler()));
+
+        std::string tv_id;
+        std::string peer_id;
+        {
+            MainPump pump(rx);
+            auto pin = rx.open_pairing();
+            auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin.pin,
+                                          pin.fingerprint, "Phone");
+            CHECK(paired.ok());
+            tv_id = paired->tv_id;
+            peer_id = rx.paired_peers()[0].device_id;
+            auto bind = tx.bind_controller(tv_id);
+            CHECK(bind.ok());
+            CHECK(wait_until([&] { return pad_present.load(std::memory_order_acquire); }));
+        }
+        // MainPump stopped: no poll_main() pump is running!
+        // Park worker_ in wait_for_main_task(1200 ms) via Status RPC from another thread.
+        std::thread parked_status([&] { (void)tx.query_status(tv_id, 2000); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        // 1. set_controller_input_callback must NOT stall 1200 ms.
+        auto t0 = std::chrono::steady_clock::now();
+        rx.set_controller_input_callback(
+            [&](const GamepadState &, bool present, const std::string &) {
+                pad_present.store(present, std::memory_order_release);
+            });
+        auto cb_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now() - t0)
+                         .count();
+        CHECK(cb_ms < 200);
+
+        // 2. unpair_peer must NOT stall 1200 ms and must unbind active controller immediately.
+        auto t1 = std::chrono::steady_clock::now();
+        CHECK(rx.unpair_peer(peer_id));
+        auto unpair_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - t1)
+                             .count();
+        CHECK(unpair_ms < 200);
+        CHECK(!pad_present.load(std::memory_order_acquire));
+        parked_status.join();
+
+        // 3. Re-pair, park worker_ in wait_for_main_task(1200 ms) again, verify wipe_all() < 200 ms!
+        {
+            MainPump pump(rx);
+            auto pin = rx.open_pairing(true);
+            auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin.pin,
+                                          pin.fingerprint, "Phone");
+            CHECK(paired.ok());
+            tv_id = paired->tv_id;
+            auto bind = tx.bind_controller(tv_id);
+            CHECK(bind.ok());
+            CHECK(wait_until([&] { return pad_present.load(std::memory_order_acquire); }));
+        }
+        std::thread parked_status2([&] { (void)tx.query_status(tv_id, 2000); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        auto t2 = std::chrono::steady_clock::now();
+        rx.wipe_all();
+        auto wipe_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - t2)
+                           .count();
+        CHECK(wipe_ms < 200);
+        CHECK(!pad_present.load(std::memory_order_acquire));
+        parked_status2.join();
+        rx.stop();
+        rx.set_controller_input_callback({});
+    }
+
+    // (b) Blocker 3: 5000 ms expiry during a rejected controller_bind emits present=false + toast!
+    {
+        TempDir rx_dir("expbind-rx"), tx_dir("expbind-tx");
+        storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+        MockClock clk(700000, 1798573260);
+        PosixCompanionService rx(rx_fs, clk);
+        PosixCompanionService tx(tx_fs, clk);
+
+        std::mutex obs_mu;
+        bool pad_present = false;
+        int disconnect_toasts = 0;
+        std::atomic<bool> trigger_expiry_on_check{false};
+
+        rx.set_controller_input_callback(
+            [&](const GamepadState &, bool present, const std::string &) {
+                std::lock_guard<std::mutex> lock(obs_mu);
+                pad_present = present;
+            });
+
+        auto cfg = loopback_config("Expiry TV");
+        cfg.capabilities = caps::kCast | caps::kController;
+        auto h = default_ready_handler();
+        h.check_controller_bind_eligible = [&]() {
+            if (trigger_expiry_on_check.load(std::memory_order_acquire)) {
+                // Advance clock right inside ControllerBindCheck so worker_loop()'s top-of-loop
+                // tick did NOT expire yet, reproducing the exact expiry-during-rejected-bind race.
+                clk.advance_ms(kControllerAutoUnbindMs + 100);
+                return ControllerBindEligibility{true, false, true};  // NotSignedIn rejection
+            }
+            return ControllerBindEligibility{true, true, true};
+        };
+        h.on_controller_presence_changed = [&](bool connected, const std::string &) {
+            std::lock_guard<std::mutex> lock(obs_mu);
+            if (!connected) ++disconnect_toasts;
+        };
+
+        CHECK(rx.start_receiver(cfg, std::move(h)));
+        MainPump pump(rx);
+
+        auto pin = rx.open_pairing();
+        auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin.pin, pin.fingerprint,
+                                      "Phone");
+        CHECK(paired.ok());
+
+        auto bind1 = tx.bind_controller(paired->tv_id);
+        CHECK(bind1.ok());
+        CHECK(wait_until([&] {
+            std::lock_guard<std::mutex> lock(obs_mu);
+            return pad_present;
+        }));
+
+        trigger_expiry_on_check.store(true, std::memory_order_release);
+        auto bind2 = tx.bind_controller(paired->tv_id);
+        CHECK(!bind2.ok());
+        CHECK_EQ(bind2.error().code, std::string("not_signed_in"));
+
+        CHECK(wait_until([&] {
+            std::lock_guard<std::mutex> lock(obs_mu);
+            return !pad_present && disconnect_toasts == 1;
+        }));
+
+        rx.stop();
+        rx.set_controller_input_callback({});
+    }
+
+    // (c) Medium 4: forget_tv(tv_id) stops an active UDP controller sender targeting tv_id.
+    {
+        TempDir rx_dir("forget-rx"), tx_dir("forget-tx");
+        storage::FileStorage rx_fs(rx_dir.path), tx_fs(tx_dir.path);
+        MockClock clk(800000, 1798573260);
+        PosixCompanionService rx(rx_fs, clk);
+        PosixCompanionService tx(tx_fs, clk);
+
+        std::atomic<bool> pad_present{false};
+        rx.set_controller_input_callback(
+            [&](const GamepadState &, bool present, const std::string &) {
+                pad_present.store(present, std::memory_order_release);
+            });
+
+        auto cfg = loopback_config("Forget TV");
+        cfg.capabilities = caps::kCast | caps::kController;
+        CHECK(rx.start_receiver(cfg, default_ready_handler()));
+        MainPump pump(rx);
+
+        auto pin = rx.open_pairing();
+        auto paired = tx.pair_with_tv("127.0.0.1", rx.bound_tcp_port(), pin.pin, pin.fingerprint,
+                                      "Phone");
+        CHECK(paired.ok());
+        auto bind = tx.bind_controller(paired->tv_id);
+        CHECK(bind.ok());
+        CHECK(tx.start_controller_sender(paired->tv_id, *bind));
+        CHECK(tx.controller_sender_active());
+        CHECK(wait_until([&] { return pad_present.load(std::memory_order_acquire); }));
+
+        // Forgetting an unrelated tv_id keeps the active sender running.
+        CHECK(!tx.forget_tv("0000000000000000"));
+        CHECK(tx.controller_sender_active());
+
+        // Forgetting the target tv_id stops the sender, cleanses sender_key_, and unbinds TV.
+        CHECK(tx.forget_tv(paired->tv_id));
+        CHECK(!tx.controller_sender_active());
+        CHECK(wait_until([&] { return !pad_present.load(std::memory_order_acquire); }));
+
+        rx.stop();
+        rx.set_controller_input_callback({});
+    }
+}
+
 int main() {
     test_e2e_discovery();
     test_e2e_pairing_and_mitm_and_perms();
@@ -1877,6 +2089,7 @@ int main() {
     test_e2e_approval_security_antispam_and_cancel();
     test_e2e_approval_fast_shutdown_and_wipe_persist();
     test_e2e_wireless_controller_udp_and_deadman();
+    test_e2e_wireless_controller_review_regressions();
     if (g_fail) {
         fprintf(stderr, "companion-socket-e2e: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

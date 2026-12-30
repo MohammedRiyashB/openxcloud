@@ -133,6 +133,7 @@ void App::shutdown_companion(bool &detached) {
     }
     platform_.set_companion_multicast_lock(false);
     if (companion_) {
+        companion_->stop_controller_sender(true);
         companion_->set_wake_callback({});
         companion_->cancel_pending_approval();
         companion_->stop();

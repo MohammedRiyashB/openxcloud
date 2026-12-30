@@ -341,6 +341,7 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
         case MessageType::Unpair:
         case MessageType::ControllerBind:
         case MessageType::ControllerInput:
+        case MessageType::ControllerUnbind:
         case MessageType::CouchJoin:
         case MessageType::CouchState: {
             auto &env = out.auth_envelope;
@@ -367,7 +368,43 @@ bool decode_json_common(std::string_view raw, size_t max_bytes, bool udp, Decode
                     return false;
                 if (!read_bool_opt(*pit, "replace_active", env.replace_active, false)) return false;
                 if (!read_bool_opt(*pit, "handoff", env.handoff, false)) return false;
+            } else if (type == MessageType::ControllerUnbind) {
+                auto pit = j.find("payload");
+                if (pit != j.end()) {
+                    if (!pit->is_object()) return false;
+                    if (pit->contains("bind_id") && !read_u32(*pit, "bind_id", env.bind_id)) {
+                        return false;
+                    }
+                }
             }
+            return true;
+        }
+        case MessageType::ControllerBindReply: {
+            auto &r = out.controller_bind_reply;
+            std::string code_str;
+            if (!read_string(j, "code", code_str, 32)) return false;
+            r.code = parse_status_code(code_str);
+            if (!read_string_opt(j, "detail", r.detail, 64)) return false;
+            if (!read_u32(j, "bind_id", r.bind_id)) return false;
+            if (!read_string(j, "bind_nonce", r.bind_nonce, kNonceHexLen)) return false;
+            if (!read_u16(j, "udp_port", r.udp_port)) return false;
+            if (r.code == StatusCode::Ok) {
+                if (r.bind_id == 0u || !is_valid_nonce(r.bind_nonce) || r.udp_port == 0u) {
+                    return false;
+                }
+            }
+            if (!read_int_opt(j, "deadman_ms", r.deadman_ms,
+                              static_cast<int>(kControllerDeadmanMs), 10000)) {
+                return false;
+            }
+            if (!read_int_opt(j, "keepalive_ms", r.keepalive_ms,
+                              static_cast<int>(kControllerKeepaliveMs), 5000)) {
+                return false;
+            }
+            std::string raw_label;
+            if (!read_string_opt(j, "tv_label", raw_label, 128)) return false;
+            r.tv_label = sanitize_label(raw_label, "OpenXCloud TV");
+            if (!read_bool_opt(j, "rumble_supported", r.rumble_supported, false)) return false;
             return true;
         }
         case MessageType::CastReply: {
@@ -560,6 +597,8 @@ std::string encode_auth_envelope(const AuthEnvelope &env) {
                        {"target_id", env.target_id},
                        {"replace_active", env.replace_active},
                        {"handoff", env.handoff}};
+    } else if (env.type == MessageType::ControllerUnbind) {
+        payload = json{{"bind_id", env.bind_id}};
     }
     return dump_bounded(
         json{{"v", kProtocolVersion},
@@ -582,6 +621,22 @@ std::string encode_cast_reply(const CastReply &reply) {
              {"active_session", reply.active_session},
              {"awaiting_controller", reply.awaiting_controller},
              {"retry_after_ms", reply.retry_after_ms}},
+        kMaxTcpFrameBytes);
+}
+
+std::string encode_controller_bind_reply(const ControllerBindReply &reply) {
+    return dump_bounded(
+        json{{"v", kProtocolVersion},
+             {"type", "controller_bind_reply"},
+             {"code", status_code_name(reply.code)},
+             {"detail", reply.detail},
+             {"bind_id", reply.bind_id},
+             {"bind_nonce", reply.bind_nonce},
+             {"udp_port", reply.udp_port},
+             {"deadman_ms", reply.deadman_ms},
+             {"keepalive_ms", reply.keepalive_ms},
+             {"tv_label", sanitize_label(reply.tv_label, "OpenXCloud TV")},
+             {"rumble_supported", reply.rumble_supported}},
         kMaxTcpFrameBytes);
 }
 

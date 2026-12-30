@@ -23,6 +23,9 @@ struct CompanionReceiverHandler {
     std::function<companion::ApprovalEligibility()> check_approval_eligible;
     std::function<void(const companion::ApprovalPromptInfo &)> on_incoming_pair_request;
     std::function<void(const std::string &request_id)> on_pair_request_closed;
+    std::function<companion::ControllerBindEligibility()> check_controller_bind_eligible;
+    std::function<void(bool connected, const std::string &device_label)>
+        on_controller_presence_changed;
 };
 
 struct CompanionConfig {
@@ -102,6 +105,21 @@ public:
                                                              CancelCheck cancelled = {}) = 0;
     virtual Result<void> send_unpair(const std::string &tv_id, int timeout_ms = 3000,
                                      CancelCheck cancelled = {}) = 0;
+
+    // Wireless Phone Controller: receiver push callback (off UI thread) and sender UDP session.
+    using ControllerInputCallback =
+        std::function<void(const GamepadState &state, bool present, const std::string &name)>;
+    virtual void set_controller_input_callback(ControllerInputCallback cb) = 0;
+
+    virtual Result<companion::ControllerBindReply> bind_controller(
+        const std::string &tv_id, int timeout_ms = 3000, CancelCheck cancelled = {}) = 0;
+    virtual Result<void> unbind_controller(const std::string &tv_id, uint32_t bind_id,
+                                           int timeout_ms = 1500, CancelCheck cancelled = {}) = 0;
+    virtual bool start_controller_sender(const std::string &tv_id,
+                                         const companion::ControllerBindReply &bind) = 0;
+    virtual void update_controller_input(const GamepadState &state) = 0;
+    virtual void stop_controller_sender(bool send_fast_unbind = true) = 0;
+    virtual bool controller_sender_active() const = 0;
 };
 
 }  // namespace xs::ports

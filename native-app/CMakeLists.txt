@@ -197,6 +197,7 @@ add_library(xc_shared STATIC
     adapters/companion/companion_wire.cpp
     adapters/companion/companion_store.cpp
     adapters/companion/posix_companion_service.cpp
+    adapters/input/controller/composite_gamepad_port.cpp
     adapters/input/controller/controller_input_router.cpp
     adapters/input/virtual/virtual_input.cpp)
 target_include_directories(xc_shared PUBLIC
@@ -330,6 +331,7 @@ elseif (XC_TARGET_WEBOS)
         adapters/companion/companion_wire.cpp
         adapters/companion/companion_store.cpp
         adapters/companion/posix_companion_service.cpp
+        adapters/input/controller/composite_gamepad_port.cpp
         adapters/ui/sdl/i18n.cpp
         adapters/ui/sdl/screens.cpp
         adapters/ui/sdl/screens_boot.cpp

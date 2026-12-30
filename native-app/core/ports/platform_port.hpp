@@ -156,6 +156,8 @@ public:
         (void)index;
         return false;
     }
+    // True when at least one of the 4 gamepad slots is free of physical hardware pads.
+    virtual bool has_free_companion_slot() const { return true; }
 };
 
 }  // namespace xs::ports

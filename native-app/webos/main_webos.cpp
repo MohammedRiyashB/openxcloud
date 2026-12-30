@@ -14,6 +14,7 @@
 #include "adapters/audio/boot_chime_player.hpp"
 #include "adapters/companion/posix_companion_service.hpp"
 #include "adapters/diagnostics/local/diagnostics_local.hpp"
+#include "adapters/input/controller/composite_gamepad_port.hpp"
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/platform/posix/clock.hpp"
 #include "adapters/platform/posix/log.hpp"
@@ -324,8 +325,13 @@ int main(int argc, char *argv[]) {
         screens::set_logo(logo);
         screens::set_logo_mask(logo_mask ? logo_mask : logo);
         audio::BootChimePlayer boot_chime;
-        EvdevGamepadPort gamepads;
+        EvdevGamepadPort evdev_gamepads;
+        CompositeGamepadPort gamepads(evdev_gamepads);
         companion::PosixCompanionService companion_service(storage, clock);
+        companion_service.set_controller_input_callback(
+            [&gamepads](const GamepadState &state, bool present, const std::string &name) {
+                gamepads.on_companion_input(state, present, name);
+            });
         App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                 session_use_case, stream_adapter, storage, account_storage, clock, window, http_client,
                 artwork_client, sink, update_client, ui, diagnostics.get(), virtual_input.get(), release,
@@ -352,6 +358,7 @@ int main(int argc, char *argv[]) {
         }
         boot_chime.stop();
         app.shutdown();
+        companion_service.set_controller_input_callback({});
         app_ptr = nullptr;
         // Swap to the process-lifetime async log first, then flush the debug writer before
         // diagnostics teardown so no new caller can reach the debug sink while it shuts down.

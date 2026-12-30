@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "domain/input.hpp"
 #include "domain/session.hpp"
 
 namespace xs::companion {
@@ -49,9 +50,23 @@ inline constexpr int64_t kDiscoveryTtlMs = 15000;
 inline constexpr int kClientIdleTimeoutMs = 3000;
 inline constexpr int kDiscoveryRateLimitPerSec = 10;
 
+// Wireless Phone Controller binary UDP ("OXCI") wire constants and safety timings.
+inline constexpr uint8_t kControllerWireVersion = 1;
+inline constexpr size_t kControllerPacketBytes = 44;
+inline constexpr size_t kControllerMacBytes = 16;
+inline constexpr char kControllerPacketMagic[4] = {'O', 'X', 'C', 'I'};
+inline constexpr uint8_t kControllerFlagKeepalive = 0x01u;
+inline constexpr uint8_t kControllerFlagUnbind = 0x02u;
+inline constexpr uint8_t kControllerValidFlagsMask =
+    kControllerFlagKeepalive | kControllerFlagUnbind;
+inline constexpr int64_t kControllerDeadmanMs = 500;
+inline constexpr int64_t kControllerKeepaliveMs = 150;
+inline constexpr int64_t kControllerAutoUnbindMs = 5000;
+inline constexpr int kControllerFastUnbindPackets = 3;
+
 namespace caps {
 inline constexpr uint32_t kCast = 1u << 0;        // Cast-to-TV launch/handoff/stop (v1 active)
-inline constexpr uint32_t kController = 1u << 1;  // Reserved: Wireless Phone Controller
+inline constexpr uint32_t kController = 1u << 1;  // Wireless Phone Controller (v1 active)
 inline constexpr uint32_t kCouch = 1u << 2;       // Reserved: Couch Mode multi-device join
 }  // namespace caps
 
@@ -79,9 +94,12 @@ enum class MessageType : uint8_t {
     Unpair = 25,
     CastReply = 26,
     Error = 29,
-    // Reserved for future milestones (v1 rejects cleanly with StatusCode::Unsupported)
+    // Wireless Phone Controller (TCP bind/unbind + binary UDP "OXCI")
     ControllerBind = 40,
-    ControllerInput = 41,
+    ControllerInput = 41,  // Reserved for binary UDP ("OXCI"); rejected on JSON TCP
+    ControllerUnbind = 42,
+    ControllerBindReply = 43,
+    // Reserved for future milestones (v1 rejects cleanly with StatusCode::Unsupported)
     CouchJoin = 50,
     CouchState = 51,
 };
@@ -330,6 +348,33 @@ struct PairStatusReplyMessage {
     std::string tv_proof;
 };
 
+struct ControllerBindEligibility {
+    bool receiver_enabled = true;
+    bool signed_in = false;
+    bool has_free_slot = true;
+};
+
+struct ControllerBindReply {
+    StatusCode code = StatusCode::Ok;
+    std::string detail;
+    uint32_t bind_id = 0;
+    std::string bind_nonce;  // 32 lower-hex chars
+    uint16_t udp_port = kDefaultPort;
+    int deadman_ms = static_cast<int>(kControllerDeadmanMs);
+    int keepalive_ms = static_cast<int>(kControllerKeepaliveMs);
+    std::string tv_label;
+    bool rumble_supported = false;
+};
+
+struct ControllerInputPacket {
+    uint8_t version = kControllerWireVersion;
+    uint8_t flags = 0;
+    uint16_t reserved = 0;
+    uint32_t bind_id = 0;
+    uint32_t seq = 0;
+    GamepadState state;
+};
+
 struct AuthEnvelope {
     uint16_t version = kProtocolVersion;
     MessageType type = MessageType::Unknown;
@@ -341,6 +386,7 @@ struct AuthEnvelope {
     std::string target_id;
     bool replace_active = false;
     bool handoff = false;
+    uint32_t bind_id = 0;
     std::string hmac;
 };
 
@@ -351,8 +397,8 @@ struct ErrorReply {
 };
 
 inline bool is_reserved_future_type(MessageType type) {
-    return type == MessageType::ControllerBind || type == MessageType::ControllerInput ||
-           type == MessageType::CouchJoin || type == MessageType::CouchState;
+    return type == MessageType::ControllerInput || type == MessageType::CouchJoin ||
+           type == MessageType::CouchState;
 }
 
 inline const char *message_type_name(MessageType type) {
@@ -377,6 +423,8 @@ inline const char *message_type_name(MessageType type) {
         case MessageType::Error: return "error";
         case MessageType::ControllerBind: return "controller_bind";
         case MessageType::ControllerInput: return "controller_input";
+        case MessageType::ControllerUnbind: return "controller_unbind";
+        case MessageType::ControllerBindReply: return "controller_bind_reply";
         case MessageType::CouchJoin: return "couch_join";
         case MessageType::CouchState: return "couch_state";
         case MessageType::Unknown: break;
@@ -404,6 +452,8 @@ inline MessageType parse_message_type(std::string_view name) {
     if (name == "error") return MessageType::Error;
     if (name == "controller_bind") return MessageType::ControllerBind;
     if (name == "controller_input") return MessageType::ControllerInput;
+    if (name == "controller_unbind") return MessageType::ControllerUnbind;
+    if (name == "controller_bind_reply") return MessageType::ControllerBindReply;
     if (name == "couch_join") return MessageType::CouchJoin;
     if (name == "couch_state") return MessageType::CouchState;
     return MessageType::Unknown;

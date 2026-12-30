@@ -380,6 +380,9 @@ std::string canonical_payload(const AuthEnvelope &env) {
         out.push_back(env.handoff ? '1' : '0');
         return out;
     }
+    if (env.type == MessageType::ControllerUnbind) {
+        return std::to_string(env.bind_id);
+    }
     return {};
 }
 
@@ -433,6 +436,347 @@ bool verify_envelope_hmac(const CryptoOps &crypto, const std::string &shared_sec
         mac_ok && crypto.constant_time_eq(received.data(), expected.data(), expected.size());
     cleanse_bytes(crypto, expected.data(), expected.size());
     return eq;
+}
+
+namespace {
+
+void write_le16(uint8_t *dst, uint16_t v) {
+    dst[0] = static_cast<uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+}
+
+void write_le32(uint8_t *dst, uint32_t v) {
+    dst[0] = static_cast<uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    dst[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    dst[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+}
+
+uint16_t read_le16(const uint8_t *src) {
+    return static_cast<uint16_t>(static_cast<uint16_t>(src[0]) |
+                                 (static_cast<uint16_t>(src[1]) << 8));
+}
+
+uint32_t read_le32(const uint8_t *src) {
+    return static_cast<uint32_t>(src[0]) | (static_cast<uint32_t>(src[1]) << 8) |
+           (static_cast<uint32_t>(src[2]) << 16) | (static_cast<uint32_t>(src[3]) << 24);
+}
+
+std::string uint32_to_hex8(uint32_t value) {
+    uint8_t be[4] = {
+        static_cast<uint8_t>((value >> 24) & 0xFFu),
+        static_cast<uint8_t>((value >> 16) & 0xFFu),
+        static_cast<uint8_t>((value >> 8) & 0xFFu),
+        static_cast<uint8_t>(value & 0xFFu),
+    };
+    return bytes_to_hex(be, sizeof(be));
+}
+
+uint32_t generate_nonzero_u32(const CryptoOps &crypto) {
+    if (!crypto.random_bytes) return 0;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        uint8_t raw[4] = {};
+        if (!crypto.random_bytes(raw, sizeof(raw))) return 0;
+        const uint32_t v = read_le32(raw);
+        cleanse_bytes(crypto, raw, sizeof(raw));
+        if (v != 0u) return v;
+    }
+    return 0;
+}
+
+}  // namespace
+
+uint8_t compress_controller_trigger_u8(uint16_t trigger) {
+    return static_cast<uint8_t>((static_cast<uint32_t>(trigger) + 128u) / 257u);
+}
+
+uint16_t expand_controller_trigger_u16(uint8_t trigger_u8) {
+    return static_cast<uint16_t>(static_cast<uint32_t>(trigger_u8) * 257u);
+}
+
+int16_t clamp_controller_axis(int16_t axis) {
+    return axis < PadAxis::kMin ? PadAxis::kMin : axis;
+}
+
+bool is_controller_udp_packet(const uint8_t *data, size_t len) {
+    return data != nullptr && len == kControllerPacketBytes &&
+           data[0] == static_cast<uint8_t>(kControllerPacketMagic[0]) &&
+           data[1] == static_cast<uint8_t>(kControllerPacketMagic[1]) &&
+           data[2] == static_cast<uint8_t>(kControllerPacketMagic[2]) &&
+           data[3] == static_cast<uint8_t>(kControllerPacketMagic[3]);
+}
+
+bool derive_controller_input_key(const CryptoOps &crypto, const std::string &shared_secret_hex,
+                                 std::string_view tv_id, std::string_view device_id,
+                                 uint32_t bind_id, std::string_view bind_nonce,
+                                 std::array<uint8_t, kKeyBytes> &key_out) {
+    key_out.fill(0);
+    if (!crypto.hmac_sha256 || bind_id == 0u || !is_valid_id(tv_id) || !is_valid_id(device_id) ||
+        !is_valid_nonce(bind_nonce) || !is_valid_key_hex(shared_secret_hex)) {
+        return false;
+    }
+    std::array<uint8_t, kKeyBytes> secret{};
+    if (!hex_to_bytes(shared_secret_hex, secret.data(), secret.size()) || is_all_zero(secret)) {
+        cleanse_bytes(crypto, secret.data(), secret.size());
+        return false;
+    }
+    const std::string bind_hex = uint32_to_hex8(bind_id);
+    std::string info;
+    info.reserve(32 + tv_id.size() + device_id.size() + bind_hex.size() + bind_nonce.size());
+    info += "oxc-companion-v1:input-key|";
+    info.append(tv_id.data(), tv_id.size());
+    info.push_back('|');
+    info.append(device_id.data(), device_id.size());
+    info.push_back('|');
+    info += bind_hex;
+    info.push_back('|');
+    info.append(bind_nonce.data(), bind_nonce.size());
+    const bool ok = compute_hmac(crypto, secret.data(), secret.size(), info, key_out);
+    cleanse_bytes(crypto, secret.data(), secret.size());
+    cleanse_string(crypto, info);
+    if (!ok || is_all_zero(key_out)) {
+        cleanse_bytes(crypto, key_out.data(), key_out.size());
+        return false;
+    }
+    return true;
+}
+
+bool pack_controller_packet(const CryptoOps &crypto,
+                            const std::array<uint8_t, kKeyBytes> &session_input_key,
+                            const ControllerInputPacket &pkt,
+                            std::array<uint8_t, kControllerPacketBytes> &out) {
+    out.fill(0);
+    if (!crypto.hmac_sha256 || pkt.version != kControllerWireVersion ||
+        (pkt.flags & ~kControllerValidFlagsMask) != 0u || pkt.reserved != 0u ||
+        pkt.bind_id == 0u || is_all_zero(session_input_key)) {
+        return false;
+    }
+    out[0] = static_cast<uint8_t>(kControllerPacketMagic[0]);
+    out[1] = static_cast<uint8_t>(kControllerPacketMagic[1]);
+    out[2] = static_cast<uint8_t>(kControllerPacketMagic[2]);
+    out[3] = static_cast<uint8_t>(kControllerPacketMagic[3]);
+    out[4] = pkt.version;
+    out[5] = pkt.flags;
+    write_le16(&out[6], pkt.reserved);
+    write_le32(&out[8], pkt.bind_id);
+    write_le32(&out[12], pkt.seq);
+    write_le16(&out[16], static_cast<uint16_t>(pkt.state.buttons & ~uint16_t{0x0001u}));
+    out[18] = compress_controller_trigger_u8(pkt.state.lt);
+    out[19] = compress_controller_trigger_u8(pkt.state.rt);
+    write_le16(&out[20], static_cast<uint16_t>(clamp_controller_axis(pkt.state.lx)));
+    write_le16(&out[22], static_cast<uint16_t>(clamp_controller_axis(pkt.state.ly)));
+    write_le16(&out[24], static_cast<uint16_t>(clamp_controller_axis(pkt.state.rx)));
+    write_le16(&out[26], static_cast<uint16_t>(clamp_controller_axis(pkt.state.ry)));
+
+    std::array<uint8_t, kKeyBytes> full_mac{};
+    const bool ok =
+        crypto.hmac_sha256(session_input_key.data(), session_input_key.size(), out.data(), 28u,
+                           full_mac);
+    if (!ok) {
+        cleanse_bytes(crypto, full_mac.data(), full_mac.size());
+        out.fill(0);
+        return false;
+    }
+    for (size_t i = 0; i < kControllerMacBytes; ++i) {
+        out[28u + i] = full_mac[i];
+    }
+    cleanse_bytes(crypto, full_mac.data(), full_mac.size());
+    return true;
+}
+
+bool unpack_and_verify_controller_packet(const CryptoOps &crypto,
+                                         const std::array<uint8_t, kKeyBytes> &session_input_key,
+                                         uint32_t expected_bind_id, const uint8_t *raw, size_t len,
+                                         ControllerInputPacket &out) {
+    out = {};
+    if (!is_controller_udp_packet(raw, len) || !crypto.hmac_sha256 || !crypto.constant_time_eq ||
+        is_all_zero(session_input_key)) {
+        return false;
+    }
+    const uint8_t version = raw[4];
+    const uint8_t flags = raw[5];
+    const uint16_t reserved = read_le16(&raw[6]);
+    const uint32_t bind_id = read_le32(&raw[8]);
+    if (version != kControllerWireVersion || (flags & ~kControllerValidFlagsMask) != 0u ||
+        reserved != 0u || bind_id == 0u ||
+        (expected_bind_id != 0u && bind_id != expected_bind_id)) {
+        return false;
+    }
+
+    std::array<uint8_t, kKeyBytes> expected_mac{};
+    const bool mac_ok =
+        crypto.hmac_sha256(session_input_key.data(), session_input_key.size(), raw, 28u,
+                           expected_mac);
+    const bool verified =
+        mac_ok && crypto.constant_time_eq(&raw[28], expected_mac.data(), kControllerMacBytes);
+    cleanse_bytes(crypto, expected_mac.data(), expected_mac.size());
+    if (!verified) return false;
+
+    out.version = version;
+    out.flags = flags;
+    out.reserved = reserved;
+    out.bind_id = bind_id;
+    out.seq = read_le32(&raw[12]);
+    out.state.buttons = static_cast<uint16_t>(read_le16(&raw[16]) & ~uint16_t{0x0001u});
+    out.state.lt = expand_controller_trigger_u16(raw[18]);
+    out.state.rt = expand_controller_trigger_u16(raw[19]);
+    out.state.lx = clamp_controller_axis(static_cast<int16_t>(read_le16(&raw[20])));
+    out.state.ly = clamp_controller_axis(static_cast<int16_t>(read_le16(&raw[22])));
+    out.state.rx = clamp_controller_axis(static_cast<int16_t>(read_le16(&raw[24])));
+    out.state.ry = clamp_controller_axis(static_cast<int16_t>(read_le16(&raw[26])));
+    return true;
+}
+
+ControllerBindResult CompanionControllerBindState::bind(
+    const CryptoOps &crypto, int64_t now_ms, const std::string &tv_id, const std::string &tv_label,
+    uint16_t udp_port, const std::string &device_id, const std::string &device_label,
+    const std::string &shared_secret_hex, const ControllerBindEligibility &elig) {
+    ControllerBindResult res;
+    if (active_ && now_ms - last_packet_ms_ >= kControllerAutoUnbindMs) {
+        (void)clear(crypto);
+    }
+    if (!elig.receiver_enabled) {
+        res.status = StatusCode::Disabled;
+        res.reply.code = StatusCode::Disabled;
+        res.reply.detail = "receiver_disabled";
+        return res;
+    }
+    if (!elig.signed_in) {
+        res.status = StatusCode::NotSignedIn;
+        res.reply.code = StatusCode::NotSignedIn;
+        res.reply.detail = "not_signed_in";
+        return res;
+    }
+    if (active_ && device_id_ != device_id) {
+        res.status = StatusCode::Busy;
+        res.reply.code = StatusCode::Busy;
+        res.reply.detail = "controller_in_use";
+        return res;
+    }
+    if (!elig.has_free_slot) {
+        res.status = StatusCode::Busy;
+        res.reply.code = StatusCode::Busy;
+        res.reply.detail = "slots_full";
+        return res;
+    }
+    if (udp_port == 0u || !is_valid_id(tv_id) || !is_valid_id(device_id) ||
+        !is_valid_key_hex(shared_secret_hex)) {
+        res.status = StatusCode::InternalError;
+        res.reply.code = StatusCode::InternalError;
+        res.reply.detail = "bind_config_invalid";
+        return res;
+    }
+
+    const uint32_t next_bind_id = generate_nonzero_u32(crypto);
+    const std::string bind_nonce = generate_random_hex(crypto, kNonceHexLen / 2);
+    std::array<uint8_t, kKeyBytes> next_key{};
+    if (next_bind_id == 0u || !is_valid_nonce(bind_nonce) ||
+        !derive_controller_input_key(crypto, shared_secret_hex, tv_id, device_id, next_bind_id,
+                                     bind_nonce, next_key)) {
+        cleanse_bytes(crypto, next_key.data(), next_key.size());
+        res.status = StatusCode::InternalError;
+        res.reply.code = StatusCode::InternalError;
+        res.reply.detail = "key_derive_failed";
+        return res;
+    }
+
+    const bool was_active = active_;
+    cleanse_bytes(crypto, session_input_key_.data(), session_input_key_.size());
+    active_ = true;
+    neutralized_ = false;
+    bind_id_ = next_bind_id;
+    last_seq_ = 0u;
+    last_packet_ms_ = now_ms;
+    device_id_ = device_id;
+    device_label_ = sanitize_label(device_label, "Phone");
+    session_input_key_ = next_key;
+    cleanse_bytes(crypto, next_key.data(), next_key.size());
+
+    res.status = StatusCode::Ok;
+    res.newly_connected = !was_active;
+    res.device_label = device_label_;
+    res.reply.code = StatusCode::Ok;
+    res.reply.detail = "bound";
+    res.reply.bind_id = bind_id_;
+    res.reply.bind_nonce = bind_nonce;
+    res.reply.udp_port = udp_port;
+    res.reply.deadman_ms = static_cast<int>(kControllerDeadmanMs);
+    res.reply.keepalive_ms = static_cast<int>(kControllerKeepaliveMs);
+    res.reply.tv_label = sanitize_label(tv_label, "OpenXCloud TV");
+    res.reply.rumble_supported = false;
+    return res;
+}
+
+bool CompanionControllerBindState::unbind(const CryptoOps &crypto, const std::string &device_id,
+                                          uint32_t bind_id, std::string *unbound_label_out) {
+    if (!active_ || device_id_ != device_id) return false;
+    if (bind_id != 0u && bind_id != bind_id_) return false;
+    return clear(crypto, unbound_label_out);
+}
+
+bool CompanionControllerBindState::clear(const CryptoOps &crypto, std::string *unbound_label_out) {
+    const bool was_active = active_;
+    if (was_active && unbound_label_out) *unbound_label_out = device_label_;
+    cleanse_bytes(crypto, session_input_key_.data(), session_input_key_.size());
+    session_input_key_.fill(0);
+    active_ = false;
+    neutralized_ = false;
+    bind_id_ = 0u;
+    last_seq_ = 0u;
+    last_packet_ms_ = 0;
+    device_id_.clear();
+    device_label_.clear();
+    return was_active;
+}
+
+ControllerPacketResult CompanionControllerBindState::handle_udp_packet(
+    const CryptoOps &crypto, int64_t now_ms, const uint8_t *raw, size_t len,
+    std::string *unbound_label_out) {
+    ControllerPacketResult res;
+    if (!active_) return res;
+
+    // Verify-before-update: authenticate header, bind_id, and 128-bit constant-time HMAC BEFORE
+    // checking or advancing last_seq_ so spoofed packets can never poison the replay window.
+    ControllerInputPacket pkt;
+    if (!unpack_and_verify_controller_packet(crypto, session_input_key_, bind_id_, raw, len, pkt)) {
+        return res;
+    }
+
+    // Wrap-safe strictly monotonic sequence check (equivalent to int32_t(seq - last_seq_) > 0).
+    const uint32_t delta = pkt.seq - last_seq_;
+    if (delta == 0u || delta >= 0x80000000u) {
+        return res;
+    }
+    last_seq_ = pkt.seq;
+
+    if ((pkt.flags & kControllerFlagUnbind) != 0u) {
+        (void)clear(crypto, unbound_label_out);
+        res.action = ControllerPacketAction::Unbind;
+        return res;
+    }
+
+    last_packet_ms_ = now_ms;
+    neutralized_ = false;
+    res.action = ControllerPacketAction::Input;
+    res.state = pkt.state;
+    return res;
+}
+
+ControllerTickResult CompanionControllerBindState::tick(const CryptoOps &crypto, int64_t now_ms) {
+    ControllerTickResult res;
+    if (!active_) return res;
+    const int64_t elapsed = now_ms - last_packet_ms_;
+    if (elapsed >= kControllerAutoUnbindMs) {
+        res.action = ControllerTickAction::AutoUnbind;
+        (void)clear(crypto, &res.device_label);
+        return res;
+    }
+    if (elapsed >= kControllerDeadmanMs && !neutralized_) {
+        neutralized_ = true;
+        res.action = ControllerTickAction::DeadmanNeutralize;
+        res.device_label = device_label_;
+    }
+    return res;
 }
 
 std::string encode_pairing_uri(const PairingUri &uri) {
@@ -1593,7 +1937,9 @@ VerifyCommandResult CompanionReceiverState::verify_command(const CryptoOps &cryp
     }
     const bool known_v1 = env.type == MessageType::Status || env.type == MessageType::CastPrepare ||
                           env.type == MessageType::CastLaunch ||
-                          env.type == MessageType::CastStop || env.type == MessageType::Unpair;
+                          env.type == MessageType::CastStop || env.type == MessageType::Unpair ||
+                          env.type == MessageType::ControllerBind ||
+                          env.type == MessageType::ControllerUnbind;
     const bool reserved = is_reserved_future_type(env.type);
     if (!known_v1 && !reserved) {
         res.status = StatusCode::InvalidMessage;
@@ -1672,6 +2018,21 @@ std::vector<PairedPeer> CompanionReceiverState::paired_peers() const {
     out.reserve(peers_.size());
     for (const auto &slot : peers_) out.push_back(slot.peer);
     return out;
+}
+
+bool CompanionReceiverState::get_peer_credentials(const std::string &device_id,
+                                                  std::string &label_out,
+                                                  std::string &shared_secret_hex_out) const {
+    label_out.clear();
+    shared_secret_hex_out.clear();
+    for (const auto &slot : peers_) {
+        if (slot.peer.device_id == device_id) {
+            label_out = slot.peer.label;
+            shared_secret_hex_out = slot.peer.shared_secret_hex;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool CompanionReceiverState::unpair_peer(const CryptoOps &crypto, const std::string &device_id) {

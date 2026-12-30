@@ -72,6 +72,88 @@ bool sign_envelope(const CryptoOps &crypto, const std::string &shared_secret_hex
 bool verify_envelope_hmac(const CryptoOps &crypto, const std::string &shared_secret_hex,
                           const AuthEnvelope &env);
 
+// Wireless Phone Controller: ephemeral key derivation, explicit-LE 44-byte "OXCI" codec,
+// and pure host-testable bind/replay/deadman state machine.
+uint8_t compress_controller_trigger_u8(uint16_t trigger);
+uint16_t expand_controller_trigger_u16(uint8_t trigger_u8);
+int16_t clamp_controller_axis(int16_t axis);
+bool is_controller_udp_packet(const uint8_t *data, size_t len);
+bool derive_controller_input_key(const CryptoOps &crypto, const std::string &shared_secret_hex,
+                                 std::string_view tv_id, std::string_view device_id,
+                                 uint32_t bind_id, std::string_view bind_nonce,
+                                 std::array<uint8_t, kKeyBytes> &key_out);
+bool pack_controller_packet(const CryptoOps &crypto,
+                            const std::array<uint8_t, kKeyBytes> &session_input_key,
+                            const ControllerInputPacket &pkt,
+                            std::array<uint8_t, kControllerPacketBytes> &out);
+bool unpack_and_verify_controller_packet(const CryptoOps &crypto,
+                                         const std::array<uint8_t, kKeyBytes> &session_input_key,
+                                         uint32_t expected_bind_id, const uint8_t *raw, size_t len,
+                                         ControllerInputPacket &out);
+
+enum class ControllerPacketAction : uint8_t {
+    Drop = 0,
+    Input,
+    Unbind,
+};
+
+struct ControllerPacketResult {
+    ControllerPacketAction action = ControllerPacketAction::Drop;
+    GamepadState state;
+};
+
+enum class ControllerTickAction : uint8_t {
+    None = 0,
+    DeadmanNeutralize,
+    AutoUnbind,
+};
+
+struct ControllerTickResult {
+    ControllerTickAction action = ControllerTickAction::None;
+    std::string device_label;
+};
+
+struct ControllerBindResult {
+    StatusCode status = StatusCode::Ok;
+    ControllerBindReply reply;
+    bool newly_connected = false;
+    std::string device_label;
+};
+
+class CompanionControllerBindState {
+public:
+    bool active() const { return active_; }
+    bool neutralized() const { return neutralized_; }
+    uint32_t bind_id() const { return bind_id_; }
+    uint32_t last_seq() const { return last_seq_; }
+    const std::string &device_id() const { return device_id_; }
+    const std::string &device_label() const { return device_label_; }
+    const std::array<uint8_t, kKeyBytes> &session_input_key() const { return session_input_key_; }
+
+    ControllerBindResult bind(const CryptoOps &crypto, int64_t now_ms, const std::string &tv_id,
+                              const std::string &tv_label, uint16_t udp_port,
+                              const std::string &device_id, const std::string &device_label,
+                              const std::string &shared_secret_hex,
+                              const ControllerBindEligibility &elig);
+    bool unbind(const CryptoOps &crypto, const std::string &device_id, uint32_t bind_id,
+                std::string *unbound_label_out = nullptr);
+    bool clear(const CryptoOps &crypto, std::string *unbound_label_out = nullptr);
+    ControllerPacketResult handle_udp_packet(const CryptoOps &crypto, int64_t now_ms,
+                                             const uint8_t *raw, size_t len,
+                                             std::string *unbound_label_out = nullptr);
+    ControllerTickResult tick(const CryptoOps &crypto, int64_t now_ms);
+
+private:
+    bool active_ = false;
+    bool neutralized_ = false;
+    uint32_t bind_id_ = 0;
+    uint32_t last_seq_ = 0;
+    int64_t last_packet_ms_ = 0;
+    std::string device_id_;
+    std::string device_label_;
+    std::array<uint8_t, kKeyBytes> session_input_key_{};
+};
+
 // Pairing URI (openxcloud-cast://v1?h=...&p=...&id=...&pin=...[&fp=...]).
 std::string encode_pairing_uri(const PairingUri &uri);
 bool parse_pairing_uri(std::string_view raw, PairingUri &out);
@@ -354,6 +436,8 @@ public:
                                        const AuthEnvelope &env);
 
     std::vector<PairedPeer> paired_peers() const;
+    bool get_peer_credentials(const std::string &device_id, std::string &label_out,
+                              std::string &shared_secret_hex_out) const;
     bool unpair_peer(const CryptoOps &crypto, const std::string &device_id);
     void wipe_all(const CryptoOps &crypto, std::string replacement_tv_id = {});
 

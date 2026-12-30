@@ -532,7 +532,7 @@ static void test_replay_and_timestamp_protection() {
 
     // Reserved v2 command: bad HMAC -> Unauthorized (no oracle), valid HMAC -> Unsupported.
     {
-        AuthEnvelope v2 = make_signed(MessageType::ControllerBind, 203, now_s, nonce_for(5001));
+        AuthEnvelope v2 = make_signed(MessageType::CouchJoin, 203, now_s, nonce_for(5001));
         AuthEnvelope v2_bad = v2;
         v2_bad.hmac[0] = (v2_bad.hmac[0] == 'a') ? 'b' : 'a';
         CHECK(rx.verify_command(crypto, now_s, v2_bad).status == StatusCode::Unauthorized);
@@ -1536,6 +1536,283 @@ static void test_approval_handshake_crypto_and_antispam() {
     }
 }
 
+// 10. Wireless Phone Controller binary "OXCI" codec, key derivation, verify-before-update,
+//     wrap-safe seq, deadman/auto-unbind timers, and bind conflict/rotation rules.
+static void test_wireless_controller_oxci_codec_and_bind_state() {
+    const CryptoOps crypto = openssl_crypto_ops();
+    const std::string tv_id = "1122334455667788";
+    const std::string dev1 = "a1b2c3d4e5f60718";
+    const std::string dev2 = "81706f5e4d3c2b1a";
+    const std::string secret1(64, 'a');
+    const std::string secret2(64, 'b');
+    const std::string nonce1 = "0102030405060708090a0b0c0d0e0f10";
+    const std::string nonce2 = "100f0e0d0c0b0a090807060504030201";
+
+    // Canonical payloads & TCP JSON codecs for controller_bind / controller_unbind / reply.
+    {
+        AuthEnvelope bind_env;
+        bind_env.type = MessageType::ControllerBind;
+        bind_env.device_id = dev1;
+        bind_env.ts = 1798573260;
+        bind_env.seq = 1;
+        bind_env.nonce = nonce1;
+        CHECK_EQ(canonical_payload(bind_env), std::string(""));
+        CHECK(sign_envelope(crypto, secret1, bind_env));
+        DecodedMessage dec;
+        CHECK(decode_tcp_message(encode_auth_envelope(bind_env), dec));
+        CHECK(dec.type == MessageType::ControllerBind);
+        CHECK(verify_envelope_hmac(crypto, secret1, dec.auth_envelope));
+
+        AuthEnvelope unbind_env = bind_env;
+        unbind_env.type = MessageType::ControllerUnbind;
+        unbind_env.seq = 2;
+        unbind_env.bind_id = 0xDEADBEEFu;
+        CHECK_EQ(canonical_payload(unbind_env), std::string("3735928559"));
+        CHECK(sign_envelope(crypto, secret1, unbind_env));
+        CHECK(decode_tcp_message(encode_auth_envelope(unbind_env), dec));
+        CHECK(dec.type == MessageType::ControllerUnbind);
+        CHECK_EQ(dec.auth_envelope.bind_id, 0xDEADBEEFu);
+        CHECK(verify_envelope_hmac(crypto, secret1, dec.auth_envelope));
+
+        // Tampering bind_id invalidates HMAC.
+        dec.auth_envelope.bind_id = 0xDEADBEF0u;
+        CHECK(!verify_envelope_hmac(crypto, secret1, dec.auth_envelope));
+
+        ControllerBindReply reply;
+        reply.code = StatusCode::Ok;
+        reply.detail = "bound";
+        reply.bind_id = 0x12345678u;
+        reply.bind_nonce = nonce1;
+        reply.udp_port = 47961;
+        reply.deadman_ms = 500;
+        reply.keepalive_ms = 150;
+        reply.tv_label = "OpenXCloud TV (webOS)";
+        reply.rumble_supported = false;
+        CHECK(decode_tcp_message(encode_controller_bind_reply(reply), dec));
+        CHECK(dec.type == MessageType::ControllerBindReply);
+        CHECK_EQ(dec.controller_bind_reply.bind_id, 0x12345678u);
+        CHECK_EQ(dec.controller_bind_reply.bind_nonce, nonce1);
+        CHECK_EQ(dec.controller_bind_reply.udp_port, uint16_t{47961});
+        CHECK_EQ(dec.controller_bind_reply.deadman_ms, 500);
+        CHECK_EQ(dec.controller_bind_reply.keepalive_ms, 150);
+        CHECK(!dec.controller_bind_reply.rumble_supported);
+    }
+
+    // Domain-separated key derivation depends on every parameter.
+    std::array<uint8_t, kKeyBytes> key1{}, key_other_nonce{}, key_other_id{}, key_other_dev{};
+    CHECK(derive_controller_input_key(crypto, secret1, tv_id, dev1, 42u, nonce1, key1));
+    CHECK(derive_controller_input_key(crypto, secret1, tv_id, dev1, 42u, nonce2, key_other_nonce));
+    CHECK(derive_controller_input_key(crypto, secret1, tv_id, dev1, 43u, nonce1, key_other_id));
+    CHECK(derive_controller_input_key(crypto, secret1, tv_id, dev2, 42u, nonce1, key_other_dev));
+    CHECK(key1 != key_other_nonce);
+    CHECK(key1 != key_other_id);
+    CHECK(key1 != key_other_dev);
+    CHECK(!derive_controller_input_key(crypto, secret1, tv_id, dev1, 0u, nonce1, key_other_id));
+
+    // "OXCI" 44-byte pack/unpack round-trip, bit-0 masking, trigger expansion, -32768 clamp,
+    // and 1-bit tamper rejection on every byte.
+    {
+        ControllerInputPacket in;
+        in.bind_id = 0x11223344u;
+        in.seq = 7u;
+        in.flags = kControllerFlagKeepalive;
+        in.state.buttons = static_cast<uint16_t>(0x0001u | GamepadButton::kA | GamepadButton::kRS);
+        in.state.lt = 257u * 128u;
+        in.state.rt = 65535u;
+        in.state.lx = -32768;  // must clamp to -32767
+        in.state.ly = 32767;
+        in.state.rx = -12345;
+        in.state.ry = 23456;
+
+        std::array<uint8_t, kControllerPacketBytes> wire{};
+        CHECK(pack_controller_packet(crypto, key1, in, wire));
+        CHECK(is_controller_udp_packet(wire.data(), wire.size()));
+        CHECK_EQ(wire[0], static_cast<uint8_t>('O'));
+        CHECK_EQ(wire[1], static_cast<uint8_t>('X'));
+        CHECK_EQ(wire[2], static_cast<uint8_t>('C'));
+        CHECK_EQ(wire[3], static_cast<uint8_t>('I'));
+        CHECK_EQ(wire[4], kControllerWireVersion);
+        CHECK_EQ(wire[5], kControllerFlagKeepalive);
+        CHECK_EQ(wire[18], uint8_t{128});
+        CHECK_EQ(wire[19], uint8_t{255});
+
+        ControllerInputPacket out;
+        CHECK(unpack_and_verify_controller_packet(crypto, key1, in.bind_id, wire.data(),
+                                                  wire.size(), out));
+        CHECK_EQ(out.bind_id, in.bind_id);
+        CHECK_EQ(out.seq, in.seq);
+        CHECK_EQ(out.flags, kControllerFlagKeepalive);
+        CHECK_EQ(out.state.buttons, static_cast<uint16_t>(GamepadButton::kA | GamepadButton::kRS));
+        CHECK_EQ(out.state.lt, uint16_t{32896});
+        CHECK_EQ(out.state.rt, uint16_t{65535});
+        CHECK_EQ(out.state.lx, int16_t{-32767});
+        CHECK_EQ(out.state.ly, int16_t{32767});
+        CHECK_EQ(out.state.rx, int16_t{-12345});
+        CHECK_EQ(out.state.ry, int16_t{23456});
+
+        // Raw wire with bit-0 set and -32768 stick + freshly signed MAC still masks/clamps on unpack.
+        std::array<uint8_t, kControllerPacketBytes> raw = wire;
+        raw[16] |= 0x01u;
+        raw[20] = 0x00u;
+        raw[21] = 0x80u;  // -32768 LE
+        std::array<uint8_t, kKeyBytes> mac{};
+        CHECK(crypto.hmac_sha256(key1.data(), key1.size(), raw.data(), 28u, mac));
+        for (size_t i = 0; i < kControllerMacBytes; ++i) raw[28u + i] = mac[i];
+        ControllerInputPacket raw_out;
+        CHECK(unpack_and_verify_controller_packet(crypto, key1, in.bind_id, raw.data(), raw.size(),
+                                                  raw_out));
+        CHECK_EQ(static_cast<uint16_t>(raw_out.state.buttons & 0x0001u), uint16_t{0});
+        CHECK_EQ(raw_out.state.lx, int16_t{-32767});
+
+        // 1-bit flip on ANY byte 0..43 must be rejected.
+        for (size_t pos = 0; pos < kControllerPacketBytes; ++pos) {
+            auto tampered = wire;
+            tampered[pos] ^= 0x01u;
+            ControllerInputPacket bad;
+            CHECK(!unpack_and_verify_controller_packet(crypto, key1, in.bind_id, tampered.data(),
+                                                       tampered.size(), bad));
+        }
+
+        // Wrong length and wrong bind_id rejected.
+        ControllerInputPacket bad;
+        CHECK(!unpack_and_verify_controller_packet(crypto, key1, in.bind_id, wire.data(), 43u, bad));
+        CHECK(!unpack_and_verify_controller_packet(crypto, key1, in.bind_id + 1u, wire.data(),
+                                                   wire.size(), bad));
+    }
+
+    // CompanionControllerBindState: eligibility, verify-before-update, wrap-safe seq, deadman,
+    // auto-unbind + key cleanse, same-device rotation, and other-device Busy rejection.
+    {
+        CompanionControllerBindState st;
+        const int64_t t0 = 100000;
+
+        // Eligibility failures.
+        CHECK(st.bind(crypto, t0, tv_id, "TV", 47961, dev1, "Phone 1", secret1,
+                      {false, true, true})
+                  .status == StatusCode::Disabled);
+        CHECK(st.bind(crypto, t0, tv_id, "TV", 47961, dev1, "Phone 1", secret1,
+                      {true, false, true})
+                  .status == StatusCode::NotSignedIn);
+        CHECK(st.bind(crypto, t0, tv_id, "TV", 47961, dev1, "Phone 1", secret1,
+                      {true, true, false})
+                  .status == StatusCode::Busy);
+
+        // Bind device 1.
+        auto b1 = st.bind(crypto, t0, tv_id, "TV", 47961, dev1, "Phone 1", secret1,
+                          {true, true, true});
+        CHECK(b1.status == StatusCode::Ok);
+        CHECK(b1.newly_connected);
+        CHECK(st.active());
+
+        std::array<uint8_t, kKeyBytes> phone_key{};
+        CHECK(derive_controller_input_key(crypto, secret1, tv_id, dev1, b1.reply.bind_id,
+                                          b1.reply.bind_nonce, phone_key));
+
+        auto send_pkt = [&](uint32_t seq, uint16_t buttons, uint8_t flags, int64_t now_ms,
+                            const std::array<uint8_t, kKeyBytes> &k, uint32_t bid,
+                            bool corrupt_mac = false) {
+            ControllerInputPacket p;
+            p.bind_id = bid;
+            p.seq = seq;
+            p.flags = flags;
+            p.state.buttons = buttons;
+            std::array<uint8_t, kControllerPacketBytes> w{};
+            CHECK(pack_controller_packet(crypto, k, p, w));
+            if (corrupt_mac) w[43] ^= 0x80u;
+            return st.handle_udp_packet(crypto, now_ms, w.data(), w.size());
+        };
+
+        // Valid seq=1 accepted.
+        auto r1 = send_pkt(1u, GamepadButton::kA, 0u, t0 + 10, phone_key, b1.reply.bind_id);
+        CHECK(r1.action == ControllerPacketAction::Input);
+        CHECK_EQ(r1.state.buttons, GamepadButton::kA);
+        CHECK_EQ(st.last_seq(), 1u);
+
+        // Verify-before-update: spoofed huge seq with bad MAC MUST NOT advance last_seq!
+        auto spoof =
+            send_pkt(0x7FFFFFFFu, GamepadButton::kB, 0u, t0 + 20, phone_key, b1.reply.bind_id, true);
+        CHECK(spoof.action == ControllerPacketAction::Drop);
+        CHECK_EQ(st.last_seq(), 1u);
+
+        // Legitimate seq=2 still accepted right after spoof attempt!
+        auto r2 = send_pkt(2u, GamepadButton::kB, 0u, t0 + 30, phone_key, b1.reply.bind_id);
+        CHECK(r2.action == ControllerPacketAction::Input);
+        CHECK_EQ(r2.state.buttons, GamepadButton::kB);
+
+        // Replay seq=2 and out-of-order seq=1 dropped.
+        CHECK(send_pkt(2u, GamepadButton::kX, 0u, t0 + 35, phone_key, b1.reply.bind_id).action ==
+              ControllerPacketAction::Drop);
+        CHECK(send_pkt(1u, GamepadButton::kX, 0u, t0 + 36, phone_key, b1.reply.bind_id).action ==
+              ControllerPacketAction::Drop);
+
+        // Wrap-safe uint32_t seq across UINT32_MAX -> 0 -> 1.
+        CHECK(send_pkt(0x7FFFFFFFu, GamepadButton::kX, 0u, t0 + 40, phone_key, b1.reply.bind_id)
+                  .action == ControllerPacketAction::Input);
+        CHECK(send_pkt(0xFFFFFFFEu, GamepadButton::kX, 0u, t0 + 45, phone_key, b1.reply.bind_id)
+                  .action == ControllerPacketAction::Input);
+        CHECK(send_pkt(0xFFFFFFFFu, GamepadButton::kX, 0u, t0 + 50, phone_key, b1.reply.bind_id)
+                  .action == ControllerPacketAction::Input);
+        CHECK(send_pkt(0u, GamepadButton::kY, 0u, t0 + 55, phone_key, b1.reply.bind_id).action ==
+              ControllerPacketAction::Input);
+        CHECK(send_pkt(1u, GamepadButton::kLB, 0u, t0 + 60, phone_key, b1.reply.bind_id).action ==
+              ControllerPacketAction::Input);
+        // Out-of-order behind wrap (UINT32_MAX when last_seq == 1) dropped!
+        CHECK(send_pkt(0xFFFFFFFFu, GamepadButton::kRB, 0u, t0 + 65, phone_key, b1.reply.bind_id)
+                  .action == ControllerPacketAction::Drop);
+
+        // Other device rejected with Busy ("controller_in_use") while dev1 active.
+        auto busy = st.bind(crypto, t0 + 70, tv_id, "TV", 47961, dev2, "Phone 2", secret2,
+                            {true, true, true});
+        CHECK(busy.status == StatusCode::Busy);
+        CHECK_EQ(busy.reply.detail, std::string("controller_in_use"));
+        CHECK_EQ(st.bind_id(), b1.reply.bind_id);
+
+        // Same-device seamless rotation: new bind_id/key, last_seq reset, old bind_id rejected.
+        auto b1_rot = st.bind(crypto, t0 + 80, tv_id, "TV", 47961, dev1, "Phone 1", secret1,
+                              {true, true, true});
+        CHECK(b1_rot.status == StatusCode::Ok);
+        CHECK(!b1_rot.newly_connected);
+        CHECK(b1_rot.reply.bind_id != b1.reply.bind_id);
+        CHECK_EQ(st.last_seq(), 0u);
+        CHECK(send_pkt(2u, GamepadButton::kA, 0u, t0 + 85, phone_key, b1.reply.bind_id).action ==
+              ControllerPacketAction::Drop);
+
+        std::array<uint8_t, kKeyBytes> phone_key2{};
+        CHECK(derive_controller_input_key(crypto, secret1, tv_id, dev1, b1_rot.reply.bind_id,
+                                          b1_rot.reply.bind_nonce, phone_key2));
+        CHECK(send_pkt(1u, GamepadButton::kA, 0u, t0 + 100, phone_key2, b1_rot.reply.bind_id)
+                  .action == ControllerPacketAction::Input);
+
+        // 500 ms deadman neutralization & 5000 ms auto-unbind + key cleanse.
+        CHECK(st.tick(crypto, t0 + 599).action == ControllerTickAction::None);
+        CHECK(st.tick(crypto, t0 + 600).action == ControllerTickAction::DeadmanNeutralize);
+        CHECK(st.active());
+        CHECK(st.neutralized());
+        CHECK(st.tick(crypto, t0 + 700).action == ControllerTickAction::None);
+
+        auto auto_res = st.tick(crypto, t0 + 100 + kControllerAutoUnbindMs);
+        CHECK(auto_res.action == ControllerTickAction::AutoUnbind);
+        CHECK(!st.active());
+        bool all_zero = true;
+        for (uint8_t b : st.session_input_key()) {
+            if (b != 0) all_zero = false;
+        }
+        CHECK(all_zero);
+
+        // Fast UDP kFlagUnbind clears session and cleanses key.
+        auto b2 = st.bind(crypto, t0 + 10000, tv_id, "TV", 47961, dev2, "Phone 2", secret2,
+                          {true, true, true});
+        CHECK(b2.status == StatusCode::Ok);
+        std::array<uint8_t, kKeyBytes> key2{};
+        CHECK(derive_controller_input_key(crypto, secret2, tv_id, dev2, b2.reply.bind_id,
+                                          b2.reply.bind_nonce, key2));
+        auto unb = send_pkt(1u, 0u, kControllerFlagUnbind, t0 + 10010, key2, b2.reply.bind_id);
+        CHECK(unb.action == ControllerPacketAction::Unbind);
+        CHECK(!st.active());
+        for (uint8_t b : st.session_input_key()) CHECK_EQ(b, uint8_t{0});
+    }
+}
+
 int main() {
     test_canonical_signing_and_tamper();
     test_pairing_pin_lifecycle();
@@ -1546,6 +1823,7 @@ int main() {
     test_store_crypto_wire_and_redaction();
     test_tv_cast_launch_prep_policy();
     test_approval_handshake_crypto_and_antispam();
+    test_wireless_controller_oxci_codec_and_bind_state();
     if (g_fail) {
         fprintf(stderr, "companion-protocol: %d/%d checks failed\n", g_fail, g_checks);
         return 1;

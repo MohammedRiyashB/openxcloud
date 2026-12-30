@@ -31,6 +31,7 @@ struct DecodedMessage {
     PairCancelMessage pair_cancel;
     AuthEnvelope auth_envelope;
     CastReply cast_reply;
+    ControllerBindReply controller_bind_reply;
     TvStatusSnapshot status_reply;
     ErrorReply error_reply;
 };
@@ -49,6 +50,7 @@ std::string encode_pair_status_reply(const PairStatusReplyMessage &msg);
 std::string encode_pair_cancel(const PairCancelMessage &msg);
 std::string encode_auth_envelope(const AuthEnvelope &env);
 std::string encode_cast_reply(const CastReply &reply);
+std::string encode_controller_bind_reply(const ControllerBindReply &reply);
 std::string encode_status_reply(const TvStatusSnapshot &status);
 std::string encode_error_reply(const ErrorReply &err);
 

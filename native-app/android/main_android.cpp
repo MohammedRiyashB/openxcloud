@@ -19,6 +19,7 @@
 #include "adapters/audio/boot_chime_player.hpp"
 #include "adapters/companion/posix_companion_service.hpp"
 #include "adapters/diagnostics/local/diagnostics_local.hpp"
+#include "adapters/input/controller/composite_gamepad_port.hpp"
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/platform/posix/clock.hpp"
 #include "adapters/platform/posix/log.hpp"
@@ -405,7 +406,8 @@ int main(int argc, char *argv[]) {
             screens::set_logo_mask(logo);
 
             audio::BootChimePlayer boot_chime;
-            AndroidGamepadPort gamepads;
+            AndroidGamepadPort android_gamepads;
+            CompositeGamepadPort gamepads(android_gamepads);
             AndroidTouchGamepad touch_gamepad;
             AndroidTouchOverlay touch_overlay;
             ShellTouchGesture shell_gesture;
@@ -462,11 +464,11 @@ int main(int argc, char *argv[]) {
             };
             sync_viewport();
 
-            gamepads.set_touch_state_provider([&touch_gamepad, &in_streaming]() -> TouchSnapshot {
+            android_gamepads.set_touch_state_provider([&touch_gamepad, &in_streaming]() -> TouchSnapshot {
                 if (!in_streaming.load(std::memory_order_acquire)) return {};
                 return touch_gamepad.snapshot();
             });
-            gamepads.set_physical_input_callback(
+            android_gamepads.set_physical_input_callback(
                 [&touch_gamepad, &force_overlay_redraw](const GamepadState &raw) {
                     if (touch_gamepad.on_physical_gamepad_input(raw)) {
                         force_overlay_redraw = true;
@@ -514,6 +516,10 @@ int main(int argc, char *argv[]) {
             SDL_SetEventFilter(android_touch_event_filter, &touch_bridge);
 
             companion::PosixCompanionService companion_service(storage, clock);
+            companion_service.set_controller_input_callback(
+                [&gamepads](const GamepadState &state, bool present, const std::string &name) {
+                    gamepads.on_companion_input(state, present, name);
+                });
             App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                     session_use_case, stream_adapter, storage, account_storage, clock, window, http_client,
                     artwork_client, sink, update_client, *ui, diagnostics.get(), virtual_input.get(),
@@ -727,6 +733,7 @@ int main(int argc, char *argv[]) {
             SDL_SetEventFilter(nullptr, nullptr);
             boot_chime.stop();
             app.shutdown();
+            companion_service.set_controller_input_callback({});
             jni::set_streaming_wifi_lock(false);
             jni::set_companion_multicast_lock(false);
             app_ptr = nullptr;

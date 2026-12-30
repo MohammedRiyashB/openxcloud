@@ -117,6 +117,7 @@ compile input -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_input.cpp \
     webos/adapters/evdev/evdev_mapping.cpp \
+    adapters/input/controller/composite_gamepad_port.cpp \
     adapters/input/controller/controller_input_router.cpp \
     adapters/transport/webrtc/input_transport.cpp \
     adapters/protocol/xbox/xbox_protocol.cpp \

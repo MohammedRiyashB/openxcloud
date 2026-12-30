@@ -1,17 +1,17 @@
 {
   "id": "io.github.batjeciftci.openxcloud",
-  "version": "1.9.1",
+  "version": "1.10.0",
   "type": "native",
   "title": "OpenXCloud",
   "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
   "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/platforms/webos/app/icon_large.png",
   "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-  "ipkUrl": "io.github.batjeciftci.openxcloud_1.9.1_arm.ipk",
+  "ipkUrl": "io.github.batjeciftci.openxcloud_1.10.0_arm.ipk",
   "ipkHash": {
-    "sha256": "1fcd73c982e879d2e7ffc18e58bb5aa69c547fc7f8e3e359f63d17ecc17f42d4"
+    "sha256": "7a9c7c2e614b80eab910d4cd681edfe65f1a5a6e3d6194d2a6f3b62d21027040"
   },
-  "ipkSize": 4924370,
-  "installedSize": 11234289,
+  "ipkSize": 4928562,
+  "installedSize": 11299827,
   "rootRequired": false,
-  "releaseNotes": "- Owned first library sort option across all 9 locales alongside standalone Owned filtering.\n- LG webOS 4.10.2 / K5LP startup crash (SIGSEGV in libkadaptor delete_flow): packaged SS4S ss4s-lgnc.so and ss4s-pulse.so fa..."
+  "releaseNotes": "- Adaptive bitrate mode (Balanced (Auto) / Performance / Quality (Fixed)) in **Settings -> Streaming** across all 9 locales, powered by a pure C++17 AIMD BitrateController driving dynamic RTCP REMB from live ICE RTT,..."
 }

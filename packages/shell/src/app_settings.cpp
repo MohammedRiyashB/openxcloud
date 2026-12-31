@@ -12,7 +12,8 @@ void App::refresh_settings_rows() {
     settings_rows_ = settings_.rows(caps.modern_decoder, caps.in_app_bluetooth_pairing,
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
                                     caps.supports_fluid_motion, rx, tx, paired_count,
-                                    caps.supports_external_display_settings, google_cast_supported());
+                                    caps.supports_external_display_settings, google_cast_supported(),
+                                    supports_1440p_);
     sync_settings_selection_locked();
 }
 
@@ -37,7 +38,8 @@ void App::cycle_setting(int dir) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const std::string &label = settings_rows_[settings_focus_].label;
     if (label == "Video quality")
-        settings_.resolution = settings_.cycle_resolution(dir, platform_.capabilities().modern_decoder);
+        settings_.resolution = settings_.cycle_resolution(
+            dir, platform_.capabilities().modern_decoder, supports_1440p_);
     else if (label == "Frame rate") settings_.fps_mode = (settings_.fps_mode + dir + 3) % 3;
     else if (label == "Maximum bitrate")
         settings_.bitrate =
@@ -531,7 +533,7 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                  Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
                  Settings::kAdaptiveBitrateCodes[std::clamp(settings_.adaptive_bitrate, 0, Settings::kAdaptiveBitrateCount - 1)],
                  Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
-                 Settings::kResolutions[std::clamp(settings_.resolution, 0, Settings::kResolutionCount - 1)],
+                 settings_.resolution_label(platform_.capabilities().modern_decoder, supports_1440p_).c_str(),
                  settings_.fps_label(platform_.capabilities().modern_decoder).c_str(),
                  Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
                  Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)],

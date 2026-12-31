@@ -1,17 +1,17 @@
 {
   "id": "io.github.batjeciftci.openxcloud",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "type": "native",
   "title": "OpenXCloud",
   "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
   "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/platforms/webos/app/icon_large.png",
   "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-  "ipkUrl": "io.github.batjeciftci.openxcloud_1.10.0_arm.ipk",
+  "ipkUrl": "io.github.batjeciftci.openxcloud_1.11.0_arm.ipk",
   "ipkHash": {
-    "sha256": "7a9c7c2e614b80eab910d4cd681edfe65f1a5a6e3d6194d2a6f3b62d21027040"
+    "sha256": "ba34f8ceff4c553963816fc30b207f209f3b0759baf870a97e27e2e90c0daebf"
   },
-  "ipkSize": 4928562,
-  "installedSize": 11299827,
+  "ipkSize": 4934730,
+  "installedSize": 11299835,
   "rootRequired": false,
-  "releaseNotes": "- Adaptive bitrate mode (Balanced (Auto) / Performance / Quality (Fixed)) in **Settings -> Streaming** across all 9 locales, powered by a pure C++17 AIMD BitrateController driving dynamic RTCP REMB from live ICE RTT,..."
+  "releaseNotes": "- Android Automotive OS (AAOS) parked-app support: added optional android.hardware.type.automotive manifest metadata (automotive_app_desc.xml, distractionOptimized=\"false\"), minSdk 21-safe AAOS detection (FEATURE_AUTO..."
 }

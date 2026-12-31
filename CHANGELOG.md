@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-31
+
 ### Added
 
 - Android Automotive OS (AAOS) parked-app support: added optional `android.hardware.type.automotive` manifest metadata (`automotive_app_desc.xml`, `distractionOptimized="false"`), `minSdk 21`-safe AAOS detection (`FEATURE_AUTOMOTIVE` / `UI_MODE_TYPE_CAR`), `FormFactor::Tablet` layout selection across ultrawide landscape and tall portrait car head-unit displays without orientation locking, disabled phone-only Cast/Companion sender and external-display controls on AAOS while keeping touch and physical gamepad input enabled, and safe-parked stream teardown (`BackgroundStreamAction::Stop` for active fullscreen/PiP streams and cooperative `CancelLaunch` for in-flight launches) when the car shifts out of Park or backgrounds the app (pending physical AAOS head-unit hardware verification).
@@ -1252,7 +1254,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/batjeciftci/openxcloud/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/batjeciftci/openxcloud/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/batjeciftci/openxcloud/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/batjeciftci/openxcloud/compare/v1.8.0...v1.9.0

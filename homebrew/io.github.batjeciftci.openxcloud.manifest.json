@@ -1,17 +1,17 @@
 {
   "id": "io.github.batjeciftci.openxcloud",
-  "version": "1.11.0",
+  "version": "1.11.1",
   "type": "native",
   "title": "OpenXCloud",
   "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
   "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/platforms/webos/app/icon_large.png",
   "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-  "ipkUrl": "io.github.batjeciftci.openxcloud_1.11.0_arm.ipk",
+  "ipkUrl": "io.github.batjeciftci.openxcloud_1.11.1_arm.ipk",
   "ipkHash": {
-    "sha256": "ba34f8ceff4c553963816fc30b207f209f3b0759baf870a97e27e2e90c0daebf"
+    "sha256": "658d45615a9d85a796e15b52c4491a793cc6b17982bf97ec5eda56c856b84fd2"
   },
-  "ipkSize": 4934730,
+  "ipkSize": 4934898,
   "installedSize": 11299835,
   "rootRequired": false,
-  "releaseNotes": "- Android Automotive OS (AAOS) parked-app support: added optional android.hardware.type.automotive manifest metadata (automotive_app_desc.xml, distractionOptimized=\"false\"), minSdk 21-safe AAOS detection (FEATURE_AUTO..."
+  "releaseNotes": "- Map sequential Bluetooth gamepad buttons on webOS for the observed 045e:02e0:0903"
 }

@@ -1,6 +1,6 @@
 {
     "id": "io.github.batjeciftci.openxcloud",
-    "version": "1.11.1",
+    "version": "1.11.2",
     "vendor": "batjeciftci",
     "type": "native",
     "main": "bin/xcloud-native",

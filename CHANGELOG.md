@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.11.2] - 2026-12-31
+
 ### Fixed
 
 - Samsung Tizen 5.5 1080p server-side enforcement on Cloud titles: added RFC 6236 `a=imageattr` recv bounds on 1080p-capped Cloud SDP video offers, sent explicit `userRequestedResolutionUpdate` control-channel aliases (`"1080"`, `"1080HQ"`, `"720"`) for 1080p-capped sinks (including 1080p fallback), cached 1440p decoder capability once at `App` startup to hide and clamp 1440p cleanly in Settings and diagnostics without UI-thread lock contention, and added 720p Settings guidance when the 8 s EMSS unsupported-resolution grace window escalates (`Refs #90`, pending physical Samsung Tizen 5.5 TV confirmation).
@@ -1265,7 +1267,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.11.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.11.2...HEAD
+[1.11.2]: https://github.com/batjeciftci/openxcloud/compare/v1.11.1...v1.11.2
 [1.11.1]: https://github.com/batjeciftci/openxcloud/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/batjeciftci/openxcloud/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/batjeciftci/openxcloud/compare/v1.9.1...v1.10.0

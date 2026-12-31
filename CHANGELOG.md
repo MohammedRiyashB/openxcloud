@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-31
+
 ### Fixed
 
 - Map sequential Bluetooth gamepad buttons on webOS for the observed 045e:02e0:0903
@@ -1259,7 +1261,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/batjeciftci/openxcloud/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/batjeciftci/openxcloud/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/batjeciftci/openxcloud/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/batjeciftci/openxcloud/compare/v1.9.0...v1.9.1

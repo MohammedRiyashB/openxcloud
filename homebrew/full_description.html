@@ -7,18 +7,10 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 1.11.0</h2>
-  <h3>Added</h3>
-  <ul>
-    <li>Android Automotive OS (AAOS) parked-app support: added optional <code>android.hardware.type.automotive</code> manifest metadata (<code>automotive_app_desc.xml</code>, <code>distractionOptimized=&quot;false&quot;</code>), <code>minSdk 21</code>-safe AAOS detection (<code>FEATURE_AUTOMOTIVE</code> / <code>UI_MODE_TYPE_CAR</code>), <code>FormFactor::Tablet</code> layout selection across ultrawide landscape and tall portrait car head-unit displays without orientation locking, disabled phone-only Cast/Companion sender and external-display controls on AAOS while keeping touch and physical gamepad input enabled, and safe-parked stream teardown (<code>BackgroundStreamAction::Stop</code> for active fullscreen/PiP streams and cooperative <code>CancelLaunch</code> for in-flight launches) when the car shifts out of Park or backgrounds the app (pending physical AAOS head-unit hardware verification).</li>
-  </ul>
-  <h3>Changed</h3>
-  <ul>
-    <li>Native touch-first mobile and portable UI/UX redesign (keeping <code>FormFactor::Tv</code> 1080p pixel-for-pixel identical): added explicit touch-input mode that hides 10-foot TV focus rings on touch taps, scrolls, <code>SDLK_AC_BACK</code>, and horizontal touch swipes while immediately restoring focus rings on physical gamepad or keyboard navigation; refined <code>PhonePortrait</code> and <code>PhoneLandscape</code> header/bottom-tab chrome, Home rhythm, and Game Detail layout while extending the <code>compute_logical_viewport</code> ultrawide aspect clamp to <code>3.0</code>; redesigned portable Settings into grouped cards with tactile pill toggle switches across all 9 locales; and wired deterministic <code>ScrollMomentum</code> inertia scrolling directly to Android <code>ScrollEnd</code> with immediate cancellation on touch-down and backgrounding (pending physical Android phone, tablet, and AAOS head-unit hardware verification).</li>
-  </ul>
+  <h2>What is new in 1.11.1</h2>
   <h3>Fixed</h3>
   <ul>
-    <li>**Controllers** screen counted two connected controllers of the same model as one: the &quot;Active controllers&quot; list now has a row for every open controller, which lights up briefly when you press a button on it, and the status card names the controller in use instead of an untranslated &quot;2 controllers&quot;.</li>
+    <li>Map sequential Bluetooth gamepad buttons on webOS for the observed 045e:02e0:0903 capability profile, including Guide, without changing other controller layouts.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

@@ -41,6 +41,7 @@
 #include "application/screenshot_policy.hpp"
 #include "application/runtime_events.hpp"
 #include "application/navigation.hpp"
+#include "application/reconnect_policy.hpp"
 #include "application/spatial_navigation.hpp"
 #include "domain/console.hpp"
 #include "domain/feature_flags.hpp"
@@ -469,6 +470,7 @@ class RecordingSessionPort : public ports::SessionPort {
 public:
     explicit RecordingSessionPort(std::vector<std::string> &events) : events_(events) {}
     std::vector<std::string> stopped_ids;
+    std::vector<bool> stopped_delete_flags;
     int start_calls = 0;
     std::optional<DomainError> start_error;
     std::optional<DomainError> stop_error;
@@ -490,9 +492,10 @@ public:
     Result<Session> poll_state(const SessionId &) override { return Session{}; }
     Result<void> authorize_transfer(const SessionId &, const AuthToken &) override { return Result<void>{}; }
     Result<void> keep_alive(const SessionId &) override { return Result<void>{}; }
-    Result<void> stop(const SessionId &id) override {
+    Result<void> stop(const SessionId &id, bool delete_session = true) override {
         events_.push_back("session.stop:" + id);
         stopped_ids.push_back(id);
+        stopped_delete_flags.push_back(delete_session);
         if (stop_error) return Result<void>::failure(*stop_error);
         return Result<void>{};
     }
@@ -3579,6 +3582,7 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         s.startup_sound = 0;
         s.high_contrast = 1;
         s.text_scale = 2;
+        s.ui_scale = 4;
         s.prefer_ipv6 = 1;
         s.local_coop = 1;
         s.library_sort = 2;
@@ -3604,6 +3608,7 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         CHECK_EQ(s.startup_sound, def.startup_sound);
         CHECK_EQ(s.high_contrast, def.high_contrast);
         CHECK_EQ(s.text_scale, def.text_scale);
+        CHECK_EQ(s.ui_scale, def.ui_scale);
         CHECK_EQ(s.prefer_ipv6, def.prefer_ipv6);
         CHECK_EQ(s.local_coop, def.local_coop);
         CHECK_EQ(s.library_sort, def.library_sort);
@@ -4727,7 +4732,377 @@ static void test_mobile_touch_mode_and_scroll_momentum_policy() {
     }
 }
 
+static void test_auto_reconnect_policy_and_session_preservation() {
+    using namespace xs::application;
+
+    // 1. Remote session preservation (should_delete_remote_session) and non-transient refusal.
+    CHECK(!should_delete_remote_session(DisconnectReason::ConnectionLost, false, false));
+    CHECK(should_delete_remote_session(DisconnectReason::ConnectionLost, true, false));   // explicit user stop
+    CHECK(should_delete_remote_session(DisconnectReason::ConnectionLost, false, true));   // background-teardown platform
+    for (DisconnectReason permanent : {DisconnectReason::RemoteEnded,
+                                       DisconnectReason::KickedByNewSession,
+                                       DisconnectReason::KickedForIdle,
+                                       DisconnectReason::KickedForStop,
+                                       DisconnectReason::KickedForServerShutdown,
+                                       DisconnectReason::KickedForPlaytimeLimit,
+                                       DisconnectReason::None}) {
+        CHECK(should_delete_remote_session(permanent, false, false));
+        CHECK(!should_auto_reconnect(permanent, false, 0));
+    }
+
+    // 2. Auto-reconnect eligibility and bounded backoff.
+    CHECK(should_auto_reconnect(DisconnectReason::ConnectionLost, false, 0));
+    CHECK(should_auto_reconnect(DisconnectReason::ConnectionLost, false, 1));
+    CHECK(!should_auto_reconnect(DisconnectReason::ConnectionLost, false, 2));
+    CHECK(!should_auto_reconnect(DisconnectReason::ConnectionLost, true, 0));  // AAOS never auto-reconnects
+    CHECK_EQ(auto_reconnect_backoff_ms(1), 1000);
+    CHECK_EQ(auto_reconnect_backoff_ms(2), 3000);
+
+    // 3. Foreground transient drop -> attempt 1 (1000ms) -> launch fails -> attempt 2 (3000ms) -> fails -> Error.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 5000, 120, 4000);
+        CHECK(d1.disposition == DisconnectDisposition::ScheduleForegroundRetry);
+        CHECK(!d1.delete_remote_session);
+        CHECK_EQ(d1.attempt_number, 1);
+        CHECK_EQ(d1.delay_ms, 1000);
+        CHECK(st.phase == ReconnectPhase::WaitingBackoff);
+        CHECK_EQ(st.backoff_remaining_ms(5200), 800);
+        CHECK(!st.poll_backoff_ready(5999));
+        CHECK(st.poll_backoff_ready(6000));
+        CHECK(st.phase == ReconnectPhase::Connecting);
+
+        // Attempt 1 launch fails -> schedules attempt 2 with 3000ms backoff, preserving remote session.
+        auto d2 = st.on_reconnect_launch_failed(false, false, 6500);
+        CHECK(d2.disposition == DisconnectDisposition::ScheduleForegroundRetry);
+        CHECK(!d2.delete_remote_session);
+        CHECK_EQ(d2.attempt_number, 2);
+        CHECK_EQ(d2.delay_ms, 3000);
+        CHECK(st.phase == ReconnectPhase::WaitingBackoff);
+        CHECK(!st.poll_backoff_ready(9499));
+        CHECK(st.poll_backoff_ready(9500));
+        CHECK(st.phase == ReconnectPhase::Connecting);
+
+        // Attempt 2 launch fails -> falls back cleanly to Error with delete_remote_session = true.
+        auto d3 = st.on_reconnect_launch_failed(false, false, 10000);
+        CHECK(d3.disposition == DisconnectDisposition::ShowError);
+        CHECK(d3.delete_remote_session);
+        CHECK(st.phase == ReconnectPhase::Idle);
+    }
+
+    // 4. Stalled/frozen link (1 frame then 20s freeze) MUST NOT reset retry budget (prevents infinite loop).
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 10, 500);
+        CHECK_EQ(d1.attempt_number, 1);
+        CHECK(st.poll_backoff_ready(3000));
+        st.on_stream_established(3500);
+
+        // Single frame arrives at t=4000, then link freezes for 20s with 0 new frames (media_flowing_segment_ms=0).
+        CHECK(!st.note_healthy_playback(4000, 1, 0));
+        CHECK(!st.note_healthy_playback(24000, 1, 0));
+        auto d2 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 24500, 1, 0);
+        CHECK(d2.disposition == DisconnectDisposition::ScheduleForegroundRetry);
+        CHECK_EQ(d2.attempt_number, 2);  // NOT reset!
+        CHECK(st.poll_backoff_ready(27500));
+        st.on_stream_established(28000);
+
+        // Another immediate disconnect at attempts_used == max_attempts -> ShowError, preserving remote
+        // session for manual Reconnect button (flushed on Back/Exit).
+        auto d3 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 30000, 1, 0);
+        CHECK(d3.disposition == DisconnectDisposition::ShowError);
+        CHECK(!d3.delete_remote_session);
+        CHECK(st.phase == ReconnectPhase::Idle);
+    }
+
+    // 5. Background time + dead-NAT foreground resume with 0 new frames MUST NOT reset retry budget.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 30, 1000);
+        CHECK_EQ(d1.attempt_number, 1);
+        CHECK(st.poll_backoff_ready(3000));
+        st.on_stream_established(3500);
+
+        // Play 1s (30 frames) -> background for 20s -> resume into dead NAT for 20s with 0 new frames.
+        st.on_backgrounded(4500, 30, 1000);
+        st.on_foreground_stream_resumed(30);
+        auto d2 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 44500, 30, 0);
+        CHECK(d2.disposition == DisconnectDisposition::ScheduleForegroundRetry);
+        CHECK_EQ(d2.attempt_number, 2);  // Still attempt 2; dead NAT did NOT reset budget!
+        CHECK(st.poll_backoff_ready(47500));
+        st.on_stream_established(48000);
+
+        // Real healthy foreground playback >= 15s (dormant shell with media_flowing_segment_ms=15000) resets budget!
+        auto d3 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 63500, 450, 15000);
+        CHECK(d3.disposition == DisconnectDisposition::ScheduleForegroundRetry);
+        CHECK(!d3.delete_remote_session);
+        CHECK_EQ(d3.attempt_number, 1);
+        CHECK_EQ(d3.delay_ms, 1000);
+    }
+
+    // 6. Periodic advancing frame observations >= 15s reset budget even when media_flowing_segment_ms is 0.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 5, 0);
+        CHECK_EQ(d1.attempt_number, 1);
+        CHECK(st.poll_backoff_ready(3000));
+        st.on_stream_established(3500);
+
+        CHECK(!st.note_healthy_playback(4000, 10, 0));
+        CHECK(!st.note_healthy_playback(12000, 250, 0));
+        CHECK(st.note_healthy_playback(19000, 500, 0));  // 15s of advancing frames -> resets attempts_used!
+        CHECK_EQ(st.attempts_used, 0);
+    }
+
+    // 7. Background transient drop defers without wasting retry attempts; foreground resume starts at 0ms.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        st.on_backgrounded(4000, 90, 3000);
+
+        auto d = st.on_disconnect(DisconnectReason::ConnectionLost, false, true, 12000, 90, 0);
+        CHECK(d.disposition == DisconnectDisposition::DeferUntilForeground);
+        CHECK(!d.delete_remote_session);
+        CHECK_EQ(st.attempts_used, 0);
+        CHECK(st.phase == ReconnectPhase::DeferredUntilForeground);
+        CHECK(!st.poll_backoff_ready(99999));
+
+        // Returning to foreground triggers immediate 0ms reconnect (attempt 1).
+        CHECK(st.on_foreground_resumed(false, 25000));
+        CHECK(st.phase == ReconnectPhase::Connecting);
+        CHECK_EQ(st.attempts_used, 1);
+        CHECK_EQ(st.backoff_deadline_ms, 25000);
+        CHECK(!st.on_foreground_resumed(false, 25001));  // one-shot
+    }
+
+    // 8. Foreground backoff interrupted by backgrounding rolls back unused attempt & defers.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        auto d = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 30, 1000);
+        CHECK_EQ(d.attempt_number, 1);
+        CHECK(st.phase == ReconnectPhase::WaitingBackoff);
+
+        st.on_backgrounded(2400, 30, 0);
+        CHECK(st.phase == ReconnectPhase::DeferredUntilForeground);
+        CHECK_EQ(st.attempts_used, 0);
+        CHECK(st.on_foreground_resumed(false, 8000));
+        CHECK_EQ(st.attempts_used, 1);
+        CHECK(st.phase == ReconnectPhase::Connecting);
+    }
+
+    // 9. Cancel immediately aborts backoff or deferred reconnect.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        (void)st.on_disconnect(DisconnectReason::ConnectionLost, false, true, 2000, 10, 0);
+        CHECK(st.phase == ReconnectPhase::DeferredUntilForeground);
+        st.cancel();
+        CHECK(st.phase == ReconnectPhase::Idle);
+        CHECK(!st.on_foreground_resumed(false, 5000));
+    }
+
+    // 10. AAOS (stop_stream_on_background) and RemoteEnded/Kicked never auto-reconnect and always delete.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        auto aaos_d = st.on_disconnect(DisconnectReason::ConnectionLost, true, false, 3000, 60, 2000);
+        CHECK(aaos_d.disposition == DisconnectDisposition::ShowError);
+        CHECK(aaos_d.delete_remote_session);
+        CHECK(st.phase == ReconnectPhase::Idle);
+
+        st.on_stream_established(1000);
+        auto kick_d = st.on_disconnect(DisconnectReason::KickedByNewSession, false, false, 3000, 60, 2000);
+        CHECK(kick_d.disposition == DisconnectDisposition::ShowError);
+        CHECK(kick_d.delete_remote_session);
+        CHECK(st.phase == ReconnectPhase::Idle);
+    }
+
+    // 11. SessionUseCase propagates delete_session=false vs delete_session=true to SessionPort.
+    {
+        std::vector<std::string> events;
+        RecordingSessionPort sessions(events);
+        fake::SignalingPort signaling;
+        RecordingTransportPort transport(events);
+        SessionUseCase use_case(sessions, signaling, transport);
+
+        CHECK(use_case.start_cloud("game-preserve", {}).ok());
+        CHECK(use_case.stop(false).ok());
+        CHECK_EQ(sessions.stopped_ids.size(), size_t{1});
+        CHECK_EQ(sessions.stopped_delete_flags.size(), size_t{1});
+        CHECK(!sessions.stopped_delete_flags[0]);
+
+        CHECK(use_case.start_cloud("game-delete", {}).ok());
+        CHECK(use_case.stop(true).ok());
+        CHECK_EQ(sessions.stopped_ids.size(), size_t{2});
+        CHECK(sessions.stopped_delete_flags[1]);
+    }
+
+    // 12. Tizen nonblocking cancel clears pending deferred reconnect worker transition.
+    {
+        xs::tv::app_detail::AppWorker worker;
+        worker.set_nonblocking(true);
+        bool ghost_launched = false;
+        std::function<void()> cont = [&] { ghost_launched = true; };
+        CHECK(worker.defer_for_background(true, true, cont));
+        CHECK(worker.has_pending());
+        worker.clear_pending();
+        CHECK(!worker.has_pending());
+        xs::tv::app_detail::run_deferred_ui_transition_if_idle(worker, true);
+        CHECK(!ghost_launched);
+    }
+
+    // 13. Launch progress recognizes "Reconnecting to your session..." and frame_wait_ms clamps backoff.
+    {
+        const auto cloud_prog =
+            xs::ui::evaluate_launch_progress(false, "Reconnecting to your session...", "", "");
+        CHECK_EQ(cloud_prog.step_index, 2);
+        CHECK(cloud_prog.progress >= 0.34f && cloud_prog.progress <= 0.36f);
+        const auto remote_prog =
+            xs::ui::evaluate_launch_progress(true, "Reconnecting to your session...", "", "");
+        CHECK_EQ(remote_prog.step_index, 2);
+        CHECK(remote_prog.progress >= 0.34f && remote_prog.progress <= 0.36f);
+
+        FrameWaitInputs in;
+        in.animating = false;
+        in.reconnect_remaining_ms = 25;
+        CHECK_EQ(frame_wait_ms(in), 25);
+
+        // Accidental-exit guard when Screen::Streaming receives shell keys with !menu_open_.
+        CHECK(resolve_closed_stream_menu_key(UiAction::Back) == ClosedStreamMenuKeyAction::OpenMenu);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Exit) == ClosedStreamMenuKeyAction::OpenMenu);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Menu) == ClosedStreamMenuKeyAction::OpenMenu);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Confirm) == ClosedStreamMenuKeyAction::Ignore);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Up) == ClosedStreamMenuKeyAction::Ignore);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Down) == ClosedStreamMenuKeyAction::Ignore);
+
+        // Manual same-target reconnect preserves deferred session DELETE; switching targets flushes it.
+        const std::optional<SessionTarget> none_preserved;
+        const std::optional<SessionTarget> cloud_game1 = SessionTarget{PlaySource::Cloud, "game-1"};
+        CHECK(!should_flush_preserved_session(none_preserved, {PlaySource::Cloud, "game-1"}));
+        CHECK(!should_flush_preserved_session(cloud_game1, {PlaySource::Cloud, "game-1"}));
+        CHECK(should_flush_preserved_session(cloud_game1, {PlaySource::Cloud, "game-2"}));
+        CHECK(should_flush_preserved_session(cloud_game1, {PlaySource::Console, "game-1"}));
+    }
+
+    // 14. All 9 non-English locales translate the reconnect Busy strings.
+    {
+        const std::string saved_lang = i18n::language();
+        static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+        for (const char *loc : kLocales) {
+            i18n::set_language(loc);
+            const std::string title = i18n::tr("Reconnecting to your session...");
+            const std::string attempt = i18n::tr("Attempt {attempt} of {max}");
+            CHECK(!title.empty());
+            CHECK(title != "Reconnecting to your session...");
+            CHECK(!attempt.empty());
+            CHECK(attempt != "Attempt {attempt} of {max}");
+            CHECK(attempt.find("{attempt}") != std::string::npos);
+            CHECK(attempt.find("{max}") != std::string::npos);
+        }
+        i18n::set_language(saved_lang);
+    }
+}
+
+static void test_ui_scale_settings_and_purchase_badge() {
+    // 1. Settings::rows() exposes "UI scale" right after "Text size" in Account/Accessibility
+    //    with clean 5-option stepper values and stable slug "ui_scale".
+    {
+        tv::app_detail::Settings s;
+        CHECK_EQ(s.ui_scale, 0);
+        CHECK_EQ(s.effective_ui_scale_pct(), 0);
+        const auto rows = s.rows(true, false);
+        int text_size_idx = -1;
+        int ui_scale_idx = -1;
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            if (rows[static_cast<size_t>(i)].label == "Text size") text_size_idx = i;
+            if (rows[static_cast<size_t>(i)].label == "UI scale") ui_scale_idx = i;
+        }
+        CHECK(text_size_idx >= 0);
+        CHECK_EQ(ui_scale_idx, text_size_idx + 1);
+        const auto &row = rows[static_cast<size_t>(ui_scale_idx)];
+        CHECK_EQ(row.group, screens::kGroupAccount);
+        CHECK_EQ(row.value, std::string("Auto"));
+        CHECK_EQ(row.value_index, 0);
+        CHECK_EQ(row.value_count, SettingsState::kUiScaleCount);
+
+        // Verify all 5 labels & percentages.
+        static const char *const kExpectedLabels[] = {"Auto", "85%", "100%", "115%", "130%"};
+        static const int kExpectedPcts[] = {0, 85, 100, 115, 130};
+        for (int i = 0; i < SettingsState::kUiScaleCount; ++i) {
+            s.ui_scale = i;
+            CHECK_EQ(s.effective_ui_scale_pct(), kExpectedPcts[i]);
+            const auto cycled = s.rows(true, false);
+            CHECK_EQ(cycled[static_cast<size_t>(ui_scale_idx)].value, std::string(kExpectedLabels[i]));
+            CHECK_EQ(cycled[static_cast<size_t>(ui_scale_idx)].value_index, i);
+        }
+    }
+
+    // 2. settings_store persists ui_scale codes and falls back safely to "auto" on unknown/missing.
+    {
+        for (int i = 0; i < SettingsState::kUiScaleCount; ++i) {
+            SettingsState out;
+            out.ui_scale = i;
+            const std::string saved = storage::save_settings_text(out);
+            SettingsState loaded;
+            storage::load_settings_text(saved, loaded);
+            CHECK_EQ(loaded.ui_scale, i);
+        }
+        SettingsState fb;
+        fb.ui_scale = 4;
+        storage::load_settings_text(R"({"ui_scale":"invalid"})", fb);
+        CHECK_EQ(fb.ui_scale, 0);
+    }
+
+    // 3. "Requires purchase", "UI scale", and UI scale help translate cleanly across all 9 locales,
+    //    while "Unavailable" and ConsoleStatus::Unavailable remain intact for consoles/Bluetooth.
+    {
+        const std::string saved_lang = i18n::language();
+        struct LocaleExpect {
+            const char *code;
+            const char *requires_purchase;
+        };
+        static const LocaleExpect kExpected[] = {
+            {"nl-NL", "Aankoop vereist"},
+            {"tr-TR", "Sat\xC4\xB1n alma gerekli"},
+            {"fr-FR", "Achat requis"},
+            {"de-DE", "Kauf erforderlich"},
+            {"es-ES", "Compra requerida"},
+            {"it-IT", "Acquisto richiesto"},
+            {"pt-PT", "Compra necess\xC3\xA1ria"},
+            {"pl-PL", "Wymaga zakupu"},
+            {"ru-RU", "\xD0\xA2\xD1\x80\xD0\xB5\xD0\xB1\xD1\x83\xD0\xB5\xD1\x82\xD1\x81\xD1\x8F \xD0\xBF\xD0\xBE\xD0\xBA\xD1\x83\xD0\xBF\xD0\xBA\xD0\xB0"},
+        };
+        const char *kHelp =
+            "Scales the interface size for handhelds, phones, tablets and TVs. Auto uses the default layout.";
+        for (const auto &ex : kExpected) {
+            i18n::set_language(ex.code);
+            CHECK_EQ(std::string(i18n::tr("Requires purchase")), std::string(ex.requires_purchase));
+            const std::string scale_lbl = i18n::tr("UI scale");
+            const std::string scale_help = i18n::tr(kHelp);
+            const std::string unavail = i18n::tr("Unavailable");
+            CHECK(!scale_lbl.empty() && scale_lbl != "UI scale");
+            CHECK(!scale_help.empty() && scale_help != kHelp);
+            CHECK(!unavail.empty() && unavail != "Unavailable");
+        }
+        i18n::set_language("en-US");
+        CHECK_EQ(std::string(i18n::tr("Requires purchase")), std::string("Requires purchase"));
+        CHECK_EQ(std::string(i18n::tr("Unavailable")), std::string("Unavailable"));
+        // ConsoleStatus::Unavailable stays untouched.
+        Console c;
+        CHECK(c.status == ConsoleStatus::Unavailable);
+        i18n::set_language(saved_lang);
+    }
+}
+
 int main() {
+    test_ui_scale_settings_and_purchase_badge();
+    test_auto_reconnect_policy_and_session_preservation();
     test_mobile_touch_mode_and_scroll_momentum_policy();
     test_animated_loading_policies();
     test_companion_cast_ui_policies_and_settings();

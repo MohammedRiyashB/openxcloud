@@ -15,9 +15,10 @@ bool App::tick(double t) {
     if (diagnostics_) diagnostics_->poll();
     const bool streaming_at_top = streaming_screen_.load(std::memory_order_acquire);
     if (streaming_at_top) stream_shell_ticks_++;
-    if (streaming_at_top != cloudgame_on_) {
-        window_.set_gamepad_exclusive(streaming_at_top);
-        cloudgame_on_ = streaming_at_top;
+    const bool want_exclusive = streaming_at_top && !app_backgrounded_.load(std::memory_order_acquire);
+    if (want_exclusive != cloudgame_on_) {
+        window_.set_gamepad_exclusive(want_exclusive);
+        cloudgame_on_ = want_exclusive;
     }
     const auto wait_started = std::chrono::steady_clock::now();
     application::FrameWaitInputs wait_inputs;
@@ -37,6 +38,7 @@ bool App::tick(double t) {
             wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
             wait_inputs.animating = shell_animating_locked(screen_, t);
             wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
+            wait_inputs.reconnect_remaining_ms = reconnect_.backoff_remaining_ms(clock_.monotonic_ms());
         }
         {
             std::lock_guard<std::mutex> lock(art_decode_mutex_);
@@ -89,7 +91,24 @@ bool App::tick(double t) {
     if (quit_) return !drain_before_exit();
     poll_signin_browser_launch();
     poll_browser_launch();
-    if (app_backgrounded_) {
+    if (app_backgrounded_.load(std::memory_order_acquire)) {
+        const uint32_t bg_events = shell_events_.load(std::memory_order_acquire);
+        if ((bg_events & shell_event::kSession) != 0) {
+            bool has_published = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                has_published = (streaming_screen_.load(std::memory_order_acquire) || session_overlay_) &&
+                                stream_ != nullptr;
+            }
+            if (has_published) {
+                shell_events_.fetch_and(~shell_event::kSession, std::memory_order_acq_rel);
+                service_stream_events();
+            }
+        }
+        if ((bg_events & shell_event::kStreamStarted) != 0) {
+            shell_events_.fetch_and(~shell_event::kStreamStarted, std::memory_order_acq_rel);
+            sync_stream_keep_alive();
+        }
         bool finished_boot = false;
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -203,15 +222,17 @@ bool App::process_streaming_frame(double t) {
         service_google_cast_events();
         if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
     }
-    if ((events & shell_event::kStreamStarted) && streaming_screen_.load(std::memory_order_acquire))
+    if (events & shell_event::kSession) service_stream_events();
+    if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
+    if ((events & shell_event::kStreamStarted) && streaming_screen_.load(std::memory_order_acquire)) {
         ui_.release_cached_layer();
+        sync_stream_keep_alive();
+    }
     if ((events & shell_event::kOpenMenu) && !menu_open_ &&
         !cast_modal_open_atomic_.load(std::memory_order_acquire) && stream_live_.load() &&
         gameplay_input_active_.load(std::memory_order_acquire)) {
         open_stream_menu();
     }
-    if (events & shell_event::kSession) service_stream_events();
-    if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
     if (events & (shell_event::kCoop | shell_event::kStreamStarted)) {
         service_coop_notice((events & shell_event::kStreamStarted) != 0);
         service_stream_pad_watch();
@@ -273,9 +294,11 @@ bool App::process_shell_frame(double t, bool toast_due) {
     if (events & shell_event::kGoogleCast) service_google_cast_events();
     if ((events & shell_event::kSession) && stream_live_.load()) service_stream_events();
     if ((events & (shell_event::kCoop | shell_event::kStreamStarted)) && stream_live_.load()) {
+        if (events & shell_event::kStreamStarted) sync_stream_keep_alive();
         service_coop_notice((events & shell_event::kStreamStarted) != 0);
         service_stream_pad_watch();
     }
+    service_auto_reconnect();
     if (preflight_auto_resume_.exchange(false, std::memory_order_acq_rel)) {
         resume_preflight_launch();
     }
@@ -484,8 +507,41 @@ void App::refresh_input_live_locked() {
 // OS foreground/background: pause media (or tear down active streams when required for driving
 // safety, e.g. AAOS) and release input while hidden, then restore on return.
 void App::set_app_background(bool background) {
-    if (app_backgrounded_ == background) return;
-    app_backgrounded_ = background;
+    if (app_backgrounded_.load(std::memory_order_acquire) == background) return;
+    if (!background) {
+        // Handle a disconnect that happened while the process was suspended in background
+        // BEFORE flipping app_backgrounded_ so transient drops defer cleanly and resume with 0ms delay.
+        // Serialize against on_stream_created(nullptr) under m_ and require published UI ownership.
+        bool dead_published_stream = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            const bool published =
+                streaming_screen_.load(std::memory_order_acquire) || session_overlay_;
+            dead_published_stream = published && stream_ != nullptr && !stream_->running();
+        }
+        if (dead_published_stream) {
+            shell_events_.fetch_and(~shell_event::kSession, std::memory_order_acq_rel);
+            service_stream_events();
+        }
+    }
+    uint64_t bg_video_frames = 0;
+    int64_t bg_video_flowing_ms = 0;
+    if (background) {
+        // Only read stats from a UI-published stream (never an unpublished worker-owned launch).
+        Stream *published_stream = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            const bool published =
+                streaming_screen_.load(std::memory_order_acquire) || session_overlay_;
+            if (published) published_stream = stream_;
+        }
+        if (published_stream != nullptr) {
+            const StreamStats snap = published_stream->stats();
+            bg_video_frames = snap.video_frames;
+            bg_video_flowing_ms = static_cast<int64_t>(snap.video_flowing_ms);
+        }
+    }
+    app_backgrounded_.store(background, std::memory_order_release);
     bool pause_session = false;
     bool stop_session = false;
     bool resume_session_state = false;
@@ -497,6 +553,7 @@ void App::set_app_background(bool background) {
         const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
         {
             std::lock_guard<std::mutex> lock(m_);
+            reconnect_.on_backgrounded(clock_.monotonic_ms(), bg_video_frames, bg_video_flowing_ms);
             cancel_scroll_momentum_locked();
             if (boot_intro_.should_finish_on_background(cur_s)) {
                 finished_boot = finish_boot_intro_locked();
@@ -513,6 +570,7 @@ void App::set_app_background(bool background) {
             if (bg_action == application::BackgroundStreamAction::CancelLaunch) {
                 // Worker exclusively owns session_use_case_ and stream_adapter_.stream_ during
                 // Screen::Busy launch; signal cancellation only so the worker unwinds off-thread.
+                cancel_auto_reconnect_locked(true);
                 app_paused_stream_ = false;
                 cancel_ = true;
                 after_cancel_ = true;
@@ -520,6 +578,7 @@ void App::set_app_background(bool background) {
                 busy_detail_.clear();
                 if (stream_) stream_->cancel();
             } else if (bg_action == application::BackgroundStreamAction::Stop) {
+                cancel_auto_reconnect_locked(true);
                 stop_session = true;
                 app_paused_stream_ = false;
                 if (screen_ == Screen::Streaming) {
@@ -540,7 +599,7 @@ void App::set_app_background(bool background) {
         ui_.release_cached_layer();
         if (stop_session) {
             LOGI("main", "Platform requires stream teardown on background; stopping active session");
-            stop_stream();
+            stop_stream(true, false);
         } else if (pause_session) {
             sink_.set_background(true);
             session_use_case_.set_background(true);
@@ -553,17 +612,46 @@ void App::set_app_background(bool background) {
         return;
     }
     bool finished_boot = false;
+    bool launch_deferred_reconnect = false;
+    Stream *fg_published_stream = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_);
         const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
         if (boot_intro_.consume_long_background(cur_s)) finished_boot = finish_boot_intro_locked();
+        if (screen_ == Screen::Busy && !quit_.load(std::memory_order_acquire)) {
+            launch_deferred_reconnect = reconnect_.on_foreground_resumed(
+                platform_.capabilities().stop_stream_on_background, clock_.monotonic_ms());
+        } else if (reconnect_.phase == application::ReconnectPhase::DeferredUntilForeground) {
+            cancel_auto_reconnect_locked(true);
+        }
         resume_session_state = app_paused_stream_;
         app_paused_stream_ = false;
+        const bool published =
+            streaming_screen_.load(std::memory_order_acquire) || session_overlay_;
         have_stream = stream_ != nullptr;
         pip_live = stream_ && session_overlay_ && pip_live_ && !pip_paused_;
+        if (!launch_deferred_reconnect && published && stream_ && stream_->running()) {
+            fg_published_stream = stream_;
+        }
         refresh_input_live_locked();
     }
+    if (fg_published_stream != nullptr) {
+        const uint64_t fg_frames = fg_published_stream->stats().video_frames;
+        std::lock_guard<std::mutex> lock(m_);
+        reconnect_.on_foreground_stream_resumed(fg_frames);
+    }
     if (finished_boot) stop_boot_chime();
+    if (launch_deferred_reconnect) {
+        drew_transparent_ = false;
+        drew_stream_menu_ = false;
+        mark_ui_dirty();
+        mark_stream_dirty();
+        set_companion_background(false);
+        set_google_cast_background(false);
+        LOGI("main", "App entered foreground; launching deferred seamless reconnect immediately");
+        launch_auto_reconnect_attempt();
+        return;
+    }
     if (pip_live) {
         const screens::PipRect r = screens::pip_rect(ui_);
         set_ndl_display_rect(r);
@@ -590,12 +678,15 @@ void App::refresh_input_live() {
 }
 
 void App::on_stream_created(Stream *stream) {
+    bool already_cancelled = false;
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = stream;
         stream_live_.store(stream, std::memory_order_release);
+        already_cancelled = stream != nullptr && cancel_.load(std::memory_order_acquire);
         if (stream) defer_startup_refresh_locked();
     }
+    if (already_cancelled) stream->cancel();
     if (stream) {
         boot_intro_skip_requested_.store(true, std::memory_order_release);
         suspend_background_work();

@@ -16,6 +16,9 @@ ANDROID_PATCH = REPO / "platforms" / "android" / "patches" / "sdl2-android-java.
 FETCH_DEPS = REPO / "ci" / "scripts" / "fetch-deps.sh"
 MANIFEST = ANDROID_APP / "AndroidManifest.xml"
 ACTIVITY = ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "OpenXCloudActivity.java"
+KEEP_ALIVE_SERVICE = (
+    ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "StreamKeepAliveService.java"
+)
 STRINGS = ANDROID_APP / "res" / "values" / "strings.xml"
 VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
 
@@ -50,6 +53,8 @@ def check_manifest():
         "android.permission.CHANGE_WIFI_MULTICAST_STATE",
         "android.permission.VIBRATE",
         "android.permission.WAKE_LOCK",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
     ):
         assert required in perms, f"missing permission {required}"
 
@@ -122,13 +127,29 @@ def check_manifest():
     assert "android.intent.category.LAUNCHER" in categories
     assert "android.intent.category.LEANBACK_LAUNCHER" in categories
 
+    services = {
+        el.attrib.get(f"{ANDROID_NS}name"): el.attrib
+        for el in app.findall("service")
+        if el.attrib.get(f"{ANDROID_NS}name")
+    }
+    assert ".StreamKeepAliveService" in services, "missing .StreamKeepAliveService declaration"
+    keep_alive_svc = services[".StreamKeepAliveService"]
+    assert keep_alive_svc.get(f"{ANDROID_NS}exported") == "false", (
+        "StreamKeepAliveService must declare android:exported=\"false\""
+    )
+    assert keep_alive_svc.get(f"{ANDROID_NS}foregroundServiceType") == "mediaPlayback", (
+        "StreamKeepAliveService must declare android:foregroundServiceType=\"mediaPlayback\""
+    )
+
 
 def check_resources_and_activity():
     strings_root = ET.parse(STRINGS).getroot()
     names = {el.attrib.get("name"): (el.text or "") for el in strings_root.findall("string")}
     assert names.get("app_name") == "OpenXCloud"
-    for brand in FORBIDDEN_BRANDING:
-        assert brand not in names["app_name"].lower()
+    assert names.get("stream_keep_alive_text"), "missing stream_keep_alive_text string"
+    for str_name, str_val in names.items():
+        for brand in FORBIDDEN_BRANDING:
+            assert brand not in str_val.lower(), f"forbidden branding {brand!r} in string {str_name}"
 
     res = ANDROID_APP / "res"
     expected_icons = {
@@ -146,6 +167,11 @@ def check_resources_and_activity():
     assert (res / "mipmap-anydpi-v26" / "ic_launcher.xml").is_file()
     assert (res / "drawable" / "ic_launcher_background.xml").is_file()
     assert (res / "drawable" / "ic_launcher_foreground.xml").is_file()
+    stat_icon = res / "drawable" / "ic_stat_openxcloud.xml"
+    assert stat_icon.is_file(), "missing transparent monochrome notification icon ic_stat_openxcloud.xml"
+    stat_xml = stat_icon.read_text(encoding="utf-8")
+    assert 'android:fillColor="#FFFFFFFF"' in stat_xml, "ic_stat_openxcloud.xml must use solid white monochrome fill"
+    assert "#FF000000" not in stat_xml, "ic_stat_openxcloud.xml must keep a transparent background"
 
     auto_desc = res / "xml" / "automotive_app_desc.xml"
     assert auto_desc.is_file(), "missing AAOS parked-app descriptor res/xml/automotive_app_desc.xml"
@@ -261,6 +287,75 @@ def check_resources_and_activity():
         java,
         re.DOTALL,
     ), "pushActiveVideoSurface must guard against unhiding mVideoSurface while !mInForeground"
+    assert "public static void setStreamKeepAlive(" in java, "setStreamKeepAlive JNI helper required"
+    assert "mStreamKeepAliveWanted" in java, "mStreamKeepAliveWanted flag required for foreground sync"
+    assert re.search(
+        r"protected void onResume\(\).*?updateStreamKeepAliveService\(\)",
+        java,
+        re.DOTALL,
+    ), "onResume must sync StreamKeepAliveService when mStreamKeepAliveWanted is true"
+    assert re.search(
+        r"updateStreamKeepAliveService\(\).*?isAutomotiveDevice\(\).*?mInForeground",
+        java,
+        re.DOTALL,
+    ), "StreamKeepAliveService must guard AAOS and require mInForeground before starting"
+    assert re.search(
+        r"protected void onDestroy\(\).*?StreamKeepAliveService\.stop\(",
+        java,
+        re.DOTALL,
+    ), "onDestroy must stop StreamKeepAliveService"
+    assert "public static void setGamepadRumbleFallback(" in java, (
+        "setGamepadRumbleFallback JNI helper required for handheld/API 31+ rumble"
+    )
+    assert "Api26VibratorHelper" in java, "API 26 VibrationEffect must be isolated in Api26VibratorHelper"
+    assert "Api31RumbleHelper" in java, "API 31 VibratorManager/CombinedVibration must be isolated in Api31RumbleHelper"
+    assert "if (!allowDeviceVibrator || mIsTv || mIsAutomotive)" in java, (
+        "device vibrator fallback must never run on Android TV or AAOS"
+    )
+    assert "mIsTv = isTv();" in java and "mIsAutomotive = isAutomotiveDevice();" in java, (
+        "mIsTv and mIsAutomotive must be cached in onCreate to avoid per-packet Binder IPC"
+    )
+    assert re.search(
+        r"protected void onPause\(\).*?cancelGamepadRumbleFallback\(\)",
+        java,
+        re.DOTALL,
+    ), "onPause must cancel active fallback rumble"
+    assert re.search(
+        r"protected void onDestroy\(\).*?cancelGamepadRumbleFallback\(\)",
+        java,
+        re.DOTALL,
+    ), "onDestroy must cancel active fallback rumble"
+
+    assert KEEP_ALIVE_SERVICE.is_file(), f"missing {KEEP_ALIVE_SERVICE}"
+    svc_java = KEEP_ALIVE_SERVICE.read_text(encoding="utf-8")
+    assert "\u2014" not in svc_java, "em dash forbidden in StreamKeepAliveService.java"
+    assert "androidx." not in svc_java, "zero AndroidX allowed in StreamKeepAliveService.java"
+    assert 'FEATURE_AUTOMOTIVE = "android.hardware.type.automotive"' in svc_java, (
+        "StreamKeepAliveService must guard AAOS with minSdk 21-safe string literal"
+    )
+    assert "PackageManager.FEATURE_AUTOMOTIVE" not in svc_java, (
+        "StreamKeepAliveService must not reference API 23 PackageManager.FEATURE_AUTOMOTIVE"
+    )
+    assert "R.drawable.ic_stat_openxcloud" in svc_java, (
+        "StreamKeepAliveService must use monochrome R.drawable.ic_stat_openxcloud as small icon"
+    )
+    assert "R.mipmap.ic_launcher" not in svc_java, (
+        "StreamKeepAliveService must not use adaptive/opaque R.mipmap.ic_launcher as small icon"
+    )
+    assert "appCtx.startService(intent)" in svc_java, (
+        "StreamKeepAliveService must use foreground startService() to avoid API 26-30 rapid-stop crash"
+    )
+    assert "startForegroundService(" not in svc_java, (
+        "StreamKeepAliveService must not call startForegroundService() (API 26-30 RemoteServiceException on rapid stop)"
+    )
+    assert "Api23PendingIntentHelper" in svc_java, "API 23 PendingIntent.FLAG_IMMUTABLE must be isolated"
+    assert "Api24StopHelper" in svc_java, "API 24 STOP_FOREGROUND_REMOVE must be isolated"
+    assert "Api26Helper" in svc_java, "API 26 NotificationChannel must be isolated"
+    assert "Api29ForegroundHelper" in svc_java, "API 29 FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK must be isolated"
+    assert "FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK" in svc_java
+    assert "START_NOT_STICKY" in svc_java, "StreamKeepAliveService must return START_NOT_STICKY"
+    assert "onTaskRemoved(" in svc_java, "StreamKeepAliveService must clean up in onTaskRemoved"
+    assert "catch (RuntimeException" in svc_java, "StreamKeepAliveService must catch RuntimeException on API 33+/34+"
 
     build_sh = (REPO / "release" / "scripts" / "build-android.sh").read_text(encoding="utf-8")
     assert 'llvm-nm" -D -u "$out_abi/libmain.so"' in build_sh, (
@@ -477,6 +572,9 @@ def check_built_apks():
             dex_bytes = zf.read("classes.dex")
             for marker in (
                 b"setVideoVisible",
+                b"setStreamKeepAlive",
+                b"setGamepadRumbleFallback",
+                b"StreamKeepAliveService",
                 b"reportStartupFailure",
                 b"AudioTrack init failed: ",
                 b"nativeSetExternalDisplayState",

@@ -3,13 +3,18 @@
 // application SessionUseCase drive cloud/console start, keepalive and stop through ports.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "session_teardown.hpp"
 #include "stream.hpp"
+#include "application/reconnect_policy.hpp"
+#include "application/session_use_case.hpp"
 #include "ports/media_ports.hpp"
 #include "ports/session_auth_port.hpp"
 #include "ports/session_port.hpp"
@@ -24,11 +29,23 @@ class StreamSessionAdapter : public ports::SessionPort,
 public:
     using StreamObserver = std::function<void(Stream *)>;
 
-    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink);
+    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink,
+                         SessionTeardown::DeleteFn delete_fn = {});
     ~StreamSessionAdapter() override;
 
     void set_options(StreamOptions options) { options_ = std::move(options); }
     void set_stream_observer(StreamObserver observer) { observer_ = std::move(observer); }
+    // When true, transient non-Cancelled start_session failures preserve the remote session
+    // instead of sending HTTP DELETE (used while another auto-reconnect attempt remains).
+    void set_preserve_remote_on_start_failure(bool preserve) {
+        preserve_remote_on_start_failure_.store(preserve, std::memory_order_release);
+    }
+    // Dispatches any stashed remote DELETE request from a prior stop(false) off-thread.
+    void flush_deferred_session_delete();
+    // Dispatches the stashed remote DELETE only when launching a different target than preserved.
+    void flush_deferred_session_delete_if_different(const application::SessionTarget &requested);
+    void clear_deferred_session_delete();
+    bool has_deferred_session_delete() const;
     Stream *stream() { return stream_.get(); }
     int remaining_playtime_seconds() const;
     // Cancels and joins the tracked session-DELETE worker before process/static teardown.
@@ -43,7 +60,7 @@ public:
     Result<Session> poll_state(const SessionId &id) override;
     Result<void> authorize_transfer(const SessionId &id, const AuthToken &transfer_token) override;
     Result<void> keep_alive(const SessionId &id) override;
-    Result<void> stop(const SessionId &id) override;
+    Result<void> stop(const SessionId &id, bool delete_session = true) override;
     void set_rumble_callback(RumbleCallback cb) override;
 
     // SignalingPort (the Stream owns the HTTP signaling exchange internally).
@@ -63,7 +80,7 @@ public:
 
 private:
     Result<Session> start_session(bool console, const std::string &id);
-    void release_stream();
+    void release_stream(bool delete_session = true);
 
     ports::SessionAuthPort &auth_;
     MediaSink &sink_;
@@ -72,8 +89,16 @@ private:
     std::unique_ptr<Stream> stream_;
     StreamObserver observer_;
     Session session_;
+    struct DeferredSessionDelete {
+        application::SessionTarget target;
+        SessionDeleteRequest request;
+    };
+    std::atomic<bool> preserve_remote_on_start_failure_{false};
+    mutable std::mutex deferred_delete_mutex_;
+    std::optional<DeferredSessionDelete> deferred_session_delete_;
     bool background_ = false;
     bool picture_in_picture_ = false;
+    friend struct StreamStopTestAccess;
 };
 
 }  // namespace xs

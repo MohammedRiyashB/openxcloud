@@ -66,6 +66,7 @@
 #include "application/navigation.hpp"
 #include "application/spatial_navigation.hpp"
 #include "application/preview_identity.hpp"
+#include "application/reconnect_policy.hpp"
 #include "application/remote_pad.hpp"
 #include "application/session_use_case.hpp"
 #include "application/shell_focus.hpp"
@@ -235,9 +236,10 @@ private:
     void set_boot_target_screen_locked(Screen s);
     void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
              bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr,
-             bool error_show_log = false);
+             bool error_show_log = false, std::string busy_detail = {});
     void start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
-                          std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log);
+                          std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log,
+                          std::string busy_detail = {});
     bool defer_ui_worker_transition(std::function<void()> continuation);
     bool queue_ui_worker_transition(std::function<void()> &continuation);
     bool drain_before_exit();
@@ -281,6 +283,7 @@ private:
     void switch_stream_menu_tab_locked(int tab);
     const AchievementSummary *find_running_game_achievement_locked() const;
     void sync_accessibility_locked();
+    bool sync_ui_scale_viewport_locked();
     void mark_stream_dirty() { stream_dirty_.store(true, std::memory_order_release); }
     SDL_Texture *art_texture(const std::string &product_id, bool hero) const;
     static bool has_display_name(const Game &t);
@@ -567,7 +570,18 @@ private:
     void set_busy(const std::string &title, const std::string &detail);
     void finish_worker();
     void reap_finished_threads();
-    void stop_stream();
+    void stop_stream(bool delete_session = true, bool preserve_reconnect = false);
+    void sync_stream_keep_alive();
+    void service_auto_reconnect();
+    void launch_auto_reconnect_attempt();
+    void cancel_auto_reconnect_locked(bool flush_deferred_delete = true);
+    void dismiss_shell_modals_for_reconnect_locked();
+    void enter_reconnect_busy_locked(bool cloud, const Game &game, const Console &console,
+                                     const std::string &target_name, const std::string &detail);
+    void show_stream_ended_error(bool cloud, bool console_disconnected, const std::string &detail,
+                                 const Game &game, const Console &console);
+    std::string format_reconnect_detail(int attempt, int max_attempts,
+                                        const std::string &target_name) const;
     ports::PlatformPort &platform_;
     ports::GamepadBackendPort &gamepads_;
     ports::AuthPort &auth_;
@@ -813,9 +827,14 @@ private:
     ConsoleId stream_console_id_;
     Game stream_game_;
     Console stream_console_;
+    application::AutoReconnectState reconnect_;
+    bool reconnect_target_cloud_ = true;
+    Game reconnect_target_game_;
+    Console reconnect_target_console_;
+    bool stream_keep_alive_active_ = false;
     std::atomic<int> stream_width_{1280}, stream_height_{720};
     bool session_overlay_ = false;
-    bool app_backgrounded_ = false;
+    std::atomic<bool> app_backgrounded_{false};
     bool app_paused_stream_ = false;
     std::string stream_desc_;
     std::string avatar_bytes_;

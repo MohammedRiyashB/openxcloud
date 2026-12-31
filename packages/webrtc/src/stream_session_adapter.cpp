@@ -7,50 +7,109 @@
 
 namespace xs {
 
-StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink)
+namespace {
+
+void default_delete_session(const SessionDeleteRequest &request,
+                            const SessionTeardown::CancelCheck &cancelled) {
+    const char *kind = request.home ? "Remote Play" : "Cloud";
+    if (cancelled && cancelled()) {
+        LOGI("stream", "%s session delete cancelled at shutdown", kind);
+        return;
+    }
+    try {
+        http::RequestOptions options;
+        options.timeout_ms = 5000;
+        options.connect_timeout_ms = 3000;
+        options.cancelled = cancelled;
+        options.prefer_system_tls = request.prefer_system_tls;
+        if (request.prefer_system_tls) {
+            options.allow_native_fallback = false;
+            options.fallback_headers = request.fallback_headers;
+        }
+        Response r = http::request("DELETE", request.url, request.headers, {}, options);
+        if (cancelled && cancelled())
+            LOGI("stream", "%s session delete cancelled at shutdown", kind);
+        else
+            LOGI("stream", "%s session deleted -> %ld", kind, r.status);
+    } catch (const std::exception &e) {
+        LOGW("stream", "Session delete failed: %s", e.what());
+    }
+}
+
+}  // namespace
+
+StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink,
+                                           SessionTeardown::DeleteFn delete_fn)
     : auth_(auth), sink_(sink),
-      teardown_([](const SessionDeleteRequest &request, const SessionTeardown::CancelCheck &cancelled) {
-          const char *kind = request.home ? "Remote Play" : "Cloud";
-          if (cancelled && cancelled()) {
-              LOGI("stream", "%s session delete cancelled at shutdown", kind);
-              return;
-          }
-          try {
-              http::RequestOptions options;
-              options.timeout_ms = 5000;
-              options.connect_timeout_ms = 3000;
-              options.cancelled = cancelled;
-              options.prefer_system_tls = request.prefer_system_tls;
-              if (request.prefer_system_tls) {
-                  options.allow_native_fallback = false;
-                  options.fallback_headers = request.fallback_headers;
-              }
-              Response r = http::request("DELETE", request.url, request.headers, {}, options);
-              if (cancelled && cancelled())
-                  LOGI("stream", "%s session delete cancelled at shutdown", kind);
-              else
-                  LOGI("stream", "%s session deleted -> %ld", kind, r.status);
-          } catch (const std::exception &e) {
-              LOGW("stream", "Session delete failed: %s", e.what());
-          }
-      }) {}
+      teardown_(delete_fn ? std::move(delete_fn) : SessionTeardown::DeleteFn(default_delete_session)) {}
 
 StreamSessionAdapter::~StreamSessionAdapter() {
-    release_stream();
+    release_stream(true);
+    flush_deferred_session_delete();
     shutdown_teardown();
 }
 
 void StreamSessionAdapter::shutdown_teardown() { teardown_.shutdown(); }
 
-void StreamSessionAdapter::release_stream() {
+void StreamSessionAdapter::flush_deferred_session_delete() {
+    std::optional<SessionDeleteRequest> req;
+    {
+        std::lock_guard<std::mutex> lock(deferred_delete_mutex_);
+        if (deferred_session_delete_) {
+            req = std::move(deferred_session_delete_->request);
+            deferred_session_delete_.reset();
+        }
+    }
+    if (req) teardown_.enqueue(std::move(*req));
+}
+
+void StreamSessionAdapter::flush_deferred_session_delete_if_different(
+    const application::SessionTarget &requested) {
+    std::optional<SessionDeleteRequest> req;
+    {
+        std::lock_guard<std::mutex> lock(deferred_delete_mutex_);
+        const std::optional<application::SessionTarget> preserved =
+            deferred_session_delete_ ? std::make_optional(deferred_session_delete_->target)
+                                     : std::nullopt;
+        if (application::should_flush_preserved_session(preserved, requested)) {
+            req = std::move(deferred_session_delete_->request);
+            deferred_session_delete_.reset();
+        }
+    }
+    if (req) teardown_.enqueue(std::move(*req));
+}
+
+void StreamSessionAdapter::clear_deferred_session_delete() {
+    std::lock_guard<std::mutex> lock(deferred_delete_mutex_);
+    deferred_session_delete_.reset();
+}
+
+bool StreamSessionAdapter::has_deferred_session_delete() const {
+    std::lock_guard<std::mutex> lock(deferred_delete_mutex_);
+    return deferred_session_delete_.has_value();
+}
+
+void StreamSessionAdapter::release_stream(bool delete_session) {
     if (stream_) {
         Stream *stream = stream_.get();
+        const application::SessionTarget target{session_.source, session_.id};
         try {
-            stream->stop();
+            stream->stop(delete_session);
         } catch (const std::exception &e) {
             LOGW("stream", "Session stop failed during cleanup: %s", e.what());
         }
-        if (auto request = stream->take_session_delete()) teardown_.enqueue(std::move(*request));
+        if (delete_session) {
+            if (auto request = stream->take_session_delete()) {
+                clear_deferred_session_delete();
+                teardown_.enqueue(std::move(*request));
+            }
+        } else {
+            (void)stream->take_session_delete();
+            if (auto preserved = stream->take_preserved_session_delete()) {
+                std::lock_guard<std::mutex> lock(deferred_delete_mutex_);
+                deferred_session_delete_ = DeferredSessionDelete{target, std::move(*preserved)};
+            }
+        }
         if (observer_) observer_(nullptr);
         stream_.reset();
     }
@@ -61,7 +120,7 @@ void StreamSessionAdapter::release_stream() {
 }
 
 Result<Session> StreamSessionAdapter::start_session(bool console, const std::string &id) {
-    release_stream();
+    release_stream(true);
     teardown_.quiesce();  // prior session DELETE must finish before the next session starts
     stream_ = std::make_unique<Stream>(auth_, sink_, options_);
     stream_->set_background(background_);
@@ -70,10 +129,17 @@ Result<Session> StreamSessionAdapter::start_session(bool console, const std::str
     try {
         if (console) stream_->start_console(id);
         else stream_->start(id);
+    } catch (const Stream::Cancelled &) {
+        release_stream(true);
+        flush_deferred_session_delete();
+        throw;
     } catch (...) {
-        release_stream();
+        const bool preserve = preserve_remote_on_start_failure_.load(std::memory_order_acquire);
+        release_stream(!preserve);
+        if (!preserve) flush_deferred_session_delete();
         throw;
     }
+    clear_deferred_session_delete();
     session_ = {};
     session_.id = id;
     session_.source = console ? PlaySource::Console : PlaySource::Cloud;
@@ -119,8 +185,8 @@ Result<void> StreamSessionAdapter::authorize_transfer(const SessionId &, const A
 
 Result<void> StreamSessionAdapter::keep_alive(const SessionId &) { return Result<void>{}; }
 
-Result<void> StreamSessionAdapter::stop(const SessionId &) {
-    release_stream();
+Result<void> StreamSessionAdapter::stop(const SessionId &, bool delete_session) {
+    release_stream(delete_session);
     return Result<void>{};
 }
 

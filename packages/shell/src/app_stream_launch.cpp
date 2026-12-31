@@ -3,26 +3,34 @@
 
 namespace xs::tv::app_detail {
 
-void App::set_ndl_display_rect(const screens::PipRect &r) {
-    const int lw = ui_.width(), lh = ui_.height();
-    if (lw > 0 && lh > 0 && (lw != 1920 || lh != 1080)) {
-        sink_.set_display_area(r.x, r.y, r.w, r.h);
-        return;
+namespace {
+
+ui::VideoDisplayRect base_video_fullscreen_for_ui(const ui::Ui &ui) {
+    int out_w = ui.output_width();
+    int out_h = ui.output_height();
+    if (ui.renderer()) {
+        int rw = 0, rh = 0;
+        SDL_GetRendererOutputSize(ui.renderer(), &rw, &rh);
+        if (rw > 0 && rh > 0) {
+            out_w = rw;
+            out_h = rh;
+        }
     }
-    int sx = lw > 0 ? r.x * 1920 / lw : r.x;
-    int sy = lh > 0 ? r.y * 1080 / lh : r.y;
-    int sw = lw > 0 ? r.w * 1920 / lw : r.w;
-    int sh = lh > 0 ? r.h * 1080 / lh : r.h;
-    sink_.set_display_area(sx, sy, sw, sh);
+    return ui::compute_video_fullscreen_rect(ui.form_factor(), out_w, out_h);
+}
+
+}  // namespace
+
+void App::set_ndl_display_rect(const screens::PipRect &r) {
+    const ui::VideoDisplayRect base = base_video_fullscreen_for_ui(ui_);
+    const ui::VideoDisplayRect mapped = ui::map_ui_rect_to_video_canvas(
+        r.x, r.y, r.w, r.h, ui_.width(), ui_.height(), base.w, base.h);
+    sink_.set_display_area(mapped.x, mapped.y, mapped.w, mapped.h);
 }
 
 void App::set_ndl_fullscreen() {
-    const int lw = ui_.width(), lh = ui_.height();
-    if (lw > 0 && lh > 0 && (lw != 1920 || lh != 1080)) {
-        sink_.set_display_area(0, 0, lw, lh);
-        return;
-    }
-    sink_.set_display_area(0, 0, 1920, 1080);
+    const ui::VideoDisplayRect base = base_video_fullscreen_for_ui(ui_);
+    sink_.set_display_area(base.x, base.y, base.w, base.h);
 }
 
 void App::enter_pip_browse() {
@@ -94,6 +102,11 @@ void App::resume_session() {
         }
     }
     if (!ok) {
+        if (stream_live_.load(std::memory_order_acquire) != nullptr) {
+            service_stream_events();
+            wake_ui();
+            return;
+        }
         stop_stream();
         show_error("The stream ended", "The session ended while you were in the menu.", "Back");
         on_error_ok_ = [this] { set_screen(Screen::Home); };
@@ -115,14 +128,26 @@ bool App::try_resume_target(const application::SessionTarget &requested) {
         application::SessionAction::ResumeExisting)
         return false;
     bool running = false;
+    bool preserve_remote = false;
     {
         std::lock_guard<std::mutex> lock(m_);
         running = stream_ && stream_->running();
+        if (!running && stream_) {
+            const auto why = stream_->end_reason();
+            const auto reason =
+                why == Stream::EndReason::ConsoleDisconnected
+                    ? classify_console_disconnect_reason(stream_->end_detail())
+                    : (why == Stream::EndReason::ConnectionLost
+                           ? application::DisconnectReason::ConnectionLost
+                           : application::DisconnectReason::None);
+            preserve_remote = !application::should_delete_remote_session(
+                reason, false, platform_.capabilities().stop_stream_on_background);
+        }
     }
     if (!running) {
         LOGI("main", "Active %s session handle ended; starting a fresh session",
              requested.source == PlaySource::Console ? "Remote Play" : "cloud");
-        stop_stream();
+        stop_stream(!preserve_remote);
         return false;
     }
     if (current() == Screen::Streaming) {
@@ -163,11 +188,19 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
     meta.hero_product_id = t.product_id;
     meta.display_name = game_label(t);
     meta.is_remote_play = false;
-    set_failure_title("Couldn\xE2\x80\x99t start cloud session");
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        stream_adapter_.flush_deferred_session_delete_if_different({PlaySource::Cloud, t.id});
+        cancel_auto_reconnect_locked(false);
+        failure_title_ = "Couldn\xE2\x80\x99t start cloud session";
+        on_error_ok_ = [this, t] { connect_cloud(t); };
+        on_error_back_ = [this] {
+            stream_adapter_.flush_deferred_session_delete();
+            set_screen(Screen::Home);
+        };
+    }
     quiesce_shell_background_for_session();
     run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta, true);
-    on_error_ok_ = [this, t] { connect_cloud(t); };
-    on_error_back_ = [this] { set_screen(Screen::Home); };
 }
 
 void App::connect_console(const Console &c, bool bypass_preflight) {
@@ -191,11 +224,19 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
     meta.display_name = console_label(c);
     meta.is_remote_play = true;
     meta.console_type = c.type;
-    set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        stream_adapter_.flush_deferred_session_delete_if_different({PlaySource::Console, c.id});
+        cancel_auto_reconnect_locked(false);
+        failure_title_ = "Couldn\xE2\x80\x99t start Remote Play";
+        on_error_ok_ = [this, c] { connect_console(c); };
+        on_error_back_ = [this] {
+            stream_adapter_.flush_deferred_session_delete();
+            set_screen(Screen::Home);
+        };
+    }
     quiesce_shell_background_for_session();
     run([this, c] { job_connect_console(c); }, "Waking console", true, false, &meta, true);
-    on_error_ok_ = [this, c] { connect_console(c); };
-    on_error_back_ = [this] { set_screen(Screen::Home); };
 }
 
 void App::quiesce_shell_background_for_session() {
@@ -313,17 +354,18 @@ StreamOptions App::make_stream_options(bool console) {
     opts.on_status = [this](const std::string &text) {
         {
             std::lock_guard<std::mutex> lock(m_);
-            busy_detail_.clear();
+            const bool reconnecting = reconnect_.phase == application::ReconnectPhase::Connecting;
+            if (!reconnecting) busy_detail_.clear();
             const std::string separator = " \xC2\xB7 ";
             const std::string queue_prefix = "Waiting for a cloud server";
             const std::string prov_prefix = "Provisioning your cloud session";
             if (text.rfind(queue_prefix, 0) == 0) {
-                busy_title_ = "Waiting in queue\xE2\x80\xA6";
+                if (!reconnecting) busy_title_ = "Waiting in queue\xE2\x80\xA6";
                 const size_t pos = text.find(separator);
                 if (pos != std::string::npos && pos + separator.size() < text.size())
                     busy_meta_.queue_detail = text.substr(pos + separator.size());
             } else if (text.rfind(prov_prefix, 0) == 0) {
-                busy_title_ = prov_prefix;
+                if (!reconnecting) busy_title_ = prov_prefix;
                 const size_t pos = text.find(separator);
                 if (pos != std::string::npos && pos + separator.size() < text.size())
                     busy_meta_.queue_detail = text.substr(pos + separator.size());
@@ -331,7 +373,7 @@ StreamOptions App::make_stream_options(bool console) {
                     busy_meta_.queue_detail.clear();
             } else {
                 busy_meta_.queue_detail.clear();
-                busy_title_ = text.empty() ? "Connecting stream" : text;
+                if (!reconnecting) busy_title_ = text.empty() ? "Connecting stream" : text;
             }
             mark_ui_dirty();
         }
@@ -374,11 +416,27 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(m_);
-        cancelled = cancel_.load();
+        const bool bg_now = app_backgrounded_.load(std::memory_order_acquire);
+        cancelled = cancel_.load(std::memory_order_acquire) ||
+                    (bg_now && platform_.capabilities().stop_stream_on_background);
         if (!cancelled) {
+            stream_adapter_.set_preserve_remote_on_start_failure(false);
             stream_kind_cloud_ = cloud;
             stream_console_id_ = cloud ? ConsoleId{} : console_id;
             stream_desc_ = desc;
+            reconnect_target_cloud_ = cloud;
+            reconnect_target_game_ = stream_game_;
+            reconnect_target_console_ = stream_console_;
+            reconnect_.on_stream_established(clock_.monotonic_ms());
+            if (bg_now) {
+                // Pause sink and session BEFORE publishing streaming_screen_ = true and releasing
+                // m_, so the worker performs no post-publish sink_/session_use_case_ mutations
+                // once exclusive ownership transfers to the UI thread.
+                app_paused_stream_ = true;
+                reconnect_.on_backgrounded(clock_.monotonic_ms(), 0, 0);
+                sink_.set_background(true);
+                session_use_case_.set_background(true);
+            }
             last_diag_stage_ = "stream";
             stream_remaining_playtime_s_ = cloud ? stream_adapter_.remaining_playtime_seconds() : 0;
             session_overlay_ = false;
@@ -420,6 +478,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
         }
     }
     if (cancelled) {
+        stream_adapter_.set_preserve_remote_on_start_failure(false);
         abort_started_session();
         throw Stream::Cancelled();
     }
@@ -452,8 +511,10 @@ void App::job_connect_cloud(const Game &t) {
     sink_.set_aspect_ratio(aspect_ratio);
     {
         std::lock_guard<std::mutex> lock(m_);
-        busy_title_ = "Starting cloud session";
-        busy_detail_.clear();
+        if (reconnect_.phase != application::ReconnectPhase::Connecting) {
+            busy_title_ = "Starting cloud session";
+            busy_detail_.clear();
+        }
         busy_meta_.queue_detail.clear();
         if (cancel_) throw Stream::Cancelled();
     }
@@ -536,8 +597,10 @@ void App::job_connect_console(const Console &c) {
     sink_.set_aspect_ratio(aspect_ratio);
     {
         std::lock_guard<std::mutex> lock(m_);
-        busy_title_ = "Waking console";
-        busy_detail_.clear();
+        if (reconnect_.phase != application::ReconnectPhase::Connecting) {
+            busy_title_ = "Waking console";
+            busy_detail_.clear();
+        }
         busy_meta_.queue_detail.clear();
         if (cancel_) throw Stream::Cancelled();
     }

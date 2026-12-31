@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-31
+
 ### Added
 
 - Seamless background session preservation and auto-reconnect across Android, LG webOS, and Samsung Tizen: skips remote session `DELETE` on transient disconnects to keep live cloud sessions warm, defers reconnect cleanly while backgrounded until returning to foreground, runs bounded cancelable foreground auto-reconnect with localized `"Reconnecting to your session..."` status across all 9 locales, guards against accidental single-Back/pointer stream exits, and adds a `minSdk 21`-safe Android `StreamKeepAliveService` (`mediaPlayback` foreground service, disabled on AAOS where driving-safety background teardown remains immediate) (pending physical Android, LG webOS, and Samsung Tizen TV hardware verification).
@@ -1280,7 +1282,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.11.2...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/batjeciftci/openxcloud/compare/v1.11.2...v1.12.0
 [1.11.2]: https://github.com/batjeciftci/openxcloud/compare/v1.11.1...v1.11.2
 [1.11.1]: https://github.com/batjeciftci/openxcloud/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/batjeciftci/openxcloud/compare/v1.10.0...v1.11.0

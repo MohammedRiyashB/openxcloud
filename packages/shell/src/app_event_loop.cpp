@@ -281,6 +281,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     if (last_pad_activity_.exchange(false, std::memory_order_acq_rel)) {
         const uint16_t btns = last_pad_pressed_buttons_.exchange(0, std::memory_order_acq_rel);
+        if (btns != 0) set_touch_input_mode(false);
         const int slot = last_pad_pressed_slot_.load(std::memory_order_acquire);
         const bool ps = slot >= 0 && active_input_snapshot().playstation[static_cast<size_t>(slot)];
         const auto mapped = apply_controller_layout(gamepad_from_buttons(btns), layout_atomic_.load());
@@ -365,6 +366,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
         if (cancel_late_synth || wait_timed_out) stop_boot_chime();
     }
     if (stop_chime_now) stop_boot_chime();
+    step_scroll_momentum(static_cast<double>(steady_now_us()) / 1000000.0);
     bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                  rejected_.load() || (after_cancel_.load() && worker_.finished());
     Screen screen = Screen::Busy;
@@ -479,12 +481,13 @@ void App::refresh_input_live_locked() {
     }
 }
 
-// OS foreground/background: pause media and release input while the app is hidden, then
-// restore the prior live/paused state and exclusive hint on return.
+// OS foreground/background: pause media (or tear down active streams when required for driving
+// safety, e.g. AAOS) and release input while hidden, then restore on return.
 void App::set_app_background(bool background) {
     if (app_backgrounded_ == background) return;
     app_backgrounded_ = background;
     bool pause_session = false;
+    bool stop_session = false;
     bool resume_session_state = false;
     bool pip_live = false;
     bool have_stream = false;
@@ -494,6 +497,7 @@ void App::set_app_background(bool background) {
         const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
         {
             std::lock_guard<std::mutex> lock(m_);
+            cancel_scroll_momentum_locked();
             if (boot_intro_.should_finish_on_background(cur_s)) {
                 finished_boot = finish_boot_intro_locked();
             } else {
@@ -502,7 +506,28 @@ void App::set_app_background(bool background) {
             stop_chime = boot_intro_.should_stop_chime_on_background(finished_boot, boot_chime_started_);
             release_pad_locked();
             have_stream = stream_ != nullptr;
-            if (stream_ && stream_->running() && !pip_paused_) {
+            const bool stream_running = stream_ != nullptr && stream_->running();
+            const bool launching_stream = screen_ == Screen::Busy && !busy_meta_.empty();
+            const auto bg_action = application::resolve_background_stream_action(
+                platform_.capabilities(), have_stream, stream_running, pip_paused_, launching_stream);
+            if (bg_action == application::BackgroundStreamAction::CancelLaunch) {
+                // Worker exclusively owns session_use_case_ and stream_adapter_.stream_ during
+                // Screen::Busy launch; signal cancellation only so the worker unwinds off-thread.
+                app_paused_stream_ = false;
+                cancel_ = true;
+                after_cancel_ = true;
+                busy_title_ = "Cancelling\xE2\x80\xA6";
+                busy_detail_.clear();
+                if (stream_) stream_->cancel();
+            } else if (bg_action == application::BackgroundStreamAction::Stop) {
+                stop_session = true;
+                app_paused_stream_ = false;
+                if (screen_ == Screen::Streaming) {
+                    screen_ = Screen::Home;
+                    streaming_screen_.store(false, std::memory_order_release);
+                    normalize_shell_focus_locked();
+                }
+            } else if (bg_action == application::BackgroundStreamAction::Pause) {
                 app_paused_stream_ = true;
                 pause_session = true;
             }
@@ -513,7 +538,10 @@ void App::set_app_background(bool background) {
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
         ui_.release_cached_layer();
-        if (pause_session) {
+        if (stop_session) {
+            LOGI("main", "Platform requires stream teardown on background; stopping active session");
+            stop_stream();
+        } else if (pause_session) {
             sink_.set_background(true);
             session_use_case_.set_background(true);
         }

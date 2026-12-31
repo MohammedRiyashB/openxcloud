@@ -184,22 +184,6 @@ int SDLCALL android_touch_event_filter(void *userdata, SDL_Event *event) {
     return 1;
 }
 
-void push_key_tap(SDL_Scancode scancode, SDL_Keycode keycode) {
-    SDL_Event down{};
-    down.type = SDL_KEYDOWN;
-    down.key.state = SDL_PRESSED;
-    down.key.keysym.scancode = scancode;
-    down.key.keysym.sym = keycode;
-    SDL_PushEvent(&down);
-
-    SDL_Event up{};
-    up.type = SDL_KEYUP;
-    up.key.state = SDL_RELEASED;
-    up.key.keysym.scancode = scancode;
-    up.key.keysym.sym = keycode;
-    SDL_PushEvent(&up);
-}
-
 void push_wake_event() {
     SDL_Event wake{};
     wake.type = SDL_USEREVENT;
@@ -444,6 +428,8 @@ int main(int argc, char *argv[]) {
             };
 
             const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
+            const bool lock_streaming_orientation =
+                android_should_lock_streaming_orientation(platform_port.device_info());
             ui->set_form_factor(form_factor);
             uint64_t last_insets_gen = UINT64_MAX;
             ui::SafeInsets last_safe_insets{};
@@ -510,7 +496,8 @@ int main(int argc, char *argv[]) {
                  &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
                  &ext_bar_finger_active, &ext_bar_button, &last_ext_display_gen,
                  &last_ext_display_active, &last_drawn_overlay, &force_overlay_redraw,
-                 &last_drawn_rev, &platform_port, &has_physical_controller](bool active) {
+                 &last_drawn_rev, &platform_port, &has_physical_controller,
+                 lock_streaming_orientation](bool active) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
                     const bool ctrl_active =
@@ -526,7 +513,7 @@ int main(int argc, char *argv[]) {
                     last_ext_display_gen = jni::external_display_generation();
                     last_ext_display_active = ext_now;
                     if (active) {
-                        jni::set_streaming_orientation(true);
+                        if (lock_streaming_orientation) jni::set_streaming_orientation(true);
                         jni::set_streaming_wifi_lock(true);
                         touch_gamepad.reset();
                         shell_gesture.reset();
@@ -549,7 +536,7 @@ int main(int argc, char *argv[]) {
                         sync_external_display_touch_mode(touch_gamepad, false, ext_now, false,
                                                          ctrl_active || gcast_active);
                         if (!hold_locks) {
-                            jni::set_streaming_orientation(false);
+                            if (lock_streaming_orientation) jni::set_streaming_orientation(false);
                             jni::set_streaming_wifi_lock(false);
                         }
                         if (!ctrl_active && !gcast_active) {
@@ -926,6 +913,9 @@ int main(int argc, char *argv[]) {
                             continue;
                         }
                         if (ev.kind == TouchEventKind::Down) {
+                            if (!streaming && !ctrl_mode && !gcast_mode) {
+                                app.cancel_scroll_momentum();
+                            }
                             shell_gesture.on_down(ev.finger_id, lx, ly);
                         } else if (ev.kind == TouchEventKind::Motion) {
                             const auto g = shell_gesture.on_motion(ev.finger_id, lx, ly);
@@ -936,18 +926,23 @@ int main(int argc, char *argv[]) {
                                 }
                             } else if (g.kind == ShellGestureKind::SwipeLeft) {
                                 if (!streaming && !ctrl_mode && !gcast_mode) {
-                                    push_key_tap(SDL_SCANCODE_RIGHT, SDLK_RIGHT);
+                                    app.handle_touch_swipe(UiAction::Right);
                                     push_wake_event();
                                 }
                             } else if (g.kind == ShellGestureKind::SwipeRight) {
                                 if (!streaming && !ctrl_mode && !gcast_mode) {
-                                    push_key_tap(SDL_SCANCODE_LEFT, SDLK_LEFT);
+                                    app.handle_touch_swipe(UiAction::Left);
                                     push_wake_event();
                                 }
                             }
                         } else if (ev.kind == TouchEventKind::Up) {
                             const auto g = shell_gesture.on_up(ev.finger_id, lx, ly);
-                            if (g.kind == ShellGestureKind::Tap) {
+                            if (g.kind == ShellGestureKind::ScrollEnd) {
+                                if (!streaming && !ctrl_mode && !gcast_mode) {
+                                    app.end_scroll_pointer();
+                                    push_wake_event();
+                                }
+                            } else if (g.kind == ShellGestureKind::Tap) {
                                 app.click_pointer_logical(g.x, g.y);
                                 push_wake_event();
                                 if (streaming) {

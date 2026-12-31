@@ -1,7 +1,28 @@
 // Pure gating policy for nonessential shell background work and update checks.
 #pragma once
 
+#include "ports/platform_port.hpp"
+
 namespace xs::application {
+
+enum class BackgroundStreamAction { None, Pause, Stop, CancelLaunch };
+
+// Pure policy for active streams when the OS moves the app to the background.
+// Platforms with `stop_stream_on_background` (e.g. Android Automotive OS driving safety) must
+// cancel in-flight launches cooperatively (while the launch worker owns SessionUseCase/Stream)
+// and tear down post-launch fullscreen/PiP sessions instead of pausing them.
+inline BackgroundStreamAction resolve_background_stream_action(
+    const ports::PlatformCapabilities &caps, bool have_stream, bool stream_running,
+    bool pip_paused, bool launching_stream = false) {
+    if (caps.stop_stream_on_background) {
+        if (launching_stream) return BackgroundStreamAction::CancelLaunch;
+        return have_stream ? BackgroundStreamAction::Stop : BackgroundStreamAction::None;
+    }
+    if (!launching_stream && have_stream && stream_running && !pip_paused) {
+        return BackgroundStreamAction::Pause;
+    }
+    return BackgroundStreamAction::None;
+}
 
 // Active session state: connecting/running cloud or Remote Play stream, PiP browsing, or paused PiP.
 struct SessionActivity {

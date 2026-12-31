@@ -280,7 +280,14 @@ void App::start_gamepads() {
 void App::drain_pad_ui() {
     if (!shell_input_.has_ui_actions()) return;
     std::vector<UiAction> keys = shell_input_.take_ui_actions();
-    if (!keys.empty()) clear_pointer_hover();
+    if (!keys.empty()) {
+        clear_pointer_hover();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            cancel_scroll_momentum_locked();
+        }
+        set_touch_input_mode(false);
+    }
     for (UiAction k : keys) {
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
             !cast_modal_open_atomic_.load(std::memory_order_acquire))
@@ -448,8 +455,14 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy;
         if (wy != 0) {
             // Positive wheel.y scrolls content up (same sign as dragging finger down = positive dy).
-            scroll_pointer_logical(static_cast<float>(wy) * 96.0f);
+            // Discrete mouse wheel notches scroll directly without arming touch flick inertia.
+            scroll_pointer_logical(static_cast<float>(wy) * 96.0f, false);
         }
+        return true;
+    }
+    if (e.type == SDL_FINGERDOWN) {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_scroll_momentum_locked();
         return true;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
@@ -457,6 +470,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         bool skipped_boot = false;
         {
             std::lock_guard<std::mutex> lock(m_);
+            cancel_scroll_momentum_locked();
             if (screen_ == Screen::BootIntro) {
                 in_boot = true;
                 const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
@@ -472,6 +486,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
             !stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
             !stream_external_bar_visible())
             return true;
+        set_touch_input_mode(true);
         set_pointer_from_window(e.button.x, e.button.y, e.button.windowID);
         int hit = ui_.hit_at(pointer_x_, pointer_y_);
         if (hit) dispatch_pointer(hit);
@@ -515,13 +530,21 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     }
     if (e.type != SDL_KEYDOWN) return true;
     clear_pointer_hover();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_scroll_momentum_locked();
+    }
+    const int sc = static_cast<int>(e.key.keysym.scancode);
+    const int sym = static_cast<int>(e.key.keysym.sym);
+    if (ui::key_exits_touch_mode(sc, sym, static_cast<int>(SDL_SCANCODE_AC_BACK),
+                                 static_cast<int>(SDLK_AC_BACK))) {
+        set_touch_input_mode(false);
+    }
     if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;
     if (cast_modal_open_atomic_.load(std::memory_order_acquire) && handle_cast_modal_text_key(e.key)) {
         return true;
     }
-    const int sc = static_cast<int>(e.key.keysym.scancode);
-    const int sym = static_cast<int>(e.key.keysym.sym);
     if (sc == SDL_SCANCODE_AUDIOPLAY || sym == SDLK_AUDIOPLAY || sym == 415 || sym == 10252) {
         quick_launch_focused();
         return true;

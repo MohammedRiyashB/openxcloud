@@ -293,6 +293,7 @@ void Stream::process_video_frame(const VideoJob &job) {
             if (!media_ready_.exchange(true, std::memory_order_acq_rel)) {
                 LOGI("stream", "Video flowing; enabling input");
                 wake_input();
+                cv_.notify_all();
             }
         }
     });

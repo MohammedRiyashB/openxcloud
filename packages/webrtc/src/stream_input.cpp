@@ -169,15 +169,17 @@ void Stream::input_loop() {
         }
         if (gfn_mode_) {
             std::shared_ptr<rtc::DataChannel> channel;
+            std::chrono::steady_clock::time_point activation_due;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 channel = gfn_input_;
+                activation_due = gfn_input_activation_due_;
             }
             const auto now = std::chrono::steady_clock::now();
             if (gfn_input_open_.load(std::memory_order_acquire) &&
                 !gfn_input_ready_.load(std::memory_order_acquire) &&
-                gfn_input_activation_due_.time_since_epoch().count() != 0 &&
-                now >= gfn_input_activation_due_) {
+                activation_due.time_since_epoch().count() != 0 &&
+                now >= activation_due) {
                 // Some GFN backends do not send the optional v3 input hello. The browser client
                 // falls back to the v2 payload format after the channel activation grace period.
                 gfn_input_version_.store(2, std::memory_order_release);

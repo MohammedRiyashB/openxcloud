@@ -475,7 +475,18 @@ void Stream::start(const std::string &title_id) {
         background_ = std::thread([this] { background_loop(); });
         input_thread_ = std::thread([this] { input_loop(); });
         keepalive_thread_ = std::thread([this] { keepalive_loop(); });
-        status("GeForce NOW connected");
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            const bool first_frame = cv_.wait_for(lock, 45s, [this] {
+                return media_ready_.load(std::memory_order_acquire) ||
+                       ended_.load(std::memory_order_acquire) ||
+                       cancelled_.load(std::memory_order_acquire);
+            });
+            if (cancelled_.load(std::memory_order_acquire)) throw Cancelled();
+            if (!first_frame || !media_ready_.load(std::memory_order_acquire))
+                throw std::runtime_error("GeForce NOW negotiated, but no video frame reached the TV media sink");
+        }
+        status("GeForce NOW video is flowing");
         return;
     }
     home_mode_ = false;
@@ -883,8 +894,11 @@ void Stream::setup_peer() {
             channel->setBufferedAmountLowThreshold(32768);
             channel->onBufferedAmountLow([this] { wake_input(); });
             channel->onOpen([this] {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    gfn_input_activation_due_ = std::chrono::steady_clock::now() + 1500ms;
+                }
                 gfn_input_open_.store(true, std::memory_order_release);
-                gfn_input_activation_due_ = std::chrono::steady_clock::now() + 1500ms;
                 wake_input();
             });
             channel->onClosed([this] {

@@ -417,8 +417,9 @@ Result<PlayerProfile> GfnAuthClient::fetch_profile(const State &state) {
             http_, "GET", kUserInfo,
             {{"Accept", "application/json"},
              {"Authorization", "Bearer " + state.access_token},
-             {"Origin", "https://nvfile"},
-             {"User-Agent", kUserAgent}});
+             {"Origin", "https://play.geforcenow.com"},
+             {"Referer", "https://play.geforcenow.com/"},
+             {"User-Agent", kDeviceUserAgent}});
         if (response.status != 200)
             return Result<PlayerProfile>::failure({"gfn.user_info", "GeForce NOW account profile could not be loaded"});
         const Json user = parse_json(response.body, "User info");
@@ -452,7 +453,6 @@ void GfnAuthClient::sign_out() {
 
 void GfnAuthClient::reload_session() {
     state_ = {};
-    loaded_ = false;
 }
 
 std::vector<ports::CloudCredential> GfnAuthClient::cloud_credentials() {
@@ -460,9 +460,10 @@ std::vector<ports::CloudCredential> GfnAuthClient::cloud_credentials() {
     if (!restored) return {};
     ports::CloudCredential credential;
     credential.offering = CatalogOffering::GamePass;
-    credential.token = state_.id_token.empty() ? state_.access_token : state_.id_token;
+    credential.token = state_.id_token;
     credential.base_uri = state_.streaming_service_url;
     credential.expires = state_.expires_at;
+    if (credential.token.empty()) return {};
     return {credential};
 }
 

@@ -17,10 +17,10 @@ implementations.
   `XboxCatalogClient` parses Xbox catalog and entitlement data.
 - `SessionPort` exposes start, state, keep-alive and stop. The current
   `StreamSessionAdapter` constructs the Xbox `Stream` and performs Xbox session setup.
-- `SignalingPort` describes SDP offer/answer and ICE candidate exchange. GFN NVST session
-  setup is not the same as the existing Xbox SDP exchange.
-- `TransportPort` currently models a WebRTC-style transport with control and input sends.
-  It does not represent the separate NVST video datagram/SRTP path by itself.
+- `SignalingPort` describes SDP offer/answer and ICE candidate exchange. GFN still needs its
+  own signaling WebSocket and GFN-specific SDP preparation/peer-info protocol.
+- `TransportPort` models a WebRTC-style transport. This matches the OpenNOW-Switch GFN client
+  variant more closely than the separate native NVST implementation.
 - Tizen media output uses the existing stream pipeline and Samsung EMSS sink. Reuse is not
   approved until the GFN codec, packet format, timestamps, keying and audio format are proven
   compatible.
@@ -90,9 +90,9 @@ This branch has not verified account login against a live NVIDIA account.
 The GFN account and CloudMatch session adapters are compiled into the Tizen platform target,
 but the Tizen startup composition root still constructs the Xbox UI/auth/catalog/stream
 adapters. The GFN adapters are not selected by the running app yet. There is no GFN catalog,
-WebSocket signaling/SDP implementation, input protocol, video/audio receive pipeline, live
-NVIDIA account verification, or physical-TV validation. The branch does not yet produce a
-working GeForce NOW client or a GFN WGT.
+WebSocket signaling/SDP implementation, input protocol, GFN-specific remote media negotiation,
+live NVIDIA account verification, or physical-TV validation. The branch does not yet produce
+a working GeForce NOW client or a GFN WGT.
 
 ## Next engineering steps
 

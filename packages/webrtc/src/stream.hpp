@@ -177,6 +177,7 @@ private:
     void setup_peer();
     void negotiate();
     void connect_gfn_signaling();
+    void close_gfn_signaling();
     void handle_gfn_signaling_message(const std::string &message);
     void handle_gfn_offer(const std::string &offer_sdp);
     void send_gfn_signaling(const gfn::Json &message);

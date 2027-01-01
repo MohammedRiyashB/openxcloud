@@ -105,14 +105,16 @@ jobs:
           set -euo pipefail
           repo_root=$(pwd)
           version=$(cat VERSION)
-          mkdir -p /tmp/gfn-e2e-seed
-          printf '{}\n' > /tmp/gfn-e2e-seed/settings.json
+          seed_dir="$repo_root/.gfn-e2e-seed"
+          trap 'rm -rf "$seed_dir"' EXIT
+          mkdir -p "$seed_dir"
+          printf '{}\n' > "$seed_dir/settings.json"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size=1g \
             -e XC_TIZEN_E2E_IN_CONTAINER=1 \
             -v "$repo_root:$repo_root" -w "$repo_root" \
             xc-tizen-e2e:latest python3 e2e/tizen/e2e_tizen.py \
             --wgt "dist/OpenXCloud_GFN_${version}_tizen.wgt" --all-versions \
-            --assert-only --seed-conf /tmp/gfn-e2e-seed --out /tmp/e2e-tizen-gfn
+            --assert-only --seed-conf "$seed_dir" --out /tmp/e2e-tizen-gfn
 
       - name: Upload signed GFN WGT
         uses: actions/upload-artifact@v4

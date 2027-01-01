@@ -36,6 +36,16 @@ query GetFilterBrowseResults($vpcId: String!, $locale: String!, $sortString: Str
 
 constexpr const char *kOwnedStatuses[] = {"MANUAL", "PLATFORM_SYNC", "IN_LIBRARY"};
 
+Json object_field(const Json &value, const char *key) {
+    const auto it = value.find(key);
+    return it != value.end() && it->is_object() ? *it : Json::object();
+}
+
+Json array_field(const Json &value, const char *key) {
+    const auto it = value.find(key);
+    return it != value.end() && it->is_array() ? *it : Json::array();
+}
+
 std::string string_field(const Json &value, const char *key) {
     const auto it = value.find(key);
     return it != value.end() && it->is_string() ? it->get<std::string>() : std::string();
@@ -83,7 +93,7 @@ bool playable_state(const std::string &state) {
 }
 
 std::string last_played_date(const Json &value) {
-    const Json library = value.value("library", Json::object());
+    const Json library = object_field(value, "library");
     std::string date = string_field(library, "lastPlayedDate");
     if (date.empty()) date = string_field(library, "lastPlayedAt");
     if (date.empty()) date = string_field(library, "lastPlayed");
@@ -96,9 +106,9 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
     const std::string title = string_field(item, "title");
     if (catalog_id.empty() || title.empty()) return parsed;
 
-    const Json gfn = item.value("gfn", Json::object());
-    const Json images = item.value("images", Json::object());
-    const Json variants = item.value("variants", Json::array());
+    const Json gfn = object_field(item, "gfn");
+    const Json images = object_field(item, "images");
+    const Json variants = array_field(item, "variants");
     std::string launch_id;
     bool owned = false;
     std::string selected_store;
@@ -107,8 +117,8 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
         for (const auto &variant : variants) {
             const std::string variant_id = string_field(variant, "id");
             const std::string store = string_field(variant, "appStore");
-            const Json variant_gfn = variant.value("gfn", Json::object());
-            const Json library = variant_gfn.value("library", Json::object());
+            const Json variant_gfn = object_field(variant, "gfn");
+            const Json library = object_field(variant_gfn, "library");
             const std::string status = string_field(library, "status");
             owned = owned || owned_status(status);
             if (bool_field(library, "selected") && numeric_id(variant_id)) {
@@ -141,7 +151,7 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
     if (!selected_store.empty()) parsed.game.programs.push_back(selected_store);
     parsed.last_played = last_played_date(gfn);
     if (parsed.last_played.empty()) {
-        const Json library = gfn.value("library", Json::object());
+        const Json library = object_field(gfn, "library");
         parsed.last_played = string_field(library, "lastPlayedDate");
         if (parsed.last_played.empty())
             parsed.last_played = string_field(library, "lastPlayedAt");
@@ -260,9 +270,9 @@ Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catal
                 !root["errors"].empty())
                 return Result<std::vector<CatalogItem>>::failure(
                     {"gfn.catalog_graphql", "GeForce NOW catalog returned an error"});
-            const Json data = root.value("data", Json::object());
-            const Json apps = data.value("apps", Json::object());
-            const Json items = apps.value("items", Json::array());
+            const Json data = object_field(root, "data");
+            const Json apps = object_field(data, "apps");
+            const Json items = array_field(apps, "items");
             if (!items.is_array())
                 return Result<std::vector<CatalogItem>>::failure(
                     {"gfn.catalog_shape", "GeForce NOW catalog response was invalid"});
@@ -273,7 +283,7 @@ Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catal
                 games.push_back(std::move(parsed));
             }
 
-            const Json page_info = apps.value("pageInfo", Json::object());
+            const Json page_info = object_field(apps, "pageInfo");
             if (!bool_field(page_info, "hasNextPage")) break;
             const std::string next_cursor = string_field(page_info, "endCursor");
             if (next_cursor.empty() || next_cursor == cursor)

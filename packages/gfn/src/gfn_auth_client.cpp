@@ -517,4 +517,10 @@ ports::CloudCredential GfnAuthClient::cloud_credential() {
 ports::XhomeCredential GfnAuthClient::xhome_credential() { return {}; }
 std::string GfnAuthClient::transfer_token() { return {}; }
 
+Result<void> GfnAuthClient::restart_console(const ConsoleId &console_id) {
+    (void)console_id;
+    return Result<void>::failure(
+        {"gfn.console_unsupported", "GeForce NOW does not support console remote play"});
+}
+
 }  // namespace xs::gfn

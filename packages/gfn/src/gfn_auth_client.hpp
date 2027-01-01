@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "ports/auth_port.hpp"
+#include "ports/console_control_port.hpp"
 #include "ports/clock_port.hpp"
 #include "ports/http_port.hpp"
 #include "ports/session_auth_port.hpp"
@@ -13,7 +14,7 @@
 
 namespace xs::gfn {
 
-class GfnAuthClient final : public ports::AuthPort, public ports::SessionAuthPort {
+class GfnAuthClient final : public ports::AuthPort, public ports::SessionAuthPort, public ports::ConsoleControlPort {
 public:
     GfnAuthClient(ports::HttpPort &http, ports::StoragePort &storage, ports::ClockPort &clock);
 
@@ -28,6 +29,7 @@ public:
     ports::CloudCredential cloud_credential() override;
     ports::XhomeCredential xhome_credential() override;
     std::string transfer_token() override;
+    Result<void> restart_console(const ConsoleId &console_id) override;
 
 private:
     struct State {

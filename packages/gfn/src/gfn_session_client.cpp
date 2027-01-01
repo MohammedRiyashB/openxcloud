@@ -438,6 +438,25 @@ Result<void> GfnSessionClient::keep_alive(const SessionId &id) {
     return {};
 }
 
+Result<GfnSessionDetails> GfnSessionClient::session_details(const SessionId &id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = sessions_.find(id);
+    if (it == sessions_.end())
+        return Result<GfnSessionDetails>::failure(
+            {"gfn.session_missing", "GeForce NOW session details are unavailable"});
+    GfnSessionDetails details;
+    details.session_id = id;
+    details.base_url = it->second.base_url;
+    details.signaling_url = it->second.signaling_url;
+    details.session_token = it->second.session_token;
+    details.media_ip = it->second.media_ip;
+    details.media_port = it->second.media_port;
+    if (details.signaling_url.empty() || details.session_token.empty())
+        return Result<GfnSessionDetails>::failure(
+            {"gfn.session_incomplete", "GeForce NOW did not return streaming connection details"});
+    return details;
+}
+
 Result<void> GfnSessionClient::stop(const SessionId &id, bool delete_session) {
     if (!delete_session) return {};
     if (!valid_session_id(id))

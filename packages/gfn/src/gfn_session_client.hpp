@@ -14,6 +14,15 @@
 
 namespace xs::gfn {
 
+struct GfnSessionDetails {
+    std::string session_id;
+    std::string signaling_url;
+    std::string session_token;
+    std::string media_ip;
+    int media_port = 0;
+    std::string base_url;
+};
+
 struct GfnSessionSettings {
     int width = 1280;
     int height = 720;
@@ -34,6 +43,7 @@ public:
     Result<void> authorize_transfer(const SessionId &id, const AuthToken &transfer_token) override;
     Result<void> keep_alive(const SessionId &id) override;
     Result<void> stop(const SessionId &id, bool delete_session = true) override;
+    Result<GfnSessionDetails> session_details(const SessionId &id) const;
 
 private:
     struct SessionRecord {
@@ -60,7 +70,7 @@ private:
     GfnSessionSettings settings_;
     std::string device_id_;
     std::string client_id_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::map<SessionId, SessionRecord> sessions_;
 };
 

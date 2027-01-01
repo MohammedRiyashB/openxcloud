@@ -55,9 +55,9 @@ public:
 class FakeClock final : public ports::ClockPort {
 public:
     int64_t mono = 0;
-    double unix = 1800000000.0;
+    double unix_time = 1800000000.0;
     int64_t monotonic_ms() override { return mono; }
-    double unix_seconds() override { return unix; }
+    double unix_seconds() override { return unix_time; }
     void sleep_ms(int ms) override { mono += ms; }
 };
 

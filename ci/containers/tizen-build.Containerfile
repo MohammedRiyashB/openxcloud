@@ -50,7 +50,7 @@ RUN set -eux \
         -name OpenXCloud \
         -passout pass:openxcloud-dev \
         -out /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
-    && openssl pkcs12 -in /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
+    && openssl pkcs12 -legacy -in /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
         -passin pass:openxcloud-dev -noout \
     && test -s /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
     && rm -rf /tmp/tizen-cert

@@ -49,7 +49,6 @@ bool candidate_is_ipv6(const std::string &candidate) {
 }
 
 
-namespace {
 std::mutex g_gfn_ws_registry_mutex;
 std::map<int, Stream *> g_gfn_ws_registry;
 std::atomic<int> g_gfn_ws_next_handle{1};
@@ -164,8 +163,6 @@ void xc_gfn_ws_on_message(int handle, const char *message) {
     if (it != g_gfn_ws_registry.end()) it->second->on_gfn_ws_message(message);
 }
 }
-
-}  // namespace
 
 void Stream::record_delivered_resolution(uint32_t width, uint32_t height, const char *source) {
     if (width == 0 || height == 0 || width > 16384 || height > 16384) return;
@@ -623,6 +620,20 @@ void Stream::setup_peer() {
         if (cs.empty()) return;
         std::string mid = candidate.mid();
         if (mid.empty()) mid = "0";
+        if (gfn_mode_) {
+            int mline = 0;
+            try { mline = std::stoi(mid); } catch (...) {}
+            bool send_now = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                send_now = gfn_answer_sent_;
+                if (!send_now && gfn_pending_candidates_.size() < 64)
+                    gfn_pending_candidates_.push_back({cs, mid});
+            }
+            if (send_now)
+                send_gfn_peer_payload(gfn::build_candidate_payload(cs, mid, mline));
+            return;
+        }
         bool notify = false;
         bool first_candidate = false;
         {

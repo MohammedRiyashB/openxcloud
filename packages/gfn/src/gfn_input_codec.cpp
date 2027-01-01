@@ -49,7 +49,6 @@ std::vector<uint8_t> build_gamepad_payload(uint64_t timestamp_us, uint8_t contro
                                            int16_t lx, int16_t ly, int16_t rx, int16_t ry) {
     std::vector<uint8_t> payload;
     payload.reserve(38);
-    put_u32_le: ;
     payload.push_back(12);
     payload.push_back(0);
     payload.push_back(0);

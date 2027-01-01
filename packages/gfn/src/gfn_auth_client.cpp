@@ -7,6 +7,8 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <stdexcept>
+#include <vector>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -268,7 +270,6 @@ Result<AuthSession> GfnAuthClient::load_or_refresh(bool force_reload) {
         if (!saved) return Result<AuthSession>::failure(saved.error());
     }
     state_ = state;
-    loaded_ = true;
     return domain_session(state_);
 }
 
@@ -403,7 +404,6 @@ Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
         if (!saved)
             return Result<AuthSession>::failure(saved.error());
         state_ = state;
-        loaded_ = true;
         return domain_session(state_);
     } catch (const std::exception &) {
         return Result<AuthSession>::failure({"gfn.sign_in_failed", "GeForce NOW sign-in failed. Check the connection and try again"});

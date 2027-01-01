@@ -60,7 +60,7 @@ bool valid_session_id(const std::string &id) {
 
 bool valid_https_base(const std::string &url) {
     if (url.compare(0, 8, "https://") != 0 ||
-        url.find_first_of("\\r\\n\\\\?#") != std::string::npos)
+        url.find_first_of("\r\n\\?#") != std::string::npos)
         return false;
     const size_t end = url.find_first_of("/:?#", 8);
     const std::string authority =

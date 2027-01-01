@@ -32,14 +32,28 @@ RUN useradd -m -s /bin/bash -u 1000 builder \
     && chmod -R a+rX /home/builder/tizen-studio \
     && chmod -R a+rwX /home/builder/tizen-studio-data
 
-# Generate the author certificate in its own layer so CLI failures are visible.
+# Create a development author certificate as PKCS#12. Tizen's certificate
+# subcommand requires the interactive Certificate Manager extension; the build
+# container intentionally uses a non-interactive self-signed development key.
 RUN set -eux \
     && mkdir -p /tmp/tizen-cert /home/builder/tizen-studio-data/keystore/author \
-    && cd /tmp/tizen-cert \
-    && /opt/tizen-studio/tools/ide/bin/tizen certificate -a OpenXCloud -p openxcloud-dev -f OpenXCloudDev -n OpenXCloud \
-        -e dev@openxcloud.invalid -c US -s CA -o OpenXCloud -u Dev \
-        -- /home/builder/tizen-studio-data/keystore/author \
-    && test -s /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12
+    && openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+        -keyout /tmp/tizen-cert/OpenXCloudDev.key \
+        -out /tmp/tizen-cert/OpenXCloudDev.crt \
+        -subj "/C=US/ST=CA/O=OpenXCloud/OU=Dev/CN=OpenXCloud/emailAddress=dev@openxcloud.invalid" \
+        -addext "basicConstraints=critical,CA:FALSE" \
+        -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+        -addext "extendedKeyUsage=codeSigning" \
+    && openssl pkcs12 -export -legacy \
+        -inkey /tmp/tizen-cert/OpenXCloudDev.key \
+        -in /tmp/tizen-cert/OpenXCloudDev.crt \
+        -name OpenXCloud \
+        -passout pass:openxcloud-dev \
+        -out /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
+    && openssl pkcs12 -in /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
+        -passin pass:openxcloud-dev -noout \
+    && test -s /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 \
+    && rm -rf /tmp/tizen-cert
 
 # Register the profile in the baseline Tizen CLI keystore directory, then configure signing.
 RUN set -eux \

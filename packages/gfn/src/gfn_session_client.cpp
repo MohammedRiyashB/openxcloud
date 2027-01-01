@@ -16,8 +16,7 @@ namespace {
 
 using Json = nlohmann::json;
 
-constexpr const char *kDeviceIdKey = "gfn.device.id";
-constexpr const char *kClientId = "q61ddeJrVt7O90Nl-P-N7I36yctih4Ml6FyXLrb6j-U";
+constexpr const char *kDeviceIdKey = "gfn.device.id.v1";
 constexpr const char *kClientVersion = "2.0.89.154";
 constexpr const char *kUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -101,6 +100,9 @@ std::string randomish_id(std::uint64_t seed) {
 
 std::string make_uuid(std::uint64_t seed) {
     std::string id = randomish_id(seed);
+    id[12] = '4';
+    const char variant[] = "89ab";
+    id[16] = variant[seed & 3U];
     id.insert(8, "-");
     id.insert(13, "-");
     id.insert(18, "-");
@@ -109,7 +111,8 @@ std::string make_uuid(std::uint64_t seed) {
 }
 
 Json build_session_body(const std::string &app_id, const std::string &device_id,
-                        const std::string &sub_session_id) {
+                        const std::string &sub_session_id,
+                        const GfnSessionSettings &settings) {
     long long numeric_app_id = 0;
     try {
         size_t used = 0;
@@ -147,7 +150,7 @@ Json build_session_body(const std::string &app_id, const std::string &device_id,
             {"profile", 0}, {"fallbackToLogicalResolution", false}, {"hidDevices", nullptr},
             {"chromaFormat", 0}, {"prefilterMode", 0}, {"prefilterSharpness", 0},
             {"prefilterNoiseReduction", 0}, {"hudStreamingMode", 0}, {"sdrColorSpace", 2},
-            {"hdrColorSpace", 0}, {"maxBitrateKbps", 15000}, {"codec", 1},
+            {"hdrColorSpace", 0}, {"maxBitrateKbps", settings.bitrate_kbps}, {"codec", 1},
             {"vsync", false}, {"audioChannelCount", 2}
         }},
         {"metaData", Json::array({
@@ -157,8 +160,8 @@ Json build_session_body(const std::string &app_id, const std::string &device_id,
         })},
         {"clientRequestMonitorSettings", Json::array({
             Json{{"monitorId", 0}, {"positionX", 0}, {"positionY", 0},
-                 {"widthInPixels", 1280}, {"heightInPixels", 720},
-                 {"framesPerSecond", 60}, {"sdrHdrMode", 0}, {"displayData", nullptr},
+                 {"widthInPixels", settings.width}, {"heightInPixels", settings.height},
+                 {"framesPerSecond", settings.fps}, {"sdrHdrMode", 0}, {"displayData", nullptr},
                  {"hdr10PlusGamingData", nullptr}, {"dpi", 100}}
         })}
     };
@@ -178,17 +181,19 @@ SessionState map_state(int status) {
 }  // namespace
 
 GfnSessionClient::GfnSessionClient(ports::HttpPort &http, ports::SessionAuthPort &auth,
-                                   ports::StoragePort &storage, ports::ClockPort &clock)
-    : http_(http), auth_(auth), storage_(storage), clock_(clock) {}
+                                   ports::StoragePort &storage, ports::ClockPort &clock,
+                                   GfnSessionSettings settings)
+    : http_(http), auth_(auth), storage_(storage), clock_(clock), settings_(std::move(settings)) {}
 
 std::string GfnSessionClient::device_id() {
     if (!device_id_.empty()) return device_id_;
     auto stored = storage_.load(kDeviceIdKey);
     if (stored && stored->has_value()) {
         const std::string candidate = **stored;
-        if (candidate.size() == 32 &&
+        if (candidate.size() == 36 && candidate[8] == '-' && candidate[13] == '-' &&
+            candidate[18] == '-' && candidate[23] == '-' &&
             std::all_of(candidate.begin(), candidate.end(), [](unsigned char ch) {
-                return std::isxdigit(ch) != 0;
+                return ch == '-' || std::isxdigit(ch) != 0;
             })) {
             device_id_ = candidate;
             return device_id_;
@@ -196,9 +201,19 @@ std::string GfnSessionClient::device_id() {
     }
     const auto seed = static_cast<std::uint64_t>(clock_.monotonic_ms()) ^
         static_cast<std::uint64_t>(clock_.unix_seconds());
-    device_id_ = randomish_id(seed);
+    device_id_ = make_uuid(seed);
     (void)storage_.save(kDeviceIdKey, device_id_);
     return device_id_;
+}
+
+std::string GfnSessionClient::client_id() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (client_id_.empty()) {
+        const auto seed = static_cast<std::uint64_t>(clock_.monotonic_ms()) ^
+            (static_cast<std::uint64_t>(clock_.unix_seconds()) + 0x6a09e667f3bcc909ULL);
+        client_id_ = make_uuid(seed);
+    }
+    return client_id_;
 }
 
 ports::HttpHeaders GfnSessionClient::cloud_headers(const CloudCredential &credential) {
@@ -209,7 +224,7 @@ ports::HttpHeaders GfnSessionClient::cloud_headers(const CloudCredential &creden
         {"Origin", "https://play.geforcenow.com"},
         {"Referer", "https://play.geforcenow.com/"},
         {"User-Agent", kUserAgent},
-        {"nv-client-id", kClientId},
+        {"nv-client-id", client_id()},
         {"nv-browser-type", "CHROME"},
         {"nv-client-streamer", "WEBRTC"},
         {"nv-client-type", "BROWSER"},
@@ -242,12 +257,32 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         const std::string id = string_field(session_json, "sessionId");
         if (!valid_session_id(id) || (!expected_id.empty() && id != expected_id))
             return Result<Session>::failure({"gfn.session_invalid", "GeForce NOW returned an invalid session ID"});
-        const int status = field_integer(session_json, "status", -1);
+        int status = field_integer(session_json, "status", -1);
+        if (status < 0) {
+            std::string label = string_field(session_json, "status");
+            std::transform(label.begin(), label.end(), label.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (label == "queued") status = 0;
+            else if (label == "provisioning" || label == "initializing" || label == "setup" ||
+                     label == "setting_up" || label == "launching" || label == "launching_game")
+                status = 1;
+            else if (label == "active" || label == "ready" || label == "paused") status = 2;
+            else if (label == "streaming" || label == "playing" || label == "connected") status = 3;
+            else if (label.find("ad") != std::string::npos) status = 6;
+            else if (label.find("fail") != std::string::npos || label.find("error") != std::string::npos ||
+                     label.find("closed") != std::string::npos || label.find("terminated") != std::string::npos ||
+                     label.find("cancel") != std::string::npos) status = 4;
+        }
         if (status < 0 || status > 8 || status == 6)
             return Result<Session>::failure({"gfn.session_status", "GeForce NOW returned an unsupported session state"});
-        if (session_json.value("sessionAdsRequired", false) ||
-            session_json.value("isAdsRequired", false) ||
-            session_json.contains("sessionAds"))
+        const auto truthy = [](const Json &value) {
+            if (value.is_boolean()) return value.get<bool>();
+            return integer_value(value, 0) != 0;
+        };
+        const auto ads = session_json.find("sessionAds");
+        if (truthy(session_json.value("sessionAdsRequired", Json(false))) ||
+            truthy(session_json.value("isAdsRequired", Json(false))) ||
+            (ads != session_json.end() && ads->is_array() && !ads->empty()))
             return Result<Session>::failure({"gfn.session_ads", "This GFN queue requires an ad flow that this client does not support"});
         Session parsed;
         parsed.id = id;
@@ -257,12 +292,19 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         parsed.state = map_state(status);
         parsed.queue.position = std::max(0, field_integer(session_json, "queuePosition", 0));
         parsed.queue.wait_seconds = 0;
-        const Json record_json = session_json;
         SessionRecord record;
-        record.base_url = normalized_base(base_url);
-        record.signaling_url = string_field(record_json, "signalingUrl");
-        record.session_token = string_field(record_json, "sessionToken");
-        const Json connections = record_json.value("connectionInfo", Json::array());
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto previous = sessions_.find(id);
+            if (previous != sessions_.end()) record = previous->second;
+        }
+        const std::string resolved_base = normalized_base(base_url);
+        if (!resolved_base.empty()) record.base_url = resolved_base;
+        const std::string signaling = string_field(session_json, "signalingUrl");
+        if (!signaling.empty()) record.signaling_url = signaling;
+        const std::string token = string_field(session_json, "sessionToken");
+        if (!token.empty()) record.session_token = token;
+        const Json connections = session_json.value("connectionInfo", Json::array());
         if (connections.is_array()) {
             for (const auto &connection : connections) {
                 const int usage = field_integer(connection, "usage", -1);
@@ -309,10 +351,10 @@ Result<Session> GfnSessionClient::start_cloud(const GameId &game_id) {
     const std::uint64_t seed = static_cast<std::uint64_t>(clock_.monotonic_ms()) ^
         static_cast<std::uint64_t>(clock_.unix_seconds());
     const std::string sub_session_id = make_uuid(seed);
-    Json body = build_session_body(game_id, id, sub_session_id);
+    Json body = build_session_body(game_id, id, sub_session_id, settings_);
     ports::HttpRequest request;
     request.method = "POST";
-    request.url = base_url + "v2/session?keyboardLayout=en-US_qwerty&languageCode=en-US";
+    request.url = base_url + "v2/session?keyboardLayout=en-US_qwerty&languageCode=" + settings_.language;
     request.headers = cloud_headers(credential);
     request.body = body.dump();
     auto response = http_.send(request);
@@ -362,6 +404,8 @@ Result<void> GfnSessionClient::authorize_transfer(const SessionId &id, const Aut
 Result<void> GfnSessionClient::keep_alive(const SessionId &id) {
     auto current = poll_state(id);
     if (!current) return Result<void>::failure(current.error());
+    if (current->state == SessionState::Failed)
+        return Result<void>::failure({"gfn.session_failed", "GeForce NOW session is no longer active"});
     return {};
 }
 

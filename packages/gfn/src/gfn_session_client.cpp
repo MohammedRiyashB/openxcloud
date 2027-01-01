@@ -186,7 +186,7 @@ SessionState map_state(int status) {
 std::string websocket_url(std::string value) {
     if (value.compare(0, 8, "https://") == 0) value.replace(0, 5, "wss");
     if (value.compare(0, 6, "wss://") != 0 ||
-        value.find_first_of("\\r\\n\\\\?# ") != std::string::npos)
+        value.find_first_of("\r\n\\?# ") != std::string::npos)
         return {};
     const size_t start = 6;
     const size_t end = value.find_first_of("/:?#", start);

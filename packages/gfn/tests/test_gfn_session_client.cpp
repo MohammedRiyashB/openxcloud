@@ -83,7 +83,7 @@ void test_session_start_poll_stop() {
     FakeAuth auth;
     storage.values["gfn.game.cms.123456"] = "cms-777";
     http.replies.push_back({200,
-        R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_123","status":"queued","queuePosition":4,"signalingUrl":"wss://signal.example/sign_in","sessionToken":"server-session-token"}})", {}});
+        R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_123","status":"queued","queuePosition":4,"sessionToken":"server-session-token","connectionInfo":[{"usage":2,"ip":"10.0.0.2","port":5000},{"usage":14,"ip":"signal.example","port":443,"appLevelProtocol":1,"resourcePath":"/nvst/sign_in"}]}})", {}});
 
     http.replies.push_back({200,
         R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_123","status":"streaming","queuePosition":0}})", {}});
@@ -98,6 +98,13 @@ void test_session_start_poll_stop() {
         CHECK(started->queue.position == 4);
         CHECK(started->game_id.has_value());
         CHECK(*started->game_id == "123456");
+    }
+    auto details = client.session_details("sess_123");
+    CHECK(details.ok());
+    if (details) {
+        CHECK(details->signaling_url == "wss://signal.example:443/nvst/sign_in");
+        CHECK(details->media_ip == "10.0.0.2");
+        CHECK(details->media_port == 5000);
     }
     CHECK(http.requests.size() == 1);
     if (!http.requests.empty()) {

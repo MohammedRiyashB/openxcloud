@@ -1,4 +1,5 @@
 #include "stream.hpp"
+#include "gfn_input_codec.hpp"
 
 #include <algorithm>
 #include <chrono>

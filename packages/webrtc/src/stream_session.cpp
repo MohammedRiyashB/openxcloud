@@ -134,7 +134,7 @@ int gfn_ws_send_on_main(int request_pointer) {
     return xc_gfn_ws_send_js(request->handle, request->message);
 }
 void gfn_ws_close_on_main(int handle) {
-    close_gfn_ws(handle);
+    xc_gfn_ws_close_js(handle);
 }
 int open_gfn_ws(int handle, const char *url, const char *protocol) {
     GfnWsOpenRequest request{handle, url, protocol};

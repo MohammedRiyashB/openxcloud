@@ -1023,17 +1023,28 @@ void Stream::handle_gfn_signaling_message(const std::string &message) {
         cv_.notify_all();
         return;
     }
+    bool acknowledge = true;
     if (parsed->peer_info) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (parsed->peer_info->id >= 0 && parsed->peer_info->id != gfn_peer_id_)
-                gfn_remote_peer_id_ = parsed->peer_info->id;
+            if (parsed->peer_info->id >= 0 && parsed->peer_info->name == gfn_peer_name_) {
+                gfn_peer_id_ = parsed->peer_info->id;
+                acknowledge = false;
+            }
         }
-        if (parsed->ack_id) send_gfn_signaling(gfn::build_ack_message(*parsed->ack_id));
     }
-    if (parsed->heartbeat) send_gfn_heartbeat();
+    if (parsed->ack_id && acknowledge)
+        send_gfn_signaling(gfn::build_ack_message(*parsed->ack_id));
+    if (parsed->heartbeat) {
+        send_gfn_heartbeat();
+        return;
+    }
     if (!parsed->peer_message) return;
-    if (parsed->ack_id) send_gfn_signaling(gfn::build_ack_message(*parsed->ack_id));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (parsed->peer_message->from >= 0)
+            gfn_remote_peer_id_ = parsed->peer_message->from;
+    }
     const auto &payload = parsed->peer_message->payload;
     if (!payload.is_object()) return;
     const std::string type = payload.value("type", std::string());

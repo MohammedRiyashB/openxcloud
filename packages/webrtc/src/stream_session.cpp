@@ -1183,24 +1183,47 @@ void Stream::connect_gfn_signaling() {
             throw std::runtime_error(gfn_signal_error_.empty()
                 ? "GFN signaling connection timed out" : gfn_signal_error_);
     }
-    int ack = 0;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ack = ++gfn_ack_id_;
-    }
-    send_gfn_signaling(gfn::build_peer_info_message(
-        ack, gfn_peer_id_, gfn_peer_name_, options_.width, options_.height, 2));
+    auto send_peer_info = [this] {
+        int ack = 0;
+        int peer_id = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ack = ++gfn_ack_id_;
+            peer_id = gfn_peer_id_;
+        }
+        send_gfn_signaling(gfn::build_peer_info_message(
+            ack, peer_id, gfn_peer_name_, options_.width, options_.height, 2));
+    };
+    auto last_peer_info = std::chrono::steady_clock::now();
+    auto last_heartbeat = last_peer_info;
+    send_peer_info();
     send_gfn_heartbeat();
-    gfn_last_heartbeat_ = std::chrono::steady_clock::now();
     status("Waiting for GFN server offer");
-    {
-        std::unique_lock<std::mutex> lock(mutex_);
-        const bool answered = cv_.wait_for(lock, 90s, [this] {
-            return gfn_answer_sent_ || gfn_ws_failed_ || cancelled_.load() || gfn_stopping_;
-        });
-        if (!answered || !gfn_answer_sent_)
-            throw std::runtime_error(gfn_signal_error_.empty()
-                ? "GFN signaling did not complete SDP negotiation" : gfn_signal_error_);
+    const auto deadline = last_peer_info + 90s;
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait_for(lock, 1s, [this] {
+                return gfn_answer_sent_ || gfn_ws_failed_ || cancelled_.load() || gfn_stopping_;
+            });
+            if (gfn_answer_sent_) break;
+            if (cancelled_.load() || gfn_stopping_)
+                throw Cancelled();
+            if (gfn_ws_failed_)
+                throw std::runtime_error(gfn_signal_error_.empty()
+                    ? "GFN signaling socket failed" : gfn_signal_error_);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            throw std::runtime_error("GFN signaling did not complete SDP negotiation");
+        if (now - last_peer_info >= 2s) {
+            send_peer_info();
+            last_peer_info = now;
+        }
+        if (now - last_heartbeat >= 5s) {
+            send_gfn_heartbeat();
+            last_heartbeat = now;
+        }
     }
 }
 void Stream::close_gfn_signaling() {

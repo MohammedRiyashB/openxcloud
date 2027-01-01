@@ -1,0 +1,30 @@
+name: GFN edition checks
+
+on:
+  push:
+    branches: [gfn-edition]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gfn-edition-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: GFN host and regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup host dependencies
+        uses: ./.github/actions/setup-host-deps
+      - name: Run host test suite
+        env:
+          CXX: clang++
+        run: ci/scripts/run-host-tests.sh
+      - name: Verify patch hygiene
+        run: |
+          git diff --check
+          ci/scripts/check-core-boundaries.sh .

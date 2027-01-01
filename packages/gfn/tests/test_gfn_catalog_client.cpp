@@ -114,6 +114,7 @@ void test_catalog_maps_game_and_cms_identity() {
     CHECK(http.requests.size() == 2);
     CHECK(http.requests[1].url == "https://games.geforce.com/graphql");
     CHECK(http.requests[1].headers.at("Authorization") == "GFNJWT signed-gfn-jwt");
+    CHECK(http.requests[1].body.find("itemMetadata.relevance:DESC") != std::string::npos);
 }
 
 void test_recently_played_and_owned_filter() {
@@ -127,6 +128,7 @@ void test_recently_played_and_owned_filter() {
     auto games = catalog.list_games(CatalogOffering::OwnedAndFree);
     CHECK(games.ok());
     CHECK(games->size() == 1);
+    CHECK(http.requests[1].body.find("NOT_OWNED") != std::string::npos);
 
     FakeHttp recent_http;
     recent_http.replies.push_back({200,
@@ -135,6 +137,7 @@ void test_recently_played_and_owned_filter() {
     GfnCatalogClient recent_catalog(recent_http, auth, storage);
     auto recent = recent_catalog.recently_played(10);
     CHECK(recent.ok());
+    CHECK(recent_http.requests[1].body.find("variants.gfn.library.lastPlayedDate:DESC") != std::string::npos);
     CHECK(recent->entries.size() == 1);
     if (recent && !recent->entries.empty()) {
         CHECK(recent->entries[0].game_id == "123456");

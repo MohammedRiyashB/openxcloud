@@ -235,7 +235,7 @@ if (XC_BUILD_HOST_TESTS)
     endfunction()
 endif ()
 
-# ---- 8 flat hexagonal packages ----------------------------------------------------------------
+# ---- 9 flat hexagonal packages ----------------------------------------------------------------
 add_subdirectory(packages/core)
 add_subdirectory(packages/storage)
 add_subdirectory(packages/companion)

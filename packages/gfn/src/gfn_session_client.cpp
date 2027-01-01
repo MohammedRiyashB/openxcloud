@@ -188,7 +188,18 @@ SessionState map_state(int status) {
 GfnSessionClient::GfnSessionClient(ports::HttpPort &http, ports::SessionAuthPort &auth,
                                    ports::StoragePort &storage, ports::ClockPort &clock,
                                    GfnSessionSettings settings)
-    : http_(http), auth_(auth), storage_(storage), clock_(clock), settings_(std::move(settings)) {}
+    : http_(http), auth_(auth), storage_(storage), clock_(clock), settings_(std::move(settings)) {
+    if (settings_.width < 320 || settings_.width > 3840) settings_.width = 1280;
+    if (settings_.height < 240 || settings_.height > 2160) settings_.height = 720;
+    if (settings_.fps < 24 || settings_.fps > 60) settings_.fps = 60;
+    if (settings_.bitrate_kbps < 1000 || settings_.bitrate_kbps > 50000)
+        settings_.bitrate_kbps = 12000;
+    const bool language_valid = !settings_.language.empty() &&
+        std::all_of(settings_.language.begin(), settings_.language.end(), [](unsigned char ch) {
+            return std::isalnum(ch) || ch == '-' || ch == '_';
+        });
+    if (!language_valid) settings_.language = "en-US";
+}
 
 std::string GfnSessionClient::device_id() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -286,8 +297,10 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
             return integer_value(value, 0) != 0;
         };
         const auto ads = session_json.find("sessionAds");
+        const Json progress = session_json.value("sessionProgress", Json::object());
         if (truthy(session_json.value("sessionAdsRequired", Json(false))) ||
             truthy(session_json.value("isAdsRequired", Json(false))) ||
+            truthy(progress.value("isAdsRequired", Json(false))) ||
             (ads != session_json.end() && ads->is_array() && !ads->empty()))
             return Result<Session>::failure({"gfn.session_ads", "This GFN queue requires an ad flow that this client does not support"});
         Session parsed;
@@ -296,8 +309,11 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         parsed.source = PlaySource::Cloud;
         parsed.game_id = game_id;
         parsed.state = map_state(status);
-        parsed.queue.position = std::max(0, field_integer(session_json, "queuePosition", 0));
-        parsed.queue.wait_seconds = 0;
+        const Json seat_setup = session_json.value("seatSetupInfo", Json::object());
+        parsed.queue.position = std::max(
+            0, field_integer(session_json, "queuePosition",
+                             field_integer(seat_setup, "queuePosition", 0)));
+        parsed.queue.wait_seconds = std::max(0, field_integer(session_json, "queueWaitSeconds", 0));
         SessionRecord record;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -308,6 +324,7 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         if (!resolved_base.empty()) record.base_url = resolved_base;
         const std::string signaling = string_field(session_json, "signalingUrl");
         if (!signaling.empty()) record.signaling_url = signaling;
+        parsed.host = host_from_url(record.signaling_url);
         const std::string token = string_field(session_json, "sessionToken");
         if (!token.empty()) record.session_token = token;
         const Json connections = session_json.value("connectionInfo", Json::array());
@@ -353,7 +370,22 @@ Result<Session> GfnSessionClient::start_cloud(const GameId &game_id) {
     if (!response) return Result<Session>::failure(response.error());
     if (!response->error.empty() && response->status == 0)
         return Result<Session>::failure({"gfn.network", "Could not contact GeForce NOW"});
-    return parse_session(*response, {}, base_url, game_id);
+    auto parsed = parse_session(*response, {}, base_url, game_id);
+    if (!parsed) {
+        try {
+            const Json root = Json::parse(response->body);
+            const Json session_json = root.value("session", Json::object());
+            const std::string orphan_id = string_field(session_json, "sessionId");
+            if (valid_session_id(orphan_id)) {
+                ports::HttpRequest cleanup;
+                cleanup.method = "DELETE";
+                cleanup.url = session_url(base_url, orphan_id);
+                cleanup.headers = cloud_headers(credential);
+                (void)http_.send(cleanup);
+            }
+        } catch (...) {}
+    }
+    return parsed;
 }
 
 Result<Session> GfnSessionClient::start_console(const ConsoleId &console_id) {

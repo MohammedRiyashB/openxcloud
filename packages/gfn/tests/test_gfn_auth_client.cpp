@@ -73,6 +73,8 @@ void test_device_code_login_and_restore() {
         R"({"access_token":"access-token","id_token":"signed-id-token","refresh_token":"refresh-token","expires_in":3600})", {}});
     http.replies.push_back({200,
         R"({"sub":"user-123","preferred_username":"Player One","picture":"https://images.example/avatar.png"})", {}});
+    http.replies.push_back({200,
+        R"({"sub":"user-123","preferred_username":"Player One","picture":"https://images.example/avatar.png"})", {}});
 
     GfnAuthClient auth(http, storage, clock);
     bool challenge_seen = false;

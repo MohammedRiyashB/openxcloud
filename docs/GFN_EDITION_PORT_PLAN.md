@@ -90,3 +90,16 @@ claimed by this commit series.
   restore and cloud credential mapping.
 - This is account integration only. Catalog, CloudMatch session lifecycle, GFN WebRTC signaling,
   input protocol and real TV playback remain unimplemented or unverified.
+
+### CloudMatch session milestone (2027-01-02)
+
+- Added a GFN-specific session request body and HTTP headers; no Xbox endpoint is reused.
+- Added a persistent installation UUID shared by device sign-in and CloudMatch, plus a
+  separate per-client UUID for the CloudMatch client header.
+- Added queue/provisioning/connecting/streaming state mapping, queue position extraction,
+  signaling/session metadata retention and best-effort cleanup on rejected launch states.
+- Added scripted host tests for start/poll/stop, device identity, invalid IDs and unsupported
+  queue-ad flows.
+- The Tizen runtime composition root remains Xbox-wired. GFN UI selection, game catalog,
+  WebSocket signaling, peer negotiation, media, controller protocol and a working WGT remain
+  outstanding.

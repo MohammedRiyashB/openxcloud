@@ -4,6 +4,7 @@
 #include "gfn_input_codec.hpp"
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
+#include <emscripten/threading.h>
 #endif
 
 #include <arpa/inet.h>
@@ -121,10 +122,45 @@ EM_JS(void, xc_gfn_ws_close_js, (int handle), {
     try { socket.close(); } catch (error) {}
     delete sockets[handle];
 });
+
+struct GfnWsOpenRequest { int handle; const char *url; const char *protocol; };
+struct GfnWsSendRequest { int handle; const char *message; };
+int gfn_ws_open_on_main(int request_pointer) {
+    auto *request = reinterpret_cast<GfnWsOpenRequest *>(static_cast<intptr_t>(request_pointer));
+    return xc_gfn_ws_open_js(request->handle, request->url, request->protocol);
+}
+int gfn_ws_send_on_main(int request_pointer) {
+    auto *request = reinterpret_cast<GfnWsSendRequest *>(static_cast<intptr_t>(request_pointer));
+    return xc_gfn_ws_send_js(request->handle, request->message);
+}
+void gfn_ws_close_on_main(int handle) {
+    close_gfn_ws(handle);
+}
+int open_gfn_ws(int handle, const char *url, const char *protocol) {
+    GfnWsOpenRequest request{handle, url, protocol};
+    if (emscripten_is_main_runtime_thread())
+        return gfn_ws_open_on_main(static_cast<intptr_t>(reinterpret_cast<intptr_t>(&request)));
+    return emscripten_sync_run_in_main_runtime_thread(
+        EM_FUNC_SIG_II, gfn_ws_open_on_main, reinterpret_cast<intptr_t>(&request));
+}
+int send_gfn_ws(int handle, const char *message) {
+    GfnWsSendRequest request{handle, message};
+    if (emscripten_is_main_runtime_thread())
+        return gfn_ws_send_on_main(static_cast<intptr_t>(reinterpret_cast<intptr_t>(&request)));
+    return emscripten_sync_run_in_main_runtime_thread(
+        EM_FUNC_SIG_II, gfn_ws_send_on_main, reinterpret_cast<intptr_t>(&request));
+}
+void close_gfn_ws(int handle) {
+    if (emscripten_is_main_runtime_thread()) {
+        gfn_ws_close_on_main(handle);
+        return;
+    }
+    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VI, gfn_ws_close_on_main, handle);
+}
 #else
-int xc_gfn_ws_open_js(int, const char *, const char *) { return 0; }
-int xc_gfn_ws_send_js(int, const char *) { return 0; }
-void xc_gfn_ws_close_js(int) {}
+int open_gfn_ws(int, const char *, const char *) { return 0; }
+int send_gfn_ws(int, const char *) { return 0; }
+void close_gfn_ws(int) {}
 #endif
 }  // namespace
 
@@ -939,7 +975,7 @@ void Stream::send_gfn_signaling(const gfn::Json &message) {
         handle = gfn_signaling_handle_;
     }
     if (handle > 0)
-        (void)xc_gfn_ws_send_js(handle, message.dump().c_str());
+        (void)send_gfn_ws(handle, message.dump().c_str());
 }
 
 void Stream::send_gfn_peer_payload(const gfn::Json &payload) {
@@ -1105,7 +1141,7 @@ void Stream::connect_gfn_signaling() {
         gfn_stopping_ = false;
     }
     const std::string protocol = "x-nv-sessionid." + gfn_session_id_;
-    if (!xc_gfn_ws_open_js(handle, url.c_str(), protocol.c_str())) {
+    if (!open_gfn_ws(handle, url.c_str(), protocol.c_str())) {
         unregister_gfn_ws(handle);
         {
             std::lock_guard<std::mutex> lock(mutex_);

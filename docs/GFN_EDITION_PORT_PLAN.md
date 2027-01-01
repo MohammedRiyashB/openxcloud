@@ -27,11 +27,14 @@ Keep provider-specific wire fields and JSON outside `packages/core/`. Do not add
 
 ## Streaming research reference
 
-OpenNOW (MIT-licensed, independent community project) is a useful protocol research reference. Its current architecture separates account/catalog/session services from a native streamer. The native streamer documents NVST transport, RTSPS negotiation, a dedicated Mjolnir SRTP video socket, and an NVST ICE/DTLS/SCTP bundle for audio, microphone, RTCP, and input.
+Two independent references were examined: OpenCloudGaming/OpenNOW (modern native NVST) and
+OpenCloudGaming/OpenNOW-Switch (browser-style WebRTC with a GFN-specific signaling WebSocket
+and SDP preparation). This branch selects the WebRTC variant because OpenXCloud already uses
+libdatachannel, ICE/DTLS-SRTP and H.264/Opus processing. Neither client is a drop-in Tizen WGT;
+custom signaling, SDP, GFN input and hardware behavior still require a clean port.
 
-Reference: https://github.com/OpenCloudGaming/OpenNOW
-
-OpenNOW is a desktop project built around Qt and Rust. Its native streamer is not a drop-in Tizen library. Porting requires auditing dependencies, socket/TLS/DTLS support, crypto, codec handling, threading, and Tizen ARM32/Emscripten constraints. Do not copy its Qt UI or assume its native streamer builds under Samsung's Emscripten 1.39.4.7 toolchain.
+References: https://github.com/OpenCloudGaming/OpenNOW and
+https://github.com/OpenCloudGaming/OpenNOW-Switch
 
 NVIDIA's public GeForce NOW SDK is aimed at integrating games, apps, launchers, and publisher services with GFN. It is not a turnkey third-party TV streaming-client SDK.
 
@@ -71,10 +74,10 @@ No NVIDIA credentials, user tokens, account cookies, or session secrets should b
 ## Implementation update (2027-01-02)
 
 - [x] Added the isolated `packages/gfn/` CMake target.
-- [x] Added a fail-closed NVST readiness policy covering UDP datagrams, Mjolnir video SRTP, ICE, DTLS, SCTP, video/audio decode and controller input.
+- [x] Added fail-closed GFN WebRTC readiness gates for secure WebSocket signaling, PeerConnection, ICE, DTLS-SRTP, data channels, H.264/Opus decode, media sink and controller input.
 - [x] Added deterministic host tests for all readiness gates.
 - [x] Kept Xbox protocol and stream sources unchanged.
-- [ ] Wire GFN readiness to a real NVST adapter and the Tizen app.
+- [ ] Wire GFN WebRTC readiness to a real GFN signaling/transport adapter and the Tizen app.
 
 See [GFN_PORT_AUDIT.md](GFN_PORT_AUDIT.md) for the boundary and platform audit. The readiness
 contract is not an authentication or streaming implementation, and no working GFN WGT is
@@ -103,3 +106,10 @@ claimed by this commit series.
 - The Tizen runtime composition root remains Xbox-wired. GFN UI selection, game catalog,
   WebSocket signaling, peer negotiation, media, controller protocol and a working WGT remain
   outstanding.
+
+### Transport selection correction (2027-01-02)
+
+The implementation is following the OpenNOW-Switch WebRTC client architecture, not the
+newer OpenNOW native Mjolnir/NVST streamer. The readiness test now covers the selected
+WebRTC components. Tizen 5.5 compatibility is still unverified, and no claim of working
+streaming is made.

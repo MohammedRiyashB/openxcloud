@@ -26,7 +26,7 @@ if ! command -v emcc >/dev/null 2>&1 || ! command -v tizen >/dev/null 2>&1; then
         if [[ -n $tp_real && $tp_real != "$repo/third_party" ]]; then
             tp_mount=(-v "$tp_real:$tp_real")
         fi
-        exec podman run --rm -v "$repo:$repo" "${tp_mount[@]}" -w "$repo" -e XC_TIZEN_IN_CONTAINER=1 \
+        exec podman run --rm -v "$repo:$repo" "${tp_mount[@]}" -w "$repo" -e XC_TIZEN_IN_CONTAINER=1 -e XC_GFN_EDITION="${XC_GFN_EDITION:-0}" \
             xc-tizen-build:latest "$repo/release/scripts/build-tizen.sh" "$@"
     fi
     echo "tools/build-tizen.sh requires the xc-tizen-build:latest container (or Podman)" >&2
@@ -41,7 +41,13 @@ if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
 fi
 
 tp=third_party
-build=${BUILD_DIR:-build/tizen}
+if [[ ${XC_GFN_EDITION:-0} == "1" ]]; then
+    build=${BUILD_DIR:-build/tizen-gfn}
+    package_basename="OpenXCloud_GFN"
+else
+    build=${BUILD_DIR:-build/tizen}
+    package_basename="OpenXCloud"
+fi
 font=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
 ca_bundle=/etc/ssl/certs/ca-certificates.crt
 if [[ ! -f $font ]]; then
@@ -77,6 +83,7 @@ cmake -S "$here" -B "$build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$here/platforms/tizen/toolchain.cmake" \
     -DXC_TARGET_PLATFORM=tizen \
     -DXC_APP_VERSION="$version" \
+    -DXC_GFN_EDITION="$([[ ${XC_GFN_EDITION:-0} == "1" ]] && echo ON || echo OFF)" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
     -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
@@ -181,6 +188,9 @@ stage="$here/build/stage-tizen"
 rm -rf "$stage"
 mkdir -p "$stage/licenses"
 cp "$here"/platforms/tizen/app/* "$stage/"
+if [[ ${XC_GFN_EDITION:-0} == "1" ]]; then
+    cp "$here/platforms/tizen/app-gfn/config.xml" "$stage/config.xml"
+fi
 cp "$build/xcloud-tizen.js" "$build/xcloud-tizen.wasm" "$build/xcloud-tizen.worker.js" "$stage/"
 for extra in xcloud-tizen.data xcloud-tizen.js.mem xcloud-tizen.mem; do
     if [[ -f "$build/$extra" ]]; then cp "$build/$extra" "$stage/"; fi
@@ -201,12 +211,12 @@ rm -f "$stage"/*.wgt "$stage"/author-signature.xml "$stage"/signature1.xml "$sta
 
 echo "== Packaging signed WGT"
 mkdir -p dist
-out="$here/dist/OpenXCloud_${version}_tizen.wgt"
-rm -f "$out" "$here/dist/OpenXCloud.wgt"
+out="$here/dist/${package_basename}_${version}_tizen.wgt"
+rm -f "$out" "$here/dist/OpenXCloud.wgt" "$here/dist/OpenXCloud GFN.wgt"
 tizen package -t wgt -s OpenXCloudDev -o "$here/dist" -- "$stage"
 if [[ ! -f $out ]]; then
     # Tizen CLI names the package after the widget name inside the -o directory.
-    for candidate in "$here/dist/OpenXCloud.wgt" "$here/dist"/*.wgt; do
+    for candidate in "$here/dist/OpenXCloud.wgt" "$here/dist/OpenXCloud GFN.wgt" "$here/dist"/*.wgt; do
         [[ -f $candidate && $candidate != "$out" ]] || continue
         mv "$candidate" "$out"
         break

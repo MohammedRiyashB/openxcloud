@@ -25,6 +25,9 @@
 #include "artwork_client.hpp"
 #include "auth.hpp"
 #include "catalog.hpp"
+#include "gfn_auth_client.hpp"
+#include "gfn_catalog_client.hpp"
+#include "gfn_session_client.hpp"
 #include "http.hpp"
 #include "social_client.hpp"
 #include "xbox_protocol.hpp"
@@ -70,8 +73,11 @@ struct Runtime {
     std::unique_ptr<storage::ScopedStoragePort> account_storage;
     std::unique_ptr<Auth> auth;
     std::unique_ptr<XboxAuthClient> auth_client;
+    std::unique_ptr<gfn::GfnAuthClient> gfn_auth_client;
     std::unique_ptr<CurlHttpClient> http_client;
     std::unique_ptr<XboxCatalogClient> catalog_client;
+    std::unique_ptr<gfn::GfnCatalogClient> gfn_catalog_client;
+    std::unique_ptr<gfn::GfnSessionClient> gfn_session_client;
     std::unique_ptr<XboxSocialClient> social_client;
     std::unique_ptr<application::CatalogUseCase> catalog_use_case;
     std::unique_ptr<application::SignInUseCase> sign_in_use_case;
@@ -425,13 +431,16 @@ void destroy_runtime(Runtime *rt) {
     }
     rt->gamepads.reset();
     rt->stream_adapter.reset();
+    rt->gfn_session_client.reset();
     rt->session_use_case.reset();
     rt->catalog_use_case.reset();
     rt->sign_in_use_case.reset();
     rt->catalog_client.reset();
+    rt->gfn_catalog_client.reset();
     rt->artwork_client.reset();
     rt->update_client.reset();
     rt->auth_client.reset();
+    rt->gfn_auth_client.reset();
     rt->auth.reset();
     rt->account_storage.reset();
     rt->http_client.reset();
@@ -516,21 +525,42 @@ void initialize_runtime(Runtime *rt) {
         initial_account_id = storage::kLegacyDefaultAccountId;
     rt->account_storage =
         std::make_unique<storage::ScopedStoragePort>(*rt->storage, initial_account_id);
+    rt->http_client = std::make_unique<CurlHttpClient>();
+#if defined(XC_GFN_EDITION)
+    rt->gfn_auth_client =
+        std::make_unique<gfn::GfnAuthClient>(*rt->http_client, *rt->account_storage, rt->clock);
+    rt->gfn_catalog_client =
+        std::make_unique<gfn::GfnCatalogClient>(*rt->http_client, *rt->gfn_auth_client, *rt->account_storage);
+    gfn::GfnSessionSettings gfn_settings;
+    gfn_settings.width = 1280;
+    gfn_settings.height = 720;
+    gfn_settings.fps = 60;
+    gfn_settings.bitrate_kbps = 12000;
+    rt->gfn_session_client = std::make_unique<gfn::GfnSessionClient>(
+        *rt->http_client, *rt->gfn_auth_client, *rt->account_storage, rt->clock, gfn_settings);
+    rt->catalog_use_case = std::make_unique<application::CatalogUseCase>(*rt->gfn_catalog_client);
+    rt->sign_in_use_case = std::make_unique<application::SignInUseCase>(*rt->gfn_auth_client);
+#else
     rt->auth = std::make_unique<Auth>(*rt->account_storage, "tokens.json");
     rt->auth_client = std::make_unique<XboxAuthClient>(*rt->auth);
-    rt->http_client = std::make_unique<CurlHttpClient>();
     rt->catalog_client = std::make_unique<XboxCatalogClient>(*rt->http_client, *rt->auth_client);
     rt->social_client = std::make_unique<XboxSocialClient>(
         *rt->http_client, *rt->auth_client,
         [auth = rt->auth_client.get()] { return auth->xbl_credential(); });
     rt->catalog_use_case = std::make_unique<application::CatalogUseCase>(*rt->catalog_client);
     rt->sign_in_use_case = std::make_unique<application::SignInUseCase>(*rt->auth_client);
+#endif
     rt->decoder = std::make_unique<AudioDecoder>();
     rt->sink = std::make_unique<EmssMediaSink>(*rt->decoder, "xc-video", rt->platform->supports_1440p_emss());
     rt->artwork_client = std::make_unique<XboxArtworkClient>(*rt->http_client);
+#if defined(XC_GFN_EDITION)
+    rt->stream_adapter = std::make_unique<StreamSessionAdapter>(*rt->gfn_auth_client, *rt->sink);
+    rt->stream_adapter->set_gfn_session_client(rt->gfn_session_client.get());
+#else
     rt->stream_adapter = std::make_unique<StreamSessionAdapter>(*rt->auth_client, *rt->sink);
-    rt->session_use_case = std::make_unique<application::SessionUseCase>(*rt->stream_adapter, *rt->stream_adapter,
-                                                                         *rt->stream_adapter);
+#endif
+    rt->session_use_case = std::make_unique<application::SessionUseCase>(
+        *rt->stream_adapter, *rt->stream_adapter, *rt->stream_adapter);
     rt->update_client = std::make_unique<update::HomebrewUpdateClient>(rt->ca_bundle, update_channel());
 
     try {
@@ -554,13 +584,22 @@ void initialize_runtime(Runtime *rt) {
     screens::set_logo_mask(rt->logo);
 
     rt->gamepads = std::make_unique<TizenGamepadPort>();
+#if defined(XC_GFN_EDITION)
+    ports::AuthPort &auth_port = *rt->gfn_auth_client;
+    ports::ConsoleControlPort &console_control_port = *rt->gfn_auth_client;
+    ports::SocialPort *social_port = nullptr;
+#else
+    ports::AuthPort &auth_port = *rt->auth_client;
+    ports::ConsoleControlPort &console_control_port = *rt->auth_client;
+    ports::SocialPort *social_port = rt->social_client.get();
+#endif
     try {
         rt->app = std::make_unique<App>(
-            *rt->platform, *rt->gamepads, *rt->auth_client, *rt->auth_client, *rt->sign_in_use_case,
+            *rt->platform, *rt->gamepads, auth_port, console_control_port, *rt->sign_in_use_case,
             *rt->catalog_use_case, *rt->session_use_case, *rt->stream_adapter, *rt->storage,
             *rt->account_storage, rt->clock, *rt->window, *rt->http_client, *rt->artwork_client, *rt->sink,
             *rt->update_client, *rt->ui, nullptr, nullptr, rt->platform->release(),
-            std::string(XC_APP_VERSION), rt->social_client.get(), /*companion=*/nullptr);
+            std::string(XC_APP_VERSION), social_port, /*companion=*/nullptr);
     } catch (const std::exception &e) {
         LOGE("main", "App init failed: %s", e.what());
         destroy_runtime(rt);

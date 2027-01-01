@@ -18,6 +18,7 @@ set(XC_PREVIEW_LABEL "" CACHE STRING "Preview build label shown in the preview w
 set(XC_GOOGLE_CAST_APP_ID "771890A5" CACHE STRING "Compile-time default Google Cast Custom Receiver App ID (8 uppercase hex chars)")
 option(XC_USE_CCACHE "Use ccache as C/C++ compiler launcher when available" ON)
 option(XC_WERROR "Treat compiler warnings as errors on OpenXCloud targets" OFF)
+option(XC_GFN_EDITION "Build the GeForce NOW Tizen edition instead of Xbox Cloud Gaming" OFF)
 
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 

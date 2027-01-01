@@ -933,8 +933,13 @@ void Stream::on_gfn_ws_message(const std::string &message) {
 }
 
 void Stream::send_gfn_signaling(const gfn::Json &message) {
-    if (gfn_signaling_handle_ > 0)
-        (void)xc_gfn_ws_send_js(gfn_signaling_handle_, message.dump().c_str());
+    int handle = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handle = gfn_signaling_handle_;
+    }
+    if (handle > 0)
+        (void)xc_gfn_ws_send_js(handle, message.dump().c_str());
 }
 
 void Stream::send_gfn_peer_payload(const gfn::Json &payload) {
@@ -1137,6 +1142,22 @@ void Stream::connect_gfn_signaling() {
                 ? "GFN signaling did not complete SDP negotiation" : gfn_signal_error_);
     }
 }
+void Stream::close_gfn_signaling() {
+    int handle = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        gfn_stopping_ = true;
+        handle = gfn_signaling_handle_;
+        gfn_signaling_handle_ = 0;
+    }
+    cv_.notify_all();
+    if (handle > 0) {
+        unregister_gfn_ws(handle);
+        xc_gfn_ws_close_js(handle);
+    }
+    if (gfn_negotiation_thread_.joinable()) gfn_negotiation_thread_.join();
+}
+
 
 void Stream::negotiate() {
     pc_->setLocalDescription(rtc::Description::Type::Offer);

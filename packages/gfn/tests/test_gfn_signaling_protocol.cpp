@@ -28,7 +28,7 @@ void test_peer_messages() {
     const Json outer = build_peer_message(0, 1, 8, payload);
     CHECK(outer["peer_msg"]["from"] == 0);
     CHECK(outer["peer_msg"]["to"] == 1);
-    CHECK(Json::parse(outer["peer_msg"]["msg"])["type"] == "answer");
+    CHECK(Json::parse(outer["peer_msg"]["msg"].get<std::string>())["type"] == "answer");
     CHECK(build_ack_message(8)["ack"] == 8);
     CHECK(build_heartbeat_message()["hb"] == 1);
     CHECK(build_candidate_payload("a=candidate:1 1 UDP", "0", 0)["candidate"] == "candidate:1 1 UDP");

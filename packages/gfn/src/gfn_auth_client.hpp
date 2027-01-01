@@ -1,7 +1,9 @@
 // GeForce NOW account adapter. Provider wire details stay inside this package.
 #pragma once
 
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "ports/auth_port.hpp"
 #include "ports/clock_port.hpp"
@@ -41,7 +43,7 @@ private:
         double expires_at = 0.0;
     };
 
-    Result<AuthSession> load_or_refresh(bool force_reload);
+    Result<AuthSession> load_or_refresh();
     Result<State> read_state();
     Result<void> persist_state(const State &state);
     Result<State> refresh_state(const State &state);
@@ -51,6 +53,7 @@ private:
     ports::HttpPort &http_;
     ports::StoragePort &storage_;
     ports::ClockPort &clock_;
+    mutable std::mutex state_mutex_;
     State state_;
 };
 

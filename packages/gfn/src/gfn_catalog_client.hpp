@@ -28,7 +28,7 @@ public:
     };
 
 private:
-    Result<std::vector<CatalogItem>> fetch_catalog(bool recent_first);
+    Result<std::vector<CatalogItem>> fetch_catalog(bool library_only, bool recent_first);
     Result<std::string> resolve_vpc_id(const ports::CloudCredential &credential);
     ports::HttpHeaders graph_headers(const ports::CloudCredential &credential) const;
     void save_launch_mapping(const Game &game);

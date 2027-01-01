@@ -66,7 +66,7 @@ std::string form_encode(const std::string &value) {
     return out;
 }
 
-std::string make_device_id(uint64_t seed) {
+std::string make_device_id(std::uint64_t seed) {
     // Installation identifier only; do not depend on random_device, which is not
     // consistently available in older Emscripten runtimes.
     static const char digits[] = "0123456789abcdef";
@@ -257,8 +257,7 @@ Result<GfnAuthClient::State> GfnAuthClient::refresh_state(const State &state) {
     }
 }
 
-Result<AuthSession> GfnAuthClient::load_or_refresh(bool force_reload) {
-    (void)force_reload;
+Result<AuthSession> GfnAuthClient::load_or_refresh() {
     auto loaded = read_state();
     if (!loaded) return Result<AuthSession>::failure(loaded.error());
     State state = *loaded;
@@ -269,12 +268,15 @@ Result<AuthSession> GfnAuthClient::load_or_refresh(bool force_reload) {
         auto saved = persist_state(state);
         if (!saved) return Result<AuthSession>::failure(saved.error());
     }
-    state_ = state;
-    return domain_session(state_);
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        state_ = state;
+    }
+    return domain_session(state);
 }
 
 Result<AuthSession> GfnAuthClient::restore_session() {
-    return load_or_refresh(true);
+    return load_or_refresh();
 }
 
 Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
@@ -404,8 +406,11 @@ Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
         auto saved = persist_state(state);
         if (!saved)
             return Result<AuthSession>::failure(saved.error());
-        state_ = state;
-        return domain_session(state_);
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            state_ = state;
+        }
+        return domain_session(state);
     } catch (const std::exception &) {
         return Result<AuthSession>::failure({"gfn.sign_in_failed", "GeForce NOW sign-in failed. Check the connection and try again"});
     }
@@ -435,34 +440,50 @@ Result<PlayerProfile> GfnAuthClient::fetch_profile(const State &state) {
 }
 
 Result<PlayerProfile> GfnAuthClient::profile() {
-    auto restored = load_or_refresh(false);
+    auto restored = load_or_refresh();
     if (!restored) return Result<PlayerProfile>::failure(restored.error());
-    auto result = fetch_profile(state_);
+    State state;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        state = state_;
+    }
+    auto result = fetch_profile(state);
     if (result) {
-        state_.display_name = result->display_name;
-        state_.picture_url = result->picture_url;
-        (void)persist_state(state_);
+        state.display_name = result->display_name;
+        state.picture_url = result->picture_url;
+        (void)persist_state(state);
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        state_ = state;
     }
     return result;
 }
 
 void GfnAuthClient::sign_out() {
-    state_ = {};
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        state_ = {};
+    }
     (void)storage_.remove(kStateKey);
 }
 
 void GfnAuthClient::reload_session() {
+    std::lock_guard<std::mutex> lock(state_mutex_);
     state_ = {};
 }
 
 std::vector<ports::CloudCredential> GfnAuthClient::cloud_credentials() {
     auto restored = load_or_refresh(false);
     if (!restored) return {};
+    State state;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        state = state_;
+    }
     ports::CloudCredential credential;
     credential.offering = CatalogOffering::GamePass;
-    credential.token = state_.id_token;
-    credential.base_uri = state_.streaming_service_url;
-    credential.expires = state_.expires_at;
+    credential.token = state.id_token;
+    credential.base_uri = state.streaming_service_url;
+    credential.expires = state.expires_at;
     if (credential.token.empty()) return {};
     return {credential};
 }

@@ -29,7 +29,7 @@ query GetFilterBrowseResults($vpcId: String!, $locale: String!, $sortString: Str
       id title longDescription shortDescription publisherName
       images { KEY_ART GAME_BOX_ART TV_BANNER HERO_IMAGE }
       variants { id appStore gfn { status library { status selected lastPlayedDate lastPlayedAt } } }
-      gfn { playabilityState minimumMembershipTierLabel library { status lastPlayedDate lastPlayedAt } }
+      gfn { playabilityState minimumMembershipTierLabel }
     }
   }
 })GRAPHQL";
@@ -92,13 +92,7 @@ bool playable_state(const std::string &state) {
            normalized == "PLAYABLE_WITH_MEMBERSHIP";
 }
 
-std::string last_played_date(const Json &value) {
-    const Json library = object_field(value, "library");
-    std::string date = string_field(library, "lastPlayedDate");
-    if (date.empty()) date = string_field(library, "lastPlayedAt");
-    if (date.empty()) date = string_field(library, "lastPlayed");
-    return date;
-}
+
 
 GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
     GfnCatalogClient::CatalogItem parsed;
@@ -112,6 +106,7 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
     std::string launch_id;
     bool owned = false;
     std::string selected_store;
+    std::string most_recent_date;
 
     if (variants.is_array()) {
         for (const auto &variant : variants) {
@@ -121,6 +116,10 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
             const Json library = object_field(variant_gfn, "library");
             const std::string status = string_field(library, "status");
             owned = owned || owned_status(status);
+            std::string variant_date = string_field(library, "lastPlayedDate");
+            if (variant_date.empty()) variant_date = string_field(library, "lastPlayedAt");
+            if (variant_date.empty()) variant_date = string_field(library, "lastPlayed");
+            if (variant_date > most_recent_date) most_recent_date = variant_date;
             if (bool_field(library, "selected") && numeric_id(variant_id)) {
                 launch_id = variant_id;
                 selected_store = store;
@@ -149,13 +148,7 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
     parsed.game.meta_loaded = true;
     parsed.game.programs.push_back("GEFORCE_NOW");
     if (!selected_store.empty()) parsed.game.programs.push_back(selected_store);
-    parsed.last_played = last_played_date(gfn);
-    if (parsed.last_played.empty()) {
-        const Json library = object_field(gfn, "library");
-        parsed.last_played = string_field(library, "lastPlayedDate");
-        if (parsed.last_played.empty())
-            parsed.last_played = string_field(library, "lastPlayedAt");
-    }
+    parsed.last_played = most_recent_date;
     return parsed;
 }
 

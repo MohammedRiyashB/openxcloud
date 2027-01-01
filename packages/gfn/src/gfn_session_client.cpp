@@ -186,6 +186,7 @@ GfnSessionClient::GfnSessionClient(ports::HttpPort &http, ports::SessionAuthPort
     : http_(http), auth_(auth), storage_(storage), clock_(clock), settings_(std::move(settings)) {}
 
 std::string GfnSessionClient::device_id() {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!device_id_.empty()) return device_id_;
     auto stored = storage_.load(kDeviceIdKey);
     if (stored && stored->has_value()) {
@@ -325,20 +326,6 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
     }
 }
 
-Result<Session> GfnSessionClient::request_session(const std::string &method, const std::string &url,
-                                                  const CloudCredential &credential,
-                                                  const std::string &body) {
-    ports::HttpRequest request;
-    request.method = method;
-    request.url = url;
-    request.headers = cloud_headers(credential);
-    request.body = body;
-    auto response = http_.send(request);
-    if (!response) return Result<Session>::failure(response.error());
-    if (!response->error.empty() && response->status == 0)
-        return Result<Session>::failure({"gfn.network", "Could not contact GeForce NOW"});
-    return parse_session(*response, {}, credential.base_uri, std::nullopt);
-}
 
 Result<Session> GfnSessionClient::start_cloud(const GameId &game_id) {
     const CloudCredential credential = auth_.cloud_credential();

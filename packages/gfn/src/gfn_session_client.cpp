@@ -59,8 +59,13 @@ bool valid_session_id(const std::string &id) {
 }
 
 bool valid_https_base(const std::string &url) {
-    return url.compare(0, 8, "https://") == 0 &&
-           url.find_first_of("\r\n\\?#") == std::string::npos;
+    if (url.compare(0, 8, "https://") != 0 ||
+        url.find_first_of("\\r\\n\\\\?#") != std::string::npos)
+        return false;
+    const size_t end = url.find_first_of("/:?#", 8);
+    const std::string authority =
+        url.substr(8, end == std::string::npos ? std::string::npos : end - 8);
+    return !authority.empty() && authority.find('@') == std::string::npos;
 }
 
 std::string normalized_base(std::string url) {

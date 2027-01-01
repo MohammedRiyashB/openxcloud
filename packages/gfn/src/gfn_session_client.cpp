@@ -183,6 +183,73 @@ SessionState map_state(int status) {
     }
 }
 
+std::string websocket_url(std::string value) {
+    if (value.compare(0, 8, "https://") == 0) value.replace(0, 5, "wss");
+    if (value.compare(0, 6, "wss://") != 0 ||
+        value.find_first_of("\\r\\n\\\\?# ") != std::string::npos)
+        return {};
+    const size_t start = 6;
+    const size_t end = value.find_first_of("/:?#", start);
+    const std::string authority = value.substr(
+        start, end == std::string::npos ? std::string::npos : end - start);
+    if (authority.empty() || authority.find('@') != std::string::npos) return {};
+    return value;
+}
+
+std::string connection_ip(const Json &connection) {
+    const auto ip = connection.find("ip");
+    if (ip != connection.end() && ip->is_string()) return ip->get<std::string>();
+    if (ip != connection.end() && ip->is_array()) {
+        for (const auto &value : *ip)
+            if (value.is_string() && !value.get<std::string>().empty())
+                return value.get<std::string>();
+    }
+    const std::string resource = string_field(connection, "resourcePath");
+    const std::string host = host_from_url(resource);
+    return host;
+}
+
+int connection_port(const Json &connection) {
+    const int direct = field_integer(connection, "port", 0);
+    if (direct > 0 && direct <= 65535) return direct;
+    const std::string resource = string_field(connection, "resourcePath");
+    const size_t scheme = resource.find("://");
+    if (scheme == std::string::npos) return 0;
+    const size_t start = scheme + 3;
+    const size_t end = resource.find_first_of("/?", start);
+    const std::string authority = resource.substr(
+        start, end == std::string::npos ? std::string::npos : end - start);
+    const size_t colon = authority.rfind(':');
+    if (colon == std::string::npos) return 443;
+    try {
+        const int port = std::stoi(authority.substr(colon + 1));
+        return port > 0 && port <= 65535 ? port : 0;
+    } catch (...) { return 0; }
+}
+
+std::string signaling_url_from_connection(const Json &connection) {
+    const int usage = field_integer(connection, "usage", -1);
+    if (usage != 14 && usage != 16) return {};
+    const std::string resource = string_field(connection, "resourcePath");
+    if (resource.compare(0, 6, "wss://") == 0 ||
+        resource.compare(0, 8, "https://") == 0)
+        return websocket_url(resource);
+    if (!resource.empty() && resource.front() != '/') return {};
+    std::string host = connection_ip(connection);
+    if (host.empty()) return {};
+    if (host.find(':') != std::string::npos &&
+        !(host.front() == '[' && host.back() == ']'))
+        host = "[" + host + "]";
+    int port = 443;
+    if (field_integer(connection, "appLevelProtocol", 0) == 4 &&
+        connection.contains("port")) {
+        port = connection_port(connection);
+        if (port <= 0) return {};
+    }
+    const std::string path = resource.empty() ? "/nvst/" : resource;
+    return websocket_url("wss://" + host + ":" + std::to_string(port) + path);
+}
+
 }  // namespace
 
 GfnSessionClient::GfnSessionClient(ports::HttpPort &http, ports::SessionAuthPort &auth,
@@ -322,22 +389,35 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         }
         const std::string resolved_base = normalized_base(base_url);
         if (!resolved_base.empty()) record.base_url = resolved_base;
-        const std::string signaling = string_field(session_json, "signalingUrl");
+        const std::string signaling = websocket_url(string_field(session_json, "signalingUrl"));
         if (!signaling.empty()) record.signaling_url = signaling;
-        parsed.host = host_from_url(record.signaling_url);
         const std::string token = string_field(session_json, "sessionToken");
         if (!token.empty()) record.session_token = token;
+
         const Json connections = session_json.value("connectionInfo", Json::array());
         if (connections.is_array()) {
-            for (const auto &connection : connections) {
-                const int usage = field_integer(connection, "usage", -1);
-                if (usage == 2 || usage == 17 || usage == 14) {
-                    record.media_ip = string_field(connection, "ip");
-                    record.media_port = field_integer(connection, "port", 0);
-                    if (!record.media_ip.empty() && record.media_port > 0) break;
+            if (record.signaling_url.empty()) {
+                for (const auto &connection : connections) {
+                    record.signaling_url = signaling_url_from_connection(connection);
+                    if (!record.signaling_url.empty()) break;
                 }
             }
+            const int priorities[] = {2, 17, 14};
+            for (const int priority : priorities) {
+                for (const auto &connection : connections) {
+                    if (field_integer(connection, "usage", -1) != priority) continue;
+                    const std::string ip = connection_ip(connection);
+                    const int port = connection_port(connection);
+                    if (!ip.empty() && port > 0) {
+                        record.media_ip = ip;
+                        record.media_port = port;
+                        break;
+                    }
+                }
+                if (!record.media_ip.empty() && record.media_port > 0) break;
+            }
         }
+        parsed.host = host_from_url(record.signaling_url);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             sessions_[id] = std::move(record);

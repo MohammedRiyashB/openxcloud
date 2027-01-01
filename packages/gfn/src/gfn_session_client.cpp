@@ -341,6 +341,17 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         const std::string id = string_field(session_json, "sessionId");
         if (!valid_session_id(id) || (!expected_id.empty() && id != expected_id))
             return Result<Session>::failure({"gfn.session_invalid", "GeForce NOW returned an invalid session ID"});
+        const auto truthy = [](const Json &value) {
+            if (value.is_boolean()) return value.get<bool>();
+            return integer_value(value, 0) != 0;
+        };
+        const auto ads = session_json.find("sessionAds");
+        const Json progress = session_json.value("sessionProgress", Json::object());
+        if (truthy(session_json.value("sessionAdsRequired", Json(false))) ||
+            truthy(session_json.value("isAdsRequired", Json(false))) ||
+            truthy(progress.value("isAdsRequired", Json(false))) ||
+            (ads != session_json.end() && ads->is_array() && !ads->empty()))
+            return Result<Session>::failure({"gfn.session_ads", "This GFN queue requires an ad flow that this client does not support"});
         int status = field_integer(session_json, "status", -1);
         if (status < 0) {
             std::string label = string_field(session_json, "status");
@@ -359,17 +370,7 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         }
         if (status < 0 || status > 8 || status == 6)
             return Result<Session>::failure({"gfn.session_status", "GeForce NOW returned an unsupported session state"});
-        const auto truthy = [](const Json &value) {
-            if (value.is_boolean()) return value.get<bool>();
-            return integer_value(value, 0) != 0;
-        };
-        const auto ads = session_json.find("sessionAds");
-        const Json progress = session_json.value("sessionProgress", Json::object());
-        if (truthy(session_json.value("sessionAdsRequired", Json(false))) ||
-            truthy(session_json.value("isAdsRequired", Json(false))) ||
-            truthy(progress.value("isAdsRequired", Json(false))) ||
-            (ads != session_json.end() && ads->is_array() && !ads->empty()))
-            return Result<Session>::failure({"gfn.session_ads", "This GFN queue requires an ad flow that this client does not support"});
+
         Session parsed;
         parsed.id = id;
         parsed.host = host_from_url(string_field(session_json, "signalingUrl"));

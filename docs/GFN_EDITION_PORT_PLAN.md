@@ -79,3 +79,14 @@ No NVIDIA credentials, user tokens, account cookies, or session secrets should b
 See [GFN_PORT_AUDIT.md](GFN_PORT_AUDIT.md) for the boundary and platform audit. The readiness
 contract is not an authentication or streaming implementation, and no working GFN WGT is
 claimed by this commit series.
+
+### Account adapter milestone (2027-01-02)
+
+- `GfnAuthClient` now discovers the current provider through the GFN service URL endpoint.
+- NVIDIA OAuth device-code authorize/token polling, cancellation, user profile, refresh and
+  storage are implemented behind existing OpenXCloud ports.
+- The Tizen platform target now compiles the GFN package; no Xbox protocol source was changed.
+- Scripted host tests cover the authorization challenge, token exchange, profile, persistence,
+  restore and cloud credential mapping.
+- This is account integration only. Catalog, CloudMatch session lifecycle, GFN WebRTC signaling,
+  input protocol and real TV playback remain unimplemented or unverified.

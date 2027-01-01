@@ -472,7 +472,7 @@ void GfnAuthClient::reload_session() {
 }
 
 std::vector<ports::CloudCredential> GfnAuthClient::cloud_credentials() {
-    auto restored = load_or_refresh(false);
+    auto restored = load_or_refresh();
     if (!restored) return {};
     State state;
     {

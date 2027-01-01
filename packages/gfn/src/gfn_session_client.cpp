@@ -115,8 +115,8 @@ std::string make_uuid(std::uint64_t seed) {
     return id;
 }
 
-Json build_session_body(const std::string &app_id, const std::string &device_id,
-                        const std::string &sub_session_id,
+Json build_session_body(const std::string &app_id, const std::string &catalog_id,
+                        const std::string &device_id, const std::string &sub_session_id,
                         const GfnSessionSettings &settings) {
     long long numeric_app_id = 0;
     try {
@@ -127,7 +127,7 @@ Json build_session_body(const std::string &app_id, const std::string &device_id,
 
     Json request = {
         {"appId", numeric_app_id},
-        {"cmsId", app_id},
+        {"cmsId", catalog_id},
         {"internalTitle", nullptr},
         {"networkTestSessionId", nullptr},
         {"parentSessionId", nullptr},
@@ -360,7 +360,12 @@ Result<Session> GfnSessionClient::start_cloud(const GameId &game_id) {
     const std::uint64_t seed = static_cast<std::uint64_t>(clock_.monotonic_ms()) ^
         static_cast<std::uint64_t>(clock_.unix_seconds());
     const std::string sub_session_id = make_uuid(seed);
-    Json body = build_session_body(game_id, id, sub_session_id, settings_);
+    std::string catalog_id = game_id;
+    auto mapped_catalog_id = storage_.load("gfn.game.cms." + game_id);
+    if (mapped_catalog_id && mapped_catalog_id->has_value() &&
+        !mapped_catalog_id->value().empty())
+        catalog_id = mapped_catalog_id->value();
+    Json body = build_session_body(game_id, catalog_id, id, sub_session_id, settings_);
     ports::HttpRequest request;
     request.method = "POST";
     request.url = base_url + "v2/session?keyboardLayout=en-US_qwerty&languageCode=" + settings_.language;

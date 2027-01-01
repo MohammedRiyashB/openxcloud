@@ -136,10 +136,28 @@ void test_queue_ad_requirement_is_rejected() {
     GfnSessionClient client(http, auth, storage, clock);
     auto started = client.start_cloud("123456");
     CHECK(!started);
+    if (!started && started.error().message_key != "gfn.session_ads")
+        std::fprintf(stderr, "unexpected GFN ad-gate error key: %s\\n", started.error().message_key.c_str());
     CHECK(started.error().message_key == "gfn.session_ads");
     CHECK(http.requests.size() == 2);
     CHECK(http.requests[1].method == "DELETE");
     CHECK(http.requests[1].url == "https://stream.example/v2/session/sess_ads");
+}
+
+void test_root_ad_gate_precedes_request_status() {
+    FakeHttp http;
+    FakeStorage storage;
+    FakeClock clock;
+    FakeAuth auth;
+    http.replies.push_back({200,
+        R"({"sessionAdsRequired":true,"requestStatus":{"statusCode":0},"session":{"sessionId":"sess_ads_root","status":"queued"}})", {}});
+    http.replies.push_back({204, "", {}});
+    GfnSessionClient client(http, auth, storage, clock);
+    auto started = client.start_cloud("123456");
+    CHECK(!started);
+    CHECK(started.error().message_key == "gfn.session_ads");
+    CHECK(http.requests.size() == 2);
+    CHECK(http.requests[1].method == "DELETE");
 }
 
 void test_invalid_game_or_session_fails_closed() {

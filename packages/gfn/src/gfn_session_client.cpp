@@ -334,24 +334,41 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         return Result<Session>::failure({"gfn.session_http", "GeForce NOW session request failed"});
     try {
         const Json root = Json::parse(response.body);
+        const Json session_json = root.value("session", Json::object());
+        const auto truthy = [](const Json &value) {
+            if (value.is_boolean()) return value.get<bool>();
+            if (value.is_number()) return value.get<double>() != 0.0;
+            if (value.is_string()) {
+                std::string text = value.get<std::string>();
+                std::transform(text.begin(), text.end(), text.begin(),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                return text == "true" || text == "1" || text == "yes" || text == "required";
+            }
+            return false;
+        };
+        const auto has_ad_items = [](const Json &value) {
+            return (value.is_array() && !value.empty()) || (value.is_object() && !value.empty());
+        };
+        const Json root_progress = root.value("sessionProgress", Json::object());
+        const Json progress = session_json.value("sessionProgress", Json::object());
+        if (truthy(root.value("sessionAdsRequired", Json(false))) ||
+            truthy(root.value("isAdsRequired", Json(false))) ||
+            truthy(session_json.value("sessionAdsRequired", Json(false))) ||
+            truthy(session_json.value("isAdsRequired", Json(false))) ||
+            truthy(root_progress.value("isAdsRequired", Json(false))) ||
+            truthy(progress.value("isAdsRequired", Json(false))) ||
+            has_ad_items(root.value("sessionAds", Json())) ||
+            has_ad_items(session_json.value("sessionAds", Json())))
+            return Result<Session>::failure({"gfn.session_ads", "This GFN queue requires an ad flow that this client does not support"});
+
+        // Reject ad-required responses before request-status/session-ID mapping: GFN can
+        // return an ad gate with incomplete setup metadata, and this client has no ad flow.
         const Json request_status = root.value("requestStatus", Json::object());
         if (field_integer(request_status, "statusCode", -1) != 1)
             return Result<Session>::failure({"gfn.session_rejected", "GeForce NOW did not accept the session request"});
-        const Json session_json = root.value("session", Json::object());
         const std::string id = string_field(session_json, "sessionId");
         if (!valid_session_id(id) || (!expected_id.empty() && id != expected_id))
             return Result<Session>::failure({"gfn.session_invalid", "GeForce NOW returned an invalid session ID"});
-        const auto truthy = [](const Json &value) {
-            if (value.is_boolean()) return value.get<bool>();
-            return integer_value(value, 0) != 0;
-        };
-        const auto ads = session_json.find("sessionAds");
-        const Json progress = session_json.value("sessionProgress", Json::object());
-        if (truthy(session_json.value("sessionAdsRequired", Json(false))) ||
-            truthy(session_json.value("isAdsRequired", Json(false))) ||
-            truthy(progress.value("isAdsRequired", Json(false))) ||
-            (ads != session_json.end() && ads->is_array() && !ads->empty()))
-            return Result<Session>::failure({"gfn.session_ads", "This GFN queue requires an ad flow that this client does not support"});
         int status = field_integer(session_json, "status", -1);
         if (status < 0) {
             std::string label = string_field(session_json, "status");

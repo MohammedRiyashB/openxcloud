@@ -1112,8 +1112,7 @@ void Stream::handle_gfn_offer(const std::string &offer_sdp) {
     for (const auto &candidate : candidates)
         pc_->addRemoteCandidate(rtc::Candidate(candidate.first, candidate.second));
 
-    const rtc::Description answer = pc_->createAnswer();
-    pc_->setLocalDescription(answer);
+    pc_->setLocalDescription(rtc::Description::Type::Answer);
     {
         std::unique_lock<std::mutex> lock(mutex_);
         cv_.wait_for(lock, 8s, [this] {
@@ -1237,7 +1236,7 @@ void Stream::close_gfn_signaling() {
     cv_.notify_all();
     if (handle > 0) {
         unregister_gfn_ws(handle);
-        xc_gfn_ws_close_js(handle);
+        close_gfn_ws(handle);
     }
     if (gfn_negotiation_thread_.joinable()) gfn_negotiation_thread_.join();
 }

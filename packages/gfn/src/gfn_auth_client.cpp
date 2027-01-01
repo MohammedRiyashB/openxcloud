@@ -6,7 +6,6 @@
 #include <exception>
 #include <functional>
 #include <map>
-#include <random>
 #include <string>
 #include <utility>
 
@@ -65,14 +64,23 @@ std::string form_encode(const std::string &value) {
     return out;
 }
 
-std::string make_device_id() {
-    // Installation identifier only; authentication is provided by OAuth tokens.
+std::string make_device_id(uint64_t seed) {
+    // Installation identifier only; do not depend on random_device, which is not
+    // consistently available in older Emscripten runtimes.
     static const char digits[] = "0123456789abcdef";
-    std::random_device source;
     std::string out;
     out.reserve(32);
-    for (int i = 0; i < 32; ++i)
-        out.push_back(digits[source() & 0x0f]);
+    for (int i = 0; i < 4; ++i) {
+        seed += 0x9e3779b97f4a7c15ULL;
+        uint64_t value = seed;
+        value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+        value ^= value >> 31;
+        for (int n = 0; n < 8; ++n) {
+            out.push_back(digits[(value >> 60) & 0x0f]);
+            value = (value << 4) | (value >> 60);
+        }
+    }
     return out;
 }
 
@@ -296,6 +304,7 @@ Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
             provider.id = string_field(entry, "idpId");
             provider.code = string_field(entry, "loginProviderCode");
             provider.url = string_field(entry, "streamingServiceUrl");
+            if (!provider.url.empty() && provider.url.back() != '/') provider.url.push_back('/');
             provider.priority = integer_field(entry, "loginProviderPriority", 0);
             if (!provider.id.empty() && provider.url.compare(0, 8, "https://") == 0)
                 providers.push_back(provider);
@@ -306,7 +315,9 @@ Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
                          [](const Provider &a, const Provider &b) { return a.priority < b.priority; });
         const Provider provider = providers.front();
 
-        const std::string device_id = make_device_id();
+        const uint64_t device_seed = static_cast<uint64_t>(clock_.monotonic_ms()) ^
+            (static_cast<uint64_t>(clock_.unix_seconds()) + 0x9e3779b97f4a7c15ULL);
+        const std::string device_id = make_device_id(device_seed);
         const std::string authorize_body = make_form_body({
             {"client_id", kDeviceClientId},
             {"scope", kScopes},
@@ -422,10 +433,8 @@ Result<PlayerProfile> GfnAuthClient::fetch_profile(const State &state) {
 }
 
 Result<PlayerProfile> GfnAuthClient::profile() {
-    if (!loaded_) {
-        auto restored = restore_session();
-        if (!restored) return Result<PlayerProfile>::failure(restored.error());
-    }
+    auto restored = load_or_refresh(false);
+    if (!restored) return Result<PlayerProfile>::failure(restored.error());
     auto result = fetch_profile(state_);
     if (result) {
         state_.display_name = result->display_name;
@@ -447,10 +456,8 @@ void GfnAuthClient::reload_session() {
 }
 
 std::vector<ports::CloudCredential> GfnAuthClient::cloud_credentials() {
-    if (!loaded_) {
-        auto restored = restore_session();
-        if (!restored) return {};
-    }
+    auto restored = load_or_refresh(false);
+    if (!restored) return {};
     ports::CloudCredential credential;
     credential.offering = CatalogOffering::GamePass;
     credential.token = state_.id_token.empty() ? state_.access_token : state_.id_token;

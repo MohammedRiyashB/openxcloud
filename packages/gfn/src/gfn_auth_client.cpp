@@ -446,7 +446,6 @@ Result<PlayerProfile> GfnAuthClient::profile() {
 
 void GfnAuthClient::sign_out() {
     state_ = {};
-    loaded_ = false;
     (void)storage_.remove(kStateKey);
 }
 

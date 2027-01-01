@@ -50,7 +50,7 @@ private:
                                   const std::optional<GameId> &game_id);
     std::string device_id();
     std::string client_id();
-    ports::HttpHeaders cloud_headers(const CloudCredential &credential);
+    ports::HttpHeaders cloud_headers(const ports::CloudCredential &credential);
     std::string session_url(const std::string &base_url, const std::string &session_id) const;
 
     ports::HttpPort &http_;

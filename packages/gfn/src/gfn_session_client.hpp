@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <mutex>
 #include <string>
 
@@ -13,10 +14,19 @@
 
 namespace xs::gfn {
 
+struct GfnSessionSettings {
+    int width = 1280;
+    int height = 720;
+    int fps = 60;
+    unsigned bitrate_kbps = 12000;
+    std::string language = "en-US";
+};
+
 class GfnSessionClient final : public ports::SessionPort {
 public:
     GfnSessionClient(ports::HttpPort &http, ports::SessionAuthPort &auth,
-                     ports::StoragePort &storage, ports::ClockPort &clock);
+                     ports::StoragePort &storage, ports::ClockPort &clock,
+                     GfnSessionSettings settings = {});
 
     Result<Session> start_cloud(const GameId &game_id) override;
     Result<Session> start_console(const ConsoleId &console_id) override;
@@ -34,14 +44,12 @@ private:
         int media_port = 0;
     };
 
-    Result<Session> request_session(const std::string &method, const std::string &url,
-                                    const CloudCredential &credential,
-                                    const std::string &body = {});
     Result<Session> parse_session(const ports::HttpResponse &response,
                                   const std::string &expected_id,
                                   const std::string &base_url,
                                   const std::optional<GameId> &game_id);
     std::string device_id();
+    std::string client_id();
     ports::HttpHeaders cloud_headers(const CloudCredential &credential);
     std::string session_url(const std::string &base_url, const std::string &session_id) const;
 
@@ -49,7 +57,9 @@ private:
     ports::SessionAuthPort &auth_;
     ports::StoragePort &storage_;
     ports::ClockPort &clock_;
+    GfnSessionSettings settings_;
     std::string device_id_;
+    std::string client_id_;
     std::mutex mutex_;
     std::map<SessionId, SessionRecord> sessions_;
 };

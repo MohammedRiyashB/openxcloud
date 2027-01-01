@@ -1,5 +1,6 @@
 // Deterministic tests for the GFN CloudMatch session adapter.
 #include <cstdio>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
@@ -115,6 +116,20 @@ void test_session_start_poll_stop() {
     CHECK(http.requests[2].url == "https://stream.example/v2/session/sess_123");
 }
 
+
+void test_queue_ad_requirement_is_rejected() {
+    FakeHttp http;
+    FakeStorage storage;
+    FakeClock clock;
+    FakeAuth auth;
+    http.replies.push_back({200,
+        R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_ads","status":"queued","sessionAdsRequired":true}})", {}});
+    GfnSessionClient client(http, auth, storage, clock);
+    auto started = client.start_cloud("123456");
+    CHECK(!started);
+    CHECK(started.error().message_key == "gfn.session_ads");
+}
+
 void test_invalid_game_or_session_fails_closed() {
     FakeHttp http;
     FakeStorage storage;
@@ -132,6 +147,7 @@ void test_invalid_game_or_session_fails_closed() {
 
 int main() {
     test_session_start_poll_stop();
+    test_queue_ad_requirement_is_rejected();
     test_invalid_game_or_session_fails_closed();
     std::fprintf(stderr, "GFN session client: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

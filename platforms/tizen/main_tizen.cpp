@@ -25,6 +25,7 @@
 #include "artwork_client.hpp"
 #include "auth.hpp"
 #include "catalog.hpp"
+#include "gfn_artwork_client.hpp"
 #include "gfn_auth_client.hpp"
 #include "gfn_catalog_client.hpp"
 #include "gfn_session_client.hpp"
@@ -83,7 +84,7 @@ struct Runtime {
     std::unique_ptr<application::SignInUseCase> sign_in_use_case;
     std::unique_ptr<AudioDecoder> decoder;
     std::unique_ptr<EmssMediaSink> sink;
-    std::unique_ptr<XboxArtworkClient> artwork_client;
+    std::unique_ptr<ports::ArtworkPort> artwork_client;
     std::unique_ptr<StreamSessionAdapter> stream_adapter;
     std::unique_ptr<application::SessionUseCase> session_use_case;
     std::unique_ptr<update::HomebrewUpdateClient> update_client;
@@ -552,7 +553,11 @@ void initialize_runtime(Runtime *rt) {
 #endif
     rt->decoder = std::make_unique<AudioDecoder>();
     rt->sink = std::make_unique<EmssMediaSink>(*rt->decoder, "xc-video", rt->platform->supports_1440p_emss());
+#if defined(XC_GFN_EDITION)
+    rt->artwork_client = std::make_unique<gfn::GfnArtworkClient>(*rt->http_client, *rt->account_storage);
+#else
     rt->artwork_client = std::make_unique<XboxArtworkClient>(*rt->http_client);
+#endif
 #if defined(XC_GFN_EDITION)
     rt->stream_adapter = std::make_unique<StreamSessionAdapter>(*rt->gfn_auth_client, *rt->sink);
     rt->stream_adapter->set_gfn_session_client(rt->gfn_session_client.get());

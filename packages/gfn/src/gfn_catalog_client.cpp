@@ -66,8 +66,8 @@ bool numeric_id(const std::string &value) {
         });
 }
 
-std::string first_image(const Json &images) {
-    for (const char *key : {"KEY_ART", "GAME_BOX_ART", "TV_BANNER", "HERO_IMAGE"}) {
+std::string pick_image(const Json &images, std::initializer_list<const char *> preference) {
+    for (const char *key : preference) {
         const std::string value = string_field(images, key);
         if (!value.empty()) {
             if (value.find("img.nvidiagrid.net") != std::string::npos)
@@ -77,6 +77,7 @@ std::string first_image(const Json &images) {
     }
     return {};
 }
+
 
 bool owned_status(const std::string &status) {
     for (const char *candidate : kOwnedStatuses)
@@ -139,7 +140,9 @@ GfnCatalogClient::CatalogItem parse_catalog_item(const Json &item) {
     parsed.game.description = string_field(item, "longDescription");
     if (parsed.game.description.empty())
         parsed.game.description = string_field(item, "shortDescription");
-    parsed.game.artwork = first_image(images);
+    parsed.tile_url = pick_image(images, {"GAME_BOX_ART", "KEY_ART", "TV_BANNER", "HERO_IMAGE"});
+    parsed.hero_url = pick_image(images, {"HERO_IMAGE", "TV_BANNER", "KEY_ART", "GAME_BOX_ART"});
+    parsed.game.artwork = parsed.tile_url;
     parsed.game.entitlement.owned = owned;
     const std::string tier = string_field(gfn, "minimumMembershipTierLabel");
     parsed.game.entitlement.free_to_play =
@@ -211,10 +214,15 @@ Result<std::string> GfnCatalogClient::resolve_vpc_id(
     }
 }
 
-void GfnCatalogClient::save_launch_mapping(const Game &game) {
+void GfnCatalogClient::save_launch_mapping(const CatalogItem &item) {
+    const Game &game = item.game;
     if (game.id.empty() || game.product_id.empty()) return;
-    // The catalog's numeric launch variant and CMS catalog identity are both needed by CloudMatch.
+    // CloudMatch needs both the numeric launch variant and the CMS identity.
     (void)storage_.save("gfn.game.cms." + game.id, game.product_id);
+    if (!item.tile_url.empty())
+        (void)storage_.save("gfn.artwork.tile." + game.product_id, item.tile_url);
+    if (!item.hero_url.empty())
+        (void)storage_.save("gfn.artwork.hero." + game.product_id, item.hero_url);
 }
 
 Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catalog(
@@ -274,7 +282,7 @@ Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catal
             for (const auto &item : items) {
                 CatalogItem parsed = parse_catalog_item(item);
                 if (parsed.game.id.empty()) continue;
-                save_launch_mapping(parsed.game);
+                save_launch_mapping(parsed);
                 games.push_back(std::move(parsed));
             }
 

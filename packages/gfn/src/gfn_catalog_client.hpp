@@ -25,13 +25,15 @@ public:
     struct CatalogItem {
         Game game;
         std::string last_played;
+        std::string tile_url;
+        std::string hero_url;
     };
 
 private:
     Result<std::vector<CatalogItem>> fetch_catalog(bool library_only, bool recent_first);
     Result<std::string> resolve_vpc_id(const ports::CloudCredential &credential);
     ports::HttpHeaders graph_headers(const ports::CloudCredential &credential) const;
-    void save_launch_mapping(const Game &game);
+    void save_launch_mapping(const CatalogItem &item);
 
     ports::HttpPort &http_;
     ports::SessionAuthPort &auth_;

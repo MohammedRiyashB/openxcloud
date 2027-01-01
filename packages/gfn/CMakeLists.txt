@@ -4,6 +4,7 @@ add_library(xc_gfn STATIC
     src/gfn_auth_client.cpp
     src/gfn_session_client.cpp
     src/gfn_catalog_client.cpp
+    src/gfn_artwork_client.cpp
     src/gfn_signaling_protocol.cpp
     src/gfn_sdp.cpp
     src/gfn_input_codec.cpp)
@@ -27,6 +28,10 @@ if (XC_BUILD_HOST_TESTS)
     xc_add_host_test(test_gfn_catalog_client
         SOURCES tests/test_gfn_catalog_client.cpp
         LIBS xc_gfn xc_json)
+
+    xc_add_host_test(test_gfn_artwork_client
+        SOURCES tests/test_gfn_artwork_client.cpp
+        LIBS xc_gfn)
 
     xc_add_host_test(test_gfn_signaling_protocol
         SOURCES tests/test_gfn_signaling_protocol.cpp

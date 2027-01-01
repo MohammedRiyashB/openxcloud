@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "session_teardown.hpp"
+#include "gfn_session_client.hpp"
 #include "stream.hpp"
 #include "application/reconnect_policy.hpp"
 #include "application/session_use_case.hpp"
@@ -34,6 +35,7 @@ public:
     ~StreamSessionAdapter() override;
 
     void set_options(StreamOptions options) { options_ = std::move(options); }
+    void set_gfn_session_client(gfn::GfnSessionClient *client) { gfn_sessions_ = client; }
     void set_stream_observer(StreamObserver observer) { observer_ = std::move(observer); }
     // When true, transient non-Cancelled start_session failures preserve the remote session
     // instead of sending HTTP DELETE (used while another auto-reconnect attempt remains).
@@ -84,6 +86,7 @@ private:
 
     ports::SessionAuthPort &auth_;
     MediaSink &sink_;
+    gfn::GfnSessionClient *gfn_sessions_ = nullptr;
     StreamOptions options_;
     SessionTeardown teardown_;
     std::unique_ptr<Stream> stream_;

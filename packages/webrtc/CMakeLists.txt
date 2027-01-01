@@ -30,7 +30,7 @@ if (XC_HAVE_LIBDATACHANNEL)
         src/stream_session_adapter.cpp)
     target_include_directories(xc_webrtc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(xc_webrtc
-        PUBLIC xc_core xc_webrtc_core xc_xbox xc_media_timing xc_platform_primitives LibDataChannel::LibDataChannel
+        PUBLIC xc_core xc_webrtc_core xc_xbox xc_gfn xc_media_timing xc_platform_primitives LibDataChannel::LibDataChannel
         PRIVATE Threads::Threads)
     if (XC_HAVE_OPUS)
         target_link_libraries(xc_webrtc PUBLIC xc_audio_decoder PRIVATE ${XC_OPUS})

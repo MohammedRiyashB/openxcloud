@@ -123,6 +123,7 @@ Result<Session> StreamSessionAdapter::start_session(bool console, const std::str
     release_stream(true);
     teardown_.quiesce();  // prior session DELETE must finish before the next session starts
     stream_ = std::make_unique<Stream>(auth_, sink_, options_);
+    stream_->set_gfn_session_client(gfn_sessions_);
     stream_->set_background(background_);
     stream_->set_picture_in_picture(picture_in_picture_);
     if (observer_) observer_(stream_.get());

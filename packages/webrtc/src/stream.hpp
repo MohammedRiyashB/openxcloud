@@ -5,6 +5,7 @@
 // Protocol: PROTOCOL.md §2-§4.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -22,6 +23,8 @@
 
 #include <rtc/rtc.hpp>
 
+#include "gfn_session_client.hpp"
+#include "gfn_signaling_protocol.hpp"
 #include "feed_timing.hpp"
 #include "atomic64.hpp"
 #include "http.hpp"
@@ -91,6 +94,7 @@ struct StreamOptions {
 class Stream : public ports::GamepadInputPort {
 public:
     Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions options = {});
+    void set_gfn_session_client(gfn::GfnSessionClient *client) { gfn_sessions_ = client; }
     ~Stream();
 
     // Starts a cloud session for title_id and connects. Blocks until media is flowing or throws.
@@ -168,6 +172,12 @@ private:
     void fetch_configuration();
     void setup_peer();
     void negotiate();
+    void connect_gfn_signaling();
+    void handle_gfn_signaling_message(const std::string &message);
+    void handle_gfn_offer(const std::string &offer_sdp);
+    void send_gfn_signaling(const gfn::Json &message);
+    void send_gfn_peer_payload(const gfn::Json &payload);
+    void send_gfn_heartbeat();
     void on_message_channel(const std::string &msg);
     void on_input_channel(const uint8_t *data, size_t size, const char *channel);
     void after_handshake();
@@ -219,6 +229,10 @@ private:
 
     ports::SessionAuthPort &auth_;
     MediaSink &sink_;
+    gfn::GfnSessionClient *gfn_sessions_ = nullptr;
+    bool gfn_mode_ = false;
+    std::string gfn_session_id_;
+    gfn::GfnSessionDetails gfn_details_;
     StreamOptions options_;
     bool home_mode_ = false;  // false = xCloud session, true = xHome Remote Play session
     bool capable_1080p60_ = false;
@@ -233,6 +247,26 @@ private:
     std::shared_ptr<rtc::Track> audio_, video_;
     std::shared_ptr<rtc::DataChannel> chat_, control_, input_, message_;
     std::shared_ptr<rtc::DataChannel> unreliable_input_, reliable_input_;
+    std::shared_ptr<rtc::DataChannel> gfn_input_;
+    std::shared_ptr<rtc::WebSocket> gfn_signaling_;
+    std::thread gfn_negotiation_thread_;
+    std::vector<std::pair<std::string, std::string>> gfn_pending_candidates_;
+    bool gfn_ws_open_ = false;
+    bool gfn_ws_failed_ = false;
+    bool gfn_offer_received_ = false;
+    bool gfn_answer_sent_ = false;
+    bool gfn_stopping_ = false;
+    int gfn_peer_id_ = 0;
+    int gfn_remote_peer_id_ = 1;
+    int gfn_ack_id_ = 0;
+    std::string gfn_peer_name_;
+    std::string gfn_signal_error_;
+    std::atomic<bool> gfn_input_open_{false};
+    std::atomic<bool> gfn_input_ready_{false};
+    std::atomic<int> gfn_input_version_{2};
+    std::chrono::steady_clock::time_point gfn_input_activation_due_{};
+    std::array<uint16_t, 4> gfn_input_sequences_{{1, 1, 1, 1}};
+    std::chrono::steady_clock::time_point gfn_last_heartbeat_{};
     InputTransportConfig input_config_;
     std::atomic<bool> modern_input_selected_{false};
     InputOfferConfig input_offer_;

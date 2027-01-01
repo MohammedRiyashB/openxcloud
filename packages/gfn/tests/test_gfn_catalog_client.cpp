@@ -111,6 +111,8 @@ void test_catalog_maps_game_and_cms_identity() {
         CHECK(game.artwork == "https://img.nvidiagrid.net/example.jpg;w=272");
     }
     CHECK(storage.values.at("gfn.game.cms.123456") == "cms-777");
+    CHECK(storage.values.at("gfn.artwork.tile.cms-777") == "https://img.nvidiagrid.net/example.jpg;w=272");
+    CHECK(storage.values.at("gfn.artwork.hero.cms-777") == "https://img.nvidiagrid.net/example.jpg;w=272");
     CHECK(http.requests.size() == 2);
     CHECK(http.requests[1].url == "https://games.geforce.com/graphql");
     CHECK(http.requests[1].headers.at("Authorization") == "GFNJWT signed-gfn-jwt");

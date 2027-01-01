@@ -1,6 +1,8 @@
 // GeForce NOW artwork adapter. Uses image URLs supplied by NVIDIA's GFN catalog.
 #pragma once
 
+#include <utility>
+
 #include "ports/artwork_port.hpp"
 #include "ports/http_port.hpp"
 #include "ports/storage_port.hpp"

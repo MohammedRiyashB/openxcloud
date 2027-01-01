@@ -147,7 +147,9 @@ void Stream::input_loop() {
         {
             std::unique_lock<std::mutex> lock(input_wake_mutex_);
             auto ready = [this] { return !running_.load() || ended_.load() || input_wake_pending_; };
-            if (next_deadline_us == InputTransport::kNoDeadline) {
+            if (gfn_mode_) {
+                input_wake_cv_.wait_for(lock, std::chrono::milliseconds(100), ready);
+            } else if (next_deadline_us == InputTransport::kNoDeadline) {
                 input_wake_cv_.wait(lock, ready);
             } else {
                 const auto deadline =
@@ -164,6 +166,65 @@ void Stream::input_loop() {
             media_ready = media_ready_.load(std::memory_order_acquire);
             input_handoff_.drain(samples);
             acks.swap(pending_acks_);
+        }
+        if (gfn_mode_) {
+            std::shared_ptr<rtc::DataChannel> channel;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                channel = gfn_input_;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (gfn_input_open_.load(std::memory_order_acquire) &&
+                !gfn_input_ready_.load(std::memory_order_acquire) &&
+                gfn_input_activation_due_.time_since_epoch().count() != 0 &&
+                now >= gfn_input_activation_due_) {
+                // Some GFN backends do not send the optional v3 input hello. The browser client
+                // falls back to the v2 payload format after the channel activation grace period.
+                gfn_input_version_.store(2, std::memory_order_release);
+                gfn_input_ready_.store(true, std::memory_order_release);
+            }
+            if (channel && channel->isOpen() &&
+                gfn_input_ready_.load(std::memory_order_acquire) &&
+                media_ready && channel->bufferedAmount() < 128u * 1024u) {
+                const int protocol_version = gfn_input_version_.load(std::memory_order_acquire);
+                for (const auto &sample : samples) {
+                    for (int pad_index = 0; pad_index < 4; ++pad_index) {
+                        if ((sample.mask & (1u << pad_index)) == 0) continue;
+                        const GamepadState &pad = sample.pads[pad_index];
+                        const uint8_t left_trigger = static_cast<uint8_t>(
+                            (static_cast<uint32_t>(pad.lt) * 255u + 32767u) / 65535u);
+                        const uint8_t right_trigger = static_cast<uint8_t>(
+                            (static_cast<uint32_t>(pad.rt) * 255u + 32767u) / 65535u);
+                        const uint64_t timestamp = sample.captured_us > 0
+                            ? static_cast<uint64_t>(sample.captured_us) : 0u;
+                        auto payload = gfn::build_gamepad_payload(
+                            timestamp, static_cast<uint8_t>(pad_index),
+                            static_cast<uint16_t>(sample.mask), pad.buttons,
+                            left_trigger, right_trigger, pad.lx,
+                            static_cast<int16_t>(-static_cast<int>(pad.ly)),
+                            pad.rx, static_cast<int16_t>(-static_cast<int>(pad.ry)));
+                        auto wire = gfn::wrap_gamepad_payload(
+                            protocol_version, timestamp, static_cast<uint8_t>(pad_index),
+                            gfn_input_sequences_[static_cast<size_t>(pad_index)]++,
+                            payload, false);
+                        rtc::binary packet(wire.size());
+                        if (!wire.empty()) std::memcpy(packet.data(), wire.data(), wire.size());
+                        if (!channel->send(std::move(packet))) {
+                            LOGD("gfn-input", "GFN input channel applied backpressure");
+                            break;
+                        }
+                    }
+                }
+                if (now - gfn_last_heartbeat_ >= std::chrono::seconds(1)) {
+                    const uint64_t timestamp = static_cast<uint64_t>(steady_us());
+                    auto heartbeat = gfn::make_input_heartbeat(protocol_version, timestamp);
+                    rtc::binary packet(heartbeat.size());
+                    if (!heartbeat.empty()) std::memcpy(packet.data(), heartbeat.data(), heartbeat.size());
+                    (void)channel->send(std::move(packet));
+                    gfn_last_heartbeat_ = now;
+                }
+            }
+            continue;
         }
         if (!input_transport_) break;
         input_transport_->set_ready(handshake, channels, media_ready);

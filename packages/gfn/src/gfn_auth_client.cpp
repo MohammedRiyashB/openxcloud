@@ -19,6 +19,7 @@ namespace {
 using Json = nlohmann::json;
 
 constexpr const char *kStateKey = "gfn.account.v1";
+constexpr const char *kDeviceIdKey = "gfn.device.id.v1";
 constexpr const char *kServiceUrls = "https://pcs.geforcenow.com/v1/serviceUrls";
 constexpr const char *kDeviceAuthorize = "https://login.nvidia.com/device/authorize";
 constexpr const char *kTokenEndpoint = "https://login.nvidia.com/token";
@@ -67,23 +68,45 @@ std::string form_encode(const std::string &value) {
 }
 
 std::string make_device_id(std::uint64_t seed) {
-    // Installation identifier only; do not depend on random_device, which is not
-    // consistently available in older Emscripten runtimes.
     static const char digits[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(32);
+    std::string id;
+    id.reserve(36);
     for (int i = 0; i < 4; ++i) {
         seed += 0x9e3779b97f4a7c15ULL;
-        uint64_t value = seed;
+        std::uint64_t value = seed;
         value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
         value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
         value ^= value >> 31;
         for (int n = 0; n < 8; ++n) {
-            out.push_back(digits[(value >> 60) & 0x0f]);
+            id.push_back(digits[(value >> 60) & 0x0f]);
             value = (value << 4) | (value >> 60);
         }
     }
-    return out;
+    id[12] = '4';
+    id[16] = "89ab"[seed & 3U];
+    id.insert(8, "-");
+    id.insert(13, "-");
+    id.insert(18, "-");
+    id.insert(23, "-");
+    return id;
+}
+
+std::string load_or_create_device_id(ports::StoragePort &storage, ports::ClockPort &clock) {
+    auto stored = storage.load(kDeviceIdKey);
+    if (stored && stored->has_value()) {
+        const std::string candidate = **stored;
+        if (candidate.size() == 36 && candidate[8] == '-' && candidate[13] == '-' &&
+            candidate[18] == '-' && candidate[23] == '-' &&
+            std::all_of(candidate.begin(), candidate.end(), [](unsigned char ch) {
+                return ch == '-' || std::isxdigit(ch) != 0;
+            }))
+            return candidate;
+    }
+    const std::uint64_t seed = static_cast<std::uint64_t>(clock.monotonic_ms()) ^
+        (static_cast<std::uint64_t>(clock.unix_seconds()) + 0x510e527fade682d1ULL);
+    const std::string generated = make_device_id(seed);
+    (void)storage.save(kDeviceIdKey, generated);
+    return generated;
 }
 
 std::string make_form_body(const std::map<std::string, std::string> &fields) {
@@ -318,9 +341,7 @@ Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
                          [](const Provider &a, const Provider &b) { return a.priority < b.priority; });
         const Provider provider = providers.front();
 
-        const uint64_t device_seed = static_cast<uint64_t>(clock_.monotonic_ms()) ^
-            (static_cast<uint64_t>(clock_.unix_seconds()) + 0x9e3779b97f4a7c15ULL);
-        const std::string device_id = make_device_id(device_seed);
+        const std::string device_id = load_or_create_device_id(storage_, clock_);
         const std::string authorize_body = make_form_body({
             {"client_id", kDeviceClientId},
             {"scope", kScopes},

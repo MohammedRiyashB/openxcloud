@@ -81,8 +81,10 @@ void test_session_start_poll_stop() {
     FakeStorage storage;
     FakeClock clock;
     FakeAuth auth;
+    storage.values["gfn.game.cms.123456"] = "cms-777";
     http.replies.push_back({200,
         R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_123","status":"queued","queuePosition":4,"signalingUrl":"wss://signal.example/sign_in","sessionToken":"server-session-token"}})", {}});
+
     http.replies.push_back({200,
         R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_123","status":"streaming","queuePosition":0}})", {}});
     http.replies.push_back({204, "", {}});

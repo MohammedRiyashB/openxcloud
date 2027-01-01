@@ -1,5 +1,11 @@
 #include "stream.hpp"
 
+#include "gfn_sdp.hpp"
+#include "gfn_input_codec.hpp"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -8,6 +14,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -38,6 +46,123 @@ bool candidate_is_ipv6(const std::string &candidate) {
     for (auto &f : fields)
         if (!(iss >> f)) return false;
     return fields[4].find(':') != std::string::npos;
+}
+
+
+namespace {
+std::mutex g_gfn_ws_registry_mutex;
+std::map<int, Stream *> g_gfn_ws_registry;
+std::atomic<int> g_gfn_ws_next_handle{1};
+
+int register_gfn_ws(Stream *stream) {
+    const int handle = g_gfn_ws_next_handle.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_gfn_ws_registry_mutex);
+    g_gfn_ws_registry[handle] = stream;
+    return handle;
+}
+void unregister_gfn_ws(int handle) {
+    if (handle <= 0) return;
+    std::lock_guard<std::mutex> lock(g_gfn_ws_registry_mutex);
+    g_gfn_ws_registry.erase(handle);
+}
+
+#if defined(__EMSCRIPTEN__)
+EM_JS(int, xc_gfn_ws_open_js, (int handle, const char *url, const char *protocol), {
+    try {
+        var sockets = Module.__xcGfnWebSockets || (Module.__xcGfnWebSockets = {});
+        var socket = new WebSocket(UTF8ToString(url), UTF8ToString(protocol));
+        socket.binaryType = "arraybuffer";
+        sockets[handle] = socket;
+        socket.onopen = function() {
+            if (Module._xc_gfn_ws_on_open) Module._xc_gfn_ws_on_open(handle);
+        };
+        socket.onclose = function() {
+            if (Module._xc_gfn_ws_on_closed) Module._xc_gfn_ws_on_closed(handle);
+            delete sockets[handle];
+        };
+        socket.onerror = function() {
+            if (Module._xc_gfn_ws_on_error) Module._xc_gfn_ws_on_error(handle);
+        };
+        socket.onmessage = function(event) {
+            var message = event.data;
+            if (typeof message !== "string") {
+                if (message instanceof ArrayBuffer && typeof TextDecoder !== "undefined")
+                    message = new TextDecoder("utf-8").decode(new Uint8Array(message));
+                else
+                    return;
+            }
+            var length = lengthBytesUTF8(message) + 1;
+            var pointer = _malloc(length);
+            if (!pointer) return;
+            stringToUTF8(message, pointer, length);
+            if (Module._xc_gfn_ws_on_message)
+                Module._xc_gfn_ws_on_message(handle, pointer);
+            _free(pointer);
+        };
+        return 1;
+    } catch (error) {
+        return 0;
+    }
+});
+EM_JS(int, xc_gfn_ws_send_js, (int handle, const char *message), {
+    var sockets = Module.__xcGfnWebSockets;
+    var socket = sockets ? sockets[handle] : null;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return 0;
+    try {
+        socket.send(UTF8ToString(message));
+        return 1;
+    } catch (error) {
+        return 0;
+    }
+});
+EM_JS(void, xc_gfn_ws_close_js, (int handle), {
+    var sockets = Module.__xcGfnWebSockets;
+    var socket = sockets ? sockets[handle] : null;
+    if (!socket) return;
+    try { socket.close(); } catch (error) {}
+    delete sockets[handle];
+});
+#else
+int xc_gfn_ws_open_js(int, const char *, const char *) { return 0; }
+int xc_gfn_ws_send_js(int, const char *) { return 0; }
+void xc_gfn_ws_close_js(int) {}
+#endif
+}  // namespace
+
+extern "C" {
+#if defined(__EMSCRIPTEN__)
+EMSCRIPTEN_KEEPALIVE
+#endif
+void xc_gfn_ws_on_open(int handle) {
+    std::lock_guard<std::mutex> lock(g_gfn_ws_registry_mutex);
+    const auto it = g_gfn_ws_registry.find(handle);
+    if (it != g_gfn_ws_registry.end()) it->second->on_gfn_ws_open();
+}
+#if defined(__EMSCRIPTEN__)
+EMSCRIPTEN_KEEPALIVE
+#endif
+void xc_gfn_ws_on_closed(int handle) {
+    std::lock_guard<std::mutex> lock(g_gfn_ws_registry_mutex);
+    const auto it = g_gfn_ws_registry.find(handle);
+    if (it != g_gfn_ws_registry.end()) it->second->on_gfn_ws_closed();
+}
+#if defined(__EMSCRIPTEN__)
+EMSCRIPTEN_KEEPALIVE
+#endif
+void xc_gfn_ws_on_error(int handle) {
+    std::lock_guard<std::mutex> lock(g_gfn_ws_registry_mutex);
+    const auto it = g_gfn_ws_registry.find(handle);
+    if (it != g_gfn_ws_registry.end()) it->second->on_gfn_ws_error();
+}
+#if defined(__EMSCRIPTEN__)
+EMSCRIPTEN_KEEPALIVE
+#endif
+void xc_gfn_ws_on_message(int handle, const char *message) {
+    if (!message) return;
+    std::lock_guard<std::mutex> lock(g_gfn_ws_registry_mutex);
+    const auto it = g_gfn_ws_registry.find(handle);
+    if (it != g_gfn_ws_registry.end()) it->second->on_gfn_ws_message(message);
+}
 }
 
 }  // namespace
@@ -285,6 +410,41 @@ void Stream::start_console(const std::string &server_id) {
 
 void Stream::start(const std::string &title_id) {
     check_cancel();
+    if (gfn_sessions_) {
+        gfn_mode_ = true;
+        home_mode_ = false;
+        status("Creating GeForce NOW session");
+        auto created = gfn_sessions_->start_cloud(title_id);
+        if (!created) throw std::runtime_error(created.error().message_key);
+        gfn_session_id_ = created->id;
+        running_ = true;
+        keepalive_s_ = 20;
+        bool streaming = created->state == SessionState::Streaming;
+        for (int attempt = 0; attempt < 600 && !streaming; ++attempt) {
+            check_cancel();
+            auto current = gfn_sessions_->poll_state(gfn_session_id_);
+            if (!current) throw std::runtime_error(current.error().message_key);
+            if (current->state == SessionState::Failed)
+                throw std::runtime_error("GeForce NOW cloud session failed");
+            streaming = current->state == SessionState::Streaming;
+            if (current->state == SessionState::Queued) status("Waiting in GeForce NOW queue");
+            else if (current->state == SessionState::Starting) status("Starting GeForce NOW cloud PC");
+            else if (current->state == SessionState::Connecting) status("Preparing GeForce NOW stream");
+            if (!streaming) wait_cancelable(1s);
+        }
+        if (!streaming) throw std::runtime_error("GeForce NOW session timed out before streaming");
+        auto details = gfn_sessions_->session_details(gfn_session_id_);
+        if (!details) throw std::runtime_error(details.error().message_key);
+        gfn_details_ = *details;
+        setup_peer();
+        connect_gfn_signaling();
+        check_cancel();
+        background_ = std::thread([this] { background_loop(); });
+        input_thread_ = std::thread([this] { input_loop(); });
+        keepalive_thread_ = std::thread([this] { keepalive_loop(); });
+        status("GeForce NOW connected");
+        return;
+    }
     home_mode_ = false;
     const ports::CloudCredential credential = auth_.cloud_credential();
     base_ = trim_trailing_slashes(credential.base_uri);
@@ -599,6 +759,7 @@ void Stream::setup_peer() {
     }
     video_->setMediaHandler(video_pipeline);
 
+    if (!gfn_mode_) {
     auto make_channel = [this](const char *label, const char *protocol, bool unreliable = false) {
         rtc::DataChannelInit init;
         init.protocol = protocol;
@@ -665,6 +826,305 @@ void Stream::setup_peer() {
         LOGI("stream", "Message channel open, sending handshake");
         send_text(message_, make_handshake_message());
     });
+    } else {
+        auto bind_gfn_input = [this](const std::shared_ptr<rtc::DataChannel> &channel) {
+            if (!channel) return;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                gfn_input_ = channel;
+            }
+            channel->setBufferedAmountLowThreshold(32768);
+            channel->onBufferedAmountLow([this] { wake_input(); });
+            channel->onOpen([this] {
+                gfn_input_open_.store(true, std::memory_order_release);
+                gfn_input_activation_due_ = std::chrono::steady_clock::now() + 1500ms;
+                wake_input();
+            });
+            channel->onClosed([this] {
+                gfn_input_open_.store(false, std::memory_order_release);
+                gfn_input_ready_.store(false, std::memory_order_release);
+                wake_input();
+            });
+            channel->onError([this](std::string error) {
+                LOGW("gfn-input", "GFN input channel error: %s", error.c_str());
+                gfn_input_open_.store(false, std::memory_order_release);
+                wake_input();
+            });
+            channel->onMessage([this, channel](rtc::message_variant message) {
+                rtc::binary echo;
+                const uint8_t *bytes = nullptr;
+                size_t size = 0;
+                if (auto binary = std::get_if<rtc::binary>(&message)) {
+                    bytes = reinterpret_cast<const uint8_t *>(binary->data());
+                    size = binary->size();
+                    echo = *binary;
+                } else if (auto value = std::get_if<std::string>(&message)) {
+                    bytes = reinterpret_cast<const uint8_t *>(value->data());
+                    size = value->size();
+                    echo.resize(size);
+                    if (size) std::memcpy(echo.data(), bytes, size);
+                }
+                if (!bytes || size == 0) return;
+                const auto handshake = gfn::parse_input_handshake(bytes, size);
+                if (!handshake.detected) return;
+                gfn_input_version_.store(handshake.version, std::memory_order_release);
+                if (channel->isOpen()) (void)channel->send(std::move(echo));
+                gfn_input_ready_.store(true, std::memory_order_release);
+                wake_input();
+            });
+        };
+        rtc::DataChannelInit init;
+        init.negotiated = true;
+        init.id = 0;
+        gfn_input_ = pc_->createDataChannel("input_channel_v1", init);
+        bind_gfn_input(gfn_input_);
+        pc_->onDataChannel([bind_gfn_input](std::shared_ptr<rtc::DataChannel> channel) {
+            if (channel && channel->label() == "input_channel_v1") bind_gfn_input(channel);
+        });
+    }
+}
+
+void Stream::on_gfn_ws_open() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        gfn_ws_open_ = true;
+    }
+    cv_.notify_all();
+}
+
+void Stream::on_gfn_ws_closed() {
+    bool should_end = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        should_end = !gfn_stopping_ && gfn_answer_sent_ && running_;
+        if (!gfn_stopping_) {
+            gfn_ws_failed_ = true;
+            if (gfn_signal_error_.empty()) gfn_signal_error_ = "GFN signaling socket closed";
+        }
+    }
+    cv_.notify_all();
+    if (should_end) end(EndReason::ConnectionLost);
+}
+
+void Stream::on_gfn_ws_error() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!gfn_stopping_) {
+            gfn_ws_failed_ = true;
+            gfn_signal_error_ = "GFN browser WebSocket reported an error";
+        }
+    }
+    cv_.notify_all();
+}
+
+void Stream::on_gfn_ws_message(const std::string &message) {
+    handle_gfn_signaling_message(message);
+}
+
+void Stream::send_gfn_signaling(const gfn::Json &message) {
+    if (gfn_signaling_handle_ > 0)
+        (void)xc_gfn_ws_send_js(gfn_signaling_handle_, message.dump().c_str());
+}
+
+void Stream::send_gfn_peer_payload(const gfn::Json &payload) {
+    int from = 0, to = 1, ack = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        from = gfn_peer_id_;
+        to = gfn_remote_peer_id_;
+        ack = ++gfn_ack_id_;
+    }
+    send_gfn_signaling(gfn::build_peer_message(from, to, ack, payload));
+}
+
+void Stream::send_gfn_heartbeat() {
+    send_gfn_signaling(gfn::build_heartbeat_message());
+}
+
+void Stream::handle_gfn_signaling_message(const std::string &message) {
+    auto parsed = gfn::parse_signaling_message(message);
+    if (!parsed) {
+        LOGW("gfn-signal", "Invalid signaling envelope (%s)", parsed.error().message_key.c_str());
+        return;
+    }
+    if (parsed->server_error) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            gfn_ws_failed_ = true;
+            gfn_signal_error_ = parsed->error_message.empty()
+                ? "GeForce NOW signaling server rejected the connection" : parsed->error_message;
+        }
+        cv_.notify_all();
+        return;
+    }
+    if (parsed->peer_info) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (parsed->peer_info->id >= 0 && parsed->peer_info->id != gfn_peer_id_)
+                gfn_remote_peer_id_ = parsed->peer_info->id;
+        }
+        if (parsed->ack_id) send_gfn_signaling(gfn::build_ack_message(*parsed->ack_id));
+    }
+    if (parsed->heartbeat) send_gfn_heartbeat();
+    if (!parsed->peer_message) return;
+    if (parsed->ack_id) send_gfn_signaling(gfn::build_ack_message(*parsed->ack_id));
+    const auto &payload = parsed->peer_message->payload;
+    if (!payload.is_object()) return;
+    const std::string type = payload.value("type", std::string());
+    if (type == "offer") {
+        const std::string offer = payload.value("sdp", std::string());
+        if (offer.empty()) return;
+        bool start_negotiation = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!gfn_offer_received_ && !gfn_negotiation_thread_.joinable()) {
+                gfn_offer_received_ = true;
+                start_negotiation = true;
+            }
+        }
+        if (start_negotiation) {
+            gfn_negotiation_thread_ = std::thread([this, offer] {
+                try {
+                    handle_gfn_offer(offer);
+                } catch (const std::exception &error) {
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        gfn_ws_failed_ = true;
+                        gfn_signal_error_ = error.what();
+                    }
+                    cv_.notify_all();
+                    end(EndReason::ConnectionLost);
+                }
+            });
+        }
+        return;
+    }
+    if (payload.contains("candidate") && payload["candidate"].is_string()) {
+        const std::string candidate = payload["candidate"].get<std::string>();
+        const std::string mid = payload.value("sdpMid", std::string("0"));
+        if (candidate.empty()) return;
+        bool can_add = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            can_add = gfn_remote_description_set_;
+            if (!can_add && gfn_pending_remote_candidates_.size() < 64)
+                gfn_pending_remote_candidates_.push_back({candidate, mid});
+        }
+        if (can_add && pc_) {
+            try { pc_->addRemoteCandidate(rtc::Candidate(candidate, mid)); }
+            catch (const std::exception &error) {
+                LOGW("gfn-signal", "Could not add remote ICE candidate: %s", error.what());
+            }
+        }
+    }
+}
+
+void Stream::handle_gfn_offer(const std::string &offer_sdp) {
+    if (!pc_) throw std::runtime_error("GFN peer connection is unavailable");
+    const std::string prepared_offer =
+        gfn::prepare_offer_sdp(offer_sdp, gfn_details_.signaling_url, gfn_details_.media_ip);
+    pc_->setRemoteDescription(rtc::Description(prepared_offer, "offer"));
+
+    std::vector<std::pair<std::string, std::string>> candidates;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        gfn_remote_description_set_ = true;
+        candidates.swap(gfn_pending_remote_candidates_);
+        gathering_done_ = false;
+    }
+    for (const auto &candidate : candidates)
+        pc_->addRemoteCandidate(rtc::Candidate(candidate.first, candidate.second));
+
+    const rtc::Description answer = pc_->createAnswer();
+    pc_->setLocalDescription(answer);
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait_for(lock, 8s, [this] {
+            return gathering_done_ || cancelled_.load() || gfn_stopping_;
+        });
+        if (cancelled_ || gfn_stopping_) throw Cancelled();
+    }
+    const auto local = pc_->localDescription();
+    if (!local) throw std::runtime_error("GFN WebRTC did not create a local SDP answer");
+    const gfn::GfnSdpSettings settings{options_.width, options_.height,
+        options_.max_fps > 0 ? options_.max_fps : 60,
+        options_.max_kbps > 0 ? options_.max_kbps : 12000};
+    const std::string answer_sdp =
+        gfn::adapt_answer_sdp(std::string(*local), prepared_offer, settings);
+    const std::string nvst_sdp = gfn::build_nvst_sdp(answer_sdp, settings);
+    if (answer_sdp.empty() || nvst_sdp.empty())
+        throw std::runtime_error("GFN SDP answer is missing ICE or DTLS fingerprint attributes");
+    send_gfn_peer_payload(gfn::build_answer_payload(answer_sdp, nvst_sdp));
+
+    std::vector<std::pair<std::string, std::string>> local_candidates;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        gfn_answer_sent_ = true;
+        local_candidates.swap(gfn_pending_candidates_);
+    }
+    for (const auto &candidate : local_candidates) {
+        int mline = 0;
+        try { mline = std::stoi(candidate.second); } catch (...) {}
+        send_gfn_peer_payload(gfn::build_candidate_payload(candidate.first, candidate.second, mline));
+    }
+    cv_.notify_all();
+    status("GFN WebRTC negotiated; waiting for video and audio");
+}
+
+void Stream::connect_gfn_signaling() {
+    if (gfn_details_.signaling_url.empty() || gfn_session_id_.empty())
+        throw std::runtime_error("GFN session did not return signaling details");
+    gfn_peer_name_ = "OpenXCloud-" + gfn_session_id_.substr(0, std::min<size_t>(12, gfn_session_id_.size()));
+    const std::string url =
+        gfn::build_sign_in_url(gfn_details_.signaling_url, gfn_peer_name_, gfn_session_id_);
+    if (url.empty()) throw std::runtime_error("GFN signaling URL is invalid");
+
+    const int handle = register_gfn_ws(this);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        gfn_signaling_handle_ = handle;
+        gfn_ws_open_ = false;
+        gfn_ws_failed_ = false;
+        gfn_signal_error_.clear();
+        gfn_stopping_ = false;
+    }
+    const std::string protocol = "x-nv-sessionid." + gfn_session_id_;
+    if (!xc_gfn_ws_open_js(handle, url.c_str(), protocol.c_str())) {
+        unregister_gfn_ws(handle);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            gfn_signaling_handle_ = 0;
+        }
+        throw std::runtime_error("The target runtime could not create a WebSocket");
+    }
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool opened = cv_.wait_for(lock, 20s, [this] {
+            return gfn_ws_open_ || gfn_ws_failed_ || cancelled_.load() || gfn_stopping_;
+        });
+        if (!opened || !gfn_ws_open_)
+            throw std::runtime_error(gfn_signal_error_.empty()
+                ? "GFN signaling connection timed out" : gfn_signal_error_);
+    }
+    int ack = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ack = ++gfn_ack_id_;
+    }
+    send_gfn_signaling(gfn::build_peer_info_message(
+        ack, gfn_peer_id_, gfn_peer_name_, options_.width, options_.height, 2));
+    send_gfn_heartbeat();
+    gfn_last_heartbeat_ = std::chrono::steady_clock::now();
+    status("Waiting for GFN server offer");
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool answered = cv_.wait_for(lock, 90s, [this] {
+            return gfn_answer_sent_ || gfn_ws_failed_ || cancelled_.load() || gfn_stopping_;
+        });
+        if (!answered || !gfn_answer_sent_)
+            throw std::runtime_error(gfn_signal_error_.empty()
+                ? "GFN signaling did not complete SDP negotiation" : gfn_signal_error_);
+    }
 }
 
 void Stream::negotiate() {

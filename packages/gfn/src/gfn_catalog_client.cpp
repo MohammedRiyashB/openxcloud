@@ -218,8 +218,7 @@ Result<std::string> GfnCatalogClient::resolve_vpc_id(
 void GfnCatalogClient::save_launch_mapping(const CatalogItem &item) {
     const Game &game = item.game;
     if (game.id.empty() || game.product_id.empty()) return;
-    // CloudMatch needs both the numeric launch variant and the CMS identity.
-    (void)storage_.save("gfn.game.cms." + game.id, game.product_id);
+    // Keep the CMS ID for catalog artwork; CloudMatch launch uses the selected variant ID.
     if (!item.tile_url.empty())
         (void)storage_.save("gfn.artwork.tile." + game.product_id, item.tile_url);
     if (!item.hero_url.empty())

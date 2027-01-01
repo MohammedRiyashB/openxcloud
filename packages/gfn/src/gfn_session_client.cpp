@@ -115,8 +115,8 @@ std::string make_uuid(std::uint64_t seed) {
     return id;
 }
 
-Json build_session_body(const std::string &app_id, const std::string &catalog_id,
-                        const std::string &device_id, const std::string &sub_session_id,
+Json build_session_body(const std::string &app_id, const std::string &device_id,
+                        const std::string &sub_session_id,
                         const GfnSessionSettings &settings) {
     long long numeric_app_id = 0;
     try {
@@ -127,7 +127,7 @@ Json build_session_body(const std::string &app_id, const std::string &catalog_id
 
     Json request = {
         {"appId", numeric_app_id},
-        {"cmsId", catalog_id},
+        {"cmsId", app_id},
         {"internalTitle", nullptr},
         {"networkTestSessionId", nullptr},
         {"parentSessionId", nullptr},
@@ -391,8 +391,6 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
         if (!resolved_base.empty()) record.base_url = resolved_base;
         const std::string signaling = websocket_url(string_field(session_json, "signalingUrl"));
         if (!signaling.empty()) record.signaling_url = signaling;
-        const std::string token = string_field(session_json, "sessionToken");
-        if (!token.empty()) record.session_token = token;
 
         const Json connections = session_json.value("connectionInfo", Json::array());
         if (connections.is_array()) {
@@ -440,12 +438,8 @@ Result<Session> GfnSessionClient::start_cloud(const GameId &game_id) {
     const std::uint64_t seed = static_cast<std::uint64_t>(clock_.monotonic_ms()) ^
         static_cast<std::uint64_t>(clock_.unix_seconds());
     const std::string sub_session_id = make_uuid(seed);
-    std::string catalog_id = game_id;
-    auto mapped_catalog_id = storage_.load("gfn.game.cms." + game_id);
-    if (mapped_catalog_id && mapped_catalog_id->has_value() &&
-        !mapped_catalog_id->value().empty())
-        catalog_id = mapped_catalog_id->value();
-    Json body = build_session_body(game_id, catalog_id, id, sub_session_id, settings_);
+    // CloudMatch uses the selected numeric variant ID for both appId and cmsId.
+    Json body = build_session_body(game_id, id, sub_session_id, settings_);
     ports::HttpRequest request;
     request.method = "POST";
     request.url = base_url + "v2/session?keyboardLayout=en-US_qwerty&languageCode=" + settings_.language;
@@ -528,10 +522,9 @@ Result<GfnSessionDetails> GfnSessionClient::session_details(const SessionId &id)
     details.session_id = id;
     details.base_url = it->second.base_url;
     details.signaling_url = it->second.signaling_url;
-    details.session_token = it->second.session_token;
     details.media_ip = it->second.media_ip;
     details.media_port = it->second.media_port;
-    if (details.signaling_url.empty() || details.session_token.empty())
+    if (details.signaling_url.empty())
         return Result<GfnSessionDetails>::failure(
             {"gfn.session_incomplete", "GeForce NOW did not return streaming connection details"});
     return details;

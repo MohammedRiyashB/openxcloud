@@ -63,7 +63,8 @@ persistence and exposes the signed ID token plus streaming-service base URL thro
 `SessionAuthPort`. Login and CloudMatch share one persistent installation UUID.
 
 It also includes `GfnSessionClient` for CloudMatch session creation, state polling, poll-based
-keep-alive and DELETE teardown. It builds a browser/WebRTC session request, maps numeric and
+keep-alive and DELETE teardown. It uses the selected numeric variant ID for both `appId` and
+`cmsId`, matching the reference client, maps numeric and
 textual queue/launch states, retains signaling metadata across polls and rejects queue-ad
 responses. When a start response cannot be handled, it attempts to delete the just-created
 session so the account is not left with an orphaned queue. The session profile is configurable

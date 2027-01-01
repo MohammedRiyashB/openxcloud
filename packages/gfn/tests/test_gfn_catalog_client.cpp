@@ -110,7 +110,6 @@ void test_catalog_maps_game_and_cms_identity() {
         CHECK(game.entitlement.free_to_play);
         CHECK(game.artwork == "https://img.nvidiagrid.net/example.jpg;w=272");
     }
-    CHECK(storage.values.at("gfn.game.cms.123456") == "cms-777");
     CHECK(storage.values.at("gfn.artwork.tile.cms-777") == "https://img.nvidiagrid.net/example.jpg;w=272");
     CHECK(storage.values.at("gfn.artwork.hero.cms-777") == "https://img.nvidiagrid.net/example.jpg;w=272");
     CHECK(http.requests.size() == 2);

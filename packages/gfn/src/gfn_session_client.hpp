@@ -17,7 +17,6 @@ namespace xs::gfn {
 struct GfnSessionDetails {
     std::string session_id;
     std::string signaling_url;
-    std::string session_token;
     std::string media_ip;
     int media_port = 0;
     std::string base_url;
@@ -49,7 +48,6 @@ private:
     struct SessionRecord {
         std::string base_url;
         std::string signaling_url;
-        std::string session_token;
         std::string media_ip;
         int media_port = 0;
     };

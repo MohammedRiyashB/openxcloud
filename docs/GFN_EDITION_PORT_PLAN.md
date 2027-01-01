@@ -98,7 +98,8 @@ claimed by this commit series.
 
 - Added a GFN-specific session request body and HTTP headers; no Xbox endpoint is reused.
 - Added a persistent installation UUID shared by device sign-in and CloudMatch, plus a
-  separate per-client UUID for the CloudMatch client header.
+  separate per-client UUID for the CloudMatch client header. CloudMatch uses the selected
+  numeric launch-variant ID for both `appId` and `cmsId`, matching the reference.
 - Added queue/provisioning/connecting/streaming state mapping, queue position extraction,
   signaling/session metadata retention and best-effort cleanup on rejected launch states.
 - Added scripted host tests for start/poll/stop, device identity, invalid IDs and unsupported

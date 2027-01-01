@@ -233,7 +233,7 @@ std::string GfnSessionClient::client_id() {
     return client_id_;
 }
 
-ports::HttpHeaders GfnSessionClient::cloud_headers(const CloudCredential &credential) {
+ports::HttpHeaders GfnSessionClient::cloud_headers(const ports::CloudCredential &credential) {
     return {
         {"Accept", "application/json, text/plain, */*"},
         {"Authorization", "GFNJWT " + credential.token},
@@ -350,7 +350,7 @@ Result<Session> GfnSessionClient::parse_session(const ports::HttpResponse &respo
 
 
 Result<Session> GfnSessionClient::start_cloud(const GameId &game_id) {
-    const CloudCredential credential = auth_.cloud_credential();
+    const ports::CloudCredential credential = auth_.cloud_credential();
     const std::string base_url = normalized_base(credential.base_uri);
     if (credential.token.empty() || base_url.empty())
         return Result<Session>::failure({"gfn.not_signed_in", "Sign in to GeForce NOW before starting a game"});
@@ -401,7 +401,7 @@ Result<Session> GfnSessionClient::start_console(const ConsoleId &console_id) {
 Result<Session> GfnSessionClient::poll_state(const SessionId &id) {
     if (!valid_session_id(id))
         return Result<Session>::failure({"gfn.session_invalid", "Invalid GeForce NOW session ID"});
-    const CloudCredential credential = auth_.cloud_credential();
+    const ports::CloudCredential credential = auth_.cloud_credential();
     if (credential.token.empty())
         return Result<Session>::failure({"gfn.not_signed_in", "Sign in to GeForce NOW before polling a session"});
     std::string base_url;
@@ -442,7 +442,7 @@ Result<void> GfnSessionClient::stop(const SessionId &id, bool delete_session) {
     if (!delete_session) return {};
     if (!valid_session_id(id))
         return Result<void>::failure({"gfn.session_invalid", "Invalid GeForce NOW session ID"});
-    const CloudCredential credential = auth_.cloud_credential();
+    const ports::CloudCredential credential = auth_.cloud_credential();
     if (credential.token.empty())
         return Result<void>::failure({"gfn.not_signed_in", "Sign in to GeForce NOW before stopping a session"});
     std::string base_url;

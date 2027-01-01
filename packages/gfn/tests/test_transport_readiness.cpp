@@ -1,5 +1,6 @@
 // Deterministic tests for the fail-closed NVST transport readiness contract.
 #include <cstdio>
+#include <string>
 
 #include "transport_readiness.hpp"
 

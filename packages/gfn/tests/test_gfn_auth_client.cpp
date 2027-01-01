@@ -91,6 +91,8 @@ void test_device_code_login_and_restore() {
     CHECK(auth.has_session());
     CHECK(http.requests.size() == 4);
     CHECK(http.requests[1].url == "https://login.nvidia.com/device/authorize");
+    CHECK(http.requests[1].headers.at("x-device-id").size() == 36);
+    CHECK(storage.values.at("gfn.device.id.v1") == http.requests[1].headers.at("x-device-id"));
     CHECK(http.requests[2].body.find("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") != std::string::npos);
     CHECK(storage.values.find("gfn.account.v1") != storage.values.end());
 

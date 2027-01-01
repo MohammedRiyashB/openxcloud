@@ -90,28 +90,7 @@ std::string find_mid(const std::vector<Section> &sections, const std::string &ki
     return {};
 }
 
-std::string select_h264_payload(const std::string &sdp) {
-    const auto lines = split_lines(sdp);
-    bool in_video = false;
-    std::vector<std::string> payloads;
-    for (const auto &line : lines) {
-        if (line.compare(0, 8, "m=video ") == 0) { in_video = true; continue; }
-        if (!line.empty() && line[0] == 'm=') in_video = false;
-        if (!in_video || line.compare(0, 9, "a=rtpmap:") != 0) continue;
-        const size_t space = line.find(' ');
-        if (space == std::string::npos || line.find("H264/", space + 1) != space + 1) continue;
-        const std::string pt = line.substr(9, space - 9);
-        payloads.push_back(pt);
-    }
-    for (const auto &pt : payloads) {
-        for (const auto &line : lines) {
-            const std::string prefix = "a=fmtp:" + pt;
-            if (line.compare(0, prefix.size(), prefix) == 0 &&
-                line.find("packetization-mode=1") != std::string::npos) return pt;
-        }
-    }
-    return payloads.empty() ? std::string() : payloads.front();
-}
+
 
 }  // namespace
 

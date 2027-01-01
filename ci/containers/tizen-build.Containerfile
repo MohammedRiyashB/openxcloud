@@ -33,7 +33,7 @@ RUN useradd -m -s /bin/bash -u 1000 builder \
     && chmod -R a+rwX /home/builder/tizen-studio-data
 
 # Generate the author certificate in its own layer so CLI failures are visible.
-RUN set -euxo pipefail \
+RUN set -eux \
     && mkdir -p /tmp/tizen-cert /home/builder/tizen-studio-data/keystore/author \
     && cd /tmp/tizen-cert \
     && /opt/tizen-studio/tools/ide/bin/tizen certificate -a OpenXCloud -p openxcloud-dev -f OpenXCloudDev -n OpenXCloud \
@@ -42,7 +42,7 @@ RUN set -euxo pipefail \
     && test -s /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12
 
 # Register the profile in the baseline Tizen CLI keystore directory, then configure signing.
-RUN set -euxo pipefail \
+RUN set -eux \
     && mkdir -p /home/builder/tizen-studio-data/ide/keystore \
     && /opt/tizen-studio/tools/ide/bin/tizen security-profiles add -f -n OpenXCloudDev \
         -a /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 -p openxcloud-dev \

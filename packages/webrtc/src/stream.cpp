@@ -747,6 +747,40 @@ void Stream::background_loop() {
 }
 
 void Stream::keepalive_loop() {
+    if (gfn_mode_) {
+        auto last_poll = std::chrono::steady_clock::now();
+        auto last_signal_heartbeat = std::chrono::steady_clock::now();
+        while (running_.load(std::memory_order_acquire) && !ended_.load(std::memory_order_acquire)) {
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait_for(lock, std::chrono::seconds(1), [this] {
+                    return !running_.load(std::memory_order_acquire) ||
+                           ended_.load(std::memory_order_acquire);
+                });
+            }
+            if (!running_.load(std::memory_order_acquire) || ended_.load(std::memory_order_acquire))
+                break;
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_signal_heartbeat >= std::chrono::seconds(5)) {
+                send_gfn_heartbeat();
+                last_signal_heartbeat = now;
+            }
+            if (now - last_poll >= std::chrono::seconds(std::max(5, keepalive_s_.load()))) {
+                if (!gfn_sessions_) {
+                    end(EndReason::ConnectionLost);
+                    break;
+                }
+                auto kept = gfn_sessions_->keep_alive(gfn_session_id_);
+                if (!kept) {
+                    LOGW("gfn", "CloudMatch keepalive failed (%s)", kept.error().message_key.c_str());
+                    end(EndReason::ConnectionLost);
+                    break;
+                }
+                last_poll = now;
+            }
+        }
+        return;
+    }
     http::CancelScope cancel_scope([this] {
         return cancelled_.load(std::memory_order_acquire) || !running_.load(std::memory_order_acquire) ||
                ended_.load(std::memory_order_acquire);
@@ -839,6 +873,7 @@ void Stream::stop(bool delete_session) {
         }
         input_wake_cv_.notify_all();
     }
+    if (gfn_mode_) close_gfn_signaling();
     // Stop and join the media workers before closing the peer connection so no callback can feed
     // the sink into destroyed state. This stop path intentionally waits for at most one in-flight
     // sink feed/packet per worker; set_background never waits on worker processing.
@@ -873,29 +908,36 @@ void Stream::stop(bool delete_session) {
     detach_channel(message_);
     detach_channel(unreliable_input_);
     detach_channel(reliable_input_);
+    detach_channel(gfn_input_);
     detach_channel(audio_);
     detach_channel(video_);
     pc_.reset();
-    if (active) {
-        if (!session_path_.empty()) {
-            SessionDeleteRequest request;
-            request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");
-            GssvCloudHeaders gh = gssv_headers(false);
-            request.headers = std::move(gh.headers);
-            request.prefer_system_tls = gh.prefer_system_tls;
-            if (gh.prefer_system_tls) request.fallback_headers = std::move(gh.native_headers);
-            request.home = home_mode_;
-            session_path_.clear();
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (delete_session) {
-                pending_session_delete_ = std::move(request);
-                preserved_session_delete_.reset();
-            } else {
-                LOGI("stream", "Preserving remote %s session on local teardown (skipping DELETE)",
-                     home_mode_ ? "Remote Play" : "Cloud");
-                pending_session_delete_.reset();
-                preserved_session_delete_ = std::move(request);
-            }
+    if (active && gfn_mode_) {
+        if (gfn_sessions_ && !gfn_session_id_.empty() && delete_session) {
+            auto stopped = gfn_sessions_->stop(gfn_session_id_, true);
+            if (!stopped)
+                LOGW("gfn", "CloudMatch session cleanup failed (%s)", stopped.error().message_key.c_str());
+        }
+        gfn_session_id_.clear();
+        gfn_mode_ = false;
+    } else if (active && !session_path_.empty()) {
+        SessionDeleteRequest request;
+        request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");
+        GssvCloudHeaders gh = gssv_headers(false);
+        request.headers = std::move(gh.headers);
+        request.prefer_system_tls = gh.prefer_system_tls;
+        if (gh.prefer_system_tls) request.fallback_headers = std::move(gh.native_headers);
+        request.home = home_mode_;
+        session_path_.clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (delete_session) {
+            pending_session_delete_ = std::move(request);
+            preserved_session_delete_.reset();
+        } else {
+            LOGI("stream", "Preserving remote %s session on local teardown (skipping DELETE)",
+                 home_mode_ ? "Remote Play" : "Cloud");
+            pending_session_delete_.reset();
+            preserved_session_delete_ = std::move(request);
         }
     }
     if (auth_pinned_) {

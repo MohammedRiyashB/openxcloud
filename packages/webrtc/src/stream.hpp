@@ -95,6 +95,10 @@ class Stream : public ports::GamepadInputPort {
 public:
     Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions options = {});
     void set_gfn_session_client(gfn::GfnSessionClient *client) { gfn_sessions_ = client; }
+    void on_gfn_ws_open();
+    void on_gfn_ws_closed();
+    void on_gfn_ws_error();
+    void on_gfn_ws_message(const std::string &message);
     ~Stream();
 
     // Starts a cloud session for title_id and connects. Blocks until media is flowing or throws.
@@ -248,9 +252,11 @@ private:
     std::shared_ptr<rtc::DataChannel> chat_, control_, input_, message_;
     std::shared_ptr<rtc::DataChannel> unreliable_input_, reliable_input_;
     std::shared_ptr<rtc::DataChannel> gfn_input_;
-    std::shared_ptr<rtc::WebSocket> gfn_signaling_;
+    int gfn_signaling_handle_ = 0;
     std::thread gfn_negotiation_thread_;
     std::vector<std::pair<std::string, std::string>> gfn_pending_candidates_;
+    std::vector<std::pair<std::string, std::string>> gfn_pending_remote_candidates_;
+    bool gfn_remote_description_set_ = false;
     bool gfn_ws_open_ = false;
     bool gfn_ws_failed_ = false;
     bool gfn_offer_received_ = false;

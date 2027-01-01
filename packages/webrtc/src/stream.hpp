@@ -99,6 +99,10 @@ public:
     void on_gfn_ws_closed();
     void on_gfn_ws_error();
     void on_gfn_ws_message(const std::string &message);
+    void on_gfn_ws_open();
+    void on_gfn_ws_closed();
+    void on_gfn_ws_error();
+    void on_gfn_ws_message(const std::string &message);
     ~Stream();
 
     // Starts a cloud session for title_id and connects. Blocks until media is flowing or throws.
@@ -255,6 +259,8 @@ private:
     int gfn_signaling_handle_ = 0;
     std::thread gfn_negotiation_thread_;
     std::vector<std::pair<std::string, std::string>> gfn_pending_candidates_;
+    std::vector<std::pair<std::string, std::string>> gfn_pending_remote_candidates_;
+    bool gfn_remote_description_set_ = false;
     std::vector<std::pair<std::string, std::string>> gfn_pending_remote_candidates_;
     bool gfn_remote_description_set_ = false;
     bool gfn_ws_open_ = false;

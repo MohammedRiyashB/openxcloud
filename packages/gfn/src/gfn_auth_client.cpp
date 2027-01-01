@@ -389,8 +389,9 @@ Result<AuthSession> GfnAuthClient::sign_in(const CodeCallback &on_code,
             http_, "GET", kUserInfo,
             {{"Accept", "application/json"},
              {"Authorization", "Bearer " + state.access_token},
-             {"Origin", "https://nvfile"},
-             {"User-Agent", kUserAgent}},
+             {"Origin", "https://play.geforcenow.com"},
+             {"Referer", "https://play.geforcenow.com/"},
+             {"User-Agent", kDeviceUserAgent}},
             {}, cancelled);
         if (response.status != 200)
             return Result<AuthSession>::failure({"gfn.user_info", "GeForce NOW account profile could not be loaded"});

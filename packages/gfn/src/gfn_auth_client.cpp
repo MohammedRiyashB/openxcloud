@@ -4,6 +4,9 @@
 #include <cctype>
 #include <cstdint>
 #include <exception>
+#include <functional>
+#include <map>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -63,22 +66,13 @@ std::string form_encode(const std::string &value) {
 }
 
 std::string make_device_id() {
-    // This is an installation identifier, not an authentication secret.
+    // Installation identifier only; authentication is provided by OAuth tokens.
     static const char digits[] = "0123456789abcdef";
+    std::random_device source;
     std::string out;
     out.reserve(32);
-    uint64_t seed = 0x9e3779b97f4a7c15ULL;
-    for (int i = 0; i < 4; ++i) {
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        seed *= 0x2545F4914F6CDD1DULL;
-        uint64_t v = seed;
-        for (int n = 0; n < 8; ++n) {
-            out.push_back(digits[(v >> 60) & 0x0f]);
-            v = (v << 4) | (v >> 60);
-        }
-    }
+    for (int i = 0; i < 32; ++i)
+        out.push_back(digits[source() & 0x0f]);
     return out;
 }
 
@@ -96,7 +90,7 @@ std::string make_form_body(const std::map<std::string, std::string> &fields) {
 ports::HttpResponse send_request(ports::HttpPort &http, const std::string &method,
                                  const std::string &url, const ports::HttpHeaders &headers,
                                  const std::string &body = {},
-                                 const ports::HttpPort::CancelCheck &cancelled = {}) {
+                                 const std::function<bool()> &cancelled = {}) {
     ports::HttpRequest request;
     request.method = method;
     request.url = url;

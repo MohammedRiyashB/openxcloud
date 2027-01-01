@@ -29,18 +29,30 @@ RUN useradd -m -s /bin/bash -u 1000 builder \
     && rm -f /tmp/tizen-web-cli.bin /tmp/tizen-install.log /home/builder/tizen-web-cli.bin \
     && ln -s /home/builder/tizen-studio /opt/tizen-studio \
     && ln -s /home/builder/tizen-studio-data /opt/tizen-studio-data \
-    && mkdir -p /tmp/tizen-cert && cd /tmp/tizen-cert \
+    && chmod -R a+rX /home/builder/tizen-studio \
+    && chmod -R a+rwX /home/builder/tizen-studio-data
+
+# Generate the author certificate in its own layer so CLI failures are visible.
+RUN set -euxo pipefail \
+    && mkdir -p /tmp/tizen-cert /home/builder/tizen-studio-data/keystore/author \
+    && cd /tmp/tizen-cert \
     && /opt/tizen-studio/tools/ide/bin/tizen certificate -a OpenXCloud -p openxcloud-dev -f OpenXCloudDev -n OpenXCloud \
         -e dev@openxcloud.invalid -c US -s CA -o OpenXCloud -u Dev \
+        -- /home/builder/tizen-studio-data/keystore/author \
+    && test -s /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12
+
+# Register the profile in the baseline Tizen CLI keystore directory, then configure signing.
+RUN set -euxo pipefail \
+    && mkdir -p /home/builder/tizen-studio-data/ide/keystore \
     && /opt/tizen-studio/tools/ide/bin/tizen security-profiles add -f -n OpenXCloudDev \
         -a /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 -p openxcloud-dev \
+        -- /home/builder/tizen-studio-data/ide/keystore \
     && /opt/tizen-studio/tools/ide/bin/tizen cli-config -g \
         "default.profiles.path=/home/builder/tizen-studio-data/ide/keystore/profiles.xml" \
     && test -s /home/builder/tizen-studio-data/ide/keystore/profiles.xml \
-    && python3 -c "import pathlib; p=pathlib.Path('/home/builder/tizen-studio-data/ide/keystore/profiles.xml'); s=p.read_text(); s=s.replace('password=\"/home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.pwd\"','password=\"sMzDBD3xEgns5mAWd1rY3w==\"'); s=s.replace('password=\"/home/builder/tizen-studio-data/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.pwd\"','password=\"Vy63flx5JBMc5GA4iEf8oFy+8aKE7FX/+arrDcO4I5k=\"'); p.write_text(s)" \
-    && rm -rf /tmp/tizen-cert \
-    && chmod -R a+rX /home/builder/tizen-studio \
-    && chmod -R a+rwX /home/builder/tizen-studio-data
+    && python3 -c "import pathlib; p=pathlib.Path('/home/builder/tizen-studio-data/ide/keystore/profiles.xml'); s=p.read_text(); s=s.replace('password=\\\"/home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.pwd\\\"','password=\\\"sMzDBD3xEgns5mAWd1rY3w==\\\"'); s=s.replace('password=\\\"/home/builder/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.pwd\\\"','password=\\\"Vy63flx5JBMc5GA4iEf8oFy+8aKE7FX/+arrDcO4I5k=\\\"'); p.write_text(s)" \
+    && /opt/tizen-studio/tools/ide/bin/tizen security-profiles list -- /home/builder/tizen-studio-data/ide/keystore \
+    && rm -rf /tmp/tizen-cert
 
 # Samsung Emscripten SDK 1.39.4.7 (fastcomp, Clang 6) with Tizen WASM player libraries.
 RUN curl -fsSL -o /tmp/emsdk.zip "${EMSDK_URL}" \

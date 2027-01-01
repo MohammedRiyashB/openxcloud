@@ -218,7 +218,7 @@ void GfnCatalogClient::save_launch_mapping(const Game &game) {
 }
 
 Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catalog(
-    bool recent_first) {
+    bool library_only, bool recent_first) {
     const ports::CloudCredential credential = auth_.cloud_credential();
     if (credential.token.empty())
         return Result<std::vector<CatalogItem>>::failure(
@@ -236,11 +236,13 @@ Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catal
             {"vpcId", vpc_id},
             {"locale", "en_US"},
             {"sortString", recent_first
-                ? "lastPlayedDate:DESC,sortName:ASC"
+                ? "variants.gfn.library.lastPlayedDate:DESC,computedValues.libraryAddedDate:DESC,sortName:ASC"
                 : "itemMetadata.relevance:DESC,sortName:ASC"},
             {"fetchCount", kPageSize},
             {"cursor", cursor},
-            {"filters", Json::object()}
+            {"filters", library_only
+                ? Json{{"variants", {{"gfn", {{"library", {{"status", {{"notEquals", "NOT_OWNED"}}}}}}}}}}
+                : Json::object()}
         };
         Json body = {
             {"query", kBrowseQuery},
@@ -296,12 +298,12 @@ Result<std::vector<GfnCatalogClient::CatalogItem>> GfnCatalogClient::fetch_catal
 }
 
 Result<std::vector<Game>> GfnCatalogClient::list_games(CatalogOffering offering) {
-    auto fetched = fetch_catalog(false);
+    auto fetched = fetch_catalog(offering == CatalogOffering::OwnedAndFree, false);
     if (!fetched) return Result<std::vector<Game>>::failure(fetched.error());
     std::vector<Game> games;
     games.reserve(fetched->size());
     for (auto &item : *fetched) {
-        if (offering == CatalogOffering::OwnedAndFree && !item.game.entitlement.owned)
+        if (offering == CatalogOffering::OwnedAndFree && !item.game.entitlement.owned && !item.game.entitlement.free_to_play)
             continue;
         games.push_back(std::move(item.game));
     }
@@ -310,7 +312,7 @@ Result<std::vector<Game>> GfnCatalogClient::list_games(CatalogOffering offering)
 
 Result<RecentlyPlayed> GfnCatalogClient::recently_played(int max) {
     if (max <= 0) return RecentlyPlayed{};
-    auto fetched = fetch_catalog(true);
+    auto fetched = fetch_catalog(true, true);
     if (!fetched) return Result<RecentlyPlayed>::failure(fetched.error());
     RecentlyPlayed result;
     for (const auto &item : *fetched) {

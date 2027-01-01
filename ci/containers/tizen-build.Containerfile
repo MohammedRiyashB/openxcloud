@@ -34,7 +34,10 @@ RUN useradd -m -s /bin/bash -u 1000 builder \
         -e dev@openxcloud.invalid -c US -s CA -o OpenXCloud -u Dev \
     && /opt/tizen-studio/tools/ide/bin/tizen security-profiles add -f -n OpenXCloudDev \
         -a /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 -p openxcloud-dev \
-    && python3 -c "import pathlib; p=pathlib.Path('/home/builder/tizen-studio-data/profile/profiles.xml'); s=p.read_text(); s=s.replace('password=\"/home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.pwd\"','password=\"sMzDBD3xEgns5mAWd1rY3w==\"'); s=s.replace('password=\"/home/builder/tizen-studio-data/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.pwd\"','password=\"Vy63flx5JBMc5GA4iEf8oFy+8aKE7FX/+arrDcO4I5k=\"'); p.write_text(s)" \
+    && /opt/tizen-studio/tools/ide/bin/tizen cli-config -g \
+        "default.profiles.path=/home/builder/tizen-studio-data/ide/keystore/profiles.xml" \
+    && test -s /home/builder/tizen-studio-data/ide/keystore/profiles.xml \
+    && python3 -c "import pathlib; p=pathlib.Path('/home/builder/tizen-studio-data/ide/keystore/profiles.xml'); s=p.read_text(); s=s.replace('password=\"/home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.pwd\"','password=\"sMzDBD3xEgns5mAWd1rY3w==\"'); s=s.replace('password=\"/home/builder/tizen-studio-data/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.pwd\"','password=\"Vy63flx5JBMc5GA4iEf8oFy+8aKE7FX/+arrDcO4I5k=\"'); p.write_text(s)" \
     && rm -rf /tmp/tizen-cert \
     && chmod -R a+rX /home/builder/tizen-studio \
     && chmod -R a+rwX /home/builder/tizen-studio-data

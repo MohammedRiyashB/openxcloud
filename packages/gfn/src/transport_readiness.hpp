@@ -1,43 +1,42 @@
-// Fail-closed capability contract for a GeForce NOW NVST transport.
+// Fail-closed readiness contract for the selected GFN WebRTC client path.
 #pragma once
 
 namespace xs::gfn {
 
-// These are independent runtime capabilities. A future NVST adapter must set a field only
-// after it has initialized and verified that exact transport or media path.
+// Capabilities are false until the corresponding Tizen/runtime component is initialized and
+// verified. This is the browser-style GFN WebRTC path, not the separate native NVST streamer.
 struct RuntimeCapabilities {
-    bool udp_datagrams = false;
-    bool mjolnir_video_srtp = false;
+    bool secure_websocket = false;
+    bool webrtc_peer_connection = false;
     bool ice = false;
-    bool dtls = false;
-    bool sctp = false;
-    bool video_decoder = false;
-    bool audio_decoder = false;
+    bool dtls_srtp = false;
+    bool data_channel = false;
+    bool h264_video_decoder = false;
+    bool opus_audio_decoder = false;
+    bool media_sink = false;
     bool controller_input = false;
 };
 
 enum class TransportBlocker {
     None,
-    UdpDatagramsUnavailable,
-    MjolnirVideoSrtpUnavailable,
+    SecureWebSocketUnavailable,
+    WebRtcPeerConnectionUnavailable,
     IceUnavailable,
-    DtlsUnavailable,
-    SctpUnavailable,
-    VideoDecoderUnavailable,
-    AudioDecoderUnavailable,
+    DtlsSrtpUnavailable,
+    DataChannelUnavailable,
+    H264DecoderUnavailable,
+    OpusDecoderUnavailable,
+    MediaSinkUnavailable,
     ControllerInputUnavailable
 };
 
 struct TransportReadiness {
     bool ready = false;
-    TransportBlocker blocker = TransportBlocker::UdpDatagramsUnavailable;
+    TransportBlocker blocker = TransportBlocker::SecureWebSocketUnavailable;
 };
 
-// Returns the first unmet NVST requirement in connection order. The function deliberately
-// defaults to unavailable; an app must never expose Play as ready on assumed capabilities.
+// Returns the first unmet GFN WebRTC requirement. Defaults always fail closed.
 TransportReadiness assess_transport(const RuntimeCapabilities &capabilities) noexcept;
-
-// Stable diagnostic key. This is not a user-facing sentence and contains no provider response.
 const char *blocker_key(TransportBlocker blocker) noexcept;
 
 }  // namespace xs::gfn

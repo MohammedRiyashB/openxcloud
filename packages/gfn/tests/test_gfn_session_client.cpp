@@ -124,10 +124,14 @@ void test_queue_ad_requirement_is_rejected() {
     FakeAuth auth;
     http.replies.push_back({200,
         R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"sess_ads","status":"queued","sessionAdsRequired":true}})", {}});
+    http.replies.push_back({204, "", {}});
     GfnSessionClient client(http, auth, storage, clock);
     auto started = client.start_cloud("123456");
     CHECK(!started);
     CHECK(started.error().message_key == "gfn.session_ads");
+    CHECK(http.requests.size() == 2);
+    CHECK(http.requests[1].method == "DELETE");
+    CHECK(http.requests[1].url == "https://stream.example/v2/session/sess_ads");
 }
 
 void test_invalid_game_or_session_fails_closed() {

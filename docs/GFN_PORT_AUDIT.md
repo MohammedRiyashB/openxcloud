@@ -56,12 +56,18 @@ spoofing its user-agent does not produce a Tizen-native client.
 
 ## GFN account adapter progress
 
-The branch now includes `GfnAuthClient`, implemented against the existing HTTP, storage and
+The branch includes `GfnAuthClient`, implemented against the existing HTTP, storage and
 clock ports. It performs service-provider discovery, NVIDIA OAuth device authorization,
-cancellable device-code polling, token refresh, user-info profile lookup, scoped persistence,
-and exposes the signed ID token plus streaming-service base URL through
-`SessionAuthPort`. The account adapter is compiled into the Tizen platform target and has
-scripted host tests.
+cancellable device-code polling, OAuth token refresh, user-info profile lookup, scoped
+persistence and exposes the signed ID token plus streaming-service base URL through
+`SessionAuthPort`. Login and CloudMatch share one persistent installation UUID.
+
+It also includes `GfnSessionClient` for CloudMatch session creation, state polling, poll-based
+keep-alive and DELETE teardown. It builds a browser/WebRTC session request, maps numeric and
+textual queue/launch states, retains signaling metadata across polls and rejects queue-ad
+responses. When a start response cannot be handled, it attempts to delete the just-created
+session so the account is not left with an orphaned queue. The session profile is configurable
+(720p/60 by default for the current Tizen target).
 
 The current provider flow is based on the public implementation reference
 [OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch), whose repository is
@@ -75,14 +81,18 @@ This branch has not verified account login against a live NVIDIA account.
   JSON target, not on Xbox protocol code or SDL.
 - Added a fail-closed `RuntimeCapabilities` contract for the distinct NVST paths.
 - Added the GFN device-code account adapter and wired it into the Tizen target's build graph.
-- Added deterministic host tests for transport readiness and scripted device-code sign-in,
-  profile mapping, token persistence and session restore.
+- Added CloudMatch start, poll, keep-alive and stop operations as a separate SessionPort adapter.
+- Added deterministic host tests for transport readiness, scripted device-code sign-in,
+  profile mapping, token persistence, session restore, CloudMatch queue-to-streaming status,
+  device identity consistency and queue-ad cleanup.
 - Kept the existing Xbox source tree unchanged.
 
-This readiness contract is policy groundwork only. It is not connected to the Tizen app and
-does not implement NVIDIA sign-in, catalog access, session creation, NVST encryption,
-video/audio decoding, or controller streaming. The branch does not yet produce a working
-GeForce NOW client or a GFN WGT.
+The GFN account and CloudMatch session adapters are compiled into the Tizen platform target,
+but the Tizen startup composition root still constructs the Xbox UI/auth/catalog/stream
+adapters. The GFN adapters are not selected by the running app yet. There is no GFN catalog,
+WebSocket signaling/SDP implementation, input protocol, video/audio receive pipeline, live
+NVIDIA account verification, or physical-TV validation. The branch does not yet produce a
+working GeForce NOW client or a GFN WGT.
 
 ## Next engineering steps
 

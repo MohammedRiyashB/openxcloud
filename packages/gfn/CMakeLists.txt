@@ -1,10 +1,17 @@
-# Isolated GeForce NOW protocol policy. No Xbox or platform-specific dependencies.
-add_library(xc_gfn STATIC src/transport_readiness.cpp)
+# Isolated GeForce NOW provider package. No Xbox protocol dependencies.
+add_library(xc_gfn STATIC
+    src/transport_readiness.cpp
+    src/gfn_auth_client.cpp)
 target_include_directories(xc_gfn PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(xc_gfn PUBLIC xc_core PRIVATE xc_json)
 target_compile_options(xc_gfn PRIVATE ${XC_WARN_FLAGS})
 
 if (XC_BUILD_HOST_TESTS)
     xc_add_host_test(test_gfn_transport_readiness
         SOURCES tests/test_transport_readiness.cpp
         LIBS xc_gfn)
+
+    xc_add_host_test(test_gfn_auth_client
+        SOURCES tests/test_gfn_auth_client.cpp
+        LIBS xc_gfn xc_json)
 endif ()

@@ -60,9 +60,22 @@ Reference: https://developer.nvidia.com/industries/game-development/geforce-now
 
 - [x] Created the `gfn-edition` branch from the existing `main` commit.
 - [x] Recorded this migration plan.
-- [ ] Protocol and dependency audit.
+- [x] Audit current adapter boundaries and record the GFN NVST transport requirements.
+- [ ] Complete protocol/dependency and authentication-flow audit.
 - [ ] GFN authentication/catalog/session adapters.
 - [ ] GFN media transport port.
 - [ ] Tizen WGT packaging and hardware verification.
 
 No NVIDIA credentials, user tokens, account cookies, or session secrets should be committed. The project remains independent and is not affiliated with NVIDIA.
+
+## Implementation update (2027-01-02)
+
+- [x] Added the isolated `packages/gfn/` CMake target.
+- [x] Added a fail-closed NVST readiness policy covering UDP datagrams, Mjolnir video SRTP, ICE, DTLS, SCTP, video/audio decode and controller input.
+- [x] Added deterministic host tests for all readiness gates.
+- [x] Kept Xbox protocol and stream sources unchanged.
+- [ ] Wire GFN readiness to a real NVST adapter and the Tizen app.
+
+See [GFN_PORT_AUDIT.md](GFN_PORT_AUDIT.md) for the boundary and platform audit. The readiness
+contract is not an authentication or streaming implementation, and no working GFN WGT is
+claimed by this commit series.

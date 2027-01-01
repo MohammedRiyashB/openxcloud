@@ -157,10 +157,12 @@ std::string adapt_answer_sdp(const std::string &answer_sdp,
             if (settings.bitrate_kbps > 0) {
                 auto connection = std::find_if(section.lines.begin(), section.lines.end(),
                     [](const std::string &line) { return line.compare(0, 4, "c=IN") == 0; });
-                if (connection != section.lines.end()) {
-                    const std::string bandwidth = "b=AS:" + std::to_string(settings.bitrate_kbps);
-                    if (std::find(section.lines.begin(), section.lines.end(), bandwidth) == section.lines.end())
+                const std::string bandwidth = "b=AS:" + std::to_string(settings.bitrate_kbps);
+                if (std::find(section.lines.begin(), section.lines.end(), bandwidth) == section.lines.end()) {
+                    if (connection != section.lines.end())
                         section.lines.insert(connection + 1, bandwidth);
+                    else if (!section.lines.empty())
+                        section.lines.insert(section.lines.begin() + 1, bandwidth);
                 }
             }
         }

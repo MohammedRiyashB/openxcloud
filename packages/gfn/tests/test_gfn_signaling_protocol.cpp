@@ -44,7 +44,7 @@ void test_parse_messages() {
     CHECK(parsed->peer_info->id == 1);
     CHECK(parsed->peer_info->name == "server");
     const std::string peer =
-        R"({"peer_msg":{"from":1,"to":0,"msg":"{"type":"offer","sdp":"v=0"}"}})";
+        R"({"peer_msg":{"from":1,"to":0,"msg":"{\"type\":\"offer\",\"sdp\":\"v=0\"}"}})";
     auto parsed_peer = parse_signaling_message(peer);
     CHECK(parsed_peer.ok());
     CHECK(parsed_peer->peer_message.has_value());

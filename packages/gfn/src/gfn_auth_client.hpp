@@ -52,7 +52,6 @@ private:
     ports::StoragePort &storage_;
     ports::ClockPort &clock_;
     State state_;
-    bool loaded_ = false;
 };
 
 }  // namespace xs::gfn

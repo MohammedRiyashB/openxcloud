@@ -21,12 +21,13 @@ public:
     Result<std::vector<Console>> list_consoles() override;
     Result<std::string> wait_text(const GameId &game_id) override;
 
-private:
+public:
     struct CatalogItem {
         Game game;
         std::string last_played;
     };
 
+private:
     Result<std::vector<CatalogItem>> fetch_catalog(bool recent_first);
     Result<std::string> resolve_vpc_id(const ports::CloudCredential &credential);
     ports::HttpHeaders graph_headers(const ports::CloudCredential &credential) const;

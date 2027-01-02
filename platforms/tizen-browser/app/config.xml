@@ -4,8 +4,8 @@
         id="https://github.com/MohammedRiyashB/openxcloud/tizen-browser"
         version="0.1.0"
         viewmodes="maximized">
-  <tizen:application id="TVBrowser.TVBrowser"
-                     package="TVBrowser"
+  <tizen:application id="TVBrowser1.TVBrowser"
+                     package="TVBrowser1"
                      required_version="5.5"/>
   <content src="index.html"/>
   <name>TV Browser</name>

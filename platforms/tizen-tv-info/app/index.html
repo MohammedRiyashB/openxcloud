@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#080d17">
+<title>TV Info &amp; Chromium Checker</title>
+<link rel="stylesheet" href="diagnostics.css">
+</head>
+<body>
+<div class="app-shell">
+<header class="topbar">
+ <div class="brand"><div class="brand-mark">T</div><div><div class="brand-title">TV INFO <span>LAB</span></div><div class="brand-subtitle">SAMSUNG SMART TV DIAGNOSTICS</div></div></div>
+ <div class="top-meta"><span id="scanStatus" class="status-pill"><i></i> INITIALISING</span><span id="scanTime" class="scan-time">Waiting for scan</span></div>
+ <div class="actions">
+  <button id="refreshBtn" class="action-button primary" type="button">↻ &nbsp;SCAN AGAIN</button>
+  <button id="copyBtn" class="action-button" type="button">COPY REPORT</button>
+  <button id="downloadBtn" class="action-button" type="button">EXPORT JSON</button>
+ </div>
+</header>
+<main>
+<section class="hero">
+ <div class="hero-copy"><div class="eyebrow">DEVICE ANALYSIS / TIZEN WEB RUNTIME</div><h1 id="deviceTitle">Detecting your Samsung TV…</h1><p id="deviceSubtitle">Collecting platform, hardware, browser engine and compatibility information.</p></div>
+ <div class="hero-stats">
+  <div class="hero-stat"><span>PLATFORM</span><strong id="heroPlatform">—</strong></div>
+  <div class="hero-stat"><span>CHROMIUM</span><strong id="heroChromium">—</strong></div>
+  <div class="hero-stat"><span>DISPLAY</span><strong id="heroDisplay">—</strong></div>
+ </div>
+</section>
+<section class="engine-banner">
+ <div class="engine-symbol">◈</div>
+ <div class="engine-main"><div class="eyebrow">BROWSER ENGINE IDENTIFICATION</div><h2 id="engineTitle">Checking browser engine…</h2><p id="engineDescription">The report separates detected Chromium version tokens from details that web pages cannot read.</p></div>
+ <div class="engine-version"><span>USER-AGENT CHROMIUM TOKEN</span><strong id="chromiumVersion">—</strong><small id="engineConfidence">Waiting for runtime scan</small></div>
+</section>
+<nav class="section-nav" aria-label="Diagnostic sections">
+ <button class="nav-tab active" data-target="chromiumSection" type="button">CHROMIUM</button>
+ <button class="nav-tab" data-target="tvSection" type="button">TV / FIRMWARE</button>
+ <button class="nav-tab" data-target="hardwareSection" type="button">HARDWARE</button>
+ <button class="nav-tab" data-target="graphicsSection" type="button">GRAPHICS</button>
+ <button class="nav-tab" data-target="networkSection" type="button">NETWORK</button>
+ <button class="nav-tab" data-target="webSection" type="button">WEB APIS</button>
+ <button class="nav-tab" data-target="mediaSection" type="button">MEDIA</button>
+ <button class="nav-tab" data-target="allSection" type="button">FULL REPORT</button>
+</nav>
+<section id="chromiumSection" class="content-section visible"><div class="section-heading"><div><div class="eyebrow">01 / ENGINE FINGERPRINT</div><h2>Chromium &amp; JavaScript engine</h2></div><span class="section-note">Runtime-detected values</span></div><div id="chromiumGrid" class="data-grid"></div></section>
+<section id="tvSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">02 / DEVICE IDENTITY</div><h2>TV model &amp; firmware</h2></div><span class="section-note">Samsung ProductInfo + Tizen SystemInfo</span></div><div id="tvGrid" class="data-grid"></div></section>
+<section id="hardwareSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">03 / SYSTEM HARDWARE</div><h2>CPU, memory, storage &amp; display</h2></div><span class="section-note">Only properties exposed to this app</span></div><div id="hardwareGrid" class="data-grid"></div></section>
+<section id="graphicsSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">04 / RENDERING PIPELINE</div><h2>GPU &amp; graphics capabilities</h2></div><span class="section-note">WebGL renderer and limits</span></div><div id="graphicsGrid" class="data-grid"></div></section>
+<section id="networkSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">05 / CONNECTIVITY</div><h2>Network information</h2></div><span class="section-note">Private identifiers are omitted</span></div><div id="networkGrid" class="data-grid"></div></section>
+<section id="webSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">06 / WEB PLATFORM</div><h2>Web APIs &amp; browser features</h2></div><span class="section-note">Presence does not guarantee compatibility</span></div><div id="webGrid" class="data-grid"></div></section>
+<section id="mediaSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">07 / PLAYBACK SUPPORT</div><h2>Audio, video, MSE &amp; DRM</h2></div><span class="section-note">API probes, not playback certification</span></div><div id="mediaGrid" class="data-grid"></div></section>
+<section id="allSection" class="content-section"><div class="section-heading"><div><div class="eyebrow">08 / COMPLETE SNAPSHOT</div><h2>Raw diagnostic report</h2></div><span class="section-note">Sanitised JSON snapshot</span></div><pre id="rawReport" class="raw-report">Waiting for scan…</pre></section>
+<footer class="footer"><span>TV INFO LAB · TIZEN 5.5 TARGET</span><span>Exact V8 version and privileged OS internals may not be exposed to WGT apps.</span></footer>
+</main>
+</div>
+<div id="toast" class="toast" role="status"></div>
+<script src="$WEBAPIS/webapis/webapis.js"></script>
+<script src="diagnostics.js"></script>
+</body>
+</html>

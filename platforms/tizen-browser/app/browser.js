@@ -169,24 +169,23 @@
     while (root.firstChild) root.removeChild(root.firstChild);
     for (i = 0; i < tabs.length; i += 1) {
       (function (tab) {
-        var button = document.createElement('button');
-        var name = document.createElement('span');
-        var close = document.createElement('span');
-        button.type = 'button';
-        button.className = 'tab' + (tab.id === activeTabId ? ' active' : '');
-        button.setAttribute('aria-label', tab.name);
-        name.className = 'tab-name';
-        name.textContent = tab.name;
+        var wrapper = document.createElement('div');
+        var select = document.createElement('button');
+        var close = document.createElement('button');
+        wrapper.className = 'tab' + (tab.id === activeTabId ? ' active' : '');
+        select.type = 'button';
+        select.className = 'tab-select';
+        select.textContent = tab.name;
+        select.setAttribute('aria-label', 'Switch to ' + tab.name);
+        close.type = 'button';
         close.className = 'tab-close';
         close.textContent = '×';
-        close.setAttribute('data-close-tab', String(tab.id));
-        button.appendChild(name);
-        button.appendChild(close);
-        button.addEventListener('click', function (event) {
-          if (event.target && event.target.getAttribute('data-close-tab')) closeTab(tab.id);
-          else switchTab(tab.id);
-        });
-        root.appendChild(button);
+        close.setAttribute('aria-label', 'Close ' + tab.name);
+        select.addEventListener('click', function () { switchTab(tab.id); });
+        close.addEventListener('click', function () { closeTab(tab.id); });
+        wrapper.appendChild(select);
+        wrapper.appendChild(close);
+        root.appendChild(wrapper);
       }(tabs[i]));
     }
   }
@@ -289,12 +288,13 @@
 
   function getCapabilities() {
     var canvas = document.createElement('canvas');
+    var canvas2 = document.createElement('canvas');
     var gl = null;
     var gl2 = null;
     var video = document.createElement('video');
     var audio = document.createElement('audio');
     try { gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl'); } catch (error) {}
-    try { gl2 = canvas.getContext('webgl2'); } catch (error) {}
+    try { gl2 = canvas2.getContext('webgl2'); } catch (error) {}
     var gamepad = !!(navigator.getGamepads || navigator.webkitGetGamepads);
     var audioContext = !!(window.AudioContext || window.webkitAudioContext);
     return [

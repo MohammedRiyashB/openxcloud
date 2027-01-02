@@ -1,0 +1,57 @@
+name: Tizen TV Browser
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/tizen-tv-browser
+    paths:
+      - "platforms/tizen-browser/**"
+      - ".github/workflows/tizen-browser.yml"
+      - "ci/containers/tizen-build.Containerfile"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate browser source
+        run: |
+          node --check platforms/tizen-browser/app/browser.js
+          python3 platforms/tizen-browser/scripts/check_browser.py
+
+      - name: Build Tizen Studio packaging image
+        run: docker build -t xc-tizen-build:latest -f ci/containers/tizen-build.Containerfile ci/containers
+
+      - name: Package signed WGT
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/tizen-browser
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            xc-tizen-build:latest \
+            bash -lc '
+              set -euo pipefail
+              mkdir -p dist/tizen-browser
+              tizen package -t wgt -s OpenXCloudDev -o dist/tizen-browser -- platforms/tizen-browser/app
+              count=$(find dist/tizen-browser -maxdepth 1 -type f -name "*.wgt" | wc -l)
+              test "$count" -eq 1
+              file=$(find dist/tizen-browser -maxdepth 1 -type f -name "*.wgt" -print -quit)
+              mv "$file" dist/tizen-browser/TVBrowser_Tizen55.wgt
+            '
+
+      - name: Upload WGT artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TVBrowser-Tizen55-WGT
+          path: dist/tizen-browser/TVBrowser_Tizen55.wgt
+          if-no-files-found: error
+          retention-days: 14

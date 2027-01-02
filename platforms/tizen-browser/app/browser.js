@@ -1,0 +1,403 @@
+(function () {
+  'use strict';
+
+  var MAX_TABS = 4;
+  var STORAGE_KEY = 'tv-browser-bookmarks-v1';
+  var tabs = [];
+  var activeTabId = 0;
+  var nextTabId = 1;
+  var bookmarks = [];
+  var address = document.getElementById('address');
+  var frame = document.getElementById('pageFrame');
+  var welcome = document.getElementById('welcome');
+  var pageView = document.getElementById('pageView');
+  var loadingNotice = document.getElementById('loadingNotice');
+  var frameBlocked = document.getElementById('frameBlocked');
+  var diagnosticsPanel = document.getElementById('diagnosticsPanel');
+  var statusText = document.getElementById('statusText');
+
+  function byId(id) { return document.getElementById(id); }
+
+  function activeTab() {
+    var i;
+    for (i = 0; i < tabs.length; i += 1) {
+      if (tabs[i].id === activeTabId) return tabs[i];
+    }
+    return null;
+  }
+
+  function safeStorageRead() {
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      var data = raw ? JSON.parse(raw) : [];
+      return Object.prototype.toString.call(data) === '[object Array]' ? data : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function saveBookmarks() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(bookmarks));
+    } catch (error) {
+      statusText.textContent = 'Bookmarks could not be saved on this device';
+    }
+  }
+
+  function hostLabel(url) {
+    var match = /^https?:\/\/([^\/?#]+)/i.exec(url || '');
+    return match ? match[1].replace(/^www\./i, '') : 'New tab';
+  }
+
+  function normalizeAddress(value) {
+    var text = String(value || '').replace(/^\s+|\s+$/g, '');
+    var url;
+    if (!text) return null;
+    if (/^(javascript|data|file|blob):/i.test(text)) return null;
+    if (/\s/.test(text)) {
+      return 'https://www.google.com/search?q=' + encodeURIComponent(text);
+    }
+    if (!/^https?:\/\//i.test(text)) text = 'https://' + text;
+    if (!/^https?:\/\/[^\/\s?#]+/i.test(text)) return null;
+    try {
+      url = new window.URL(text);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+      return url.href;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function setStatus(message) { statusText.textContent = message; }
+
+  function showHome() {
+    welcome.hidden = false;
+    pageView.hidden = true;
+    loadingNotice.hidden = true;
+    frameBlocked.hidden = true;
+    address.value = '';
+    setStatus('Ready');
+    renderTabs();
+  }
+
+  function showPage() {
+    welcome.hidden = true;
+    pageView.hidden = false;
+    frameBlocked.hidden = true;
+    loadingNotice.hidden = false;
+  }
+
+  function navigate(value) {
+    var url = normalizeAddress(value);
+    var tab = activeTab();
+    if (!url || !tab) {
+      setStatus('Enter a valid http or https address');
+      address.focus();
+      return;
+    }
+    tab.url = url;
+    tab.name = hostLabel(url);
+    tab.stack = tab.stack || [];
+    if (!tab.stack.length || tab.stack[tab.stack.length - 1] !== url) {
+      tab.stack.push(url);
+      if (tab.stack.length > 20) tab.stack.shift();
+      tab.stackIndex = tab.stack.length - 1;
+    }
+    address.value = url;
+    renderTabs();
+    showPage();
+    setStatus('Opening ' + tab.name);
+    frame.src = url;
+  }
+
+  function createTab(url) {
+    if (tabs.length >= MAX_TABS) {
+      setStatus('Maximum of ' + MAX_TABS + ' tabs reached');
+      return;
+    }
+    var tab = { id: nextTabId, name: 'New tab', url: '', stack: [], stackIndex: -1 };
+    nextTabId += 1;
+    tabs.push(tab);
+    activeTabId = tab.id;
+    if (url) navigate(url);
+    else showHome();
+    renderTabs();
+  }
+
+  function switchTab(id) {
+    var i;
+    for (i = 0; i < tabs.length; i += 1) {
+      if (tabs[i].id === id) {
+        activeTabId = id;
+        if (tabs[i].url) {
+          address.value = tabs[i].url;
+          showPage();
+          frame.src = tabs[i].url;
+        } else {
+          showHome();
+        }
+        renderTabs();
+        return;
+      }
+    }
+  }
+
+  function closeTab(id) {
+    var i;
+    if (tabs.length === 1) {
+      tabs[0] = { id: nextTabId, name: 'New tab', url: '', stack: [], stackIndex: -1 };
+      nextTabId += 1;
+      activeTabId = tabs[0].id;
+      showHome();
+      renderTabs();
+      return;
+    }
+    for (i = 0; i < tabs.length; i += 1) {
+      if (tabs[i].id === id) {
+        tabs.splice(i, 1);
+        if (activeTabId === id) {
+          activeTabId = tabs[Math.max(0, i - 1)].id;
+          switchTab(activeTabId);
+        }
+        renderTabs();
+        return;
+      }
+    }
+  }
+
+  function renderTabs() {
+    var root = byId('tabs');
+    var i;
+    while (root.firstChild) root.removeChild(root.firstChild);
+    for (i = 0; i < tabs.length; i += 1) {
+      (function (tab) {
+        var button = document.createElement('button');
+        var name = document.createElement('span');
+        var close = document.createElement('span');
+        button.type = 'button';
+        button.className = 'tab' + (tab.id === activeTabId ? ' active' : '');
+        button.setAttribute('aria-label', tab.name);
+        name.className = 'tab-name';
+        name.textContent = tab.name;
+        close.className = 'tab-close';
+        close.textContent = '×';
+        close.setAttribute('data-close-tab', String(tab.id));
+        button.appendChild(name);
+        button.appendChild(close);
+        button.addEventListener('click', function (event) {
+          if (event.target && event.target.getAttribute('data-close-tab')) closeTab(tab.id);
+          else switchTab(tab.id);
+        });
+        root.appendChild(button);
+      }(tabs[i]));
+    }
+  }
+
+  function renderBookmarks() {
+    var root = byId('bookmarkList');
+    var count = byId('bookmarkCount');
+    var i;
+    while (root.firstChild) root.removeChild(root.firstChild);
+    count.textContent = bookmarks.length + ' saved';
+    if (!bookmarks.length) {
+      var empty = document.createElement('p');
+      empty.className = 'empty-state';
+      empty.textContent = 'Your saved websites will appear here.';
+      root.appendChild(empty);
+      return;
+    }
+    for (i = 0; i < bookmarks.length; i += 1) {
+      (function (item) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'bookmark-item';
+        button.textContent = item.name;
+        button.addEventListener('click', function () { navigate(item.url); });
+        root.appendChild(button);
+      }(bookmarks[i]));
+    }
+  }
+
+  function addBookmark() {
+    var tab = activeTab();
+    var i;
+    if (!tab || !tab.url) {
+      setStatus('Open a website before saving a bookmark');
+      return;
+    }
+    for (i = 0; i < bookmarks.length; i += 1) {
+      if (bookmarks[i].url === tab.url) {
+        setStatus('This website is already bookmarked');
+        return;
+      }
+    }
+    bookmarks.unshift({ name: tab.name, url: tab.url });
+    if (bookmarks.length > 20) bookmarks.pop();
+    saveBookmarks();
+    renderBookmarks();
+    setStatus('Bookmark saved');
+  }
+
+  function goBack() {
+    var tab = activeTab();
+    if (!tab || tab.stackIndex <= 0) {
+      try { frame.contentWindow.history.back(); } catch (error) {}
+      setStatus('Back');
+      return;
+    }
+    tab.stackIndex -= 1;
+    tab.url = tab.stack[tab.stackIndex];
+    tab.name = hostLabel(tab.url);
+    address.value = tab.url;
+    frame.src = tab.url;
+    setStatus('Back');
+    renderTabs();
+  }
+
+  function goForward() {
+    var tab = activeTab();
+    if (!tab || tab.stackIndex >= tab.stack.length - 1) {
+      try { frame.contentWindow.history.forward(); } catch (error) {}
+      setStatus('Forward');
+      return;
+    }
+    tab.stackIndex += 1;
+    tab.url = tab.stack[tab.stackIndex];
+    tab.name = hostLabel(tab.url);
+    address.value = tab.url;
+    frame.src = tab.url;
+    setStatus('Forward');
+    renderTabs();
+  }
+
+  function reloadPage() {
+    try {
+      frame.contentWindow.location.reload();
+      setStatus('Reloading page');
+    } catch (error) {
+      var tab = activeTab();
+      if (tab && tab.url) frame.src = tab.url;
+    }
+  }
+
+  function openDiagnostics() {
+    diagnosticsPanel.hidden = false;
+    byId('closeDiagnostics').focus();
+  }
+
+  function capability(name, supported) {
+    return { name: name, supported: !!supported };
+  }
+
+  function getCapabilities() {
+    var canvas = document.createElement('canvas');
+    var gl = null;
+    var gl2 = null;
+    var video = document.createElement('video');
+    var audio = document.createElement('audio');
+    try { gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl'); } catch (error) {}
+    try { gl2 = canvas.getContext('webgl2'); } catch (error) {}
+    var gamepad = !!(navigator.getGamepads || navigator.webkitGetGamepads);
+    var audioContext = !!(window.AudioContext || window.webkitAudioContext);
+    return [
+      capability('WebGL', !!gl),
+      capability('WebGL 2', !!gl2),
+      capability('WebRTC', !!window.RTCPeerConnection),
+      capability('WebAudio', audioContext),
+      capability('WebAssembly', !!window.WebAssembly),
+      capability('Gamepad API', gamepad),
+      capability('MediaRecorder', !!window.MediaRecorder),
+      capability('Service Worker', !!navigator.serviceWorker),
+      capability('H.264 video', !!(video.canPlayType && video.canPlayType('video/mp4; codecs="avc1.42E01E"'))),
+      capability('WebM / Opus', !!(audio.canPlayType && audio.canPlayType('audio/webm; codecs="opus"'))),
+      capability('Pointer Events', !!window.PointerEvent),
+      capability('Touch Events', 'ontouchstart' in window)
+    ];
+  }
+
+  function renderDiagnostics() {
+    var ua = navigator.userAgent || 'Unavailable';
+    var chrome = /Chrome\/([0-9.]+)/i.exec(ua);
+    var grid = byId('capabilityGrid');
+    var entries = getCapabilities();
+    var i;
+    byId('userAgent').textContent = ua;
+    byId('engineSummary').textContent = chrome ? 'Chromium / Chrome ' + chrome[1] : 'Samsung Tizen Web Runtime';
+    byId('engineBadge').textContent = chrome ? 'Chromium ' + chrome[1] : 'Tizen Web Runtime';
+    while (grid.firstChild) grid.removeChild(grid.firstChild);
+    for (i = 0; i < entries.length; i += 1) {
+      var row = document.createElement('div');
+      var label = document.createElement('span');
+      var value = document.createElement('strong');
+      row.className = 'capability';
+      label.textContent = entries[i].name;
+      value.className = entries[i].supported ? 'yes' : 'no';
+      value.textContent = entries[i].supported ? 'SUPPORTED' : 'NOT DETECTED';
+      row.appendChild(label);
+      row.appendChild(value);
+      grid.appendChild(row);
+    }
+  }
+
+  byId('addressForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    navigate(address.value);
+  });
+  byId('newTab').addEventListener('click', function () { createTab(); });
+  byId('back').addEventListener('click', goBack);
+  byId('forward').addEventListener('click', goForward);
+  byId('reload').addEventListener('click', reloadPage);
+  byId('home').addEventListener('click', showHome);
+  byId('bookmark').addEventListener('click', addBookmark);
+  byId('diagnostics').addEventListener('click', openDiagnostics);
+  byId('openDiagnostics').addEventListener('click', openDiagnostics);
+  byId('closeDiagnostics').addEventListener('click', function () { diagnosticsPanel.hidden = true; });
+  byId('returnHome').addEventListener('click', showHome);
+
+  var quickLinks = document.querySelectorAll('[data-url]');
+  var q;
+  for (q = 0; q < quickLinks.length; q += 1) {
+    quickLinks[q].addEventListener('click', function () {
+      navigate(this.getAttribute('data-url'));
+    });
+  }
+
+  frame.addEventListener('load', function () {
+    loadingNotice.hidden = true;
+    setStatus('Page navigation completed. Embedded content policy may still restrict the site.');
+  });
+
+  document.addEventListener('keydown', function (event) {
+    var key = event.keyCode || event.which;
+    if (key === 10009 || key === 461 || key === 8) {
+      if (!diagnosticsPanel.hidden) {
+        diagnosticsPanel.hidden = true;
+        event.preventDefault();
+      } else if (!pageView.hidden) {
+        goBack();
+        event.preventDefault();
+      } else if (document.activeElement === address) {
+        address.blur();
+        event.preventDefault();
+      }
+    }
+    if (key === 13 && document.activeElement === address) {
+      navigate(address.value);
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener('tizenhwkey', function (event) {
+    if (event.keyName === 'back') {
+      if (!diagnosticsPanel.hidden) diagnosticsPanel.hidden = true;
+      else if (!pageView.hidden) goBack();
+      else if (document.activeElement === address) address.blur();
+      else showHome();
+    }
+  });
+
+  bookmarks = safeStorageRead();
+  createTab();
+  renderBookmarks();
+  renderDiagnostics();
+}());

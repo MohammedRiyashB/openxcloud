@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#090d15">
+  <title>TV Browser</title>
+  <link rel="stylesheet" href="browser.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">B</div>
+        <div class="brand-copy">
+          <strong>TV Browser</strong>
+          <span>Samsung Smart TV</span>
+        </div>
+      </div>
+      <div id="tabs" class="tabs" aria-label="Browser tabs"></div>
+      <button id="newTab" class="icon-button" type="button" title="New tab" aria-label="New tab">+</button>
+    </header>
+
+    <form id="addressForm" class="navigation" autocomplete="off">
+      <button id="back" class="nav-button" type="button" aria-label="Back" title="Back">‹</button>
+      <button id="forward" class="nav-button" type="button" aria-label="Forward" title="Forward">›</button>
+      <button id="reload" class="nav-button" type="button" aria-label="Reload" title="Reload">↻</button>
+      <button id="home" class="nav-button" type="button" aria-label="Home" title="Home">⌂</button>
+      <div class="address-wrap">
+        <span class="security-mark" aria-hidden="true">●</span>
+        <input id="address" type="text" inputmode="url" spellcheck="false"
+               placeholder="Search or enter website address" aria-label="Search or enter website address">
+        <button id="go" class="go-button" type="submit">GO</button>
+      </div>
+      <button id="bookmark" class="nav-button" type="button" aria-label="Bookmark" title="Bookmark">☆</button>
+      <button id="diagnostics" class="nav-button diagnostics-button" type="button" aria-label="Browser diagnostics" title="Browser diagnostics">ⓘ</button>
+    </form>
+
+    <main class="viewport">
+      <section id="welcome" class="welcome">
+        <div class="welcome-heading">
+          <p class="eyebrow">BUILT FOR THE BIG SCREEN</p>
+          <h1>What would you like to open?</h1>
+          <p class="subheading">Use the TV remote to focus the address bar, type a URL, then press Enter.</p>
+        </div>
+        <div class="quick-links">
+          <button class="site-card" type="button" data-url="https://play.geforcenow.com/">
+            <span class="site-icon geforce">G</span>
+            <span><strong>GeForce NOW</strong><small>Cloud gaming</small></span>
+          </button>
+          <button class="site-card" type="button" data-url="https://www.xbox.com/play">
+            <span class="site-icon xbox">X</span>
+            <span><strong>Xbox Cloud Gaming</strong><small>Cloud gaming</small></span>
+          </button>
+          <button class="site-card" type="button" data-url="https://www.youtube.com/">
+            <span class="site-icon youtube">▶</span>
+            <span><strong>YouTube</strong><small>Video</small></span>
+          </button>
+          <button class="site-card" type="button" data-url="https://www.google.com/">
+            <span class="site-icon google">G</span>
+            <span><strong>Google</strong><small>Search</small></span>
+          </button>
+        </div>
+        <div class="home-lower">
+          <section class="home-panel">
+            <div class="panel-heading"><h2>Bookmarks</h2><span id="bookmarkCount">0 saved</span></div>
+            <div id="bookmarkList" class="bookmark-list"><p class="empty-state">Your saved websites will appear here.</p></div>
+          </section>
+          <section class="home-panel engine-panel">
+            <div class="panel-heading"><h2>Engine information</h2><span class="live-dot">LIVE</span></div>
+            <div id="engineSummary" class="engine-summary">Detecting browser engine…</div>
+            <button id="openDiagnostics" class="text-button" type="button">View compatibility report →</button>
+          </section>
+        </div>
+        <p class="frame-note">Some websites prevent being displayed inside another app. Such sites may refuse to load here even when the TV browser supports their features.</p>
+      </section>
+
+      <section id="pageView" class="page-view" hidden>
+        <div id="loadingNotice" class="loading-notice" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Opening page. The website may block embedded viewing.</span>
+        </div>
+        <iframe id="pageFrame" title="Website" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; gamepad; clipboard-read; clipboard-write"
+                referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        <div id="frameBlocked" class="frame-blocked" hidden>
+          <div class="blocked-card">
+            <div class="blocked-icon">↗</div>
+            <h2>This page may not allow embedding</h2>
+            <p>The website can block display inside another app using its security policy. This browser shell cannot bypass that restriction.</p>
+            <button id="returnHome" class="primary-button" type="button">Back to Home</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span id="statusText">Ready</span>
+      <span id="engineBadge">TV Web Engine</span>
+    </footer>
+  </div>
+
+  <section id="diagnosticsPanel" class="modal" hidden aria-label="Browser compatibility">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div><p class="eyebrow">DEVICE REPORT</p><h2>Browser compatibility</h2></div>
+        <button id="closeDiagnostics" class="icon-button close-button" type="button" aria-label="Close">×</button>
+      </div>
+      <p id="userAgent" class="user-agent"></p>
+      <div id="capabilityGrid" class="capability-grid"></div>
+      <p class="diagnostics-footnote">Results are detected from the current Tizen Web Runtime. They do not upgrade or replace the TV's browser engine.</p>
+    </div>
+  </section>
+
+  <script src="browser.js"></script>
+</body>
+</html>

@@ -364,8 +364,73 @@
     setStatus('Page navigation completed. Embedded content policy may still restrict the site.');
   });
 
+
+  function moveRemoteFocus(direction) {
+    var scope = diagnosticsPanel.hidden ? document : diagnosticsPanel;
+    var selector = 'button:not([disabled]), input:not([disabled])';
+    var nodes = scope.querySelectorAll(selector);
+    var current = document.activeElement;
+    var currentRect;
+    var currentX;
+    var currentY;
+    var best = null;
+    var bestScore = Infinity;
+    var i;
+
+    if (current === address) return false;
+    if (!current || current === document.body || current === document.documentElement) {
+      if (nodes.length) {
+        for (i = 0; i < nodes.length; i += 1) {
+          if (nodes[i].getBoundingClientRect().width > 0) {
+            nodes[i].focus();
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    currentRect = current.getBoundingClientRect();
+    if (!currentRect.width || !currentRect.height) return false;
+    currentX = currentRect.left + currentRect.width / 2;
+    currentY = currentRect.top + currentRect.height / 2;
+
+    for (i = 0; i < nodes.length; i += 1) {
+      var rect = nodes[i].getBoundingClientRect();
+      var x = rect.left + rect.width / 2;
+      var y = rect.top + rect.height / 2;
+      var dx = x - currentX;
+      var dy = y - currentY;
+      var primary;
+      var secondary;
+      var score;
+      if (nodes[i] === current || !rect.width || !rect.height) continue;
+      if (direction === 'left' && dx >= -2) continue;
+      if (direction === 'right' && dx <= 2) continue;
+      if (direction === 'up' && dy >= -2) continue;
+      if (direction === 'down' && dy <= 2) continue;
+      primary = (direction === 'left' || direction === 'right') ? Math.abs(dx) : Math.abs(dy);
+      secondary = (direction === 'left' || direction === 'right') ? Math.abs(dy) : Math.abs(dx);
+      score = primary + secondary * 2.2;
+      if (score < bestScore) {
+        bestScore = score;
+        best = nodes[i];
+      }
+    }
+    if (!best) return false;
+    best.focus();
+    return true;
+  }
+
   document.addEventListener('keydown', function (event) {
     var key = event.keyCode || event.which;
+    if (key >= 37 && key <= 40 && document.activeElement !== address) {
+      var directions = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
+      if (moveRemoteFocus(directions[key])) {
+        event.preventDefault();
+        return;
+      }
+    }
     if (key === 10009 || key === 461 || key === 8) {
       if (!diagnosticsPanel.hidden) {
         diagnosticsPanel.hidden = true;

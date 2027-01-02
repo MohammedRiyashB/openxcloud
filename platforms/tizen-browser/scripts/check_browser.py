@@ -42,13 +42,21 @@ if not app_id.startswith(package_id + "."):
     raise SystemExit("Tizen application ID must begin with <package ID>.")
 if widget.find("t:profile[@name='tv-samsung']", ns) is None:
     raise SystemExit("Samsung TV profile is missing")
+privileges = {node.get("name") for node in widget.findall("t:privilege", ns)}
+if "http://tizen.org/privilege/internet" not in privileges:
+    raise SystemExit("Internet privilege is missing")
+if "http://tizen.org/privilege/application.launch" not in privileges:
+    raise SystemExit("Application launch privilege is required for TV browser handoff")
 
 html = (APP / "index.html").read_text(encoding="utf-8")
 for asset in ("browser.css", "browser.js"):
     if asset not in html:
         raise SystemExit("index.html does not reference " + asset)
+if 'id="openExternal"' not in html:
+    raise SystemExit("External TV browser button is missing")
 js = (APP / "browser.js").read_text(encoding="utf-8")
-for required_api in ("RTCPeerConnection", "WebAssembly", "getGamepads", "localStorage"):
+for required_api in ("RTCPeerConnection", "WebAssembly", "getGamepads", "localStorage",
+                     "launchAppControl", "operation/view"):
     if required_api not in js:
-        raise SystemExit("Browser diagnostics omit " + required_api)
+        raise SystemExit("Browser diagnostics/navigation omit " + required_api)
 print("Tizen browser WGT static checks passed")

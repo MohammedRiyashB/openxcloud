@@ -43,13 +43,21 @@ button:active { background: #25364a; }
 .brand-copy span { color: var(--muted); font-size: 11px; }
 .tabs { display: flex; align-items: center; gap: 8px; flex: 1; overflow: hidden; }
 .tab {
-  height: 42px; min-width: 125px; max-width: 210px; padding: 0 13px;
-  border-radius: 11px; display: flex; align-items: center; gap: 10px;
-  background: #141f2e; color: #aeb9c8; text-align: left;
+  height: 42px; min-width: 125px; max-width: 210px; padding: 0 8px 0 11px;
+  border: 1px solid var(--line); border-radius: 11px; display: flex;
+  align-items: center; gap: 8px; background: #141f2e; color: #aeb9c8;
 }
-.tab.active { color: #f4f7fb; background: #223246; border-color: rgba(121, 228, 189, .45); }
-.tab-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; font-size: 13px; }
-.tab-close { color: #9eabba; font-size: 17px; border: 0; background: transparent; padding: 0 2px; }
+.tab.active { background: #223246; border-color: rgba(121, 228, 189, .45); }
+.tab-select {
+  min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0; border: 0; background: transparent; color: inherit; text-align: left; font-size: 13px;
+}
+.tab-select:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+.tab-close {
+  width: 24px; height: 28px; flex: 0 0 24px; padding: 0; border: 0;
+  border-radius: 7px; color: #9eabba; font-size: 17px; background: transparent;
+}
+.tab-close:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 .icon-button { width: 42px; height: 42px; border-radius: 12px; font-size: 25px; }
 .navigation {
   height: 76px; flex: 0 0 76px; display: flex; align-items: center; gap: 10px;

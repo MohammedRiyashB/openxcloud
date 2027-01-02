@@ -38,7 +38,13 @@ For local validation:
 
 ## Signing and installation
 
-Tizen TV installation requires a WGT signed with a certificate profile trusted by the target TV. The workflow uses the repository build container's OpenXCloudDev profile. If the TV rejects that signature, package the same app directory with your own Samsung TV-authorized Tizen Studio certificate profile. Do not share private signing keys in the repository.
+The GitHub Actions workflow intentionally creates an **unsigned WGT**. Download the artifact, then sign it locally with your own Samsung TV-authorized Tizen Studio certificate profile before installing it. Keep your private author and distributor keys/passwords off GitHub and out of the repository.
+
+Typical local signing command (replace the profile name with the one configured in Tizen Studio):
+
+    tizen package -t wgt -s YOUR_PROFILE -o signed -- TVBrowser_Tizen55.wgt
+
+If your Tizen Studio version does not accept a WGT file as package input, extract the WGT, sign the extracted widget directory, and package that directory instead.
 
 ## Test checklist on the actual TV
 

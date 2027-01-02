@@ -12,7 +12,6 @@
   var welcome = document.getElementById('welcome');
   var pageView = document.getElementById('pageView');
   var loadingNotice = document.getElementById('loadingNotice');
-  var frameBlocked = document.getElementById('frameBlocked');
   var diagnosticsPanel = document.getElementById('diagnosticsPanel');
   var statusText = document.getElementById('statusText');
 
@@ -74,7 +73,6 @@
     welcome.hidden = false;
     pageView.hidden = true;
     loadingNotice.hidden = true;
-    frameBlocked.hidden = true;
     address.value = '';
     setStatus('Ready');
     renderTabs();
@@ -83,7 +81,6 @@
   function showPage() {
     welcome.hidden = true;
     pageView.hidden = false;
-    frameBlocked.hidden = true;
     loadingNotice.hidden = false;
   }
 
@@ -98,6 +95,7 @@
     tab.url = url;
     tab.name = hostLabel(url);
     tab.stack = tab.stack || [];
+    if (tab.stackIndex < tab.stack.length - 1) tab.stack = tab.stack.slice(0, tab.stackIndex + 1);
     if (!tab.stack.length || tab.stack[tab.stack.length - 1] !== url) {
       tab.stack.push(url);
       if (tab.stack.length > 20) tab.stack.shift();
@@ -352,7 +350,6 @@
   byId('diagnostics').addEventListener('click', openDiagnostics);
   byId('openDiagnostics').addEventListener('click', openDiagnostics);
   byId('closeDiagnostics').addEventListener('click', function () { diagnosticsPanel.hidden = true; });
-  byId('returnHome').addEventListener('click', showHome);
 
   var quickLinks = document.querySelectorAll('[data-url]');
   var q;
@@ -373,11 +370,11 @@
       if (!diagnosticsPanel.hidden) {
         diagnosticsPanel.hidden = true;
         event.preventDefault();
-      } else if (!pageView.hidden) {
-        goBack();
-        event.preventDefault();
       } else if (document.activeElement === address) {
         address.blur();
+        event.preventDefault();
+      } else if (!pageView.hidden) {
+        goBack();
         event.preventDefault();
       }
     }

@@ -14,7 +14,7 @@
         <div class="brand-mark" aria-hidden="true">B</div>
         <div class="brand-copy">
           <strong>TV Browser</strong>
-          <span>Samsung Smart TV</span>
+          <span>Samsung Smart TV · Tizen Web Runtime</span>
         </div>
       </div>
       <div id="tabs" class="tabs" aria-label="Browser tabs"></div>
@@ -32,6 +32,8 @@
                placeholder="Search or enter website address" aria-label="Search or enter website address">
         <button id="go" class="go-button" type="submit">GO</button>
       </div>
+      <button id="openExternal" class="nav-button external-button" type="button"
+              aria-label="Open in TV Internet Browser" title="Open current page in TV Internet Browser">↗</button>
       <button id="bookmark" class="nav-button" type="button" aria-label="Bookmark" title="Bookmark">☆</button>
       <button id="diagnostics" class="nav-button diagnostics-button" type="button" aria-label="Browser diagnostics" title="Browser diagnostics">ⓘ</button>
     </form>
@@ -41,24 +43,24 @@
         <div class="welcome-heading">
           <p class="eyebrow">BUILT FOR THE BIG SCREEN</p>
           <h1>What would you like to open?</h1>
-          <p class="subheading">Use the TV remote to focus the address bar, type a URL, then press Enter.</p>
+          <p class="subheading">Enter a website address or choose a shortcut. Use ↗ to open sites in the TV Internet Browser.</p>
         </div>
         <div class="quick-links">
-          <button class="site-card" type="button" data-url="https://play.geforcenow.com/">
+          <button class="site-card" type="button" data-url="https://play.geforcenow.com/" data-external="true">
             <span class="site-icon geforce">G</span>
-            <span><strong>GeForce NOW</strong><small>Cloud gaming</small></span>
+            <span><strong>GeForce NOW</strong><small>Open in TV Internet Browser</small></span>
           </button>
-          <button class="site-card" type="button" data-url="https://www.xbox.com/play">
+          <button class="site-card" type="button" data-url="https://www.xbox.com/play" data-external="true">
             <span class="site-icon xbox">X</span>
-            <span><strong>Xbox Cloud Gaming</strong><small>Cloud gaming</small></span>
+            <span><strong>Xbox Cloud Gaming</strong><small>Open in TV Internet Browser</small></span>
           </button>
-          <button class="site-card" type="button" data-url="https://www.youtube.com/">
+          <button class="site-card" type="button" data-url="https://www.youtube.com/" data-external="true">
             <span class="site-icon youtube">▶</span>
-            <span><strong>YouTube</strong><small>Video</small></span>
+            <span><strong>YouTube</strong><small>Open in TV Internet Browser</small></span>
           </button>
-          <button class="site-card" type="button" data-url="https://www.google.com/">
+          <button class="site-card" type="button" data-url="https://www.google.com/" data-external="true">
             <span class="site-icon google">G</span>
-            <span><strong>Google</strong><small>Search</small></span>
+            <span><strong>Google</strong><small>Open in TV Internet Browser</small></span>
           </button>
         </div>
         <div class="home-lower">
@@ -68,26 +70,27 @@
           </section>
           <section class="home-panel engine-panel">
             <div class="panel-heading"><h2>Engine information</h2><span class="live-dot">LIVE</span></div>
-            <div id="engineSummary" class="engine-summary">Detecting browser engine…</div>
+            <div id="engineSummary" class="engine-summary">Detecting TV Web Runtime…</div>
             <button id="openDiagnostics" class="text-button" type="button">View compatibility report →</button>
           </section>
         </div>
-        <p class="frame-note">Some websites prevent being displayed inside another app. Such sites may refuse to load here even when the TV browser supports their features.</p>
+        <p class="frame-note">Important: this WGT is a browser shell, not a replacement Chromium engine. Some websites block iframe embedding. Use the ↗ button to hand those sites to Samsung's TV Internet Browser.</p>
       </section>
 
       <section id="pageView" class="page-view" hidden>
         <div id="loadingNotice" class="loading-notice" hidden>
           <span class="spinner" aria-hidden="true"></span>
-          <span>Opening page. The website may block embedded viewing.</span>
+          <span>Opening embedded page…</span>
         </div>
-        <iframe id="pageFrame" title="Website" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; gamepad; clipboard-read; clipboard-write"
+        <iframe id="pageFrame" title="Embedded website"
+                allow="autoplay; fullscreen; encrypted-media; picture-in-picture; gamepad; clipboard-read; clipboard-write"
                 referrerpolicy="strict-origin-when-cross-origin"></iframe>
       </section>
     </main>
 
     <footer class="statusbar">
       <span id="statusText">Ready</span>
-      <span id="engineBadge">TV Web Engine</span>
+      <span id="engineBadge">TV Web Runtime</span>
     </footer>
   </div>
 
@@ -99,7 +102,7 @@
       </div>
       <p id="userAgent" class="user-agent"></p>
       <div id="capabilityGrid" class="capability-grid"></div>
-      <p class="diagnostics-footnote">Results are detected from the current Tizen Web Runtime. They do not upgrade or replace the TV's browser engine.</p>
+      <p class="diagnostics-footnote">The Chrome value below is read from the User-Agent string. It does not independently prove the underlying Chromium engine build.</p>
     </div>
   </section>
 

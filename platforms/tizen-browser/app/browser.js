@@ -29,7 +29,10 @@
     try {
       var raw = window.localStorage.getItem(STORAGE_KEY);
       var data = raw ? JSON.parse(raw) : [];
-      return Object.prototype.toString.call(data) === '[object Array]' ? data : [];
+      if (Object.prototype.toString.call(data) !== '[object Array]') return [];
+      return data.filter(function (item) {
+        return item && typeof item.name === 'string' && typeof item.url === 'string';
+      });
     } catch (error) {
       return [];
     }
@@ -39,7 +42,7 @@
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(bookmarks));
     } catch (error) {
-      statusText.textContent = 'Bookmarks could not be saved on this device';
+      setStatus('Bookmarks could not be saved on this device');
     }
   }
 
@@ -59,6 +62,7 @@
     if (!/^https?:\/\//i.test(text)) text = 'https://' + text;
     if (!/^https?:\/\/[^\/\s?#]+/i.test(text)) return null;
     try {
+      if (typeof window.URL !== 'function') return null;
       url = new window.URL(text);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
       return url.href;
@@ -67,13 +71,16 @@
     }
   }
 
-  function setStatus(message) { statusText.textContent = message; }
+  function setStatus(message) {
+    if (statusText) statusText.textContent = message;
+  }
 
   function showHome() {
+    var tab = activeTab();
     welcome.hidden = false;
     pageView.hidden = true;
     loadingNotice.hidden = true;
-    address.value = '';
+    address.value = tab && tab.url ? tab.url : '';
     setStatus('Ready');
     renderTabs();
   }
@@ -84,28 +91,91 @@
     loadingNotice.hidden = false;
   }
 
-  function navigate(value) {
-    var url = normalizeAddress(value);
+  function rememberUrl(url) {
     var tab = activeTab();
-    if (!url || !tab) {
-      setStatus('Enter a valid http or https address');
-      address.focus();
-      return;
-    }
-    tab.url = url;
-    tab.name = hostLabel(url);
+    if (!tab) return false;
     tab.stack = tab.stack || [];
-    if (tab.stackIndex < tab.stack.length - 1) tab.stack = tab.stack.slice(0, tab.stackIndex + 1);
-    if (!tab.stack.length || tab.stack[tab.stack.length - 1] !== url) {
+    if (typeof tab.stackIndex !== 'number') tab.stackIndex = tab.stack.length - 1;
+    if (tab.stackIndex < tab.stack.length - 1) {
+      tab.stack = tab.stack.slice(0, tab.stackIndex + 1);
+    }
+    if (tab.stackIndex < 0 || tab.stack[tab.stackIndex] !== url) {
       tab.stack.push(url);
       if (tab.stack.length > 20) tab.stack.shift();
       tab.stackIndex = tab.stack.length - 1;
     }
+    tab.url = url;
+    tab.name = hostLabel(url);
     address.value = url;
     renderTabs();
+    return true;
+  }
+
+  function navigate(value) {
+    var url = normalizeAddress(value);
+    if (!url || !activeTab()) {
+      setStatus('Enter a valid http or https address');
+      address.focus();
+      return;
+    }
+    rememberUrl(url);
     showPage();
-    setStatus('Opening ' + tab.name);
+    setStatus('Opening ' + hostLabel(url) + ' in embedded mode');
     frame.src = url;
+  }
+
+  function openExternal(value) {
+    var tab = activeTab();
+    var url = normalizeAddress(value || address.value || (tab && tab.url) || '');
+    var api = window.tizen && window.tizen.application;
+    var ApplicationControl = window.tizen && window.tizen.ApplicationControl;
+
+    if (!url || !tab) {
+      setStatus('Enter a valid website address first');
+      address.focus();
+      return;
+    }
+
+    rememberUrl(url);
+    setStatus('Requesting TV Internet Browser…');
+
+    if (api && typeof api.launchAppControl === 'function' &&
+        typeof ApplicationControl === 'function') {
+      try {
+        var control = new ApplicationControl(
+          'http://tizen.org/appcontrol/operation/view',
+          url,
+          null,
+          null,
+          null,
+          null
+        );
+        api.launchAppControl(
+          control,
+          null,
+          function () {
+            setStatus('Opened in the TV Internet Browser: ' + hostLabel(url));
+          },
+          function (error) {
+            var detail = error && error.message ? error.message : 'No compatible browser app found';
+            setStatus('TV browser launch failed: ' + detail);
+          },
+          null
+        );
+        return;
+      } catch (error) {
+        setStatus('TV browser launch error: ' + (error.message || 'Unknown error'));
+        return;
+      }
+    }
+
+    try {
+      var popup = window.open(url, '_blank');
+      if (popup) setStatus('Opened website in a new browser window');
+      else setStatus('This TV runtime does not expose the system-browser launch API');
+    } catch (error) {
+      setStatus('External browser is unavailable: ' + (error.message || 'Unknown error'));
+    }
   }
 
   function createTab(url) {
@@ -130,6 +200,7 @@
         if (tabs[i].url) {
           address.value = tabs[i].url;
           showPage();
+          setStatus('Opening ' + tabs[i].name);
           frame.src = tabs[i].url;
         } else {
           showHome();
@@ -209,7 +280,7 @@
         button.type = 'button';
         button.className = 'bookmark-item';
         button.textContent = item.name;
-        button.addEventListener('click', function () { navigate(item.url); });
+        button.addEventListener('click', function () { openExternal(item.url); });
         root.appendChild(button);
       }(bookmarks[i]));
     }
@@ -237,8 +308,13 @@
 
   function goBack() {
     var tab = activeTab();
-    if (!tab || tab.stackIndex <= 0) {
-      try { frame.contentWindow.history.back(); } catch (error) {}
+    if (!tab) return;
+    if (tab.stackIndex <= 0) {
+      if (!pageView.hidden) {
+        try { frame.contentWindow.history.back(); } catch (error) {}
+      } else {
+        showHome();
+      }
       setStatus('Back');
       return;
     }
@@ -246,6 +322,8 @@
     tab.url = tab.stack[tab.stackIndex];
     tab.name = hostLabel(tab.url);
     address.value = tab.url;
+    showPage();
+    loadingNotice.hidden = false;
     frame.src = tab.url;
     setStatus('Back');
     renderTabs();
@@ -254,26 +332,33 @@
   function goForward() {
     var tab = activeTab();
     if (!tab || tab.stackIndex >= tab.stack.length - 1) {
-      try { frame.contentWindow.history.forward(); } catch (error) {}
-      setStatus('Forward');
+      setStatus('No forward page in this tab');
       return;
     }
     tab.stackIndex += 1;
     tab.url = tab.stack[tab.stackIndex];
     tab.name = hostLabel(tab.url);
     address.value = tab.url;
+    showPage();
+    loadingNotice.hidden = false;
     frame.src = tab.url;
     setStatus('Forward');
     renderTabs();
   }
 
   function reloadPage() {
+    var tab = activeTab();
+    if (!tab || !tab.url) {
+      showHome();
+      return;
+    }
+    loadingNotice.hidden = false;
     try {
       frame.contentWindow.location.reload();
-      setStatus('Reloading page');
+      setStatus('Reloading embedded page');
     } catch (error) {
-      var tab = activeTab();
-      if (tab && tab.url) frame.src = tab.url;
+      frame.src = tab.url;
+      setStatus('Reloading ' + tab.name);
     }
   }
 
@@ -309,19 +394,23 @@
       capability('H.264 video', !!(video.canPlayType && video.canPlayType('video/mp4; codecs="avc1.42E01E"'))),
       capability('WebM / Opus', !!(audio.canPlayType && audio.canPlayType('audio/webm; codecs="opus"'))),
       capability('Pointer Events', !!window.PointerEvent),
-      capability('Touch Events', 'ontouchstart' in window)
+      capability('Touch Events', 'ontouchstart' in window),
+      capability('Tizen app handoff', !!(window.tizen && window.tizen.application &&
+        typeof window.tizen.application.launchAppControl === 'function'))
     ];
   }
 
   function renderDiagnostics() {
     var ua = navigator.userAgent || 'Unavailable';
-    var chrome = /Chrome\/([0-9.]+)/i.exec(ua);
+    var chrome = /(?:Chrome|Chromium)\/([0-9.]+)/i.exec(ua);
     var grid = byId('capabilityGrid');
     var entries = getCapabilities();
     var i;
     byId('userAgent').textContent = ua;
-    byId('engineSummary').textContent = chrome ? 'Chromium / Chrome ' + chrome[1] : 'Samsung Tizen Web Runtime';
-    byId('engineBadge').textContent = chrome ? 'Chromium ' + chrome[1] : 'Tizen Web Runtime';
+    byId('engineSummary').textContent = chrome ?
+      'User-Agent Chrome token: ' + chrome[1] + ' (not independent engine verification)' :
+      'Samsung Tizen Web Runtime; Chrome token not reported';
+    byId('engineBadge').textContent = chrome ? 'UA Chrome ' + chrome[1] : 'Tizen Web Runtime';
     while (grid.firstChild) grid.removeChild(grid.firstChild);
     for (i = 0; i < entries.length; i += 1) {
       var row = document.createElement('div');
@@ -346,6 +435,7 @@
   byId('forward').addEventListener('click', goForward);
   byId('reload').addEventListener('click', reloadPage);
   byId('home').addEventListener('click', showHome);
+  byId('openExternal').addEventListener('click', function () { openExternal(); });
   byId('bookmark').addEventListener('click', addBookmark);
   byId('diagnostics').addEventListener('click', openDiagnostics);
   byId('openDiagnostics').addEventListener('click', openDiagnostics);
@@ -355,20 +445,25 @@
   var q;
   for (q = 0; q < quickLinks.length; q += 1) {
     quickLinks[q].addEventListener('click', function () {
-      navigate(this.getAttribute('data-url'));
+      var url = this.getAttribute('data-url');
+      if (this.getAttribute('data-external') === 'true') openExternal(url);
+      else navigate(url);
     });
   }
 
   frame.addEventListener('load', function () {
     loadingNotice.hidden = true;
-    setStatus('Page navigation completed. Embedded content policy may still restrict the site.');
+    setStatus('Embedded load finished. If blank or blocked, press ↗ to open in TV Internet Browser.');
   });
 
+  frame.addEventListener('error', function () {
+    loadingNotice.hidden = true;
+    setStatus('Embedded page failed. Press ↗ to try the TV Internet Browser.');
+  });
 
   function moveRemoteFocus(direction) {
     var scope = diagnosticsPanel.hidden ? document : diagnosticsPanel;
-    var selector = 'button:not([disabled]), input:not([disabled])';
-    var nodes = scope.querySelectorAll(selector);
+    var nodes = scope.querySelectorAll('button:not([disabled]), input:not([disabled])');
     var current = document.activeElement;
     var currentRect;
     var currentX;
@@ -379,12 +474,10 @@
 
     if (current === address) return false;
     if (!current || current === document.body || current === document.documentElement) {
-      if (nodes.length) {
-        for (i = 0; i < nodes.length; i += 1) {
-          if (nodes[i].getBoundingClientRect().width > 0) {
-            nodes[i].focus();
-            return true;
-          }
+      for (i = 0; i < nodes.length; i += 1) {
+        if (nodes[i].getBoundingClientRect().width > 0) {
+          nodes[i].focus();
+          return true;
         }
       }
       return false;
@@ -431,7 +524,7 @@
         return;
       }
     }
-    if (key === 10009 || key === 461 || key === 8) {
+    if (key === 10009 || key === 461) {
       if (!diagnosticsPanel.hidden) {
         diagnosticsPanel.hidden = true;
         event.preventDefault();
@@ -442,10 +535,6 @@
         goBack();
         event.preventDefault();
       }
-    }
-    if (key === 13 && document.activeElement === address) {
-      navigate(address.value);
-      event.preventDefault();
     }
   });
 

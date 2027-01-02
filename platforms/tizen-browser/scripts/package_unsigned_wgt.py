@@ -15,7 +15,7 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 SIGNATURE_NAMES = {"author-signature.xml", "signature.xml"}
-SIGNATURE_RE = re.compile(r"signature\\d+\\.xml$", re.IGNORECASE)
+SIGNATURE_RE = re.compile(r"signature\d+\.xml$", re.IGNORECASE)
 CERT_SUFFIXES = {
     ".p12", ".pfx", ".pem", ".key", ".crt", ".cer", ".der",
     ".jks", ".keystore", ".mobileprovision",

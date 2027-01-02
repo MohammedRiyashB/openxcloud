@@ -34,6 +34,12 @@ if widget.find("w:content", ns) is None or widget.find("w:content", ns).get("src
 application = widget.find("t:application", ns)
 if application is None or application.get("required_version") != "5.5":
     raise SystemExit("Tizen application must target Tizen 5.5 or newer")
+package_id = application.get("package", "") if application is not None else ""
+app_id = application.get("id", "") if application is not None else ""
+if len(package_id) != 10 or not package_id.isalnum():
+    raise SystemExit("Samsung TV package ID must be exactly 10 alphanumeric characters")
+if not app_id.startswith(package_id + "."):
+    raise SystemExit("Tizen application ID must begin with <package ID>.")
 if widget.find("t:profile[@name='tv-samsung']", ns) is None:
     raise SystemExit("Samsung TV profile is missing")
 

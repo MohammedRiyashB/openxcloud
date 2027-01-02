@@ -2,14 +2,14 @@
 <widget xmlns="http://www.w3.org/ns/widgets"
         xmlns:tizen="http://tizen.org/ns/widgets"
         id="https://github.com/MohammedRiyashB/openxcloud/tizen-browser"
-        version="0.1.0"
+        version="0.2.0"
         viewmodes="maximized">
   <tizen:application id="TVBrowser1.TVBrowser"
                      package="TVBrowser1"
                      required_version="5.5"/>
   <content src="index.html"/>
   <name>TV Browser</name>
-  <description>Remote-friendly browser shell for Samsung Tizen TVs.</description>
+  <description>Remote-friendly browser shell with Samsung TV Internet Browser handoff.</description>
   <feature name="http://tizen.org/feature/screen.size.all"/>
   <tizen:profile name="tv-samsung"/>
   <access origin="*" subdomains="true"/>
@@ -20,4 +20,5 @@
                  install-location="auto"
                  hwkey-event="enable"/>
   <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
 </widget>

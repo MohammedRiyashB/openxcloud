@@ -29,7 +29,7 @@ jobs:
       - name: Build Tizen Studio packaging image
         run: docker build -t xc-tizen-build:latest -f ci/containers/tizen-build.Containerfile ci/containers
 
-      - name: Package signed WGT
+      - name: Package unsigned WGT
         shell: bash
         run: |
           set -euo pipefail
@@ -41,7 +41,7 @@ jobs:
             bash -lc '
               set -euo pipefail
               mkdir -p dist/tizen-browser
-              tizen package -t wgt -s OpenXCloudDev -o dist/tizen-browser -- platforms/tizen-browser/app
+              tizen package -t wgt -o dist/tizen-browser -- platforms/tizen-browser/app
               count=$(find dist/tizen-browser -maxdepth 1 -type f -name "*.wgt" | wc -l)
               test "$count" -eq 1
               file=$(find dist/tizen-browser -maxdepth 1 -type f -name "*.wgt" -print -quit)

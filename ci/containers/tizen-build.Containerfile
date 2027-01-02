@@ -31,10 +31,9 @@ RUN useradd -m -s /bin/bash -u 1000 builder \
     && ln -s /home/builder/tizen-studio /opt/tizen-studio \
     && ln -s /home/builder/tizen-studio-data /opt/tizen-studio-data \
     && mkdir -p /tmp/tizen-cert && cd /tmp/tizen-cert \
-    && /opt/tizen-studio/tools/ide/bin/tizen certificate -a OpenXCloud -p openxcloud-dev -f OpenXCloudDev -n OpenXCloud \
-        -e dev@openxcloud.invalid -c US -s CA -o OpenXCloud -u Dev \
-    && /opt/tizen-studio/tools/ide/bin/tizen security-profiles add -f -n OpenXCloudDev \
-        -a /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 -p openxcloud-dev \
+    && su - builder -c '/opt/tizen-studio/tools/ide/bin/tizen certificate -a OpenXCloud -p openxcloud-dev -f OpenXCloudDev -n OpenXCloud -e dev@openxcloud.invalid -c US -s CA -o OpenXCloud -u Dev' \
+    && su - builder -c '/opt/tizen-studio/tools/ide/bin/tizen security-profiles add -f -n OpenXCloudDev -a /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 -p openxcloud-dev -x /home/builder/tizen-studio-data/profile/profiles.xml' \
+    && echo "Tizen author certificate and profile created" \
     && python3 /usr/local/bin/prepare-tizen-profile.py \
     && rm -rf /tmp/tizen-cert \
     && chmod -R a+rX /home/builder/tizen-studio \

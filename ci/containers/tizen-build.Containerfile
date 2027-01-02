@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Tizen Studio refuses to install as root, so install it as a dedicated user and
 # expose the CLI/data directories from /opt for any container user.
+COPY prepare-tizen-profile.py /usr/local/bin/prepare-tizen-profile.py
 RUN useradd -m -s /bin/bash -u 1000 builder \
     && curl -fsSL -o /tmp/tizen-web-cli.bin "${TIZEN_CLI_URL}" \
     && echo "${TIZEN_CLI_SHA256}  /tmp/tizen-web-cli.bin" | sha256sum -c - \
@@ -34,7 +35,7 @@ RUN useradd -m -s /bin/bash -u 1000 builder \
         -e dev@openxcloud.invalid -c US -s CA -o OpenXCloud -u Dev \
     && /opt/tizen-studio/tools/ide/bin/tizen security-profiles add -f -n OpenXCloudDev \
         -a /home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.p12 -p openxcloud-dev \
-    && python3 -c "import pathlib; p=pathlib.Path('/home/builder/tizen-studio-data/profile/profiles.xml'); s=p.read_text(); s=s.replace('password=\"/home/builder/tizen-studio-data/keystore/author/OpenXCloudDev.pwd\"','password=\"sMzDBD3xEgns5mAWd1rY3w==\"'); s=s.replace('password=\"/home/builder/tizen-studio-data/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.pwd\"','password=\"Vy63flx5JBMc5GA4iEf8oFy+8aKE7FX/+arrDcO4I5k=\"'); p.write_text(s)" \
+    && python3 /usr/local/bin/prepare-tizen-profile.py \
     && rm -rf /tmp/tizen-cert \
     && chmod -R a+rX /home/builder/tizen-studio \
     && chmod -R a+rwX /home/builder/tizen-studio-data
